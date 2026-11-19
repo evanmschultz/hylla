@@ -9,6 +9,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::Snapshot;
 use hylla_storage_sqlite::SqliteStorage;
+use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
 
 const ARTIFACT: &str = "github.com/hylla-io/corrupt-vector";
@@ -44,13 +45,12 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
     let start = Snapshot::committed(1).expect("c1").value();
     {
         let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
-        conn.execute(
-            "INSERT INTO nodes
-                (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken', ?3, NULL)",
-            rusqlite::params![ARTIFACT, NODE, start],
-        )
-        .expect("the node");
+        let scope = ScopeKey::artifact(ARTIFACT, "main");
+        NodeRow::new(scope, NODE, Window::open(start))
+            .kind("fn")
+            .name("broken")
+            .insert(&conn)
+            .expect("the node");
         conn.execute(
             "UPDATE nodes SET version_end = -1
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
@@ -58,14 +58,9 @@ async fn work_db_opens_with_a_corrupt_embedding_row_and_carries_the_warning() {
             rusqlite::params![ARTIFACT, NODE],
         )
         .expect("the corrupt close");
-        conn.execute(
-            "INSERT INTO node_embeddings
-                (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                 version_start, version_end)
-             VALUES ('artifact', ?1, 'main', ?2, 'content', zeroblob(32), ?3, NULL)",
-            rusqlite::params![ARTIFACT, NODE, start],
-        )
-        .expect("its open vector");
+        EmbeddingRow::new(scope, NODE, "content", vec![0u8; 32], Window::open(start))
+            .insert(&conn)
+            .expect("its open vector");
     }
 
     let work = WorkGraph::open_at(&path, &cascade())

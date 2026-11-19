@@ -14,14 +14,14 @@
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
 //!   never reached commit does not persist (uncommitted GDD-only states do not
 //!   persist).
-//! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (DL-70 ruling 1, the
+//! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (the
 //!   "pre-session rows close at (N+1)*SCALE" mandate): a committed row a
 //!   first-edit closed INTO the band (`version_start` on a committed boundary,
 //!   `version_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
 //!   `version_end` re-stamped to `committed(N+1)`. A legacy band-0 RAW committed
 //!   original (`version_start < SCALE`) is re-stamped too — the predicate is the
 //!   COMPLEMENT of `is_gdd_working_band` on `version_start` (`% SCALE == 0 OR
-//!   < SCALE`, DL-72 ruling 1). The pre-edit node survives as durable history (so
+//!   < SCALE`). The pre-edit node survives as durable history (so
 //!   `as_of committed(N)` reads stay intact) but now closes at the committed
 //!   boundary, NOT mid-band — otherwise reconcile/abandon's reopen predicate
 //!   (the same complement + `version_end` working) would match it and RESURRECT
@@ -41,8 +41,8 @@
 //! mint-only (D3s-1a): an edge working row's `version_start` is ALWAYS inside
 //! band `N` (no committed edge is ever closed INTO the band, unlike a node's
 //! first-edit), so the pre-session-close re-stamp matches ZERO edge rows today —
-//! it is mirrored on the edge table for symmetry with the node leg (the DL-70
-//! ruling-1 "nodes AND edges" mandate) and to close the class by construction if
+//! it is mirrored on the edge table for symmetry with the node leg (the
+//! "nodes AND edges" mandate) and to close the class by construction if
 //! edge first-edit closes ever land.
 //! [`PromoteReport::rows_promoted`]/[`residue_deleted`](PromoteReport::residue_deleted)
 //! count rows across BOTH tables (the port type is scope-shared and int-domain;
@@ -52,6 +52,9 @@ use hylla_model::{ChangeSetError, NodeError, NodeId, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
 use rusqlite::TransactionBehavior;
 
+use crate::edge_rows;
+use crate::node_rows;
+use crate::window::window_closed;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -77,15 +80,15 @@ impl SqliteStorage {
     ///   already exists (double-commit) — the `ON CONFLICT DO NOTHING` insert
     ///   affects zero rows and the transaction drops with zero writes — OR if
     ///   committed(N+1) is not STRICTLY forward of the artifact's committed HEAD
-    ///   band (DL-72 ruling 2 forward guard: a non-forward promote would rewrite
+    ///   band (forward guard: a non-forward promote would rewrite
     ///   existing committed truth; zero writes, same typed variant).
     /// - [`SqliteError::PromoteBandLeapfrog`] if `req.band` is AHEAD of the
-    ///   current session band `max(head_band, 1)` (DL-73 ruling 2, session-band
+    ///   current session band `max(head_band, 1)` (session-band
     ///   authority on the promote door): a band above the session mints no rows
     ///   yet would record a phantom `committed(N+1)` mapping that bricks head.
     ///   Zero writes (rejected before the mapping insert).
     /// - [`SqliteError::PromoteBandInvalid`] if `req.band < 1` (not a real GDD
-    ///   working band; DL-70 ruling 2).
+    ///   working band).
     /// - [`SqliteError::Snapshot`] on `committed(N+1)` band overflow.
     /// - [`SqliteError::Backend`] on a SQLite driver failure — the transaction
     ///   drops uncommitted.
@@ -101,12 +104,12 @@ impl SqliteStorage {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
 
-        // DL-70 ruling 2: only a real GDD working band (N >= 1) can be promoted.
+        // Only a real GDD working band (N >= 1) can be promoted.
         // Band 0 addresses the legacy RAW committed content (values `1..SCALE`),
         // band < 0 is nonsense; either would make the `(N*SCALE, (N+1)*SCALE)`
         // re-stamp interval below select COMMITTED rows and re-stamp them as if
         // they were working edits (executed band-0/band=-1 probes). Reuse the
-        // DL-69 single-source working-band predicate on the band's FIRST working
+        // single-source working-band predicate on the band's FIRST working
         // value so this guard and apply/advance/reconcile share ONE definition
         // of a working band — a value in band N is working iff N >= 1.
         if !Snapshot::working(req.band, 1).is_ok_and(crate::apply::is_gdd_working_band) {
@@ -135,7 +138,7 @@ impl SqliteStorage {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 reject_applied_checkpoint(&tx, &req.artifact, "promote_working")?;
 
-                // FORWARD GUARD (DL-72 ruling 2): the resulting committed(N+1) MUST be
+                // FORWARD GUARD: the resulting committed(N+1) MUST be
                 // STRICTLY forward of the artifact's committed HEAD band. Promoting band
                 // `N` when HEAD already sits at `>= N+1` (a foreign/earlier ingest at
                 // committed(N+1), or a mis-sequenced second promote) would RETROACTIVELY
@@ -147,7 +150,7 @@ impl SqliteStorage {
                 // reusing [`SqliteError::SnapshotVersionConflict`] at committed(N+1) (the
                 // promote-level typed variant, mapping to the port's same variant) rather
                 // than minting a new error variant — committed(N+1) is already occupied
-                // committed truth, the exact shape that variant names (DL-70/71 reuse
+                // committed truth, the exact shape that variant names (reuse
                 // discipline, no sibling-lane error.rs churn).
                 let head_band = crate::advance::artifact_head_committed_band(
                     &tx,
@@ -162,7 +165,7 @@ impl SqliteStorage {
                     });
                 }
 
-                // LEAPFROG GUARD (DL-73 ruling 2 session-band authority, extended to the
+                // LEAPFROG GUARD (session-band authority, extended to the
                 // promote door): the promoted working band `req.band` MUST equal the
                 // CURRENT session band `max(head_band, 1)` — the ONLY band advance/
                 // apply_cas mint working rows into (mint-door authority). The backward
@@ -189,7 +192,7 @@ impl SqliteStorage {
                     });
                 }
 
-                // INJECTIVE hash->ordinal INVARIANT (structural, DL-82(3) write-once): a
+                // INJECTIVE hash->ordinal INVARIANT (structural, write-once): a
                 // git commit hash maps to AT MOST ONE committed snapshot per (artifact,
                 // branch). The trigger class this guards: a net-no-op GDD session
                 // (edit-then-revert) whose git leg REUSED HEAD's already-mapped hash —
@@ -222,7 +225,7 @@ impl SqliteStorage {
                 // transaction so the re-stamp/delete below never run (zero writes).
                 // Never string-matches a driver constraint error — the exact
                 // substring-detection anti-pattern this adapter family kills.
-                // One Option drives both `version` + `scheme` (DL-25 NULL-pairing by
+                // One Option drives both `version` + `scheme` (NULL-pairing by
                 // construction): the scheme-bearing stamp's value + scheme are bound
                 // together, so a value-without-scheme promote row is unrepresentable.
                 let version = req.version.as_ref().map(|s| s.value);
@@ -251,7 +254,7 @@ impl SqliteStorage {
                     });
                 }
 
-                // DL-70 ruling 7: a promote commits exactly ONE band, so any OTHER live
+                // A promote commits exactly ONE band, so any OTHER live
                 // working band co-resident in the graph is a concurrent/abandoned GDD
                 // session's residue. Surface it (never silently promote or sweep it) so
                 // a multi-band situation is a LOUD signal, not a silent partial commit.
@@ -261,7 +264,7 @@ impl SqliteStorage {
                 // SCALE == req.band`) and are excluded by `band != ?5`.
                 let mut other_working_bands = Vec::new();
                 {
-                    let mut stmt = tx.prepare(
+                    let mut stmt = tx.prepare(concat!(
                         "SELECT DISTINCT band FROM (
                          SELECT version_start / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -273,17 +276,21 @@ impl SqliteStorage {
                          UNION
                          SELECT version_end / ?1 AS band FROM nodes
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                          UNION
                          SELECT version_end / ?1 AS band FROM edges
                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                            AND version_end IS NOT NULL
+                            AND ",
+                        window_closed!(),
+                        "
                             AND version_end >= ?1 AND version_end % ?1 != 0
                      )
                      WHERE band != ?5
-                     ORDER BY band",
-                    )?;
+                     ORDER BY band"
+                    ))?;
                     let mut rows =
                         stmt.query((Snapshot::SCALE, scope_kind, artifact_id, branch, req.band))?;
                     while let Some(row) = rows.next()? {
@@ -298,11 +305,7 @@ impl SqliteStorage {
                 // band N+1 is a fresh committed band with no prior row.
                 let promoted_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET version_start = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
-                   AND version_end IS NULL
-                 RETURNING node_id",
+                    node_rows::PROMOTE_OPEN_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -314,8 +317,8 @@ impl SqliteStorage {
                 )?;
                 let rows_promoted = promoted_ids.len() as u64;
 
-                // RE-STAMP pre-session CLOSES forward (DL-70 ruling 1 — THE mandate;
-                // DL-72 ruling 1 band-0 extension): a committed row a first-edit closed
+                // RE-STAMP pre-session CLOSES forward (THE mandate, with the
+                // band-0 extension): a committed row a first-edit closed
                 // INTO band N has `version_start` on a committed boundary (`% SCALE == 0`)
                 // OR is a legacy band-0 RAW committed value (`< SCALE`, e.g. `new(7)`) —
                 // the COMPLEMENT of `is_gdd_working_band` on `version_start`, so a band-0
@@ -337,15 +340,11 @@ impl SqliteStorage {
                 // untouched; no committed boundary lies strictly inside, so only working
                 // closes match. Distinct from the open re-stamp (those are HEAD, counted
                 // in `rows_promoted`); these stay closed history, not re-counted there —
-                // instead the rowcount is surfaced as `restamped_closes` (DL-71 ruling 3)
+                // instead the rowcount is surfaced as `restamped_closes`
                 // so the mandate mutation is auditable, never silent.
                 let restamped_ids = returned_node_ids(
                     &tx,
-                    "UPDATE nodes SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
-                 RETURNING node_id",
+                    node_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -363,11 +362,7 @@ impl SqliteStorage {
                 // never match this closed-row delete.
                 let residue_ids = returned_node_ids(
                     &tx,
-                    "DELETE FROM nodes
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
-                   AND version_end IS NOT NULL
-                 RETURNING node_id",
+                    node_rows::DELETE_WORKING_RESIDUE_SQL,
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
                 let residue_deleted = residue_ids.len() as u64;
@@ -411,11 +406,7 @@ impl SqliteStorage {
                 // delete below.
                 let edge_rows_promoted = returned_rows(
                     &tx,
-                    "UPDATE edges SET version_start = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND version_start > ?5 AND version_start < ?6
-                   AND version_end IS NULL
-                 RETURNING 1",
+                    edge_rows::PROMOTE_OPEN_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -427,7 +418,7 @@ impl SqliteStorage {
                 )?;
 
                 // RE-STAMP pre-session edge CLOSES forward, mirroring the node leg (the
-                // DL-70 ruling 1 mandate is "nodes AND edges"). Edges are mint-only
+                // mandate is "nodes AND edges"). Edges are mint-only
                 // TODAY (D3s-1a): no committed edge is ever closed INTO the band, so
                 // this matches ZERO rows now. It is retained for symmetry with the node
                 // leg and to close the class by construction when edge first-edit closes
@@ -435,11 +426,7 @@ impl SqliteStorage {
                 // rowcount (0 today) folds into `restamped_closes` alongside the node leg.
                 let restamped_edge_closes = returned_rows(
                     &tx,
-                    "UPDATE edges SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND (version_start % ?6 = 0 OR version_start < ?6)
-                   AND version_end > ?5 AND version_end < ?1
-                 RETURNING 1",
+                    edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL,
                     (
                         next_scale,
                         scope_kind,
@@ -454,11 +441,7 @@ impl SqliteStorage {
                 // create-then-delete relationship that never commits).
                 let edge_residue_deleted = returned_rows(
                     &tx,
-                    "DELETE FROM edges
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND version_start > ?4 AND version_start < ?5
-                   AND version_end IS NOT NULL
-                 RETURNING 1",
+                    edge_rows::DELETE_WORKING_RESIDUE_SQL,
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
 
@@ -471,7 +454,7 @@ impl SqliteStorage {
                     branch,
                 )?;
 
-                // HEAD-BAND UNIFY (DL-79, ratified fork A = column-advance-in-promote-txn):
+                // HEAD-BAND UNIFY (ratified fork A = column-advance-in-promote-txn):
                 // advance the `artifacts.latest_version` bookkeeping column to
                 // `committed(N+1)` INSIDE this SAME promote transaction. There are TWO
                 // head-band signals and pre-fix a promote moved only ONE of them:
@@ -529,10 +512,10 @@ impl SqliteStorage {
                     // reported, never dropped.
                     rows_promoted: rows_promoted + edge_rows_promoted,
                     residue_deleted: residue_deleted + edge_residue_deleted,
-                    // DL-70 ruling 7: any OTHER live working band co-resident at commit
+                    // Any OTHER live working band co-resident at commit
                     // time, ascending + deduped — never silently promoted/swept.
                     other_working_bands,
-                    // DL-71 ruling 3: node + edge pre-session close re-stamps (the W11-1
+                    // Node + edge pre-session close re-stamps (the W11-1
                     // BLOCKER-fix mandate mutation) surfaced so it is auditable, never
                     // silent. Edge leg is 0 today (edges mint-only, D3s-1a).
                     restamped_closes: restamped_node_closes + restamped_edge_closes,
@@ -763,7 +746,7 @@ mod tests {
         assert_eq!(pre.core.name.as_str(), "v0");
     }
 
-    /// INJECTIVE hash->ordinal invariant (DL-82(3) write-once): a `git_hash`
+    /// INJECTIVE hash->ordinal invariant (write-once): a `git_hash`
     /// already recorded at a committed snapshot cannot be re-recorded at a
     /// DIFFERENT one — the net-no-op GDD-session class. The second promote (legal
     /// band-wise) is a LOUD `DuplicateGitHash` reject with ZERO writes: the
@@ -868,7 +851,7 @@ mod tests {
             "gone",
         )
         .await;
-        // Close the committed row (DL-11 delete of a committed node).
+        // Close the committed row (delete of a committed node).
         store
             .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
                 hylla_storage::WorkingClose {
@@ -988,7 +971,7 @@ mod tests {
     /// Promotion is branch-scoped: a same-band working row on a DIFFERENT branch
     /// is untouched (the interval predicate is keyed by artifact+branch). The
     /// fixture opens at BAND 1 over an empty head (session band `max(0,1) = 1`,
-    /// the ratified band-0-corpus session) — DL-74: a band-2 open over head 0 is
+    /// the ratified band-0-corpus session) — a band-2 open over head 0 is
     /// the illegal leapfrog shape the session-band promote guard now rejects.
     #[tokio::test]
     async fn promote_does_not_touch_other_branch_working_rows() {
@@ -1042,7 +1025,7 @@ mod tests {
         );
     }
 
-    /// DL-70 BLOCKER discriminator (item 1): after a CLEAN promote, ZERO rows
+    /// BLOCKER discriminator: after a CLEAN promote, ZERO rows
     /// match reconcile/abandon's reopen predicate — the pre-session close was
     /// re-stamped to `committed(N+1)`. Pre-fix the close stayed at
     /// `working(1,1)`, so a following abandon AND reconcile each reported
@@ -1114,7 +1097,7 @@ mod tests {
         assert_eq!(head.core.name.as_str(), "v1", "edited content is HEAD");
     }
 
-    /// DL-71 ruling 3: [`PromoteReport::restamped_closes`] AUDITS the W11-1
+    /// [`PromoteReport::restamped_closes`] AUDITS the W11-1
     /// mandate mutation — the count of pre-session closes re-stamped from
     /// mid-band to `committed(N+1)`. TWO committed rows first-edited (2 closes
     /// re-stamped) alongside a pure create-then-delete residue (NOT a re-stamp)
@@ -1192,7 +1175,7 @@ mod tests {
     async fn promote_with_no_first_edit_reports_zero_restamped() {
         let (store, a) = fresh().await;
         // A brand-new working create (no committed predecessor to close). Band 1
-        // over an empty head (session band max(0,1) = 1) — DL-74: a band-2 open
+        // over an empty head (session band max(0,1) = 1) — a band-2 open
         // over head 0 is the illegal leapfrog shape the promote guard rejects.
         seed(
             &store,
@@ -1221,7 +1204,7 @@ mod tests {
         assert_eq!(report.rows_promoted, 1, "the create promotes to HEAD");
     }
 
-    /// DL-70 ruling 2 discriminator (item 2): `band < 1` is a typed reject with
+    /// Discriminator: `band < 1` is a typed reject with
     /// zero writes — band 0 addresses the legacy RAW committed content
     /// (`1..SCALE`), band `-1` is nonsense. Pre-fix a band-0 promote's
     /// `(0, SCALE)` interval re-stamped the raw committed row to committed(1).
@@ -1259,7 +1242,7 @@ mod tests {
         );
     }
 
-    /// SECOND-SESSION (DL-72 ruling 2): the core GDD loop across TWO commits.
+    /// SECOND-SESSION: the core GDD loop across TWO commits.
     /// Ingest commits A,B at committed(1); session 1 edits A → promote →
     /// committed(2); session 2 then edits B (a still-committed(1) row). B's first
     /// edit MUST mint at the CURRENT session band (2 = HEAD after promote #1), so
@@ -1351,7 +1334,7 @@ mod tests {
         );
     }
 
-    /// MIXED-BAND (DL-72 ruling 2 forward guard): promoting band `N` when the
+    /// MIXED-BAND (forward guard): promoting band `N` when the
     /// artifact HEAD already sits at committed(N+1) — a foreign/earlier ingest —
     /// is a typed reject with ZERO writes; it would RETROACTIVELY REWRITE
     /// `At(committed(2))` truth. Pre-fix the write-once mapping guarded only
@@ -1415,7 +1398,7 @@ mod tests {
         );
     }
 
-    /// B0-FE-PROMOTE (DL-72 ruling 1): a legacy band-0 RAW committed row
+    /// B0-FE-PROMOTE: a legacy band-0 RAW committed row
     /// (`Snapshot::new(7)`) first-edited then promoted — the pre-session close of
     /// the band-0 original is RE-STAMPED forward (`restamped_closes == 1`, the
     /// complement predicate reaches `version_start < SCALE`), so `At(committed(2))`
@@ -1475,7 +1458,7 @@ mod tests {
         assert_eq!(matches[0].core.name.as_str(), "edited", "edited HEAD row");
     }
 
-    /// DL-70 ruling 7 discriminator (item 7): a promote commits ONE band, so a
+    /// Discriminator: a promote commits ONE band, so a
     /// co-resident OTHER live working band (a concurrent/abandoned session) is
     /// surfaced in [`PromoteReport::other_working_bands`] — never silently
     /// promoted or swept.
@@ -1525,7 +1508,7 @@ mod tests {
         );
     }
 
-    /// P5 (DL-73 ruling 1): a DELETE-ONLY commit advances committed truth with NO
+    /// P5: a DELETE-ONLY commit advances committed truth with NO
     /// new `version_start` — the pre-session close re-stamps to `committed(N+1)`
     /// (head-source arm c) and the mapping records `committed(N+1)` (arm d). The
     /// next session's first edit of a still-`committed(1)` sibling MUST mint the
@@ -1608,7 +1591,7 @@ mod tests {
         );
     }
 
-    /// P6 (DL-73 ruling 1 arm d): an EMPTY promote advances committed truth ONLY
+    /// P6 (head-source arm d): an EMPTY promote advances committed truth ONLY
     /// through the write-once `snapshot_versions` mapping — NO row moves at all —
     /// so the mapping band is the SOLE head signal. After `promote(1)` records
     /// `committed(2)`, the next edit of a still-`committed(1)` row MUST mint band
@@ -1668,7 +1651,7 @@ mod tests {
         assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
     }
 
-    /// LEAPFROG (DL-73 ruling 2 session-band authority on the promote door): a
+    /// LEAPFROG (session-band authority on the promote door): a
     /// band AHEAD of the current session band `max(head, 1)` is a typed reject
     /// with ZERO writes. Over a committed(1) HEAD the session band is `1`, so
     /// `head+1` (2), `head+2` (3), and the executed sol-d3s-1 `promote(100)`
@@ -1815,7 +1798,7 @@ mod tests {
         );
     }
 
-    /// DL-79 head-band unify (fork A): a clean `promote(N)` advances the
+    /// Head-band unify (fork A): a clean `promote(N)` advances the
     /// `artifacts.latest_version` COLUMN to `committed(N+1)` IN-TXN, and that
     /// column band EQUALS the derived committed head (`artifact_head_committed_band`)
     /// — divergence designed out. Pre-fix promote moved only the derived head and
@@ -1882,7 +1865,7 @@ mod tests {
         crate::snapshot_time::assert_every_window_is_dated(&store).await;
     }
 
-    /// DL-79 head-band unify (fork A): a FAILED promote leaves the column
+    /// Head-band unify (fork A): a FAILED promote leaves the column
     /// UNADVANCED — the in-txn column advance is the LAST write before commit, so
     /// any earlier reject drops the whole transaction with ZERO writes.
     ///

@@ -19,7 +19,6 @@
 //! already migrated real state once in this repo.
 
 use std::collections::BTreeSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -28,6 +27,7 @@ use hylla_runtime::admission::{MintedCapability, mint_and_record_root};
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
 };
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
 };
@@ -217,11 +217,10 @@ async fn declare_prompts(settings: &SettingsDb) {
 }
 
 /// Writes an executable `/bin/sh` script. Absolute interpreter: the harness spawns
-/// with an EMPTY environment, so nothing may depend on `PATH`.
+/// with an EMPTY environment, so nothing may depend on `PATH`. The file is started once
+/// here, so the run's own waits never time the OS's check of a new program file.
 fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write the stub script");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("make the stub executable");
+    write_admitted_script(path, &format!("#!/bin/sh\n{body}"));
 }
 
 /// A stub harness: records its FINAL argv element — where the adapter places the

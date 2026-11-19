@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { KanbanAttachment, KanbanFreeCard } from "@/lib/hylla";
+import type { KanbanAttachment, KanbanFreeCard, NotHeld } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -79,9 +79,10 @@ const INKED = new Uint8Array([
 /**
  * The desktop: the card's file in its project's attachments folder, and the
  * markup commands answered as the real desktop answers them. `open` stands
- * in for Preview opening, the one thing outside the app.
+ * in for Preview opening, the one thing outside the app. `notHeld` is what
+ * the core tells a comment about names nobody holds.
  */
-function desk(open?: () => unknown) {
+function desk(open?: () => unknown, notHeld?: NotHeld) {
   const markup = new FakeMarkupDesktop(FOLDER, [
     { attachment_id: SHOT, file_name: "shot.png", bytes: PNG },
   ]);
@@ -93,7 +94,13 @@ function desk(open?: () => unknown) {
     hylla_markup_copy: answer("hylla_markup_copy"),
     hylla_markup_open_elsewhere: open ?? answer("hylla_markup_open_elsewhere"),
     hylla_markup_copy_now: answer("hylla_markup_copy_now"),
-    hylla_card_comment: answer("hylla_card_comment"),
+    hylla_card_comment:
+      notHeld === undefined
+        ? answer("hylla_card_comment")
+        : (args) => ({
+            ...(markup.handle("hylla_card_comment", args) as object),
+            not_held: notHeld,
+          }),
   });
   return { ...d, markup };
 }
@@ -166,6 +173,31 @@ describe("marking up a file on the desktop", () => {
     await waitFor(() => expect(onAnswered).toHaveBeenCalled());
     expect(screen.queryByTestId("markup-sheet")).toBeNull();
     expect(d.markup.disk.get(COPY)).toEqual(INKED);
+  });
+
+  // The core's own words, as `hylla_work::NOT_HELD_NOTE` says them.
+  it("says what the core told about a name nobody holds", async () => {
+    const note =
+      "nobody holds this name now; it is kept for the next agent that takes it";
+    const d = desk(undefined, { names: ["lead"], note });
+    show(d);
+    fireEvent.click(screen.getByRole("button", { name: "Mark up shot.png" }));
+    const sheet = await screen.findByTestId("markup-sheet");
+    await within(sheet).findByText("Not saved in Preview yet.");
+    fireEvent.change(within(sheet).getByRole("textbox"), {
+      target: { value: "Cut off here" },
+    });
+    d.markup.saveInPreview(COPY, INKED);
+    await within(sheet).findByText("Saved. Ready to send.", undefined, {
+      timeout: 4000,
+    });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("markup-sheet")).toBeNull(),
+    );
+    const status = screen.getByTestId("kanban-answer-status");
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.textContent).toBe(`Marked copy sent. lead: ${note}`);
   });
 
   it("says where the copy is when Preview does not open", async () => {

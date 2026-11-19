@@ -3,7 +3,7 @@
 //! with a human/prerelease [`label`](VersionInfo::label) that is CARRIED ONLY,
 //! never packed.
 //!
-//! Distinct axis from [`crate::Snapshot`] (SPEC §3.1.2 / §3.1.2.1): a snapshot =
+//! Distinct axis from [`crate::Snapshot`]: a snapshot =
 //! the monotonic ingest/edit clock (internal ordering), a `Version` = the
 //! project's DECLARED release identity (`v1.2.3`) recorded alongside a snapshot
 //! in the `snapshot_versions` mapping (V1d) so time-travel deps-context can
@@ -229,7 +229,7 @@ impl VersionInfo {
     }
 }
 
-/// Which encoding a persisted release-identity `i64` uses (DL-24/DL-25).
+/// Which encoding a persisted release-identity `i64` uses.
 ///
 /// The shared `snapshot_versions.version` column holds TWO incomparable i64
 /// encodings — bit-packed semver ([`VersionScheme::SemverBitpack`], huge i64)
@@ -237,7 +237,7 @@ impl VersionInfo {
 /// i64). Without a discriminator a range query would order an ordinal `3` below
 /// EVERY packed semver, mis-ordering V4's resolver. This tag makes the column
 /// homogeneous PER SCHEME so range resolution stays WITHIN one scheme, never
-/// across — superseding the DL-22 `version=NULL` interim by making ordinals
+/// across — superseding the `version=NULL` interim by making ordinals
 /// range-queryable AS versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -300,7 +300,7 @@ pub struct VersionSchemeParseError {
 }
 
 /// A release-identity `i64` PAIRED with the [`VersionScheme`] that gives it
-/// meaning (DL-25 Q2). Replaces a bare `Option<i64>` release value on the
+/// meaning. Replaces a bare `Option<i64>` release value on the
 /// storage mapping so a value can NEVER exist without its scheme — the
 /// version-without-scheme state is unrepresentable (fail-loud by construction
 /// beats a runtime NULL-pairing invariant). Storage persists `value` opaquely

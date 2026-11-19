@@ -5,7 +5,6 @@
 //! "Process" here is a set of FRESH HANDLES on the same files: a new `settings.db`, `audit.db` and
 //! host per phase, so nothing the suspending phase held in memory can carry the resume.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use hylla_audit::{AdmissionRecord, AuditDb};
@@ -20,6 +19,7 @@ use hylla_runtime::run::{
     run_declared,
 };
 use hylla_settings::{AgentRouteRow, ApiAuthMode, GateOpen, OutputMode, ProfileName, SettingsDb};
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Arm, CancelToken,
@@ -46,9 +46,10 @@ const AFTER: &str = "publish";
 const ANSWER: &str = "approved by the developer";
 const HOUR_MS: u64 = 3_600_000;
 
+/// Writes `body` as an `sh` script at `path`, already started once, so a spawn's own limit does
+/// not pay the OS's check of a new file. That first start ends before `body` runs.
 fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    write_admitted_script(path, &format!("#!/bin/sh\n{body}"));
 }
 
 /// Where [`stub_upstream`] appends the working dir of every start.

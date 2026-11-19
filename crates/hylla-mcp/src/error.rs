@@ -16,7 +16,7 @@ use thiserror::Error;
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum McpError {
     /// A GDD/edit tool (`hylla_graph_edit*`) targeted a repo path that the
-    /// persisted trust table does not mark `Trusted` (DL-1/DL-10/DL-12).
+    /// persisted trust table does not mark `Trusted`.
     /// Raised BEFORE any byte is written. Both `Denied` and `Unknown` (no
     /// recorded consent) refuse: a headless Hylla-spawned agent has no TTY and
     /// can never self-grant filesystem trust, so anything short of an explicit
@@ -152,11 +152,11 @@ pub enum McpError {
     #[error("write-identity-required: bound write requires a fixed session/shadow identity")]
     WriteIdentityRequired,
 
-    /// L2 (DL-40, reversed matrix): a CODE-language GDD write leg (`edit_region`,
+    /// L2 (reversed matrix): a CODE-language GDD write leg (`edit_region`,
     /// `create_file`, or a `move_file` DESTINATION) targeted a path whose
     /// `bage::parser::Lang::for_path` is a real code grammar (NOT the doc-class
     /// `Text`/`Markdown` fallback) yet the BYO L1 registry has NO language server
-    /// registered for it. Hylla ships zero LSP defaults (fail-closed, DL-40): the
+    /// registered for it. Hylla ships zero LSP defaults (fail-closed): the
     /// A code write whose language has NO row in the registry refuses LOUD,
     /// touching NEITHER disk NOR graph. THE BAR IS THE ROW: it proves the
     /// language was DECLARED, never that the server is installed or spawns, so
@@ -164,7 +164,7 @@ pub enum McpError {
     /// the target. Ingest applies the stronger, spawn-proven bar. Doc-class targets
     /// (`.txt`, `LICENSE`, `.env.example`, `Dockerfile`, `Cargo.lock`, `.md` — the
     /// grammar-free whole-file Text fallback + Markdown) AND config grammars
-    /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`, DL-60 fork 8) need NO server and are
+    /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) need NO server and are
     /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood
     /// depends on it). `language` names the bage-resolved code language the caller
     /// must register a server for in the settings `lsp_servers` registry

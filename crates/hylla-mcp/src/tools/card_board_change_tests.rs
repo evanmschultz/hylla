@@ -137,12 +137,16 @@ async fn board_change_lines_leave_every_thread_read_and_its_counts() {
     assert_eq!(bare.counts.comments, 1, "counts kept without the thread");
 
     let whole = server
-        .run_board_get(BoardGetParams::default())
+        .run_board_get(BoardGetParams {
+            include_threads: Some(true),
+            ..Default::default()
+        })
         .await
         .expect("the whole board");
     let named = server
         .run_board_get(BoardGetParams {
             card_ids: Some(vec![KEY.to_owned()]),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await
@@ -230,6 +234,7 @@ async fn an_edits_line_leaves_every_thread_read_and_its_counts() {
     let board = server
         .run_board_get(BoardGetParams {
             card_ids: Some(vec![KEY.to_owned()]),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await

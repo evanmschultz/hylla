@@ -164,13 +164,13 @@ async fn every_read(work: &WorkGraph, settings: &SettingsDb, card_id: &str) -> [
             .expect("the card on the board")
     };
     let board = find(
-        kanban_board(work, settings, None)
+        kanban_board(work, settings, None, None)
             .await
             .expect("board")
             .free_cards,
     );
     let oracle = find(
-        legacy::kanban_board(work, settings, None)
+        legacy::kanban_board(work, settings, None, None)
             .await
             .expect("oracle board")
             .free_cards,
@@ -585,13 +585,19 @@ async fn send_to(work: &WorkGraph, settings: &SettingsDb, card_id: &str, to: &[&
 
 /// The card as the board's light list carries it.
 async fn listed(work: &WorkGraph, settings: &SettingsDb, card_id: &str) -> KanbanFreeCard {
-    kanban_board_since(work, settings, None, &KanbanBoardSinceRequest::default())
-        .await
-        .expect("light list")
-        .free_cards
-        .into_iter()
-        .find(|c| c.id == card_id)
-        .expect("the card on the light list")
+    kanban_board_since(
+        work,
+        settings,
+        None,
+        None,
+        &KanbanBoardSinceRequest::default(),
+    )
+    .await
+    .expect("light list")
+    .free_cards
+    .into_iter()
+    .find(|c| c.id == card_id)
+    .expect("the card on the light list")
 }
 
 /// The one line the light list keeps for a card `builder` was added to: the
@@ -744,7 +750,9 @@ async fn a_run_card_lists_its_history_by_the_same_rule() {
         )
         .await
         .expect("step");
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let whole = board
             .free_cards
             .iter()

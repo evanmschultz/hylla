@@ -5,7 +5,7 @@
 //! name and — because `content_fingerprint` covers kind, name, content AND
 //! locator — desynchronises every CAS anchor derived from that row.
 //!
-//! `kind` rides the same treatment: it is raw declared text (DL-195), so
+//! `kind` rides the same treatment: it is raw declared text, so
 //! nothing structurally forbids the byte there either.
 //!
 //! Every read path is asserted against real on-disk libsql, and each NUL case

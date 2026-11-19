@@ -1,7 +1,7 @@
 //! The developer starts a DECLARED workflow from the desktop's own surface: the run drives, its
 //! agent reaching the real `hylla serve`, lands a card on the board, and reports where it stopped.
 //!
-//! The capability still comes from `hylla capability mint` (DL-186 keeps minting on the CLI), so
+//! The capability still comes from `hylla capability mint` (minting lives in the CLI today), so
 //! this surface widens no authority — it presents a token exactly as `hylla_workflow_run` does.
 
 #[path = "support/card_run.rs"]

@@ -642,8 +642,8 @@ async fn a_tag_is_only_for_someone_already_on_the_card() {
         .expect("planner is on the card now");
 }
 
-/// An item's own recipients count as on the card for its links (DL-681 item
-/// 5): a new card, and a comment, may tag whom they are sent to. Someone it
+/// An item's own recipients count as on the card for its links:
+/// a new card, and a comment, may tag whom they are sent to. Someone it
 /// is not sent to and who is not on the card still may not be tagged.
 #[tokio::test]
 async fn an_items_own_recipients_can_be_tagged() {
@@ -685,7 +685,7 @@ async fn an_items_own_recipients_can_be_tagged() {
     );
 }
 
-/// A link to a comment names the card the comment is on (DL-687 item 3), and
+/// A link to a comment names the card the comment is on, and
 /// an answer's link names the card its question is on.
 #[tokio::test]
 async fn a_comment_link_names_its_card() {

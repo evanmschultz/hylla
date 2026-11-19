@@ -503,8 +503,7 @@ described below. `hylla_gdd_commit` commits through Hylla — declare `gdd.commi
 `gdd.commit_email` together (a partial identity is refused); `allow_dirty` defaults to `false`.
 `hylla_gdd_abandon` restores the files a session touched and discards its working state;
 `force: true` overwrites files that changed underneath it. `hylla_gdd_resume` adopts a crashed
-session. The graph-only `hylla_shadow_copy` / `_diff` / `_merge` tools copy graph rows between
-branches; they do not copy files or create a worktree.
+session.
 
 ## Prompts, concepts and retractions
 

@@ -19,7 +19,7 @@ use crate::ModelError;
 /// `artifact_id` is typically a repo/paper/dataset identifier (e.g.
 /// `github.com/me/foo`); `branch` is part of the key, never a wildcard —
 /// missing-artifact lookups must return a typed not-found error, never a
-/// silent zero-value (SPEC identity-triple round-trip contract).
+/// silent zero-value (identity-triple round-trip contract).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ArtifactRef {
     /// Stable identifier for the artifact (repo URL, DOI, dataset slug, ...).

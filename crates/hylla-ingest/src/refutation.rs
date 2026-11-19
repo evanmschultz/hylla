@@ -330,8 +330,10 @@ where
     S: Storage + ?Sized,
 {
     let head = storage.graph_head(Some(scope.clone())).await?;
-    let band = Snapshot::new(head.max_snapshot).band();
-    Snapshot::committed(band + 1).map_err(|_| RefutationError::BandOverflow { band })
+    let head = Snapshot::new(head.max_snapshot);
+    let band = head.band();
+    head.next_committed()
+        .map_err(|_| RefutationError::BandOverflow { band })
 }
 
 /// Node ids whose `review_due` is raised, for a caller that wants the frontier

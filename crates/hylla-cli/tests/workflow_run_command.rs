@@ -20,6 +20,7 @@ use hylla_cli::cmd::common::HostEnv;
 use hylla_cli::cmd::workflow::{WorkflowArgs, run};
 use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
 use hylla_settings::{ProfileName, SettingsDb};
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, RunStatus, WorkflowDefinition,
     WorkflowPersistError,
@@ -48,13 +49,11 @@ fn hylla_bin() -> &'static str {
     env!("CARGO_BIN_EXE_hylla")
 }
 
-/// Writes an executable `/bin/sh` script under `dir` and returns its path.
+/// Writes an executable `/bin/sh` script under `dir` and returns its path. The file is started
+/// once here, so the run's own waits never time the OS's check of a new program file.
 fn script(dir: &Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write the script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("make the script executable");
+    write_admitted_script(&path, &format!("#!/bin/sh\n{body}"));
     path.to_str().expect("utf8 tempdir").to_owned()
 }
 

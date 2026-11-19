@@ -124,7 +124,7 @@ fn card_get(hylla: &Path, data_dir: &Path, user_home: &Path, key: &str) -> Value
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             json!({
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {"name": "hylla_card_get", "arguments": {"card_id": key}},
+                "params": {"name": "hylla_card_get", "arguments": {"card_id": key, "include_threads": true}},
             }),
         ] {
             writeln!(stdin, "{message}").expect("write to serve");

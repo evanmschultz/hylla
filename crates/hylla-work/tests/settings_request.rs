@@ -1272,7 +1272,7 @@ async fn a_catch_ups_failed_push_keeps_its_answer_and_says_so() {
         .expect("the answer stands");
 }
 
-/// DL-561: once decided, the request no longer waits on the person, so its
+/// Once decided, the request no longer waits on the person, so its
 /// card leaves Waiting on you for the declared column in the same write as
 /// the answer, approved or denied.
 #[tokio::test]

@@ -823,6 +823,156 @@ async fn ended_holder_an_unreadable_row_is_counted_and_skipped() {
     assert_eq!(notices(&work, &on).await.len(), 1);
 }
 
+/// Two cards with a duty of the ended agent each; the row of `broken` is then
+/// stored as content no reader decodes. Returns the readable card, the broken
+/// one, and each duty as it stood before.
+async fn a_board_with_a_broken_card(
+    dir: &tempfile::TempDir,
+    work: &WorkGraph,
+) -> (WorkNode, WorkNode, Assignment, Assignment) {
+    let good = card_in(work, "good", "ready").await;
+    let broken = card_in(work, "broken", "ready").await;
+    let good_duty = assign(work, &good, None, "orch", GONE).await;
+    let broken_duty = assign(work, &broken, None, "orch", GONE).await;
+    let changed = rusqlite::Connection::open(dir.path().join("work.db"))
+        .expect("a plain connection")
+        .execute(
+            "UPDATE nodes SET content = 'not a card' WHERE node_id = ?1",
+            [broken.id.as_str()],
+        )
+        .expect("a card row written around the store");
+    assert!(changed >= 1, "control: a card row to break");
+    assert!(
+        work.node(&broken.id).await.is_err(),
+        "control: the card row cannot be read"
+    );
+    assert!(work.node(&good.id).await.is_ok(), "control");
+    (good, broken, good_duty, broken_duty)
+}
+
+/// A card row that cannot be read stops only its own duty: the call goes on,
+/// the other card's duty is marked and told, and the broken card's duty is left
+/// unwritten, counted, and not reported as on a gone card.
+#[tokio::test]
+async fn ended_holder_an_unreadable_card_is_counted_and_the_other_cards_go_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = settings().await;
+    let (good, broken, good_duty, broken_duty) = a_board_with_a_broken_card(&dir, &work).await;
+
+    let marks = mark(&work, &settings, all_free, "end-1").await;
+    assert_eq!(marks.unreadable, 1, "the broken card's duty: {marks:?}");
+    assert_eq!(marks.cards.len(), 1, "{marks:?}");
+    assert_eq!(marks.cards[0].card, good.id);
+    assert_eq!(marks.cards[0].duties, std::slice::from_ref(&good_duty.id));
+    assert_eq!(marks.cards[0].no_notice, None, "{marks:?}");
+    assert!(
+        marks
+            .cards
+            .iter()
+            .all(|done| done.card != broken.id && done.no_notice != Some(NoNotice::CardGone)),
+        "an unreadable card is not a gone card: {marks:?}"
+    );
+
+    assert!(mark_on(&work, &good, None).await.is_some(), "control");
+    assert_eq!(notices(&work, &good).await.len(), 1);
+    let left = row(&work, &broken, None).await;
+    assert_eq!(left.version, broken_duty.version, "nothing written on it");
+    assert_eq!(left.record.holder_ended, None);
+    assert_eq!(every_notice(&work).await.len(), 1);
+}
+
+/// A second call after an unreadable card marks nothing again and writes no
+/// second notice; the broken card's duty is counted again, since it is still
+/// unmarked.
+#[tokio::test]
+async fn ended_holder_a_second_call_past_an_unreadable_card_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = settings().await;
+    let (good, broken, _, broken_duty) = a_board_with_a_broken_card(&dir, &work).await;
+    let first = mark(&work, &settings, all_free, "end-1").await;
+    assert_eq!(first.cards.len(), 1, "control: {first:?}");
+    let marked = row(&work, &good, None).await.version;
+
+    let again = mark(&work, &settings, all_free, "end-1").await;
+    assert!(again.cards.is_empty(), "{again:?}");
+    assert!(!again.held_again);
+    assert_eq!(again.unreadable, 1, "{again:?}");
+    assert_eq!(row(&work, &good, None).await.version, marked);
+    assert_eq!(row(&work, &broken, None).await.version, broken_duty.version);
+    assert_eq!(notices(&work, &good).await.len(), 1);
+    assert_eq!(every_notice(&work).await.len(), 1);
+}
+
+/// A duty with a blank state fails its own check, so it does not decode: it is
+/// counted and left as stored, and the good duty on the other card is marked
+/// and told.
+#[tokio::test]
+async fn ended_holder_a_duty_with_a_blank_state_is_counted_and_left_as_stored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let settings = settings().await;
+    let good = card_in(&work, "good", "ready").await;
+    let bad = card_in(&work, "bad", "ready").await;
+    let good_duty = assign(&work, &good, None, "orch", GONE).await;
+
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let template = work
+        .storage()
+        .get_node(&scope, &good_duty.id)
+        .await
+        .expect("template duty");
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin");
+    let blank = cloned(
+        &template,
+        &artifact,
+        "assignment",
+        &duty_key(&bad.id),
+        1,
+        at,
+        |payload| {
+            payload["assignment"]["card"] = serde_json::json!(bad.id.as_str());
+            payload["assignment"]["state"] = serde_json::json!("");
+        },
+    );
+    let blank_id = blank.core.id.clone();
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: vec![blank],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("a duty with a blank state");
+    let before = work
+        .storage()
+        .get_node(&scope, &blank_id)
+        .await
+        .expect("the bad duty");
+
+    let marks = mark(&work, &settings, all_free, "end-1").await;
+    assert_eq!(marks.unreadable, 1, "the bad duty is counted: {marks:?}");
+    assert_eq!(marks.cards.len(), 1, "{marks:?}");
+    assert_eq!(marks.cards[0].card, good.id);
+    assert_eq!(marks.cards[0].duties, std::slice::from_ref(&good_duty.id));
+    assert!(mark_on(&work, &good, None).await.is_some(), "control");
+    assert_eq!(notices(&work, &good).await.len(), 1);
+    assert!(notices(&work, &bad).await.is_empty());
+    assert_eq!(
+        work.storage()
+            .get_node(&scope, &blank_id)
+            .await
+            .expect("the bad duty"),
+        before,
+        "the bad duty is not written"
+    );
+}
+
 /// `settings.db` cannot say who holds the ended name: the call fails and
 /// writes nothing.
 #[tokio::test]

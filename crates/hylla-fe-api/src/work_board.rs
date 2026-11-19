@@ -1626,7 +1626,8 @@ async fn board_entry(
 
 /// The board DTO: declared columns in declared order, every run and card at
 /// HEAD, who `person` is and whom their writes go to by default. Fully
-/// drained; nothing is capped.
+/// drained; nothing is capped. Whom the pickers offer is read by the
+/// board-name locks in `sessions`, as [`hylla_work::names_offered`] says.
 ///
 /// # Errors
 /// A settings or storage failure, a malformed `board.recipients` row, or a
@@ -1635,11 +1636,12 @@ async fn board_entry(
 pub async fn kanban_board(
     work: &WorkGraph,
     settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
     person: Option<&Author>,
 ) -> Result<KanbanBoard, KanbanBoardError> {
     let mut columns = declared_columns(settings).await?;
     let recipients_default = default_recipients(settings).await?;
-    let people = board_people(settings).await?;
+    let people = board_people(settings, sessions).await?;
     let looks = board_looks(settings).await?;
     let mut view = BoardView::read_now(work, settings).await?;
     let cards = view.head.ids_of(WorkNodeKind::Card);
@@ -1763,46 +1765,44 @@ pub(crate) async fn board_looks(settings: &SettingsDb) -> Result<BoardLooks, Kan
 
 /// Who the board knows, as the screen's pickers read it.
 pub(crate) struct BoardPeople {
-    /// Every session connected within the declared window, the person and
-    /// the declared defaults, each once by its current name, in that order.
+    /// The names offered, as [`hylla_work::NamesOffered::offered`].
     pub(crate) participants: Vec<String>,
-    /// The sessions among them, each of which the person may remove.
+    /// The sessions the person may remove, as
+    /// [`hylla_work::NamesOffered::removable`].
     pub(crate) sessions: Vec<String>,
     /// Each older name and the current name it means.
     pub(crate) aliases: BTreeMap<String, String>,
 }
 
-/// The names the pickers offer and the aliases that lead to them. A session
-/// is offered while it connected within `board.sessions`' window; one older
-/// than that is still accepted when typed as `@name`, as
-/// [`crate::card_write::addressed`] does.
+/// The names the pickers offer and the aliases that lead to them, as
+/// [`hylla_work::names_offered`] reads them with the board-name locks in
+/// `sessions`. A name is reached only by picking it; a typed `@name` is plain
+/// text and addresses nobody.
 ///
 /// # Errors
-/// A malformed `board.recipients`, `board.aliases`, `board.sessions` or
-/// identity row; no `board.sessions` row while a session is on the board,
-/// as [`SettingsDb::board_sessions_shown`] refuses; or a settings read
-/// failure.
-pub(crate) async fn board_people(settings: &SettingsDb) -> Result<BoardPeople, KanbanBoardError> {
-    let names = settings.board_names().await?;
-    let sessions: Vec<String> = settings
-        .board_sessions_shown()
-        .await?
-        .into_iter()
-        .map(|i| i.name)
-        .collect();
-    let mut participants: Vec<String> = Vec::new();
-    let others = std::iter::once(hylla_work::DEVELOPER.to_owned())
-        .chain(default_recipients(settings).await?);
-    for name in sessions.iter().cloned().chain(others) {
-        let current = names.current(&name).to_owned();
-        if !participants.contains(&current) {
-            participants.push(current);
+/// As [`hylla_work::names_offered`].
+pub(crate) async fn board_people(
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+) -> Result<BoardPeople, KanbanBoardError> {
+    // The board's mark polls this read, so the log says each change once, not
+    // each poll.
+    static HELD_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let read = hylla_work::names_offered(settings, sessions).await?;
+    let unread = read.held_unread.is_some();
+    if HELD_UNREAD.swap(unread, std::sync::atomic::Ordering::Relaxed) != unread {
+        match &read.held_unread {
+            Some(error) => tracing::warn!(
+                %error,
+                "could not read who holds each name; the picker offers the window's sessions"
+            ),
+            None => tracing::info!("who holds each name is read again"),
         }
     }
     Ok(BoardPeople {
-        participants,
-        sessions,
-        aliases: names.aliases().clone(),
+        participants: read.offered,
+        sessions: read.removable,
+        aliases: read.aliases,
     })
 }
 
@@ -2057,20 +2057,23 @@ pub(crate) fn names_fingerprint(names: &[String]) -> u64 {
 }
 
 /// What a reader polls instead of the board: it changes whenever a board read
-/// would return something different, and costs two small reads.
+/// with the same `sessions` would return something different. It reads the
+/// settings rows, the agent records, and the board-name locks of each bound
+/// session no record holds.
 ///
 /// # Errors
 /// A settings or storage failure.
 pub async fn kanban_board_mark(
     work: &WorkGraph,
     settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
 ) -> Result<KanbanBoardMark, KanbanBoardError> {
     let columns = declared_columns(settings).await?;
     // The board read carries the default recipients and the board's own
     // declarations too, so a change to them must move the mark as a column
-    // change does.
+    // change does. Whom the pickers offer changes when a hold does.
     let recipients = default_recipients(settings).await?;
-    let people = board_people(settings).await?;
+    let people = board_people(settings, sessions).await?;
     let aliases: Vec<String> = people
         .aliases
         .iter()
@@ -2857,7 +2860,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings, None)
+        let board = kanban_board(&work, &settings, None, None)
             .await
             .expect("other cards still load");
         assert!(
@@ -3005,6 +3008,7 @@ mod tests {
             work,
             settings,
             None,
+            None,
             &crate::dto::KanbanBoardSinceRequest::default(),
         )
         .await
@@ -3060,7 +3064,7 @@ mod tests {
     async fn an_unreadable_question_attachment_is_a_question_error_not_a_board_failure() {
         let f = asked_beside_own("Does [the answer](./ref/a) still hold?").await;
         damage_row(&f.work, &f.attachment.id).await;
-        let board = kanban_board(&f.work, &f.settings, None)
+        let board = kanban_board(&f.work, &f.settings, None, None)
             .await
             .expect("other questions and cards still load");
         only_the_damaged_question_errs(&f, &board.free_cards);
@@ -3128,7 +3132,7 @@ mod tests {
     async fn an_asked_question_under_the_cards_title_keeps_its_own_words() {
         let asked_body = "Does [the answer](./ref/a) still hold?";
         let f = asked_beside_own(asked_body).await;
-        let board = kanban_board(&f.work, &f.settings, None)
+        let board = kanban_board(&f.work, &f.settings, None, None)
             .await
             .expect("board");
         each_question_keeps_its_words(&f, asked_body, &board.free_cards, true);
@@ -3150,7 +3154,7 @@ mod tests {
     #[tokio::test]
     async fn the_cards_own_question_is_marked_and_an_asked_one_is_not() {
         let f = asked_beside_own("Does [the answer](./ref/a) still hold?").await;
-        let board = kanban_board(&f.work, &f.settings, None)
+        let board = kanban_board(&f.work, &f.settings, None, None)
             .await
             .expect("board");
         let changes = changes_whole(&f.work, &f.settings).await;
@@ -3200,7 +3204,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let board = kanban_board(&f.work, &f.settings, None)
+        let board = kanban_board(&f.work, &f.settings, None, None)
             .await
             .expect("board");
         let changes = changes_whole(&f.work, &f.settings).await;
@@ -3328,7 +3332,9 @@ mod tests {
             .await
             .unwrap();
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let shown = board
             .free_cards
             .iter()
@@ -3464,8 +3470,10 @@ mod tests {
             assert_eq!(shown.body, independent.body);
         }
         assert_eq!(work.node(&automatic.id).await.unwrap().body, automatic.body);
-        let mut old = legacy::kanban_board(&work, &settings, None).await.unwrap();
-        let mut current = kanban_board(&work, &settings, None).await.unwrap();
+        let mut old = legacy::kanban_board(&work, &settings, None, None)
+            .await
+            .unwrap();
+        let mut current = kanban_board(&work, &settings, None, None).await.unwrap();
         // Content parity stays independent of the order defect tracked by
         // board card 1952964d-6b64-4751-9e11-9675a977c07f.
         for board in [&mut old, &mut current] {
@@ -3524,8 +3532,10 @@ mod tests {
             .find(|q| q.id == automatic.id.as_str())
             .unwrap();
         assert_eq!(prior.body, edited.body);
-        let old = legacy::kanban_board(&work, &settings, None).await.unwrap();
-        let current = kanban_board(&work, &settings, None).await.unwrap();
+        let old = legacy::kanban_board(&work, &settings, None, None)
+            .await
+            .unwrap();
+        let current = kanban_board(&work, &settings, None, None).await.unwrap();
         let questions = |board: &KanbanBoard| {
             let mut words: Vec<_> = board
                 .free_cards
@@ -3547,8 +3557,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let old = legacy::kanban_board(&work, &settings, None).await.unwrap();
-        let current = kanban_board(&work, &settings, None).await.unwrap();
+        let old = legacy::kanban_board(&work, &settings, None, None)
+            .await
+            .unwrap();
+        let current = kanban_board(&work, &settings, None, None).await.unwrap();
         assert_eq!(
             questions(&old),
             questions(&current),
@@ -3564,11 +3576,13 @@ mod tests {
     }
 
     /// Everyone the person may address is on the board read, each once by
-    /// its current name: every bound session, then the person, then the
+    /// its current name: every session held now, then the person, then the
     /// declared defaults; an older name shows only as an alias. A session
-    /// binding moves the change marker, so an open screen offers it at once.
+    /// binding moves the change marker, and so does a session taking its
+    /// name, so an open screen offers it at once. The lock read answers only
+    /// on macOS, so the checks of who is offered run only there.
     #[tokio::test]
-    async fn the_board_offers_every_bound_session_once_and_a_bind_moves_the_mark() {
+    async fn the_board_offers_every_held_session_once_and_a_bind_moves_the_mark() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         settings
             .seed_default_board_aliases()
@@ -3581,13 +3595,17 @@ mod tests {
             .await
             .expect("defaults");
         let work = work().await;
+        let sessions = tempfile::tempdir().expect("lock folder");
+        let dir = Some(sessions.path());
         settings
             .board_identity_bind("orch", "u-orch")
             .await
             .expect("bind");
+        let orch = hylla_settings::claim_board_name(sessions.path(), "orch").expect("orch live");
         // With a session on the board and no window declared, the read
-        // refuses, naming the row, rather than guess whom to list.
-        let undeclared = kanban_board(&work, &settings, None)
+        // refuses, naming the row, rather than guess which sessions may be
+        // removed.
+        let undeclared = kanban_board(&work, &settings, dir, None)
             .await
             .expect_err("no window");
         assert!(
@@ -3598,36 +3616,108 @@ mod tests {
             .seed_default_board_sessions()
             .await
             .expect("window");
-        let before = kanban_board_mark(&work, &settings).await.expect("mark");
+        let before = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
         settings
             .board_identity_bind("planner", "u-planner")
             .await
             .expect("bind");
-        let after = kanban_board_mark(&work, &settings).await.expect("mark");
+        let after = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
         assert_ne!(before, after, "a new session must move the mark");
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                board.participants,
+                ["orch", "developer"],
+                "a bound session no agent holds is not offered"
+            );
+        }
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let planner =
+            hylla_settings::claim_board_name(sessions.path(), "planner").expect("planner live");
+        let held = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
+        if cfg!(target_os = "macos") {
+            assert_ne!(after, held, "a session taking its name must move the mark");
+        }
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
         assert_eq!(board.participants, ["orch", "planner", "developer"]);
         assert_eq!(
             board.aliases.get("hylla-main").map(String::as_str),
             Some("orch")
         );
         assert_eq!(
-            super::legacy::kanban_board(&work, &settings, None)
+            super::legacy::kanban_board(&work, &settings, dir, None)
                 .await
                 .expect("legacy board")
                 .participants,
             board.participants
         );
+        drop((planner, orch));
     }
 
-    /// The picker offers only sessions connected within the declared window
-    /// (card 28e9f4e5 item 1), and each one offered may be
-    /// removed: it leaves the read and the mark moves. An older session is
-    /// still a default when declared one, and still reachable by `@name`;
-    /// removing a name nobody has is refused and changes nothing.
+    /// Whom the pickers offer changes when a hold ends, though nothing on the
+    /// board or in its declarations changed, so the mark moves with it. The
+    /// lock read answers only on macOS.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn the_picker_offers_recent_sessions_and_each_can_be_removed() {
+    async fn a_hold_ending_moves_the_mark_with_nothing_else_changed() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_board_sessions()
+            .await
+            .expect("window");
+        let work = work().await;
+        let sessions = tempfile::tempdir().expect("lock folder");
+        let dir = Some(sessions.path());
+        settings
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        let live = hylla_settings::claim_board_name(sessions.path(), "orch").expect("live");
+        let held = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
+        assert_eq!(board.participants, ["orch", "developer"]);
+
+        drop(live);
+        let ended = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
+        assert_ne!(held, ended, "a hold that ends must move the mark");
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
+        assert_eq!(board.participants, ["developer"]);
+        assert_eq!(board.sessions, ["orch"], "still one the person may remove");
+        assert_eq!(
+            kanban_board_mark(&work, &settings, dir)
+                .await
+                .expect("mark"),
+            ended,
+            "the mark stays while nothing changes"
+        );
+    }
+
+    /// The picker offers only sessions an agent holds now; the sessions the
+    /// person may remove are those connected within the declared window, and
+    /// a removed one leaves the read and the mark moves. An older session is
+    /// still offered when declared a default; removing a name nobody has is
+    /// refused and changes nothing. The lock read answers only on macOS, so
+    /// the checks of who is offered run only there.
+    #[tokio::test]
+    async fn the_picker_offers_held_sessions_and_each_recent_one_can_be_removed() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         settings
             .seed_default_board_aliases()
@@ -3638,6 +3728,8 @@ mod tests {
             .await
             .expect("window");
         let work = work().await;
+        let sessions = tempfile::tempdir().expect("sessions dir");
+        let dir = Some(sessions.path());
         for name in ["orch", "planner", "valv"] {
             settings
                 .board_identity_bind(name, &format!("u-{name}"))
@@ -3661,21 +3753,39 @@ mod tests {
             })
             .await
             .expect("defaults");
+        let live = hylla_settings::claim_board_name(sessions.path(), "orch").expect("live");
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
         assert_eq!(board.sessions, ["orch"], "only the recent session");
-        assert_eq!(board.participants, ["orch", "developer", "valv"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                board.participants,
+                ["orch", "developer", "valv"],
+                "the held session, the person, and a default nobody holds"
+            );
+        }
 
         settings
             .board_sessions_set(&hylla_settings::BoardSessions { shown_days: 3650 })
             .await
             .expect("a wider window");
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
         assert_eq!(
             board.sessions,
             ["orch", "planner", "valv"],
             "the user's window"
         );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                board.participants,
+                ["orch", "developer", "valv"],
+                "a wider window offers nobody new: holding decides"
+            );
+        }
         settings
             .board_sessions_set(&hylla_settings::BoardSessions { shown_days: 7 })
             .await
@@ -3684,9 +3794,9 @@ mod tests {
         // A connected session stays: taken off, its next sign of life would
         // bring it back under a new id. Refused by its older name too, and
         // nothing changes.
-        let sessions = tempfile::tempdir().expect("sessions dir");
-        let live = hylla_settings::claim_board_name(sessions.path(), "orch").expect("live");
-        let before = kanban_board_mark(&work, &settings).await.expect("mark");
+        let before = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
         let remove = |name: &str| {
             crate::board_control::board_session_remove(
                 &settings,
@@ -3710,25 +3820,36 @@ mod tests {
             "{connected}"
         );
         assert_eq!(
-            kanban_board_mark(&work, &settings).await.expect("mark"),
+            kanban_board_mark(&work, &settings, dir)
+                .await
+                .expect("mark"),
             before,
             "a refused removal changes nothing"
         );
         drop(live);
+        let ended = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
         let removed = remove("hylla-main")
             .await
             .expect("remove through an older name once it has ended");
         assert_eq!(removed.name, "orch");
         assert_ne!(
-            kanban_board_mark(&work, &settings).await.expect("mark"),
-            before,
+            kanban_board_mark(&work, &settings, dir)
+                .await
+                .expect("mark"),
+            ended,
             "a removal must move the mark"
         );
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, dir, None)
+            .await
+            .expect("board");
         assert!(board.sessions.is_empty(), "{:?}", board.sessions);
-        assert_eq!(board.participants, ["developer", "valv"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(board.participants, ["developer", "valv"]);
+        }
         assert_eq!(
-            super::legacy::kanban_board(&work, &settings, None)
+            super::legacy::kanban_board(&work, &settings, dir, None)
                 .await
                 .expect("legacy board")
                 .sessions,
@@ -3762,7 +3883,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let board = kanban_board(&work().await, &settings, None)
+        let board = kanban_board(&work().await, &settings, None, None)
             .await
             .expect("board");
         let label = |name: &str| {
@@ -3841,7 +3962,9 @@ mod tests {
             .await
             .unwrap();
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
 
         let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
         assert!(
@@ -3951,7 +4074,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert_eq!(board.cards.len(), 1);
         assert_eq!(board.cards[0].column, "limbo");
     }
@@ -3965,7 +4090,7 @@ mod tests {
             .create(node(WorkNodeKind::Card, "r:s", "intake"), &[])
             .await
             .unwrap();
-        let err = kanban_board(&work, &settings, None)
+        let err = kanban_board(&work, &settings, None, None)
             .await
             .expect_err("orphan card refused");
         assert!(
@@ -4022,7 +4147,7 @@ mod tests {
             let (mut reads, mut failures) = (0usize, Vec::new());
             while !done.load(std::sync::atomic::Ordering::SeqCst) {
                 for read in [
-                    kanban_board(&work, &settings, None).await.map(drop),
+                    kanban_board(&work, &settings, None, None).await.map(drop),
                     kanban_card(&work, cards[CARDS - 1].id.as_str())
                         .await
                         .map(drop),
@@ -4093,7 +4218,9 @@ mod tests {
             .version_start;
         let answered = work.node_version(&a.id).await.unwrap().window.version_start;
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
 
         assert_eq!(board.cards.len(), 1);
         assert_eq!(board.cards[0].column, "intake");
@@ -4197,7 +4324,9 @@ mod tests {
                 .expect("card on the board")
         };
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let (o, n) = (read(&board, &older.id), read(&board, &newer.id));
         assert!(
             o.created_seq < n.created_seq,
@@ -4216,7 +4345,9 @@ mod tests {
         work.move_card(&older, Author::new("mover").unwrap(), "doing", &cols)
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let moved = read(&board, &older.id);
         assert_eq!(moved.created_seq, o.created_seq, "a move is not a creation");
         assert!(moved.updated_seq > n.updated_seq, "a move is a change");
@@ -4235,7 +4366,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let (asked, commented) = (read(&board, &older.id), read(&board, &newer.id));
         assert!(
             commented.updated_seq > moved.updated_seq,
@@ -4249,7 +4382,9 @@ mod tests {
         work.answer(&q, Author::new("orch").unwrap(), "yes")
             .await
             .unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let answered = read(&board, &older.id);
         assert!(
             answered.updated_seq > asked.updated_seq,
@@ -4286,7 +4421,9 @@ mod tests {
                 .expect("card on the board")
         };
         let seqs = |board: &KanbanBoard| (on(board, &older.id).1, on(board, &newer.id).1);
-        let first = kanban_board(&work, &settings, None).await.expect("board");
+        let first = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let (o, n) = seqs(&first);
         assert!(o < n, "created in order");
         let created = on(&first, &older.id).0;
@@ -4298,7 +4435,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert_eq!(seqs(&board), (o, n), "a plain comment does not top it");
 
         let escalated = work
@@ -4309,7 +4448,9 @@ mod tests {
             .await
             .unwrap();
         assert!(escalated.escalated, "{escalated:?}");
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let (o2, n2) = seqs(&board);
         assert_eq!(n2, n, "the other card keeps its place");
         assert!(o2 > n, "the escalated card is now on top: {o2} vs {n}");
@@ -4319,7 +4460,7 @@ mod tests {
             "an escalation is not a creation"
         );
         assert_eq!(
-            super::legacy::kanban_board(&work, &settings, None)
+            super::legacy::kanban_board(&work, &settings, None, None)
                 .await
                 .expect("legacy board"),
             board,
@@ -4369,7 +4510,9 @@ mod tests {
         let on_card = work.attach(&card.id, author(), file.clone()).await.unwrap();
         work.attach(&comment.id, author(), file).await.unwrap();
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let free = &board.free_cards[0];
         assert_eq!(free.attachments.len(), 1);
         let a = &free.attachments[0];
@@ -4735,11 +4878,15 @@ mod tests {
             .await
             .unwrap();
         let archived = work.archive_card(&card, author()).await.unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
 
         work.unarchive_card(&archived, author()).await.unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert_eq!(board.free_cards.len(), 1);
     }
 
@@ -4794,7 +4941,9 @@ mod tests {
             .await
             .unwrap();
 
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
 
         let links: Vec<(&str, Option<&str>)> = board.free_cards[0]
             .questions
@@ -4856,7 +5005,9 @@ mod tests {
                 queue_push_failed: None,
             }
         );
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         let titles: Vec<&str> = board.free_cards.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["stays"]);
     }
@@ -4944,7 +5095,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = kanban_board(&work, &settings, None)
+        let err = kanban_board(&work, &settings, None, None)
             .await
             .expect_err("a dangling thread edge under an open card must fail the read");
         assert!(
@@ -4983,7 +5134,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = kanban_board(&work, &settings, None)
+        let err = kanban_board(&work, &settings, None, None)
             .await
             .expect_err("a malformed card row must fail the read");
         assert!(err.to_string().contains(card.id.as_str()), "{err}");
@@ -5140,7 +5291,7 @@ mod tests {
         let work = work().await;
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         work.create_card(free_card("shown"), &cols).await.unwrap();
-        let shown = kanban_board(&work, &settings, None)
+        let shown = kanban_board(&work, &settings, None, None)
             .await
             .expect("board")
             .free_cards
@@ -5188,7 +5339,7 @@ mod tests {
         settings.vocab_column_declare("done", 1010).await.unwrap();
         let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
         work.create_card(free_card("shown"), &cols).await.unwrap();
-        let shown = kanban_board(work, &settings, None)
+        let shown = kanban_board(work, &settings, None, None)
             .await
             .expect("board")
             .free_cards
@@ -5228,7 +5379,9 @@ mod tests {
             (shown.id.as_str(), "done", false)
         );
         assert_ne!(moved.version, shown.version, "a move is a new version");
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert_eq!(
             board
                 .free_cards
@@ -5452,7 +5605,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let shown = kanban_board(&work, &settings, None)
+        let shown = kanban_board(&work, &settings, None, None)
             .await
             .expect("board")
             .free_cards
@@ -5473,7 +5626,9 @@ mod tests {
             (archived.column.as_str(), archived.archived),
             ("todo", true)
         );
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert!(board.free_cards.is_empty(), "{:?}", board.free_cards);
         assert_eq!(work.node(&comment.id).await.unwrap().body, "kept");
         assert!(work.node(&id).await.unwrap().archived);
@@ -5488,7 +5643,9 @@ mod tests {
             board.archived_cards
         );
         settings.board_archived_lane_set(true).await.unwrap();
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert_eq!(board.archived_count, 1);
         let lane: Vec<(&str, bool, Option<usize>)> = board
             .archived_cards
@@ -5507,7 +5664,9 @@ mod tests {
         .await
         .expect("restore");
         assert!(!restored.archived);
-        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let board = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert!(board.archived_cards.is_empty());
         assert_eq!(board.archived_count, 0);
         let back = board.free_cards.first().expect("back on the board");
@@ -5577,7 +5736,9 @@ mod tests {
         }
         let size = |board: &KanbanBoard| serde_json::to_vec(board).expect("json").len();
 
-        let hidden = kanban_board(&work, &settings, None).await.expect("board");
+        let hidden = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert!(!hidden.archived_lane_shown);
         assert_eq!(hidden.archived_count, ARCHIVED);
         assert!(hidden.archived_cards.is_empty());
@@ -5585,7 +5746,9 @@ mod tests {
         let hidden_bytes = size(&hidden);
 
         settings.board_archived_lane_set(true).await.unwrap();
-        let shown = kanban_board(&work, &settings, None).await.expect("board");
+        let shown = kanban_board(&work, &settings, None, None)
+            .await
+            .expect("board");
         assert_eq!(shown.archived_count, ARCHIVED);
         let mut listed: Vec<String> = shown.archived_cards.iter().map(|c| c.id.clone()).collect();
         listed.sort();
@@ -5728,6 +5891,64 @@ mod tests {
         let gone = work.create_card(free_card("gone"), &cols).await.unwrap();
         work.delete_card(&gone).await.unwrap();
         assert_eq!(referrer_name(&work, &gone.id).await.unwrap(), None);
+    }
+
+    /// A referrer that also has an edge of a kind this build does not know is
+    /// still named: the delete answers the named refusal, not a work error.
+    #[tokio::test]
+    async fn a_referrer_with_an_unknown_edge_kind_is_named_in_the_refusal() {
+        use hylla_model::{ChangeSet, ConfidenceTier, Edge, EdgeFamily, Snapshot, SnapshotWindow};
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let target = work.create_card(free_card("target"), &cols).await.unwrap();
+        let elsewhere = work
+            .create_card(free_card("elsewhere"), &cols)
+            .await
+            .unwrap();
+        let pointer = work
+            .create(
+                node(WorkNodeKind::Comment, "pointer", "see target"),
+                &[(WorkEdgeKind::On, elsewhere.id.clone())],
+            )
+            .await
+            .unwrap();
+        // The only edge from the comment into the target is of a later
+        // build's kind, written as that build would.
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+        work.storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: Vec::new(),
+                edges: vec![Edge {
+                    from: pointer.id.clone(),
+                    to: target.id.clone(),
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("kind_from_a_later_build".into()),
+                    scope,
+                    algo_provenance: "fixture".into(),
+                    confidence: 1.0,
+                    confidence_tier: ConfidenceTier::Extracted,
+                    veracity: None,
+                    version: SnapshotWindow::open(Snapshot::new(
+                        work.high_water().await.unwrap().value() + Snapshot::SCALE,
+                    )),
+                    span: None,
+                }],
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let held = kanban_card_delete(&work, target.id.as_str(), &target.uuid.to_string(), &[])
+            .await
+            .expect_err("the comment still points at the card");
+        assert!(
+            matches!(&held, CardDeleteError::StillReferenced { by, names, .. }
+                if by == &[pointer.id.as_str().to_owned()]
+                    && names == &["a comment on the card “elsewhere”".to_owned()]),
+            "{held:?}"
+        );
+        assert!(work.node(&target.id).await.is_ok(), "nothing closed");
     }
 
     #[test]

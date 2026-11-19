@@ -1210,7 +1210,7 @@ pub async fn copy_in_dropped(
 /// before anything is written.
 ///
 /// Only the person's own surfaces call this, so each file is recorded as
-/// trusted once it is attached: they chose it (DL-534 item 1).
+/// trusted once it is attached: they chose it.
 ///
 /// # Errors
 /// [`AttachmentSaveError::NotACard`] or
@@ -2236,7 +2236,7 @@ mod tests {
         assert_eq!(head.attachments_of(&comment.id).expect("read").len(), 0);
     }
 
-    /// DL-534 item 1: a file the person adds themselves opens with no
+    /// A file the person adds themselves opens with no
     /// question, and its bytes read at once; a file an agent links, straight
     /// to the work graph, is still asked about before any byte is read.
     #[tokio::test]
@@ -2315,8 +2315,8 @@ mod tests {
             hylla_settings::TrustDecision::Unknown
         );
 
-        // DL-677 item 3: once the repo is a trusted folder, the agent's file in
-        // it opens with no question (DL-473: attachments live in the repo).
+        // Once the repo is a trusted folder, the agent's file in it opens with
+        // no question (attachments live in the repo).
         settings
             .trust_set(
                 repo.to_str().expect("utf8"),
@@ -2335,9 +2335,9 @@ mod tests {
         assert_eq!(bytes, b"\x89PNG\r\n\x1a\ntheirs");
     }
 
-    /// DL-680 item 2: a folder marked "don't trust" beats an older per-file
+    /// A folder marked "don't trust" beats an older per-file
     /// "trusted" answer for a file in it, and the file is not read; the
-    /// person's own attach in that folder still opens (DL-534).
+    /// person's own attach in that folder still opens.
     #[tokio::test]
     async fn a_denied_folder_holds_back_an_old_answer_but_not_the_persons_attach() {
         let (_root, repo) = repo();

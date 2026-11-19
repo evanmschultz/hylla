@@ -1,19 +1,25 @@
 //! Who owes a card's work, who does it, and where it sits in the queue: one
 //! node per duty on a card.
 //!
-//! An assignment hangs on nothing, as a draft does: no edge ties it to its
-//! card, so the row alone adds no thread line, moves no card in its column and
-//! makes no new version of the card. A handover in the same write adds its
-//! line, which is thread activity like any comment. An assignment names its card
-//! in its own record, and a card deleted since leaves it naming nothing, for the
-//! queue's reads to report rather than hide, and for a write to close.
+//! A duty is its own record, and one `duty_of` edge, opened by its first write,
+//! links it to its card in the graph. The row and the edge add no thread line,
+//! move no card in its column and make no new version of the card: every read
+//! of a thread, an order or a card's last change picks edges by kind, and a
+//! write of the duty revises only the duty's own row. A handover in the same
+//! write adds its line, which is thread activity like any comment.
+//!
+//! Every read that lists a card's duties goes by the id, which starts with the
+//! card's, never by the edge. A duty also names its card in its own record. A
+//! card's delete closes the edge with the card and leaves the duty naming
+//! nothing, for the queue's reads to report rather than hide, and for a write to
+//! close.
 //!
 //! Each write names the version it was written over, so two writers racing
 //! from one version cannot both land. The row and whatever it hands over land
 //! in one write, so there is no failure between them to recover from or report.
 
 use futures::TryStreamExt;
-use hylla_model::{Node, NodeId, NodeIdBuilder, NodeQuery, Snapshot, SnapshotPredicate};
+use hylla_model::{Edge, Node, NodeId, NodeIdBuilder, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_settings::{QueueStateMeans, QueueTrigger};
 use hylla_storage::{CasDriftCause, StorageError};
 use serde::{Deserialize, Serialize};
@@ -25,8 +31,8 @@ use crate::queue::{
 };
 use crate::sight::Place;
 use crate::{
-    Author, Rider, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, WriteRetry,
-    check_recipients, decode, now_rfc3339,
+    Author, Rider, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    WriteRetry, check_recipients, decode, now_rfc3339,
 };
 
 /// What an assignment node records beside its scope text.
@@ -262,6 +268,14 @@ pub(crate) fn card_and_duty_of(id: &NodeId) -> Option<(NodeId, Option<String>)> 
     (WorkNodeKind::of_id(&card) == Some(WorkNodeKind::Card)
         && assignment_key(&card, duty.as_deref()) == key)
         .then_some((card, duty))
+}
+
+/// Whether `edge` is a duty's `duty_of` edge to the card its id names. Read from
+/// the ids alone, so a duty row that cannot be read still answers.
+pub(crate) fn is_duty_edge_to_its_card(edge: &Edge) -> bool {
+    edge.relation_kind.as_deref() == Some(WorkEdgeKind::DutyOf.as_str())
+        && WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Assignment)
+        && card_and_duty_of(&edge.from).is_some_and(|(card, _)| card == edge.to)
 }
 
 /// Refuses all but a finish written as the queue's holder. A row whose reader cannot be
@@ -796,11 +810,19 @@ impl WorkGraph {
         let written = write.row(&own)?;
         let (revisions, mut riders) = write.into_parts()?;
 
+        // A first write is made only on a card read above as on the board, so
+        // it carries its edge to the card. Storage checks the card is still open
+        // when the write lands, so a card deleted since refuses the write rather
+        // than leave the edge on a closed card.
+        let to_card = [(WorkEdgeKind::DutyOf, set.card.clone())];
         let landed = if read.is_some() {
             self.land_revisions(revisions, riders, None, None).await
         } else if revisions.is_empty() {
             let key = assignment_key(&set.card, set.duty.as_deref());
-            return match self.insert_with(written, &key, &[], riders, None).await {
+            return match self
+                .insert_with(written, &key, &to_card, riders, None)
+                .await
+            {
                 Ok((node, _)) => Ok(assignment_of(node)?),
                 Err(WorkError::AlreadyExists { .. }) => Err(self
                     .assignment_stale(&set.card, set.duty.as_deref())
@@ -813,13 +835,26 @@ impl WorkGraph {
                 Rider {
                     node: written.clone(),
                     key: assignment_key(&set.card, set.duty.as_deref()),
-                    links: Vec::new(),
+                    links: to_card.to_vec(),
                 },
             );
             self.land_revisions(revisions, riders, None, None).await
         };
         match landed {
             Ok(()) => Ok(assignment_of(written)?),
+            // The card closed after the read above, by a delete that won the
+            // race: the same refusal that read gives for a card not there.
+            Err(WorkError::Storage(StorageError::CasDrift {
+                id,
+                cause: CasDriftCause::TargetAbsent,
+                ..
+            })) if read.is_none() && id == set.card => {
+                Err(WorkError::Storage(StorageError::NodeNotFound {
+                    scope: self.scope.clone(),
+                    id,
+                })
+                .into())
+            }
             Err(WorkError::Drift { id, .. }) if id == own => Err(self
                 .assignment_stale(&set.card, set.duty.as_deref())
                 .await?),

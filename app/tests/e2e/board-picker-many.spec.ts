@@ -1,6 +1,6 @@
 import { AxeBuilder } from "./a11y-scan";
-import { expect, test } from "./protocol-capture";
-import { connectSession, settingsSet } from "./work-writes";
+import { expect, request, test } from "./protocol-capture";
+import { holdNames, releaseNames } from "./work-writes";
 
 /**
  * The "To" list with many sessions in it, against the LIVE devserver:
@@ -9,9 +9,10 @@ import { connectSession, settingsSet } from "./work-writes";
  * (axe `scrollable-region-focusable`, WCAG 2.1.1). The real-app run met it
  * once the picker held one more session each run.
  *
- * SEED CONTRACT — declares `board.channel` so a session can connect, then
- * connects its own sessions, each named for this run, and writes nothing
- * else.
+ * SEED CONTRACT — the dev server holds and binds its own session names, each
+ * named for this run, and nothing else is written. The list offers only the
+ * names an agent holds now, so each name stays held until the cases have
+ * ended.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -19,16 +20,34 @@ const KANBAN_URL = "/kanban.html";
 const SESSIONS = 40;
 
 test.describe("the To list with many sessions", () => {
-  const stamp = Date.now().toString(36);
-  const names = Array.from(
-    { length: SESSIONS },
-    (_, i) => `e2e-many-${stamp}-${String(i).padStart(2, "0")}`,
-  );
+  let names: string[] = [];
 
-  test.beforeAll(() => {
-    // A session connects only on a board that declares how its channel polls.
-    settingsSet("board.channel", { poll_interval_ms: 2000 });
-    for (const name of names) connectSession(name);
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructuring; this set-up needs no fixtures.
+  test.beforeAll(async ({}, workerInfo) => {
+    // Each worker holds its own names. All workers share one dev server's
+    // holds, so one worker's release would let go of another's names.
+    const stamp = `${Date.now().toString(36)}-w${workerInfo.workerIndex}`;
+    names = Array.from(
+      { length: SESSIONS },
+      (_, i) => `e2e-many-${stamp}-${String(i).padStart(2, "0")}`,
+    );
+    const api = await request.newContext();
+    try {
+      await holdNames(api, names);
+    } finally {
+      await api.dispose();
+    }
+  });
+
+  test.afterAll(async () => {
+    const held = names.splice(0);
+    if (held.length === 0) return;
+    const api = await request.newContext();
+    try {
+      await releaseNames(api, held);
+    } finally {
+      await api.dispose();
+    }
   });
 
   test("scrolls, and is reached and scrolled by keyboard", async ({

@@ -359,7 +359,7 @@ async fn a_page_of_long_paths_fits_one_frame_and_says_what_it_left_out() {
 
 /// A card in a private column is offered only while writing on a private
 /// card, a new one included. Comment mode offers the entries of the card it
-/// is asked about, each naming that card (DL-687 item 3), and refuses a
+/// is asked about, each naming that card, and refuses a
 /// private card's entries to a card that is not private, as a card that is
 /// not there. Comment mode with no card named is refused.
 #[tokio::test]
@@ -756,7 +756,7 @@ async fn a_file_in_an_attachments_folder_is_offered_like_any_other_hidden_or_not
 }
 
 /// A realistic world: thousands of files, several cards, comments and
-/// people. Each mode offers its one kind and nothing else (DL-687 items 1-2):
+/// people. Each mode offers its one kind and nothing else:
 /// never a person, never two kinds in one list. A name match ranks before a
 /// path match; draining each mode's cursor yields every candidate once, the
 /// total said; and a page fits the phone's frame.

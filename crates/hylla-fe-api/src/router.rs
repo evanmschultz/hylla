@@ -106,6 +106,10 @@ pub struct RouterState {
     /// One recovery store per session a test browser names, or `None` when
     /// the host keeps none: a request naming a session then refuses.
     recovery_sessions: Option<Arc<RecoverySessions>>,
+    /// The board names a test holds with no serve, or `None` when the host
+    /// holds none: `/test_names_*` then refuse.
+    #[cfg(feature = "devserver")]
+    name_holds: Option<Arc<crate::name_holds::NameHolds>>,
 }
 
 /// The refusal of a host with no recovery store.
@@ -181,6 +185,10 @@ const NO_PERSON: &str = "this host names no person, so a board change has no one
 /// The refusal of a host that cannot tell whether a session is connected.
 const NO_SESSIONS: &str = "this host declares no data root, so it cannot tell whether a session is connected, and takes none off the board";
 
+/// The refusal of a host that holds no board name for a test.
+#[cfg(feature = "devserver")]
+const NO_NAME_HOLDS: &str = "this host holds no board name for a test: it declares no data root, or it is not the test dev server";
+
 /// Why a [`RouterState`] could not be built.
 #[derive(Debug, thiserror::Error)]
 pub enum RouterStateError {
@@ -225,6 +233,8 @@ impl RouterState {
             board_sessions: None,
             recovery: None,
             recovery_sessions: None,
+            #[cfg(feature = "devserver")]
+            name_holds: None,
         })
     }
 
@@ -254,6 +264,21 @@ impl RouterState {
     #[must_use]
     pub fn with_board_sessions(mut self, dir: std::path::PathBuf) -> Self {
         self.board_sessions = Some(Arc::new(dir));
+        self
+    }
+
+    /// Serves `POST /test_names_hold` and `POST /test_names_release`, which
+    /// hold board names in the board sessions folder with no serve, so a test
+    /// can have many names offered. Call it after
+    /// [`RouterState::with_board_sessions`]; with no folder both routes
+    /// answer 501.
+    #[cfg(feature = "devserver")]
+    #[must_use]
+    pub fn with_test_name_holds(mut self) -> Self {
+        self.name_holds = self
+            .board_sessions
+            .as_deref()
+            .map(|dir| Arc::new(crate::name_holds::NameHolds::new(dir.clone())));
         self
     }
 
@@ -323,7 +348,7 @@ impl RouterState {
 /// The whole route table, state bound. Returns `Router<()>` so a host can only
 /// wrap it (`.layer`) — never re-register a route under a different state.
 pub fn router(state: RouterState) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
         .route("/search", post(search))
@@ -461,8 +486,80 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_tag", post(board_tag_route))
         .route("/draft_get", post(draft_get_route))
         .route("/draft_save", post(draft_save_route))
-        .route("/draft_clear", post(draft_clear_route))
-        .with_state(state)
+        .route("/draft_clear", post(draft_clear_route));
+    // Only the test dev server may take a name's lock with no serve.
+    #[cfg(feature = "devserver")]
+    let routes = routes
+        .route("/test_names_hold", post(test_names_hold_route))
+        .route("/test_names_release", post(test_names_release_route));
+    routes.with_state(state)
+}
+
+/// `{ "names": [...] }` for `POST /test_names_hold` and
+/// `POST /test_names_release`, and their answer.
+#[cfg(feature = "devserver")]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TestNames {
+    names: Vec<String>,
+}
+
+#[cfg(feature = "devserver")]
+impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
+    fn from(e: crate::name_holds::NameHoldError) -> Self {
+        use crate::name_holds::NameHoldError;
+        use hylla_settings::BoardNameClaimError;
+        match e {
+            NameHoldError::InvalidName { .. }
+            | NameHoldError::Claim(BoardNameClaimError::InvalidName { .. }) => {
+                SettingsHttpError::Bad(e.to_string())
+            }
+            NameHoldError::Claim(BoardNameClaimError::Taken { .. }) => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
+            NameHoldError::Settings(inner) => SettingsHttpError::Settings(inner),
+            NameHoldError::Claim(BoardNameClaimError::Io { .. }) | NameHoldError::Join(_) => {
+                SettingsHttpError::Internal(e.to_string())
+            }
+        }
+    }
+}
+
+/// `POST /test_names_hold`: holds each name and binds it, as a starting
+/// serve does, and answers the names held.
+#[cfg(feature = "devserver")]
+async fn test_names_hold_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TestNames>,
+) -> Result<Json<TestNames>, SettingsHttpError> {
+    let holds = state
+        .name_holds
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_NAME_HOLDS.to_owned()))?;
+    // The bind writes settings.db; holding the lock for the whole call also
+    // runs one hold at a time, so two never claim the same new name.
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(TestNames {
+        names: holds.hold(&state.settings, &req.names).await?,
+    }))
+}
+
+/// `POST /test_names_release`: lets go of each name held here and answers
+/// the names let go. Each stays bound, as an ended serve's does.
+#[cfg(feature = "devserver")]
+async fn test_names_release_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TestNames>,
+) -> Result<Json<TestNames>, SettingsHttpError> {
+    let holds = state
+        .name_holds
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_NAME_HOLDS.to_owned()))?;
+    // Runs in turn with hold, so a hold never answers a name let go mid-call.
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(TestNames {
+        names: holds.release(&req.names),
+    }))
 }
 
 impl From<crate::drafts::DraftApiError> for SettingsHttpError {
@@ -694,7 +791,16 @@ async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
     Ok(Json(
-        kanban_board(&state.work, &state.settings, state.board_person.as_ref()).await?,
+        kanban_board(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+            state.board_person.as_ref(),
+        )
+        .await?,
     ))
 }
 
@@ -704,7 +810,15 @@ async fn kanban_board_mark_route(
     State(state): State<RouterState>,
 ) -> Result<Json<crate::dto::KanbanBoardMark>, SettingsHttpError> {
     Ok(Json(
-        crate::work_board::kanban_board_mark(&state.work, &state.settings).await?,
+        crate::work_board::kanban_board_mark(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+        )
+        .await?,
     ))
 }
 
@@ -737,6 +851,10 @@ async fn kanban_board_since_route(
         crate::board_sync::kanban_board_since(
             &state.work,
             &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
             state.board_person.as_ref(),
             &request,
         )
@@ -4851,6 +4969,135 @@ mod tests {
         );
     }
 
+    /// The test dev server holds names with no serve: held names are offered
+    /// and listed as sessions; a name held twice is answered as held; a bad
+    /// name holds and binds nothing; released names are not offered and stay
+    /// removable. A host without the opt-in, or with no folder, answers 501.
+    /// The lock read answers only on macOS, so whom the board offers is
+    /// checked only there.
+    #[cfg(feature = "devserver")]
+    #[tokio::test]
+    async fn test_name_holds_offer_names_until_released() {
+        use crate::work_board::board_people;
+
+        async fn post(app: &Router, path: &str, json: &str) -> (StatusCode, String) {
+            let response = oneshot(
+                app.clone(),
+                axum::http::Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json.to_owned()))
+                    .expect("request"),
+            )
+            .await
+            .expect("infallible");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_board_sessions()
+            .await
+            .expect("window");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let sessions = tempfile::tempdir().expect("sessions");
+        let state = RouterState::new(api, settings.clone(), empty_work().await)
+            .await
+            .expect("state");
+        let folderless = router(state.clone().with_test_name_holds());
+        let with_folder = state.with_board_sessions(sessions.path().to_path_buf());
+        let not_opted_in = router(with_folder.clone());
+        let app = router(with_folder.with_test_name_holds());
+
+        let three = r#"{"names":["held-a","held-b","held-c"]}"#;
+        for (host, path) in [
+            (&folderless, "/test_names_hold"),
+            (&folderless, "/test_names_release"),
+            (&not_opted_in, "/test_names_hold"),
+            (&not_opted_in, "/test_names_release"),
+        ] {
+            let (status, said) = post(host, path, three).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}: {said}");
+            assert!(said.contains("no data root"), "{path}: {said}");
+        }
+
+        assert_eq!(
+            post(&app, "/test_names_hold", three).await,
+            (StatusCode::OK, three.to_owned())
+        );
+        let held = ["held-a", "held-b", "held-c"].map(str::to_owned).to_vec();
+        let people = board_people(&settings, Some(sessions.path()))
+            .await
+            .expect("people");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                people.participants,
+                held.iter()
+                    .cloned()
+                    .chain([hylla_work::DEVELOPER.to_owned()])
+                    .collect::<Vec<_>>(),
+                "the held names are offered"
+            );
+        }
+        let mut listed = people.sessions.clone();
+        listed.sort();
+        assert_eq!(listed, held, "the held names are sessions");
+
+        assert_eq!(
+            post(&app, "/test_names_hold", r#"{"names":["held-a"]}"#).await,
+            (StatusCode::OK, r#"{"names":["held-a"]}"#.to_owned()),
+            "a name held twice is answered as held"
+        );
+
+        let (status, said) = post(&app, "/test_names_hold", r#"{"names":["held-d","Bad"]}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert!(
+            said.contains("so no name was held"),
+            "the names are checked before any lock: {said}"
+        );
+        assert_eq!(
+            settings.board_identity("held-d").await.expect("read"),
+            None,
+            "a refused call binds nothing"
+        );
+        drop(
+            hylla_settings::claim_board_name(sessions.path(), "held-d")
+                .expect("a refused call holds nothing"),
+        );
+
+        assert_eq!(
+            post(&app, "/test_names_release", three).await,
+            (StatusCode::OK, three.to_owned())
+        );
+        assert_eq!(
+            post(&app, "/test_names_release", r#"{"names":["never-held"]}"#).await,
+            (StatusCode::OK, r#"{"names":[]}"#.to_owned()),
+            "a name not held is no error"
+        );
+        let people = board_people(&settings, Some(sessions.path()))
+            .await
+            .expect("people");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                people.participants,
+                vec![hylla_work::DEVELOPER.to_owned()],
+                "released names are not offered"
+            );
+        }
+        let mut listed = people.sessions;
+        listed.sort();
+        assert_eq!(listed, held, "released names stay removable");
+    }
+
     /// The board search routes: a keyword search answers, vector is refused
     /// naming the setting while embeddings are off, a misspelt filter is a 400
     /// rather than dropped, and the setting reads and refuses as declared.
@@ -7590,6 +7837,8 @@ mod tests {
             board_sessions: None,
             recovery: None,
             recovery_sessions: None,
+            #[cfg(feature = "devserver")]
+            name_holds: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -7683,6 +7932,8 @@ mod tests {
             board_sessions: None,
             recovery: None,
             recovery_sessions: None,
+            #[cfg(feature = "devserver")]
+            name_holds: None,
         };
         let delete_profile = || {
             harness_delete(
