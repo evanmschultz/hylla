@@ -1,6 +1,7 @@
-//! `cargo xtask constitution` through the built binary: the check refuses a bad document, the
-//! install writes nothing until it is accepted and then exactly its files, and the SessionStart
-//! hook gives each role only its own rules or says loudly why it cannot.
+//! `cargo xtask constitution` through the built binary: the check refuses a bad document or a
+//! stale AGENTS.md, the install writes nothing until it is accepted and then exactly its files and
+//! AGENTS.md's marked lines, and the SessionStart hook gives each role only its own rules or says
+//! loudly why it cannot.
 
 use std::fs;
 use std::io::Write;
@@ -17,9 +18,28 @@ const ROLE_VAR: &str = "XTASK_ROLE";
 const ORCH_RULE: &str = "orch-git";
 const SHARED_RULE: &str = "shared-board";
 const BUILD_RULE: &str = "build-lane";
+/// The marker lines, written out here so the test does not trust the binary's own constants.
+const BEGIN: &str = "<!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->";
+const END: &str = "<!-- constitution:shared:end -->";
+/// Hand-written text around the markers: a CRLF line and no final newline, kept byte for byte.
+const AGENTS_BEFORE: &str = "# Agents\r\n\r\nHand-written rules before the shared ones.\n\n";
+const AGENTS_AFTER: &str = "\n\nHand-written rules after them, with no final newline.";
+/// The light rendering of `document()`'s shared constitution: no rule id, no source.
+const SHARED_SECTION: &str = "\n\n# Shared contributor rules\n\nEvery agent reads these.\n\n## Rule shared-board\n\nBody of shared-board.\n\n## Rule shared-files\n\nBody of shared-files.\n\n";
+const LEGACY_SHARED: &str = ".claude/constitution/shared.md";
+
+/// AGENTS.md as the checkout holds it, with `between` between its two marker lines.
+fn agents_text(between: &str) -> String {
+    format!("{AGENTS_BEFORE}{BEGIN}{between}{END}{AGENTS_AFTER}")
+}
+
+fn agents(root: &Path) -> String {
+    fs::read_to_string(root.join("AGENTS.md")).expect("AGENTS.md")
+}
 
 /// A tempdir standing for a contributor's checkout: a git repository whose `.gitignore` ignores
-/// what the install generates, as this repository's does.
+/// what the install generates, as this repository's does, and whose AGENTS.md holds the two
+/// marker lines with nothing between them yet.
 fn checkout() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().canonicalize().expect("canonical tempdir");
@@ -35,6 +55,7 @@ fn checkout() -> (tempfile::TempDir, PathBuf) {
     )
     .expect("gitignore");
     fs::create_dir_all(root.join("constitutions")).expect("constitutions dir");
+    fs::write(root.join("AGENTS.md"), agents_text("\n\n")).expect("AGENTS.md");
     (dir, root)
 }
 
@@ -207,9 +228,9 @@ fn refused(out: &Output, needle: &str) {
 }
 
 #[test]
-fn check_passes_a_sealed_document_and_reports_each_role() {
+fn check_passes_an_installed_document_and_reports_each_role() {
     let (_d, root) = checkout();
-    sealed(&root, &document());
+    installed(&root);
     let out = xtask(&root, &["check"], "", &[]);
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
@@ -236,6 +257,73 @@ fn check_measures_the_context_the_hook_sends() {
             line.contains(&format!("hook context {} chars", ctx.chars().count())),
             "{line}"
         );
+    }
+}
+
+/// Check reads AGENTS.md, not only the document: stale marked lines fail it.
+#[test]
+fn check_fails_when_the_marked_lines_differ_from_the_document() {
+    let (_d, root) = checkout();
+    installed(&root);
+    fs::write(
+        root.join("AGENTS.md"),
+        agents_text("\n\nedited by hand\n\n"),
+    )
+    .unwrap();
+    let out = xtask(&root, &["check"], "", &[]);
+    refused(
+        &out,
+        "AGENTS.md: its marked lines differ from constitutions/hylla.json",
+    );
+    refused(&out, "cargo xtask constitution install");
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    refused(
+        &xtask(&root, &["check"], "", &[]),
+        "AGENTS.md: its marked lines differ",
+    );
+}
+
+#[test]
+fn check_passes_after_an_install_and_text_outside_the_markers_is_free() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    fs::write(
+        root.join("AGENTS.md"),
+        format!(
+            "{}\nOne more hand-written line.\n",
+            agents_text(SHARED_SECTION)
+        ),
+    )
+    .unwrap();
+    let out = xtask(&root, &["check"], "", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn check_fails_without_agents_md_or_with_refused_markers() {
+    for (content, needle) in [
+        (None, "AGENTS.md is missing"),
+        (
+            Some(format!("{AGENTS_BEFORE}{BEGIN}{SHARED_SECTION}")),
+            "the end marker line is missing",
+        ),
+        (
+            Some(format!("{BEGIN}\n{}", agents_text(SHARED_SECTION))),
+            "the begin marker line appears more than once",
+        ),
+    ] {
+        let (_d, root) = checkout();
+        installed(&root);
+        match content {
+            Some(text) => fs::write(root.join("AGENTS.md"), text).unwrap(),
+            None => fs::remove_file(root.join("AGENTS.md")).unwrap(),
+        }
+        let out = xtask(&root, &["check"], "", &[]);
+        refused(&out, "AGENTS.md");
+        refused(&out, needle);
     }
 }
 
@@ -308,7 +396,7 @@ fn the_tracked_hook_command_warns_in_a_checkout_with_no_install() {
 #[test]
 fn check_reports_the_skills_share_of_the_listing_budget() {
     let (_d, root) = checkout();
-    sealed(&root, &document());
+    installed(&root);
     let out = xtask(&root, &["check"], "", &[]);
     assert!(out.status.success(), "{}", text(&out));
     let said = text(&out);
@@ -399,7 +487,10 @@ fn check_refuses_a_role_file_over_the_hook_cap() {
     let mut doc = document();
     doc["constitutions"][1]["rules"][0]["body"] = json!("x".repeat(12_000));
     sealed(&root, &doc);
-    refused(&xtask(&root, &["check"], "", &[]), "10000");
+    refused(
+        &xtask(&root, &["check"], "", &[]),
+        "over the hook cap of 10000",
+    );
 }
 
 #[test]
@@ -414,12 +505,18 @@ fn install_writes_nothing_unless_accepted() {
             text(&out)
         );
         assert!(
-            text(&out).contains(".claude/constitution/shared.md"),
-            "the plan is shown first"
+            text(&out).contains("write AGENTS.md between its marker lines"),
+            "the plan is shown first: {}",
+            text(&out)
         );
         assert!(
             !root.join(".claude").exists(),
             "answer {answer:?} wrote something"
+        );
+        assert_eq!(
+            agents(&root),
+            agents_text("\n\n"),
+            "answer {answer:?} changed AGENTS.md"
         );
     }
 }
@@ -428,10 +525,10 @@ fn install_writes_nothing_unless_accepted() {
 fn install_writes_exactly_its_files_once_accepted() {
     let (_d, root) = checkout();
     installed(&root);
-    let shared = fs::read_to_string(root.join(".claude/constitution/shared.md")).unwrap();
+    assert_eq!(agents(&root), agents_text(SHARED_SECTION));
     assert!(
-        shared.contains(SHARED_RULE) && !shared.contains(ORCH_RULE),
-        "{shared}"
+        !root.join(LEGACY_SHARED).exists(),
+        "the shared rules live in AGENTS.md alone"
     );
     let orch = fs::read_to_string(root.join(".claude/constitution/roles/orch.md")).unwrap();
     assert!(
@@ -454,6 +551,130 @@ fn install_writes_exactly_its_files_once_accepted() {
         !root.join(".claude/constitution/roles/builder.md").exists(),
         "builder has no role file"
     );
+    let stamp: Value = serde_json::from_str(
+        &fs::read_to_string(root.join(".claude/constitution/stamp.json")).unwrap(),
+    )
+    .unwrap();
+    let named: Vec<&str> = stamp["files"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ".claude/constitution/roles/orch.md",
+            ".claude/skills/build/SKILL.md",
+            ".claude/skills/test/SKILL.md"
+        ],
+        "the stamp names only what a later install may remove"
+    );
+}
+
+/// Every byte outside the markers stays: the CRLF line, the blank lines, the missing final newline.
+#[test]
+fn install_writes_the_section_and_keeps_every_byte_outside_the_markers() {
+    let (_d, root) = checkout();
+    let before = "Before.\r\nA CRLF line, then the markers.\r\n";
+    let after = "\r\nAfter, no final newline";
+    fs::write(
+        root.join("AGENTS.md"),
+        format!("{before}{BEGIN}\nstale text\n{END}{after}"),
+    )
+    .unwrap();
+    installed(&root);
+    assert_eq!(
+        agents(&root),
+        format!("{before}{BEGIN}{SHARED_SECTION}{END}{after}")
+    );
+    let section = agents(&root);
+    assert!(
+        !section.contains("(rule ") && !section.contains("Source:"),
+        "{section}"
+    );
+}
+
+#[test]
+fn install_refuses_a_missing_agents_md_or_refused_markers_before_asking() {
+    for (name, content) in [
+        ("missing", None),
+        ("no end marker", Some(format!("{AGENTS_BEFORE}{BEGIN}\n\n"))),
+        (
+            "two begin markers",
+            Some(format!("{BEGIN}\n{}", agents_text("\n\n"))),
+        ),
+        (
+            "a marker inside a line",
+            Some(format!("See {BEGIN}\n\n{END}\n")),
+        ),
+    ] {
+        let (_d, root) = checkout();
+        sealed(&root, &document());
+        match &content {
+            Some(text) => fs::write(root.join("AGENTS.md"), text).unwrap(),
+            None => fs::remove_file(root.join("AGENTS.md")).unwrap(),
+        }
+        let out = xtask(&root, &["install"], "yes\n", &[]);
+        refused(&out, "AGENTS.md");
+        assert!(
+            !text(&out).contains("Type yes"),
+            "{name}: asked before refusing: {}",
+            text(&out)
+        );
+        assert!(!root.join(".claude").exists(), "{name}: wrote something");
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).ok(),
+            content,
+            "{name}: AGENTS.md changed"
+        );
+    }
+}
+
+#[test]
+fn install_refuses_a_rule_that_holds_a_marker_line() {
+    let (_d, root) = checkout();
+    let mut doc = document();
+    doc["constitutions"][0]["rules"][0]["body"] = json!(format!("A rule.\n{END}\nMore."));
+    sealed(&root, &doc);
+    refused(&xtask(&root, &["install"], "yes\n", &[]), "marker");
+    assert!(
+        !root.join(".claude").exists(),
+        "a refused install writes nothing"
+    );
+    assert_eq!(agents(&root), agents_text("\n\n"));
+}
+
+/// A stamp from an install that still wrote the shared file is trusted, so its copy goes.
+#[test]
+fn an_install_over_an_older_install_removes_its_shared_file() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let legacy = "# The shared rules, as an older install wrote them\n";
+    fs::write(root.join(LEGACY_SHARED), legacy).unwrap();
+    let path = root.join(".claude/constitution/stamp.json");
+    let mut stamp: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let digest: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(legacy.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    stamp["files"][LEGACY_SHARED] = json!(digest);
+    fs::write(&path, serde_json::to_string(&stamp).unwrap()).unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains(&format!("remove {LEGACY_SHARED}")),
+        "{}",
+        text(&out)
+    );
+    assert!(!root.join(LEGACY_SHARED).exists());
+    assert_eq!(agents(&root), agents_text(SHARED_SECTION));
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains(ORCH_RULE), "{v}");
 }
 
 #[test]
@@ -530,6 +751,11 @@ fn a_reinstall_removes_what_the_last_install_wrote_and_no_longer_ships() {
         "{}",
         text(&out)
     );
+    assert!(
+        text(&out).contains("keep  AGENTS.md (its marked lines already match)"),
+        "{}",
+        text(&out)
+    );
     assert!(!root.join(".claude/skills/test/SKILL.md").exists());
     assert!(root.join(".claude/skills/build/SKILL.md").exists());
 }
@@ -540,6 +766,8 @@ fn the_hook_gives_a_role_its_own_rules_and_no_other_roles() {
     installed(&root);
     let (v, ctx) = hook(&root, Some("orch"));
     assert!(ctx.contains(ORCH_RULE), "{v}");
+    assert!(ctx.contains("the shared rules are in AGENTS.md"), "{v}");
+    assert!(!ctx.contains("shared.md"), "{v}");
     assert!(
         v.get("systemMessage").is_none(),
         "no warning when loaded: {v}"
@@ -550,6 +778,10 @@ fn the_hook_gives_a_role_its_own_rules_and_no_other_roles() {
         "builder must not get orch's rules: {v}"
     );
     assert!(ctx.contains("builder"), "{v}");
+    assert_eq!(
+        ctx,
+        "Role builder: the shared rules in AGENTS.md are this role's whole constitution."
+    );
     assert!(v.get("systemMessage").is_none(), "{v}");
 }
 
@@ -597,12 +829,49 @@ fn the_hook_warns_when_an_installed_file_was_changed() {
     let (_d, root) = checkout();
     installed(&root);
     fs::write(
-        root.join(".claude/constitution/shared.md"),
+        root.join(".claude/constitution/roles/orch.md"),
         "edited by hand",
     )
     .unwrap();
     let (v, ctx) = hook(&root, Some("orch"));
-    warned(&v, &ctx, "shared.md");
+    warned(&v, &ctx, "orch.md");
+}
+
+#[test]
+fn the_hook_warns_when_the_marked_lines_were_changed_after_the_install() {
+    let (_d, root) = checkout();
+    installed(&root);
+    fs::write(
+        root.join("AGENTS.md"),
+        agents_text("\n\nedited by hand\n\n"),
+    )
+    .unwrap();
+    for role in ["orch", "builder"] {
+        let (v, ctx) = hook(&root, Some(role));
+        warned(&v, &ctx, "AGENTS.md");
+        warned(&v, &ctx, "cargo xtask constitution install");
+    }
+    fs::remove_file(root.join("AGENTS.md")).unwrap();
+    let (v, ctx) = hook(&root, Some("orch"));
+    warned(&v, &ctx, "AGENTS.md is missing");
+}
+
+/// Text outside the markers is the people's: changing it changes nothing the hook proves.
+#[test]
+fn the_hook_loads_when_only_text_outside_the_markers_changed() {
+    let (_d, root) = checkout();
+    installed(&root);
+    fs::write(
+        root.join("AGENTS.md"),
+        format!(
+            "A new first line.\n{}\nA new last line.\n",
+            agents_text(SHARED_SECTION)
+        ),
+    )
+    .unwrap();
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains(ORCH_RULE), "{v}");
 }
 
 #[test]

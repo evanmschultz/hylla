@@ -670,10 +670,11 @@ mod tests {
         wire["title"] = "shared: preserve authority and ruled scope".into();
         reader.cards.insert("shared-leaf".into(), wire.to_string());
         let proposal = propose(&mut reader, "selection").unwrap();
-        let rendered =
-            String::from_utf8(proposal.files()[".claude/constitution/shared.md"].clone()).unwrap();
+        let shared = &proposal.document.constitutions[0];
+        assert!(shared.shared);
+        assert_eq!(shared.rules[0].id, "shared-leaf");
+        let rendered = hylla_agent_launch::shared_md_light(&proposal.document);
         assert!(rendered.contains("shared: preserve authority and ruled scope"));
-        assert!(rendered.contains("(rule shared-leaf)"));
         assert!(rendered.contains(board_source::frontmatter(body).unwrap().1.trim()));
         assert!(proposal.pins().any(|p| p.card_key == "shared-leaf"
             && p.body_sha256 == board_source::body_sha256(body.as_bytes())));
@@ -738,8 +739,7 @@ mod tests {
         let context_chars = super::super::role_context("builder", None).chars().count();
         assert_eq!(role.context_chars, context_chars);
         assert_eq!(role.hook_char_margin, 9000 - context_chars as i128);
-        let shared_chars = std::str::from_utf8(&proposal.files()[".claude/constitution/shared.md"])
-            .unwrap()
+        let shared_chars = hylla_agent_launch::shared_md_light(&proposal.document)
             .chars()
             .count();
         let listing_chars = "fixture".chars().count() + "Run fixture".chars().count() + 4;
@@ -1036,10 +1036,7 @@ mod tests {
         let p = prepared(&mut f).unwrap();
         assert_eq!(
             p.files.keys().map(String::as_str).collect::<Vec<_>>(),
-            [
-                ".claude/constitution/shared.md",
-                ".claude/skills/fixture/SKILL.md"
-            ]
+            [".claude/skills/fixture/SKILL.md"]
         );
         let skill = std::str::from_utf8(&p.files[".claude/skills/fixture/SKILL.md"]).unwrap();
         assert!(skill.contains("Conditional: use build for resources, not always."));
@@ -1055,21 +1052,26 @@ mod tests {
     fn artifact_verification_rejects_omitted_extra_and_forged_hash_content() {
         let p = prepared(&mut fixture()).unwrap();
         assert!(p.verify_artifacts(p.files()).is_ok());
+        let skill = ".claude/skills/fixture/SKILL.md";
         let mut artifacts = p.files().clone();
-        artifacts.remove(".claude/constitution/shared.md");
+        artifacts.remove(skill);
         assert!(p.verify_artifacts(&artifacts).is_err());
         let mut artifacts = p.files().clone();
         artifacts.insert(".claude/settings.json".into(), b"{}".to_vec());
         assert!(p.verify_artifacts(&artifacts).is_err());
+        // AGENTS.md is spliced, never a whole-file artifact, so the plan never names it.
         let mut artifacts = p.files().clone();
-        artifacts.insert(".claude/constitution/shared.md".into(), b"forged".to_vec());
-        let mut forged = p.manifest();
-        forged.files.insert(
-            ".claude/constitution/shared.md".into(),
-            board_source::body_sha256(b"forged"),
-        );
+        artifacts.insert("AGENTS.md".into(), b"# Agents\n".to_vec());
         assert!(p.verify_artifacts(&artifacts).is_err());
-        assert_eq!(p.manifest().files.len(), 2);
+        let mut artifacts = p.files().clone();
+        artifacts.insert(skill.into(), b"forged".to_vec());
+        let mut forged = p.manifest();
+        forged
+            .files
+            .insert(skill.into(), board_source::body_sha256(b"forged"));
+        assert!(p.verify_artifacts(&artifacts).is_err());
+        assert_ne!(forged.files, p.manifest().files);
+        assert_eq!(p.manifest().files.len(), 1);
     }
 
     #[test]

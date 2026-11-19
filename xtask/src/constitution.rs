@@ -1,23 +1,25 @@
 //! `cargo xtask constitution <check|seal|install|hook> [--root <dir>]`: the contributor
-//! constitutions and skills (DL-729 item 3, DL-731 item 1) from one tracked document,
-//! `constitutions/hylla.json`, into the files Claude Code loads.
+//! constitutions and skills from one tracked document, `constitutions/hylla.json`, into the files
+//! Claude Code loads.
 //!
 //! - `check` refuses a document that does not parse exactly, whose digest is not its content's,
 //!   whose names are not plain slugs, whose requirements name nothing, or whose role would start
-//!   over its declared budget.
+//!   over its declared budget. It also refuses an AGENTS.md whose marked lines are not the
+//!   document's shared rules.
 //! - `seal` writes the content's digest into the document.
 //! - `install` shows every file it would write or remove, and writes them only when the person
-//!   answers `yes`: the shared constitution (imported by CLAUDE.md), one file per role that has a
-//!   role constitution, one SKILL.md per skill, a copy of this binary for the hook, and a stamp of
-//!   every digest.
+//!   answers `yes`: the shared rules into AGENTS.md between its two marker lines, one file per
+//!   role that has a role constitution, one SKILL.md per skill, a copy of this binary for the
+//!   hook, and a stamp of every digest.
 //! - `hook` is the SessionStart hook: it gives the session the role file `XTASK_ROLE` names, or
 //!   says loudly why it cannot. It never picks a role.
 //!
 //! WHY THE HOOK IS A COPY OF THIS BINARY: a hook running `cargo` would compile at every session
-//! start. WHY CLAUDE.md CARRIES THE SHARED FILE: a hook's `additionalContext` is capped (the
-//! budget's `hook_char_cap`), an `@import` is not; the hook proves the imported file is the
-//! installed one, because a missing import drops out silently.
+//! start. WHY AGENTS.md CARRIES THE SHARED RULES: a hook's `additionalContext` is capped (the
+//! budget's `hook_char_cap`), a file Claude Code loads is not. The hook proves the marked lines
+//! are the current rendering, because a stale section would load without a word.
 
+mod agents_section;
 mod board_export;
 mod board_folder;
 pub mod board_pipeline;
@@ -34,9 +36,17 @@ use serde::{Deserialize, Serialize};
 
 pub use hylla_agent_launch::constitution::{
     Budget, Constitution, DOCUMENT, Document, Rule, Skill, content_digest, document_defects,
-    is_slug, role_md, sha256, shared_md, skill_md,
+    is_slug, role_md, sha256, skill_md,
 };
-const SHARED_FILE: &str = ".claude/constitution/shared.md";
+use hylla_agent_launch::shared_md_light;
+/// The file Claude Code loads at every start; the install writes the shared rules into it between
+/// its marker lines. Git tracks it on purpose, so it is the one target the ignore rule spares.
+const AGENTS_FILE: &str = "AGENTS.md";
+/// The shared file an older install wrote. A stamp that names it is still trusted, so the next
+/// install removes that checkout's copy.
+const LEGACY_SHARED_FILE: &str = ".claude/constitution/shared.md";
+/// Where the install writes AGENTS.md's new text before it moves it into place.
+const AGENTS_TMP: &str = ".claude/constitution/AGENTS.tmp-install";
 const ROLES_DIR: &str = ".claude/constitution/roles";
 const SKILLS_DIR: &str = ".claude/skills";
 const STAMP: &str = ".claude/constitution/stamp.json";
@@ -169,13 +179,14 @@ fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
     }
 }
 
-/// What each role costs at cold start: the shared file, its hook context, and the skill listing.
+/// What each role costs at cold start: the shared rules in AGENTS.md, its hook context, and the
+/// skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
     costs_with_notice(doc, None)
 }
 
 fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
-    let shared = shared_md(doc).chars().count();
+    let shared = shared_md_light(doc).chars().count();
     let listing: usize = doc
         .skills
         .iter()
@@ -275,7 +286,51 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         b.compact_window / 100 * 4,
         b.compact_window
     );
-    within_budget(root).map(|_| ())
+    within_budget(root)?;
+    agents_current(root, &doc, PLAIN_INSTALL)
+}
+
+/// Where a document came from and the install that writes it, for the words of a refusal.
+#[derive(Clone, Copy)]
+struct Origin {
+    from: &'static str,
+    install: &'static str,
+}
+
+const PLAIN_INSTALL: Origin = Origin {
+    from: DOCUMENT,
+    install: "cargo xtask constitution install",
+};
+
+const BOARD_INSTALL: Origin = Origin {
+    from: "the approved board generation",
+    install: "cargo xtask constitution board-install",
+};
+
+/// The text AGENTS.md must hold between its markers for `doc`.
+fn shared_section(doc: &Document) -> Result<String> {
+    agents_section::section(&shared_md_light(doc))
+        .with_context(|| format!("{AGENTS_FILE} cannot hold the shared rules"))
+}
+
+/// Proves AGENTS.md holds the shared rules of `doc` between its marker lines.
+fn agents_current(root: &Path, doc: &Document, origin: Origin) -> Result<()> {
+    let Origin { from, install } = origin;
+    let path = root.join(AGENTS_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("{AGENTS_FILE} is missing, so the shared rules are not loaded: run `{install}`")
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let found = agents_section::between(&text).with_context(|| {
+        format!("{AGENTS_FILE}'s marker lines are refused: mend them, then run `{install}`")
+    })?;
+    if found != shared_section(doc)? {
+        bail!("{AGENTS_FILE}: its marked lines differ from {from}: run `{install}`");
+    }
+    Ok(())
 }
 
 fn seal(root: &Path) -> Result<()> {
@@ -288,10 +343,10 @@ fn seal(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every file the install writes, checkout-relative, with its bytes.
+/// Every file the install writes whole, checkout-relative, with its bytes. AGENTS.md is not one:
+/// the install writes only its marked lines.
 fn plan(doc: &Document) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
-    files.insert(SHARED_FILE.to_owned(), shared_md(doc).into_bytes());
     for role in &doc.roles {
         if let Some(md) = role_md(doc, role) {
             files.insert(format!("{ROLES_DIR}/{role}.md"), md.into_bytes());
@@ -306,10 +361,13 @@ fn plan(doc: &Document) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
-/// Whether `rel` is a path an install writes: the shared file, a role file, or a skill's SKILL.md,
-/// each with plain-slug names. A stamp naming anything else is not trusted to say what to remove.
+/// Whether `rel` is a path an install writes: a role file or a skill's SKILL.md, each with
+/// plain-slug names, or the legacy shared file. A stamp naming anything else is not trusted to
+/// say what to remove; AGENTS.md is never removed, so it is never trusted from a stamp.
 fn installable(rel: &str) -> bool {
-    if rel == SHARED_FILE {
+    // An older install's stamp names the legacy shared file. Trusting it lets this install remove
+    // that copy.
+    if rel == LEGACY_SHARED_FILE {
         return true;
     }
     if let Some(role) = rel
@@ -560,6 +618,8 @@ fn install_generation(
     let exe = std::env::current_exe().context("finding this binary")?;
     let exe_bytes = fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
 
+    // AGENTS.md is not in this list: git tracks it on purpose, and the install writes only its
+    // marked lines.
     let mut refusals = Vec::new();
     for rel in files.keys().map(String::as_str).chain([STAMP, HOOK_BIN]) {
         let target = root.join(rel);
@@ -586,9 +646,30 @@ fn install_generation(
         .keys()
         .map(String::as_str)
         .chain(removals.iter().copied())
-        .chain([STAMP, HOOK_BIN])
+        .chain([STAMP, HOOK_BIN, AGENTS_FILE])
         .collect();
     let before = target_state(root, &targets)?;
+    // AGENTS.md is read from the snapshot the acceptance check compares against.
+    let agents_old = match before.get(AGENTS_FILE) {
+        Some(Some(bytes)) => String::from_utf8(bytes.clone()).map_err(|_| {
+            anyhow::anyhow!(
+                "constitution install refused; nothing written:\n  {AGENTS_FILE} is not UTF-8 text"
+            )
+        })?,
+        _ => bail!(
+            "constitution install refused; nothing written:\n  {AGENTS_FILE} is missing: the shared \
+             rules go between its marker lines"
+        ),
+    };
+    let agents_new = agents_section::splice(&agents_old, &shared_md_light(doc)).map_err(|why| {
+        anyhow::anyhow!("constitution install refused; nothing written:\n  {AGENTS_FILE}: {why}")
+    })?;
+    let agents_changed = agents_new != agents_old;
+    let origin = if board.is_some() {
+        BOARD_INSTALL
+    } else {
+        PLAIN_INSTALL
+    };
     println!("constitution install will write, in {}:", root.display());
     for (rel, bytes) in files {
         println!(
@@ -596,6 +677,15 @@ fn install_generation(
             bytes.len(),
             tokens_estimate(String::from_utf8_lossy(bytes).chars().count())
         );
+    }
+    if agents_changed {
+        let chars = shared_section(doc)?.chars().count();
+        println!(
+            "  write {AGENTS_FILE} between its marker lines ({chars} chars, ~{} tokens)",
+            tokens_estimate(chars)
+        );
+    } else {
+        println!("  keep  {AGENTS_FILE} (its marked lines already match)");
     }
     for rel in &removals {
         println!("  remove {rel} (written by the last install, no longer in {DOCUMENT})");
@@ -617,7 +707,7 @@ fn install_generation(
     if read_stamp(root)? != old || target_state(root, &targets)? != before {
         bail!("install ownership or targets changed during acceptance; nothing written");
     }
-    for rel in &targets {
+    for rel in targets.iter().filter(|rel| **rel != AGENTS_FILE) {
         if !ignored(root, rel)? {
             bail!("{rel} is not ignored; nothing written");
         }
@@ -636,6 +726,16 @@ fn install_generation(
         write_file(&root.join(rel), bytes)?;
         stamp.files.insert(rel.clone(), sha256(bytes));
     }
+    // The stamp names what a later install may remove; AGENTS.md is never removed.
+    if agents_changed {
+        // The half-written copy lies in the ignored install folder: beside AGENTS.md it would be
+        // an untracked file in the tree if the install were cut off.
+        write_file_through(
+            &root.join(AGENTS_FILE),
+            &root.join(AGENTS_TMP),
+            agents_new.as_bytes(),
+        )?;
+    }
     for rel in &removals {
         let path = root.join(rel);
         fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
@@ -650,16 +750,20 @@ fn install_generation(
     write_file(&root.join(HOOK_BIN), &exe_bytes)?;
     set_executable(&root.join(HOOK_BIN))?;
     verify_generation(root, files, &stamp.hook_digest)?;
+    agents_current(root, doc, origin)?;
     revalidate()?;
     verify_generation(root, files, &stamp.hook_digest)?;
+    agents_current(root, doc, origin)?;
     write_file(
         &root.join(STAMP),
         (serde_json::to_string_pretty(&stamp)? + "\n").as_bytes(),
     )?;
     println!(
-        "constitution install: wrote {} files, removed {}, stamped {STAMP}",
+        "constitution install: wrote {} files, removed {}, {} {AGENTS_FILE}'s marked lines, \
+         stamped {STAMP}",
         files.len() + 1,
-        removals.len()
+        removals.len(),
+        if agents_changed { "wrote" } else { "kept" }
     );
     Ok(())
 }
@@ -718,11 +822,18 @@ fn verify_generation(
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().context("a target has a parent")?;
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = path.with_extension("tmp-install");
-    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("placing {}", path.display()))
+    write_file_through(path, &path.with_extension("tmp-install"), bytes)
+}
+
+/// Writes the bytes to the temporary path, then moves that file onto the target, so a reader
+/// never sees half a file.
+fn write_file_through(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<()> {
+    for dir in [path, tmp].map(|p| p.parent().context("a target has a parent")) {
+        let dir = dir?;
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    fs::write(tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::rename(tmp, path).with_context(|| format!("placing {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -808,6 +919,7 @@ fn hook_context() -> Result<String> {
             );
         }
     }
+    agents_current(&root, &doc, PLAIN_INSTALL)?;
     let rel = format!("{ROLES_DIR}/{role}.md");
     if !stamp.files.contains_key(&rel) {
         return Ok(role_context(&role, None));
@@ -857,6 +969,7 @@ fn board_hook_context(
         anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
     })?;
     verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    agents_current(root, &prepared.document, BOARD_INSTALL)?;
     let notice = board.transport.notice.as_deref();
     let over = over_budget_with_notice(&prepared.document, notice);
     if !over.is_empty() {
@@ -885,10 +998,10 @@ fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<
 fn role_context(role: &str, role_file: Option<&str>) -> String {
     match role_file {
         None => format!(
-            "Role {role}: the shared constitution ({SHARED_FILE}) is this role's whole constitution."
+            "Role {role}: the shared rules in {AGENTS_FILE} are this role's whole constitution."
         ),
         Some(text) => format!(
-            "Role {role}: its constitution follows; the shared one is loaded from {SHARED_FILE}.\n\n{text}"
+            "Role {role}: its constitution follows; the shared rules are in {AGENTS_FILE}.\n\n{text}"
         ),
     }
 }
@@ -1147,7 +1260,7 @@ mod tests {
     fn a_role_costs_exactly_its_shared_role_and_listing_characters() {
         let d = doc();
         let listing = "build".len() + "Use it.".len() + 4;
-        let shared = shared_md(&d).chars().count();
+        let shared = shared_md_light(&d).chars().count();
         let file = role_md(&d, "orch").unwrap();
         let orch = role_context("orch", Some(&file)).chars().count();
         let builder = role_context("builder", None).chars().count();
@@ -1168,52 +1281,49 @@ mod tests {
         let mut d = doc();
         d.budget.hook_char_cap = 200;
         // These literal totals keep the oracle independent of the cost arithmetic:
-        // shared 49, listing 16, orch context 153, builder context 109.
+        // shared 24, listing 16, orch context 126, builder context 83.
         // The notice has two characters, plus two separator newlines.
-        assert_eq!(
-            shared_md(&d),
-            "# S\n\nI\n\n## T s-a (rule s-a)\n\nB s-a\n\nSource: DL-1\n"
-        );
+        assert_eq!(shared_md_light(&d), "# S\n\nI\n\n## T s-a\n\nB s-a\n");
         assert_eq!(
             costs_with_notice(&d, Some("鷺é")),
             vec![
                 RoleCost {
                     role: "orch".into(),
                     role_chars: 49,
-                    context_chars: 153,
-                    hook_char_margin: 47,
-                    tokens: 55,
+                    context_chars: 126,
+                    hook_char_margin: 74,
+                    tokens: 42,
                 },
                 RoleCost {
                     role: "builder".into(),
                     role_chars: 0,
-                    context_chars: 109,
-                    hook_char_margin: 91,
-                    tokens: 44,
+                    context_chars: 83,
+                    hook_char_margin: 117,
+                    tokens: 31,
                 },
             ]
         );
         // Removing the 16-character listing removes exactly four estimated tokens.
         d.skills.clear();
         let without_listing = costs_with_notice(&d, Some("鷺é"));
-        assert_eq!(without_listing[0].tokens, 51);
-        assert_eq!(without_listing[1].tokens, 40);
-        d.budget.hook_char_cap = 152;
+        assert_eq!(without_listing[0].tokens, 38);
+        assert_eq!(without_listing[1].tokens, 27);
+        d.budget.hook_char_cap = 125;
         let margins = costs_with_notice(&d, Some("鷺é"));
         assert_eq!(margins[0].hook_char_margin, -1);
-        assert_eq!(margins[1].hook_char_margin, 43);
+        assert_eq!(margins[1].hook_char_margin, 42);
     }
 
     #[test]
     fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
         let mut d = doc();
-        d.budget.max_tokens = 55;
+        d.budget.max_tokens = 42;
         assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
-        d.budget.max_tokens = 54;
+        d.budget.max_tokens = 41;
         assert_eq!(
             over_budget_with_notice(&d, Some("鷺é")),
             vec![
-                "role \"orch\" starts at ~55 tokens, over its budget of 54 (the lower of 54 and 0.15 of 200000)"
+                "role \"orch\" starts at ~42 tokens, over its budget of 41 (the lower of 41 and 0.15 of 200000)"
             ]
         );
     }
@@ -1311,7 +1421,15 @@ mod tests {
         let orch = role_md(&d, "orch").unwrap();
         assert!(orch.contains("o-a") && !orch.contains("s-a"));
         assert_eq!(role_md(&d, "builder"), None);
-        assert!(shared_md(&d).contains("s-a") && !shared_md(&d).contains("o-a"));
+        let shared = shared_md_light(&d);
+        assert!(
+            shared.contains("T s-a") && !shared.contains("o-a"),
+            "{shared}"
+        );
+        assert!(
+            !shared.contains("(rule ") && !shared.contains("Source:"),
+            "{shared}"
+        );
     }
 
     #[test]
@@ -1343,7 +1461,7 @@ mod tests {
     #[test]
     fn only_paths_an_install_writes_are_trusted_from_a_stamp() {
         for good in [
-            SHARED_FILE,
+            LEGACY_SHARED_FILE,
             ".claude/constitution/roles/orch.md",
             ".claude/skills/build/SKILL.md",
         ] {
@@ -1357,6 +1475,7 @@ mod tests {
             ".claude/settings.json",
             STAMP,
             HOOK_BIN,
+            AGENTS_FILE,
         ] {
             assert!(!installable(bad), "{bad}");
         }
