@@ -2327,7 +2327,7 @@ fn record_dropped_env_names(conn: &rusqlite::Connection) -> Result<(), SettingsE
 ///
 /// [`migrate`]'s v10 arm calls this UNCONDITIONALLY, OUTSIDE the
 /// [`column_exists`] DROP guard, as a guard — **not** to close a crash window.
-/// The v10 step runs under the rollback journal: [`enable_wal`] is the only
+/// The v10 step runs under the rollback journal: [`switch_to_wal`] is the only
 /// thing that puts `settings.db` in WAL, and the openers call it only once
 /// every step has committed, so a file still at v9 has never been in WAL.
 /// There the pragma is a safe no-op: one row,
@@ -2368,7 +2368,7 @@ fn checkpoint_truncate(conn: &rusqlite::Connection) -> Result<(), SettingsError>
 /// read the last committed state while a writer works, so no read waits on a
 /// write.
 ///
-/// Called by the file openers only after [`migrate`] has committed every step,
+/// Run by [`migrate_file`] only after every step has committed,
 /// so the v10 `env` drop, the step that erases secret bytes, runs under the
 /// rollback journal, where `secure_delete` zeroes them in the main file at
 /// once. A step added later runs under WAL on a file already in it. The mode
@@ -2380,10 +2380,14 @@ fn checkpoint_truncate(conn: &rusqlite::Connection) -> Result<(), SettingsError>
 /// Converting needs a moment alone with the file, so a rival's lock is met
 /// through the shared budget like any other statement.
 ///
+/// It changes the file, so it takes the leave only
+/// [`hylla_sqlite::upgrade::guarded`] makes: production reaches it through
+/// [`migrate_file`] alone.
+///
 /// # Errors
 /// Driver failures, [`SettingsError::LockRetryExhausted`], or
 /// [`SettingsError::WriteAheadLogUnavailable`] naming the mode in force.
-pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+fn switch_to_wal(conn: &rusqlite::Connection, _leave: &UpgradeLeave) -> Result<(), SettingsError> {
     let observed: String = retry::run_in_turn_with_lock_retry(
         || conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0)),
         |_| (),
@@ -2391,6 +2395,22 @@ pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsErro
     if !observed.eq_ignore_ascii_case("wal") {
         return Err(SettingsError::WriteAheadLogUnavailable { observed });
     }
+    Ok(())
+}
+
+/// [`switch_to_wal`] and [`ready_for_checkpoint`] alone, for a test that
+/// switches a file it made itself.
+#[cfg(test)]
+pub(crate) fn enable_wal(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
+    switch_to_wal(conn, &UpgradeLeave::for_test())?;
+    ready_for_checkpoint(conn)
+}
+
+/// One read on a connection whose file is in WAL, at every file open.
+///
+/// # Errors
+/// Driver failures or [`SettingsError::LockRetryExhausted`].
+fn ready_for_checkpoint(conn: &rusqlite::Connection) -> Result<(), SettingsError> {
     // A checkpoint that is this connection's first statement after the switch
     // is refused with SQLITE_LOCKED, while one after any read runs. One read
     // here leaves the handle ready for every statement, a checkpoint included.
@@ -2467,7 +2487,7 @@ fn reject_stored_key_var_names(conn: &rusqlite::Connection) -> Result<(), Settin
 /// step's COMMIT, which under the rollback journal upgrades to EXCLUSIVE and is
 /// refused while any other connection holds SHARED — so a concurrent READER
 /// contends it. A file not yet in WAL migrates under that journal, since
-/// [`enable_wal`] runs only after every step; in WAL no reader refuses a commit.
+/// [`switch_to_wal`] runs only after every step; in WAL no reader refuses a commit.
 /// The commit acquires through the same budget in
 /// [`commit_migration_tx`]. The statements BETWEEN the two run under the write
 /// lock this call already holds, so no rival writer can make them busy and a
@@ -3403,6 +3423,51 @@ pub(crate) async fn before_command_step(conn: &Connection) -> Result<(), Setting
 /// ([`SettingsError::LockRetryExhausted`] — see [`migrate_with_stamp`]).
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     migrate_with_stamp(conn, stamp_sql).await
+}
+
+/// [`migrate`] for a file the openers leave in WAL: the pending steps, then
+/// the switch to WAL, as ONE guarded upgrade on one turn. The file is changed only when
+/// a step is due or its journal mode is not WAL; a current file already in WAL
+/// is opened by reads alone.
+///
+/// # Errors
+/// As [`migrate`], or [`SettingsError::WriteAheadLogUnavailable`].
+pub(crate) async fn migrate_file(conn: &Connection) -> Result<(), SettingsError> {
+    conn.with_conn(|conn| {
+        enable_secure_delete(conn)?;
+        enable_foreign_keys(conn)?;
+        upgrade::guarded(conn, probe_file, |conn, steps_from, leave| {
+            if let Some(found) = steps_from {
+                apply_pending(conn, found, stamp_sql, leave)?;
+            }
+            switch_to_wal(conn, leave)
+        })?;
+        ready_for_checkpoint(conn)
+    })
+    .await
+}
+
+/// [`probe`], and for a file with no step due whether its journal mode is
+/// still to be switched. `Due` carries the version the steps start from, or
+/// `None` when only the mode is due.
+///
+/// # Errors
+/// As [`probe`].
+fn probe_file(conn: &rusqlite::Connection) -> Result<Probe<Option<i64>>, SettingsError> {
+    if let Probe::Due(found) = probe(conn)? {
+        return Ok(Probe::Due(Some(found)));
+    }
+    // The first statement of an open that needs the file's pages, so a rival's
+    // brief lock is met through the shared budget, as the switch itself is.
+    let mode: String = retry::run_in_turn_with_lock_retry(
+        || conn.query_row("PRAGMA journal_mode", (), |row| row.get(0)),
+        |_| (),
+    )?;
+    Ok(if mode.eq_ignore_ascii_case("wal") {
+        Probe::Current
+    } else {
+        Probe::Due(None)
+    })
 }
 
 /// [`migrate_on`] as ONE operation on `conn`: the pragmas, the version read and
@@ -5269,7 +5334,7 @@ mod tests {
     /// under the rollback journal, where `secure_delete` zeroes the value in
     /// the main file at once; only then does the file go to WAL.
     ///
-    /// The openers run [`migrate`] and then [`enable_wal`], so this drives
+    /// The openers' `migrate_file` runs the steps and then the switch. This drives
     /// those two halves on a real v9 file and looks BETWEEN them: the whole
     /// migration, v10 included, leaves the mode `delete` and no `-wal` file,
     /// with the value already gone from every artifact. A step run under WAL

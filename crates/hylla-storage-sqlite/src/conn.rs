@@ -391,17 +391,16 @@ impl Conn {
     /// a database that cannot take the mode (an in-memory one); contention
     /// errors as [`with_conn`](Self::with_conn).
     pub(crate) async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
-        let mode: String = self
-            .with_conn(
-                |conn| Ok(conn.query_row("PRAGMA journal_mode = WAL", (), |row| row.get(0))?),
-            )
-            .await?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(SqliteError::WriteAheadLogRefused {
-                database: self.database.to_string(),
-                kept: mode,
-            });
-        }
+        // The switch changes the file, so it is an upgrade behind the one
+        // door: a file already in the mode is found so by a read and left
+        // as it is.
+        let database = self.database.to_string();
+        self.with_conn(move |conn| {
+            hylla_sqlite::upgrade::guarded(&*conn, journal_mode_probe, |conn, (), leave| {
+                switch_to_write_ahead(conn, &database, leave)
+            })
+        })
+        .await?;
         // A board file runs to hundreds of MiB while SQLite's default page
         // cache is about 2 MiB, so every whole-graph read went back to disk
         // through pread. Mapping lets reads come from the OS page cache and a
@@ -672,6 +671,33 @@ impl RawRow {
             .ok_or(rusqlite::Error::InvalidColumnIndex(index))?
             .clone())
     }
+}
+
+/// Whether the file's journal mode is still to be switched to write-ahead.
+fn journal_mode_probe(conn: &Connection) -> Result<hylla_sqlite::upgrade::Probe<()>, SqliteError> {
+    let mode: String = conn.query_row("PRAGMA journal_mode", (), |row| row.get(0))?;
+    Ok(if mode.eq_ignore_ascii_case("wal") {
+        hylla_sqlite::upgrade::Probe::Current
+    } else {
+        hylla_sqlite::upgrade::Probe::Due(())
+    })
+}
+
+/// Puts the file in write-ahead mode. It changes the file, so it takes the
+/// leave only [`hylla_sqlite::upgrade::guarded`] makes.
+fn switch_to_write_ahead(
+    conn: &Connection,
+    database: &str,
+    _leave: &hylla_sqlite::upgrade::UpgradeLeave,
+) -> Result<(), SqliteError> {
+    let kept: String = conn.query_row("PRAGMA journal_mode = WAL", (), |row| row.get(0))?;
+    if !kept.eq_ignore_ascii_case("wal") {
+        return Err(SqliteError::WriteAheadLogRefused {
+            database: database.to_owned(),
+            kept,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -434,7 +434,7 @@ impl SettingsDb {
     ///
     /// WAL comes after the migration so that the v10 step, which erases secret
     /// bytes, runs under the rollback journal, where `secure_delete` zeroes
-    /// them in the main file at once (see `migrate::enable_wal`).
+    /// them in the main file at once (see `migrate::migrate_file`).
     ///
     /// # Errors
     /// Driver failures opening the file, any migration failure (including
@@ -442,8 +442,7 @@ impl SettingsDb {
     /// [`SettingsError::WriteAheadLogUnavailable`].
     pub async fn open(path: impl AsRef<Utf8Path>) -> Result<Self, SettingsError> {
         let mut conn = Connection::open(path.as_ref().as_std_path()).await.seal()?;
-        migrate::migrate(&conn).await?;
-        conn.with_conn(migrate::enable_wal).await?;
+        migrate::migrate_file(&conn).await?;
         conn.attach_reader(path.as_ref().as_std_path(), None)
             .await
             .seal()?;
@@ -480,10 +479,9 @@ impl SettingsDb {
         let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
             let conn = Connection::open(path).await.seal()?;
             conn.busy_timeout(pause).await.seal()?;
-            migrate::migrate(&conn).await?;
-            // Inside the attempt: the switch needs the file alone, so a
-            // rival's lock here spends the declared budget like the rest.
-            conn.with_conn(migrate::enable_wal).await?;
+            // The switch to WAL is inside the attempt: it needs the file
+            // alone, so a rival's lock there spends the declared budget.
+            migrate::migrate_file(&conn).await?;
             Ok(conn)
         })
         .await?;
@@ -570,11 +568,10 @@ impl SettingsDb {
                     .await
                     .seal()?;
                 conn.busy_timeout(pause).await.seal()?;
-                migrate::migrate(&conn).await?;
                 // Inside the attempt and under the accepted permit: the switch
-                // needs the file alone, so a rival's lock spends the declared
-                // budget like the rest of the open.
-                conn.with_conn(migrate::enable_wal).await?;
+                // to WAL needs the file alone, so a rival's lock spends the
+                // declared budget like the rest of the open.
+                migrate::migrate_file(&conn).await?;
                 Ok(conn)
             }
         })
@@ -717,6 +714,49 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal mode");
         assert_eq!(mode, "wal", "the mode is stored in the file");
+    }
+
+    /// A current file that is still in the rollback journal is switched by the
+    /// public open, though no step is due.
+    #[tokio::test]
+    async fn a_current_file_in_the_rollback_journal_is_switched_to_wal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(SettingsDb::open(&path).await.expect("create"));
+        let mode = |sql: &str| -> String {
+            rusqlite::Connection::open(path.as_std_path())
+                .expect("a plain connection")
+                .query_row(sql, (), |row| row.get(0))
+                .expect("journal mode")
+        };
+        assert_eq!(mode("PRAGMA journal_mode = DELETE"), "delete");
+
+        let db = SettingsDb::open(&path).await.expect("open");
+
+        assert_eq!(journal_mode(&db).await, "wal");
+        assert_eq!(mode("PRAGMA journal_mode"), "wal");
+    }
+
+    /// A current file already in WAL is opened by reads alone: a rival's write
+    /// lock, held for the whole open, does not refuse an open that never waits.
+    #[tokio::test]
+    async fn a_current_wal_file_opens_while_a_rival_holds_the_write_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        drop(SettingsDb::open(&path).await.expect("create"));
+        let holder = rusqlite::Connection::open(path.as_std_path()).expect("second handle");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("take the write lock");
+
+        let db = SettingsDb::open(&path)
+            .await
+            .expect("a current file needs no write lock to open");
+
+        assert_eq!(journal_mode(&db).await, "wal");
+        holder.execute_batch("ROLLBACK").expect("release the lock");
     }
 
     /// The read-back is load-bearing: a database that cannot run WAL answers

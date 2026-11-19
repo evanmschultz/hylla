@@ -793,16 +793,6 @@ fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
     }
 }
 
-/// Refuses a file a newer build wrote, with a read alone, so the refusal
-/// leaves the file as it found it. Runs before anything that writes, the
-/// journal mode included.
-///
-/// # Errors
-/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
-pub(crate) fn refuse_newer(conn: &Connection) -> Result<(), AuditError> {
-    refuse_above_supported(user_version(conn)?)
-}
-
 /// [`AuditError::UnsupportedSchemaVersion`] for a version above
 /// [`SCHEMA_VERSION`].
 fn refuse_above_supported(found: i64) -> Result<(), AuditError> {
@@ -827,6 +817,70 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
     upgrade::guarded(conn, probe, |conn, (), leave| {
         apply_to(conn, SCHEMA_VERSION, leave)
     })
+}
+
+/// [`migrate`] for a database in a file: the switch to write-ahead mode, then
+/// the pending steps, as ONE guarded upgrade. The file is changed only when
+/// its journal mode is not WAL or a step is due; a current file already in WAL
+/// is not written.
+///
+/// Written ahead, synced only at a checkpoint: a tool call's two rows wait on
+/// no disk sync, which on a busy disk can take seconds, and a committed row
+/// survives the app or serve ending however it ends. Only an OS crash or power
+/// loss can lose the last rows before a checkpoint. The mode lives in the
+/// file, so every process that opens it afterwards shares it; a rival holding
+/// the file is waited out like any other lock.
+///
+/// # Errors
+/// As [`migrate`], or [`AuditError::NotWriteAhead`].
+pub(crate) fn migrate_file(conn: &mut Connection) -> Result<(), AuditError> {
+    upgrade::guarded(&mut *conn, probe_file, |conn, steps_due, leave| {
+        switch_to_wal(conn, leave)?;
+        // Before the steps, which then commit as every later write does.
+        conn.pragma_update(None, "synchronous", "NORMAL").seal()?;
+        // Read again after the switch: a rival may have stamped the file
+        // since the probe, with a step this build still owes or a version it
+        // cannot read.
+        if steps_due || probe(conn)? == Probe::Due(()) {
+            apply_to(conn, SCHEMA_VERSION, leave)?;
+        }
+        Ok(())
+    })?;
+    // Per connection, so a file that needed nothing sets it too.
+    conn.pragma_update(None, "synchronous", "NORMAL").seal()
+}
+
+/// [`probe`], and whether the journal mode is still to be switched. `Due`
+/// carries whether a step is due as well.
+///
+/// # Errors
+/// As [`probe`].
+fn probe_file(conn: &Connection) -> Result<Probe<bool>, AuditError> {
+    let steps_due = probe(conn)? == Probe::Due(());
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", (), |row| row.get(0))
+        .seal()?;
+    Ok(if steps_due || !mode.eq_ignore_ascii_case("wal") {
+        Probe::Due(steps_due)
+    } else {
+        Probe::Current
+    })
+}
+
+/// Puts the file in write-ahead mode. It changes the file, so it takes the
+/// leave only [`upgrade::guarded`] makes.
+///
+/// # Errors
+/// Driver failures, or [`AuditError::NotWriteAhead`] when SQLite keeps
+/// another mode.
+fn switch_to_wal(conn: &Connection, _leave: &UpgradeLeave) -> Result<(), AuditError> {
+    let observed: String = conn
+        .query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))
+        .seal()?;
+    if !observed.eq_ignore_ascii_case("wal") {
+        return Err(AuditError::NotWriteAhead { observed });
+    }
+    Ok(())
 }
 
 /// Whether the file is below [`SCHEMA_VERSION`]. It takes no lock, so a

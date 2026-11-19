@@ -123,31 +123,13 @@ impl AuditDb {
             database,
             policy: Some(policy),
         };
-        // The journal mode is written into the file, so a file a newer build
-        // wrote is refused first, by a read, and left untouched.
-        db.with_conn(|conn| migrate::refuse_newer(conn)).await?;
-        // Written ahead, synced only at a checkpoint: a tool call's two rows
-        // wait on no disk sync, which on a busy disk can take seconds, and a
-        // committed row survives the app or serve ending however it ends. Only
-        // an OS crash or power loss can lose the last rows before a checkpoint.
-        // The mode lives in the file, so every process that opens it afterwards
-        // shares it; a rival holding the file is waited out like any other lock.
-        db.with_conn(|conn| {
-            let observed: String = conn
-                .query_row("PRAGMA journal_mode=WAL", (), |row| row.get(0))
-                .seal()?;
-            if !observed.eq_ignore_ascii_case("wal") {
-                return Err(AuditError::NotWriteAhead { observed });
-            }
-            conn.pragma_update(None, "synchronous", "NORMAL").seal()?;
-            Ok(())
-        })
-        .await?;
         // Several processes open this file at once whenever agents start
-        // together, and each must wait out a rival's migration rather than be
+        // together, and each must wait out a rival's upgrade rather than be
         // refused by its lock. Each migration step commits with its version
         // stamp or rolls back, so a refused attempt resumes at a step boundary.
-        db.with_conn(migrate::migrate).await?;
+        // A file a newer build wrote is refused by the first read, before the
+        // journal mode or anything else is written.
+        db.with_conn(migrate::migrate_file).await?;
         Ok(db)
     }
 
