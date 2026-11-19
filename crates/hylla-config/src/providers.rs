@@ -927,6 +927,20 @@ fn validate_wire_model(wire_model: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Whether a path segment starts as a pasted key does: `sk-`, or `Bearer ` with
+/// its space written as `%20` or `+`, in any case. As with
+/// [`screen_request_extra`], this refuses the plain mistakes only.
+fn path_carries_a_key(url: &Url) -> bool {
+    url.path_segments().is_some_and(|mut segments| {
+        segments.any(|segment| {
+            let segment = segment.to_ascii_lowercase();
+            ["sk-", "bearer%20", "bearer+"]
+                .iter()
+                .any(|start| segment.starts_with(start))
+        })
+    })
+}
+
 pub(crate) fn parse_base_url(
     provider: &ProviderRef,
     value: &str,
@@ -952,6 +966,12 @@ pub(crate) fn parse_base_url(
         return Err(ConfigError::InvalidProviderBaseUrl {
             provider: provider.as_str().to_owned(),
             reason: "expected an absolute http(s) base URL with a non-empty authority and no query, fragment, userinfo, whitespace, or control characters",
+        });
+    }
+    if parsed.as_ref().is_some_and(path_carries_a_key) {
+        return Err(ConfigError::InvalidProviderBaseUrl {
+            provider: provider.as_str().to_owned(),
+            reason: "has a path segment that starts with `sk-` or `Bearer `; Hylla stores no key, so name the key's environment variable in key_env_var instead",
         });
     }
     match parsed {
@@ -1561,6 +1581,44 @@ mod tests {
                 "{declared}: {err:?}"
             );
             assert_renders_no_value(&err, &declared);
+        }
+    }
+
+    /// A key pasted into the path of `base_url` is refused, and the refusal
+    /// renders no part of the URL. An ordinary path that only holds the same
+    /// letters stays accepted.
+    #[test]
+    fn a_key_in_the_base_url_path_is_refused() {
+        let provider = ProviderRef::parse("p").unwrap();
+        for url in [
+            format!("https://example.test/v1/sk-{PASTED}"),
+            format!("https://example.test/SK-{PASTED}/v1"),
+            format!("https://example.test/v1/Bearer%20{PASTED}"),
+            format!("https://example.test/v1/bearer+{PASTED}"),
+        ] {
+            let err = parse_base_url(&provider, &url)
+                .expect_err("a key in the base_url path must be refused");
+            assert!(
+                matches!(&err, ConfigError::InvalidProviderBaseUrl { provider, reason }
+                    if provider == "p" && reason.contains("path segment")),
+                "{err:?}"
+            );
+            assert_renders_no_value(&err, &url);
+
+            let mut setting = openrouter();
+            setting.base_url = url.clone();
+            let err = setting
+                .validate("openrouter")
+                .expect_err("the settings surface refuses it too");
+            assert_renders_no_value(&err, &url);
+        }
+        for url in [
+            "https://example.test/v1",
+            "https://example.test/v1/task-sk-runs",
+            "https://example.test/sky-1/v1",
+            "https://example.test/bearer/v1",
+        ] {
+            parse_base_url(&provider, url).expect("an ordinary path is accepted");
         }
     }
 
