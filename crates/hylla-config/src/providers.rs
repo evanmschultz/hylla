@@ -133,7 +133,8 @@ impl fmt::Display for EnvVarNameRefusal {
     }
 }
 
-/// Why a `request_extra` declaration looks like it carries a credential.
+/// Why a `request_extra` or `response_format` declaration looks like it carries
+/// a credential.
 ///
 /// It holds no value from the declaration. A field NAME is kept only after it
 /// matched the closed list of credential field names, so it is a word from
@@ -583,15 +584,16 @@ impl ProviderSetting {
                 });
             }
         }
-        // Shape only. The wire adapter re-checks when it builds its client and
-        // is the enforcing boundary; this one exists so a settings surface
+        // The wire adapter re-checks the shape when it builds its client and is
+        // the enforcing boundary for it; this check exists so a settings surface
         // refuses at the moment the operator types it, rather than at the first
-        // model call hours later.
+        // model call hours later. The credential screens are enforced here.
         if let Some(declared) = &self.response_format {
             json_object_shape(declared).map_err(|reason| ConfigError::InvalidResponseFormat {
                 provider: provider.as_str().to_owned(),
                 reason,
             })?;
+            screen_response_format(&provider, declared)?;
         }
         if let Some(declared) = &self.request_extra {
             json_object_shape(declared).map_err(|reason| ConfigError::InvalidRequestExtra {
@@ -687,13 +689,33 @@ fn json_object_shape(declared: &str) -> Result<(), String> {
 /// [`ConfigError::CredentialInRequestExtra`], naming the provider and never a
 /// value.
 pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
-    let Ok(parsed) = serde_json::from_str::<ExtraNode>(declared) else {
-        return Ok(());
-    };
-    let refuse = |reason| ConfigError::CredentialInRequestExtra {
-        provider: provider.as_str().to_owned(),
-        reason,
-    };
+    credential_in(declared).map_or(Ok(()), |reason| {
+        Err(ConfigError::CredentialInRequestExtra {
+            provider: provider.as_str().to_owned(),
+            reason,
+        })
+    })
+}
+
+/// Refuses a `response_format` that carries a credential, by the rules of
+/// [`screen_request_extra`]: it is sent to the provider in the same request body.
+///
+/// # Errors
+/// [`ConfigError::CredentialInResponseFormat`], naming the provider and never a
+/// value.
+fn screen_response_format(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
+    credential_in(declared).map_or(Ok(()), |reason| {
+        Err(ConfigError::CredentialInResponseFormat {
+            provider: provider.as_str().to_owned(),
+            reason,
+        })
+    })
+}
+
+/// The first credential a JSON declaration carries, at any depth. Text that is
+/// not JSON carries none here.
+fn credential_in(declared: &str) -> Option<RequestExtraCredential> {
+    let parsed = serde_json::from_str::<ExtraNode>(declared).ok()?;
     // A stack, not recursion, so a deep declaration cannot exhaust the stack.
     // Each entry carries how many string-held JSON levels it sits under.
     let mut pending = vec![(parsed, 0_u8)];
@@ -702,7 +724,7 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
             ExtraNode::Object(entries) => {
                 for (name, inner) in entries {
                     if is_credential_field_name(&name) {
-                        return Err(refuse(RequestExtraCredential::FieldName(name)));
+                        return Some(RequestExtraCredential::FieldName(name));
                     }
                     pending.push((inner, embedded));
                 }
@@ -717,10 +739,10 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
                         .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
                 };
                 if starts("bearer ") {
-                    return Err(refuse(RequestExtraCredential::BearerValue));
+                    return Some(RequestExtraCredential::BearerValue);
                 }
                 if starts("sk-") {
-                    return Err(refuse(RequestExtraCredential::SkValue));
+                    return Some(RequestExtraCredential::SkValue);
                 }
                 if embedded < MAX_EMBEDDED_JSON_DEPTH
                     && (head.starts_with('{') || head.starts_with('['))
@@ -732,7 +754,7 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
             ExtraNode::Other => {}
         }
     }
-    Ok(())
+    None
 }
 
 /// Splits a resolved `<provider>/<wire-model>` identifier, fail-loud.
@@ -1464,6 +1486,36 @@ mod tests {
                     if provider == "openrouter"),
                 "{declared}: {err:?}"
             );
+            assert_renders_no_value(&err, &declared);
+        }
+    }
+
+    /// Each plain way a key lands in `response_format`: a credential field
+    /// name beside the declared type, and a `Bearer ` or `sk-` value at depth.
+    fn response_formats_with_a_credential() -> [String; 3] {
+        [
+            format!(r#"{{"type":"json_object","api_key":"{PASTED}"}}"#),
+            format!(r#"{{"type":"json_object","x":{{"y":"Bearer {PASTED}"}}}}"#),
+            format!(r#"{{"type":"json_object","x":["sk-{PASTED}"]}}"#),
+        ]
+    }
+
+    /// The settings surface refuses a credential in `response_format` as it
+    /// does in `request_extra`, naming the field and no value.
+    #[test]
+    fn a_credential_in_response_format_is_refused_by_the_settings_surface() {
+        for declared in response_formats_with_a_credential() {
+            let mut setting = openrouter();
+            setting.response_format = Some(declared.clone());
+            let err = setting
+                .validate("openrouter")
+                .expect_err("a credential in response_format must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInResponseFormat { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
+            assert!(format!("{err}").contains("response_format"), "{err}");
             assert_renders_no_value(&err, &declared);
         }
     }

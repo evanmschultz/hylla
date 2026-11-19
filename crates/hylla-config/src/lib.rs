@@ -600,6 +600,20 @@ pub enum ConfigError {
         reason: providers::RequestExtraCredential,
     },
 
+    /// A `providers.<p>.response_format` declaration carries a credential. It is
+    /// sent to the provider as `request_extra` is, so it is refused the same
+    /// way. The reason holds no value from the declaration.
+    #[error(
+        "provider `{provider}` response_format {reason}; Hylla stores no key, so \
+         name the key's environment variable in key_env_var instead"
+    )]
+    CredentialInResponseFormat {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// Which rule fired, never the declared value.
+        reason: providers::RequestExtraCredential,
+    },
+
     /// Authless providers must not name an unused secret source.
     #[error(
         "provider `{provider}` uses auth_mode `none` but sets key_env_var; \
