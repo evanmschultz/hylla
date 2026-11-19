@@ -31,8 +31,8 @@ use crate::{
     artifact_mutation::{
         bump_mutation_epoch, mutation_epoch_in_transaction, reject_applied_checkpoint,
     },
-    scope_columns,
-    window::window_open,
+    edge_rows, node_rows, scope_columns,
+    window::{window_closed, window_open},
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -693,7 +693,7 @@ impl SqliteStorage {
                     detail: "InitializeContent target content must be non-blank".to_string(),
                 });
             }
-            if cs.nodes[0].version.version_end.is_some() {
+            if cs.nodes[0].version.is_closed() {
                 return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
@@ -709,11 +709,11 @@ impl SqliteStorage {
                 });
             }
             let created_at = cs.nodes[0].version.version_start;
-            if let Some(edge) = cs.edges.iter().find(|edge| {
-                edge.from != expect.node_id
-                    || edge.version.version_end.is_some()
-                    || edge.version.version_start != created_at
-            }) {
+            if let Some(edge) = cs
+                .edges
+                .iter()
+                .find(|edge| edge.from != expect.node_id || !edge.version.opened_at(created_at))
+            {
                 return Err(SqliteError::CasDrift {
                     id: expect.node_id.clone(),
                     cause: CasDriftCause::MalformedIntent,
@@ -913,7 +913,7 @@ impl SqliteStorage {
                 && cs.edges.len() == cs.nodes.len()
                 && cs.nodes.iter().all(|node| {
                     node.core.kind == "work.receipt"
-                        && node.version.version_end.is_none()
+                        && node.version.is_open()
                         && routes
                             .iter()
                             .filter(|route| {
@@ -1722,7 +1722,7 @@ fn reject_non_advancing_veracity(
         // anchor yet leave the identity with NO open row — a silent-eviction the
         // CAS otherwise succeeds through, so the very veracity we claim to write
         // lands on a dead row. Reject LOUD before any transaction opens.
-        if node.version.version_end.is_some() {
+        if node.version.is_closed() {
             return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::MalformedIntent,
@@ -1806,7 +1806,7 @@ fn validate_enrichment_submit_batch(
             ClobberRemedy::EnrichmentSubmit,
         )?;
     }
-    if target.version.version_end.is_some() {
+    if target.version.is_closed() {
         return Err(malformed(
             "EnrichmentSubmit target payload must be an open window",
         ));
@@ -1910,7 +1910,7 @@ fn validate_concept_mint(
             "ConceptMutation mint must carry concept.Concept",
         ));
     }
-    if node.version.version_end.is_some() {
+    if node.version.is_closed() {
         return Err(malformed(
             node.core.id.clone(),
             "ConceptMutation mint payload must be open",
@@ -2071,7 +2071,7 @@ fn validate_concept_mutation_batch(
                 let retired = retirements.contains(&node.core.id);
                 let expected_alias = expected_aliases.contains(&node.core.id);
                 if node.core.kind.as_str() == "concept.ConceptAlias"
-                    && node.version.version_end.is_none()
+                    && node.version.is_open()
                     && retirements
                         .iter()
                         .any(|target| node.core.content.as_deref() == Some(target.as_str()))
@@ -2088,10 +2088,10 @@ fn validate_concept_mutation_batch(
                     ));
                 }
                 if retired {
-                    let closes_concept = node.core.kind.as_str() == "concept.Concept"
-                        && node.version.version_end.is_some();
-                    let replaces_with_alias = node.core.kind.as_str() == "concept.ConceptAlias"
-                        && node.version.version_end.is_none();
+                    let closes_concept =
+                        node.core.kind.as_str() == "concept.Concept" && node.version.is_closed();
+                    let replaces_with_alias =
+                        node.core.kind.as_str() == "concept.ConceptAlias" && node.version.is_open();
                     if !closes_concept && !replaces_with_alias {
                         return Err(malformed(
                             node.core.id.clone(),
@@ -2167,7 +2167,7 @@ fn validate_concept_mutation_batch(
                         "alias-of edge endpoints are outside the anchored concept/alias inventory or lack a paired alias node",
                     ));
                 }
-                if edge.version.version_end.is_none() && retirements.contains(&edge.to) {
+                if edge.version.is_open() && retirements.contains(&edge.to) {
                     return Err(malformed(
                         edge.from.clone(),
                         "open alias-of edge cannot target a concept retiring in the same mutation",
@@ -2372,10 +2372,7 @@ fn write_batch(
         // endpoint is this row's own `version_end` when it states one, else the
         // `version_start` that closed the prior window.
         if closed > 0 {
-            let close_at = node
-                .version
-                .version_end
-                .unwrap_or(node.version.version_start);
+            let close_at = node.version.last_stamp();
             if !is_gdd_working_band(close_at) {
                 outcome.committed_node_closes.push(node.core.id.clone());
             }
@@ -2501,7 +2498,7 @@ fn evict_paths(
     let readded_open: BTreeSet<&str> = cs
         .nodes
         .iter()
-        .filter(|n| n.version.version_end.is_none())
+        .filter(|n| n.version.is_open())
         .map(|n| n.core.id.as_str())
         .collect();
     // Identities the batch RE-STATES with a pre-closed window → id → that row's
@@ -2510,7 +2507,7 @@ fn evict_paths(
     // up-front, so first-wins insert is unambiguous.
     let mut restated_close: BTreeMap<&str, Snapshot> = BTreeMap::new();
     for n in &cs.nodes {
-        if n.version.version_end.is_some() {
+        if n.version.is_closed() {
             restated_close
                 .entry(n.core.id.as_str())
                 .or_insert(n.version.version_start);
@@ -2628,13 +2625,7 @@ fn evict_paths(
                 continue;
             }
             SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-            tx.prepare_cached(concat!(
-                "UPDATE nodes SET version_end = ?1
-                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                   AND node_id = ?5 AND version_start = ?6 AND ",
-                window_open!()
-            ))?
-            .execute((
+            tx.prepare_cached(node_rows::CLOSE_AT_EVICT_SQL)?.execute((
                 close_at.value(),
                 scope_kind,
                 artifact_id,
@@ -2894,11 +2885,11 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
     let reopened: HashSet<(String, String, String, String)> = cs
         .edges
         .iter()
-        .filter(|e| e.version.version_end.is_none())
+        .filter(|e| e.version.is_open())
         .map(identity)
         .collect();
     let mut restated_at: HashMap<(String, String, String, String), Snapshot> = HashMap::new();
-    for e in cs.edges.iter().filter(|e| e.version.version_end.is_some()) {
+    for e in cs.edges.iter().filter(|e| e.version.is_closed()) {
         restated_at
             .entry(identity(e))
             .or_insert(e.version.version_start);
@@ -3007,14 +2998,7 @@ fn close_incident_edges(tx: &Connection, ctx: IncidentCloseCtx<'_>) -> Result<u6
             ClobberRemedy::Ingest,
         )?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
-        tx.prepare_cached(concat!(
-            "UPDATE edges SET version_end = ?1
-             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-               AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-               AND version_start = ?9 AND ",
-            window_open!()
-        ))?
-        .execute((
+        tx.prepare_cached(edge_rows::CLOSE_AT_EVICT_SQL)?.execute((
             close_at.value(),
             scope_kind,
             artifact_id,
@@ -3269,7 +3253,7 @@ fn validate_create_group_batch(
         return malformed("CreateGroup nodes must use a committed version_start".to_string());
     }
     for node in &cs.nodes {
-        if node.version.version_start != created_at || node.version.version_end.is_some() {
+        if !node.version.opened_at(created_at) {
             return malformed(format!(
                 "CreateGroup node {} must be open at the group's version_start",
                 node.core.id.as_str()
@@ -3297,9 +3281,7 @@ fn validate_create_group_batch(
         if anchors.contains_key(&edge.from) {
             !is_move(edge, moves, created_at)
         } else {
-            edge.version.version_end.is_some()
-                || edge.version.version_start != created_at
-                || !cs.nodes.iter().any(|n| n.core.id == edge.from)
+            !edge.version.opened_at(created_at) || !cs.nodes.iter().any(|n| n.core.id == edge.from)
         }
     }) {
         return malformed(format!(
@@ -3319,8 +3301,8 @@ fn is_move(edge: &Edge, moves: &BTreeMap<NodeId, String>, created_at: Snapshot) 
         .get(&edge.from)
         .is_some_and(|kind| edge.relation_kind.as_deref() == Some(kind.as_str()));
     let window = &edge.version;
-    let opened = window.version_start == created_at && window.version_end.is_none();
-    let closed = window.version_start < created_at && window.version_end == Some(created_at);
+    let opened = window.opened_at(created_at);
+    let closed = window.started_before(created_at) && window.ends_at(created_at);
     named && (opened || closed)
 }
 
@@ -3377,7 +3359,7 @@ fn gate_create_group(
         // must name the row still open, or a rival moved it first.
         if anchors.contains_key(&edge.from) {
             let open = open_edge_start(tx, scope_kind, artifact_id, branch, edge)?;
-            let closing = edge.version.version_end.is_some();
+            let closing = edge.version.is_closed();
             let expected = closing.then_some(edge.version.version_start.value());
             if open != expected {
                 return Err(SqliteError::CasDrift {
@@ -4153,7 +4135,7 @@ fn reject_stale_landing(
     cs: &ChangeSet,
 ) -> Result<(), SqliteError> {
     let high = crate::reads::scope_high_water(tx, scope_kind, artifact_id, branch, format, None)?;
-    let landing = |window: SnapshotWindow| window.version_end.unwrap_or(window.version_start);
+    let landing = |window: SnapshotWindow| window.last_stamp();
     let lowest = cs
         .nodes
         .iter()
@@ -4234,18 +4216,14 @@ fn validate_retire_batch(
         let id = &node.core.id;
         let window = node.version;
         if let Some(anchor) = anchors.get(id) {
-            if window.version_end.is_none() || window.version_start != anchor.expected_version_start
-            {
+            if window.is_open() || window.version_start != anchor.expected_version_start {
                 return Err(malformed(
                     id,
                     "Retire node row must close the anchored window".to_string(),
                 ));
             }
         } else if creates.contains(id) {
-            if close.is_none()
-                || window.version_end.is_some()
-                || Some(window.version_start) != close
-            {
+            if !close.is_some_and(|at| window.opened_at(at)) {
                 return Err(malformed(
                     id,
                     "Retire create row must open where the gated node closes".to_string(),
@@ -4273,7 +4251,7 @@ fn validate_retire_batch(
     }
     if let Some(edge) = cs.edges.iter().find(|edge| {
         let born = |id: &NodeId| absent.contains(id) || creates.contains(id);
-        edge.version.version_end.is_none()
+        edge.version.is_open()
             || !(anchors.contains_key(&edge.from) || anchors.contains_key(&edge.to))
             || born(&edge.from)
             || born(&edge.to)
@@ -4474,7 +4452,7 @@ fn validate_alias_transitions(
                 "concept.ConceptAlias cannot target itself".to_string(),
             ));
         }
-        if node.version.version_end.is_none() && retirements.contains(target) {
+        if node.version.is_open() && retirements.contains(target) {
             return Err(malformed(
                 source.clone(),
                 "open concept alias cannot target a concept retiring in the same mutation"
@@ -4483,11 +4461,11 @@ fn validate_alias_transitions(
         }
         let open_batch = batch_edges
             .iter()
-            .filter(|edge| edge.from == *source && edge.version.version_end.is_none())
+            .filter(|edge| edge.from == *source && edge.version.is_open())
             .collect::<Vec<_>>();
         let closed_batch = batch_edges
             .iter()
-            .filter(|edge| edge.from == *source && edge.version.version_end.is_some())
+            .filter(|edge| edge.from == *source && edge.version.is_closed())
             .collect::<Vec<_>>();
         let live = live_alias_projections(tx, source)?;
 
@@ -4571,7 +4549,7 @@ fn validate_alias_transitions(
                 || !open_batch.is_empty()
                 || closed_batch
                     .iter()
-                    .any(|edge| edge.version.version_end != Some(node_end))
+                    .any(|edge| !edge.version.ends_at(node_end))
             {
                 return Err(malformed(source.clone(), CLOSE_ONLY.to_string()));
             }
@@ -4586,7 +4564,7 @@ fn validate_alias_transitions(
                 || open_batch[0].version.version_start != node.version.version_start
                 || closed_batch
                     .iter()
-                    .any(|edge| edge.version.version_end != Some(node.version.version_start))
+                    .any(|edge| !edge.version.ends_at(node.version.version_start))
             {
                 return Err(malformed(source.clone(), RETARGET.to_string()));
             }
@@ -4798,14 +4776,18 @@ fn describe_window(start: i64, end: Option<i64>) -> String {
 }
 
 /// The closed-history read [`reject_closed_window_overlap`] makes.
-pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = "SELECT version_start, version_end FROM nodes
+pub(crate) const CLOSED_WINDOW_OVERLAP_SQL: &str = concat!(
+    "SELECT version_start, version_end FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NOT NULL
+               AND ",
+    window_closed!(),
+    "
                AND version_start <> ?5
                AND ?5 < version_end
                AND (?6 IS NULL OR version_start < ?6)
              ORDER BY version_start
-             LIMIT 1";
+             LIMIT 1"
+);
 
 /// Refuses an incoming node window that INTERSECTS an already-CLOSED window of
 /// the same identity.
@@ -4860,47 +4842,12 @@ fn reject_closed_window_overlap(
     })
 }
 
-/// The node row write. One text, so every row of a batch runs on the one
-/// statement the connection's cache holds for it.
-const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
-            (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json, split_label_json, structural_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-         ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
-            kind = excluded.kind,
-            name = excluded.name,
-            file_path = excluded.file_path,
-            locator_json = excluded.locator_json,
-            version_end = excluded.version_end,
-            enrichment_json = excluded.enrichment_json,
-            enrichment_status = excluded.enrichment_status,
-            review_due = excluded.review_due,
-            review_pass = excluded.review_pass,
-            content = excluded.content,
-            veracity = excluded.veracity,
-            embedding_rejected = excluded.embedding_rejected,
-            external_calls_json = excluded.external_calls_json,
-            split_label_json = excluded.split_label_json,
-            structural_only = excluded.structural_only";
-
-/// The edge row write, as [`NODE_UPSERT_SQL`] is the node's.
-const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
-            (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end,
-             span_ordinal, span_start, span_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
-         DO UPDATE SET
-            algo_provenance = excluded.algo_provenance,
-            confidence = excluded.confidence,
-            confidence_tier = excluded.confidence_tier,
-            veracity = excluded.veracity,
-            version_end = excluded.version_end,
-            span_ordinal = excluded.span_ordinal,
-            span_start = excluded.span_start,
-            span_end = excluded.span_end";
+pub(crate) use crate::edge_rows::{
+    EDGE_COLUMNS, EDGE_UPSERT_SQL, FRESH_EDGE_ROWS, FULL_FRESH_EDGE_SQL, edge_upsert_rows_sql,
+};
+pub(crate) use crate::node_rows::{
+    FRESH_NODE_ROWS, FULL_FRESH_NODE_SQL, NODE_COLUMNS, NODE_UPSERT_SQL, node_upsert_rows_sql,
+};
 
 /// The open-window read every node row of a scope holding rows makes first.
 pub(crate) const OPEN_NODE_WINDOW_SQL: &str = concat!(
@@ -4965,27 +4912,6 @@ fn apply_node(
     Ok(closed)
 }
 
-/// Rows per statement when a scope that holds no node row is written. The
-/// statement binds every column of every row, so this times the column count
-/// stays inside SQLite's bound-parameter limit, which a test checks.
-const FRESH_NODE_ROWS: usize = 500;
-
-/// The columns of one node row, as [`NODE_UPSERT_SQL`] binds them.
-const NODE_COLUMNS: usize = 20;
-
-/// The node row write for `rows` rows in one statement: the same columns and
-/// the same conflict rule as [`NODE_UPSERT_SQL`], whose text it is built from.
-fn node_upsert_rows_sql(rows: usize) -> String {
-    let (head, rest) = NODE_UPSERT_SQL
-        .split_once("VALUES (")
-        .expect("the node write names its values");
-    let (_, conflict) = rest
-        .split_once(')')
-        .expect("the node write closes its values");
-    let row = format!("({})", vec!["?"; NODE_COLUMNS].join(", "));
-    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
-}
-
 /// Writes every node of a scope that holds no node row, [`FRESH_NODE_ROWS`]
 /// to a statement.
 ///
@@ -5020,10 +4946,6 @@ fn insert_fresh_nodes(
     }
     Ok(())
 }
-
-/// [`node_upsert_rows_sql`] for a full chunk, built once.
-static FULL_FRESH_NODE_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| node_upsert_rows_sql(FRESH_NODE_ROWS));
 
 /// One node's row, in [`NODE_UPSERT_SQL`]'s column order.
 fn node_row(
@@ -5124,17 +5046,19 @@ fn reject_closed_edge_window_overlap(
     new_start: i64,
     new_end: Option<i64>,
 ) -> Result<(), SqliteError> {
-    let mut stmt = tx.prepare_cached(
+    let mut stmt = tx.prepare_cached(concat!(
         "SELECT version_start, version_end FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
-               AND version_end IS NOT NULL
+               AND ",
+        window_closed!(),
+        "
                AND version_start <> ?8
                AND ?8 < version_end
                AND (?9 IS NULL OR version_start < ?9)
              ORDER BY version_start
-             LIMIT 1",
-    )?;
+             LIMIT 1"
+    ))?;
     let mut rows = stmt.query(rusqlite::params![
         scope_kind,
         artifact_id,
@@ -5231,27 +5155,6 @@ fn apply_edge(
     Ok(closed)
 }
 
-/// Rows per statement when a scope that holds no edge row is written. The
-/// statement binds every column of every row, so this times the column count
-/// stays inside SQLite's bound-parameter limit, as [`FRESH_NODE_ROWS`] does.
-const FRESH_EDGE_ROWS: usize = 500;
-
-/// The columns of one edge row, as [`EDGE_UPSERT_SQL`] binds them.
-const EDGE_COLUMNS: usize = 16;
-
-/// The edge row write for `rows` rows in one statement: the same columns and
-/// the same conflict rule as [`EDGE_UPSERT_SQL`], whose text it is built from.
-fn edge_upsert_rows_sql(rows: usize) -> String {
-    let (head, rest) = EDGE_UPSERT_SQL
-        .split_once("VALUES (")
-        .expect("the edge write names its values");
-    let (_, conflict) = rest
-        .split_once(')')
-        .expect("the edge write closes its values");
-    let row = format!("({})", vec!["?"; EDGE_COLUMNS].join(", "));
-    format!("{head}VALUES {}{conflict}", vec![row; rows].join(", "))
-}
-
 /// Writes every edge of a scope that holds no edge row, [`FRESH_EDGE_ROWS`]
 /// to a statement.
 ///
@@ -5285,10 +5188,6 @@ fn insert_fresh_edges(
     }
     Ok(())
 }
-
-/// [`edge_upsert_rows_sql`] for a full chunk, built once.
-static FULL_FRESH_EDGE_SQL: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| edge_upsert_rows_sql(FRESH_EDGE_ROWS));
 
 /// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
 /// and the many-row write bind this, so the two cannot store different values.
@@ -5402,13 +5301,7 @@ fn close_open_node_window(
     // comparison re-derived here.
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.prepare_cached(concat!(
-        "UPDATE nodes SET version_end = ?1
-         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-           AND version_start = ?6 AND ",
-        window_open!()
-    ))?
-    .execute((
+    tx.prepare_cached(node_rows::CLOSE_AT_APPLY_SQL)?.execute((
         new_start,
         scope_kind,
         artifact_id,
@@ -5489,14 +5382,7 @@ fn close_open_edge_window(
 
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
-    tx.prepare_cached(concat!(
-        "UPDATE edges SET version_end = ?1
-         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-           AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
-           AND version_start = ?9 AND ",
-        window_open!()
-    ))?
-    .execute((
+    tx.prepare_cached(edge_rows::CLOSE_AT_APPLY_SQL)?.execute((
         new_start,
         scope_kind,
         artifact_id,
@@ -5519,6 +5405,7 @@ mod tests {
         ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
         Scope, SnapshotWindow, corpus_concept_namespace,
     };
+    use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
     use tokio::sync::Barrier;
 
@@ -5567,10 +5454,21 @@ mod tests {
             .await
             .expect("closed corpus node");
         let stored_id = orphan_id.clone();
-        storage.conn.with_conn(move |conn| {
-            conn.execute("INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)", (stored_id.as_str(), first.value()))?;
-            Ok(())
-        }).await.expect("legacy open vector");
+        storage
+            .conn
+            .with_conn(move |conn| {
+                EmbeddingRow::new(
+                    ScopeKey::corpus(),
+                    stored_id.as_str(),
+                    "content",
+                    vec![0u8; 32],
+                    Window::open(first.value()),
+                )
+                .insert(conn)?;
+                Ok(())
+            })
+            .await
+            .expect("legacy open vector");
         let source = node_at(first.value());
         let source_id = source.core.id.clone();
         storage
@@ -5662,10 +5560,14 @@ mod tests {
         storage
             .conn
             .with_conn(move |conn| {
-                conn.execute(
-                    "INSERT INTO node_embeddings (scope_kind,artifact_id,branch,node_id,facet,embedding,version_start) VALUES ('corpus','','',?,'content',zeroblob(32),?)",
-                    (stored_id.as_str(), live.value()),
-                )?;
+                EmbeddingRow::new(
+                    ScopeKey::corpus(),
+                    stored_id.as_str(),
+                    "content",
+                    vec![0u8; 32],
+                    Window::open(live.value()),
+                )
+                .insert(conn)?;
                 Ok(())
             })
             .await

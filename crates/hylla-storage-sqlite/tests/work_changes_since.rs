@@ -385,6 +385,94 @@ async fn one_new_item_among_many_costs_the_same_at_100_and_5000() {
     }
 }
 
+fn closed_edge(edge: &Edge, at: Snapshot) -> Edge {
+    let mut edge = edge.clone();
+    edge.version = SnapshotWindow {
+        version_start: edge.version.version_start,
+        version_end: Some(at),
+    };
+    edge
+}
+
+/// The reads of closed rows seek the closes above the cursor. A read that
+/// walked every closed row of the scope would return the same changes, so only
+/// its work shows the difference.
+#[tokio::test]
+async fn one_new_close_among_many_closed_rows_costs_the_same_at_100_and_5000() {
+    for format in FORMATS {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = board(&dir.path().join("work.db"), format).await;
+        land(&store, |at| (vec![card("anchor", &["R"], at)], vec![])).await;
+        let anchor = id("card/anchor");
+        let comment = |name: &str, at| item("comment", name, &[], at);
+        let on_anchor = |name: &str, at| edge(&id(&format!("comment/{name}")), "on", &anchor, at);
+        let mut costs = Vec::new();
+        let mut seeded = 0;
+        for total in [100_usize, 5_000] {
+            let old: Vec<String> = (seeded..total).map(|n| format!("old{n:05}")).collect();
+            let last = format!("last{total}");
+            seeded = total;
+            let opened_at = land(&store, |at| {
+                let names = old.iter().chain([&last]);
+                (
+                    names.clone().map(|name| comment(name, at)).collect(),
+                    names.map(|name| on_anchor(name, at)).collect(),
+                )
+            })
+            .await;
+            land(&store, |at| {
+                (
+                    old.iter()
+                        .map(|name| closed(&comment(name, opened_at), at))
+                        .collect(),
+                    old.iter()
+                        .map(|name| closed_edge(&on_anchor(name, opened_at), at))
+                        .collect(),
+                )
+            })
+            .await;
+            let cursor = store.high_water(&scope()).await.expect("cursor");
+            let closed_last = land(&store, |at| {
+                (
+                    vec![closed(&comment(&last, opened_at), at)],
+                    vec![closed_edge(&on_anchor(&last, opened_at), at)],
+                )
+            })
+            .await;
+            let (read, _payload, steps) = measured(&store, &["R"], cursor).await;
+            eprintln!(
+                "WORK_CHANGES_COST {format:?} one_close_among={total} vm_steps={steps} changes={}",
+                read.changes.len()
+            );
+            assert!(
+                read.changes.contains(&closed_at(
+                    id(&format!("comment/{last}")),
+                    "work.comment",
+                    closed_last
+                )),
+                "{format:?}: {:?}",
+                read.changes
+            );
+            assert!(
+                read.changes.contains(&WorkChange::Edge {
+                    from: id(&format!("comment/{last}")),
+                    to: anchor.clone(),
+                    relation: Some("on".into()),
+                    seq: closed_last,
+                    closed: true,
+                }),
+                "{format:?}: {:?}",
+                read.changes
+            );
+            costs.push((steps, read.changes.len()));
+        }
+        assert_eq!(
+            costs[0], costs[1],
+            "{format:?}: the read's VM work must not grow with the closed rows"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_row_committed_by_another_handle_during_reads_is_seen_exactly_once() {
     /// Writes the other handle makes, each its own commit.

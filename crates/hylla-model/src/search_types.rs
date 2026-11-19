@@ -1,11 +1,11 @@
 //! `SearchQuery` / `SearchHit` — the shapes behind the storage-level `search`
-//! capability (SPEC §5.9 "beating Grep on library-name lookups").
+//! capability ("beating Grep on library-name lookups").
 //!
-//! Two SPEC-driven corrections vs the Go MVP's search surface:
+//! Two corrections vs the Go MVP's search surface:
 //! the Go MVP had a schema asymmetry where the hybrid `hylla.search`
 //! took a singular `field` while `hylla.search.keyword` took plural
-//! `fields` — this type unifies on plural `fields` everywhere. Second, SPEC
-//! §5.9 calls out an **imports facet**: "find imports of `glamour`" must hit
+//! `fields` — this type unifies on plural `fields` everywhere. Second, an
+//! **imports facet**: "find imports of `glamour`" must hit
 //! a dedicated import-site filter, not fall back to arbitrary content
 //! matching, so `imports` is a first-class field rather than folded into
 //! free-text `query`.
@@ -22,9 +22,9 @@ use crate::veracity::Veracity;
 /// A search request against the storage `search` capability.
 ///
 /// `fields` names which indexed fields to match `query` against (e.g.
-/// `name`, `body`) — plural per the SPEC §3.2.7 schema-unification ruling.
-/// `imports` is the dedicated import-site facet (SPEC §5.9); `language`
-/// narrows to one ingested language's hits (SPEC §6.4: hits carry a
+/// `name`, `body`) — plural per the schema-unification ruling.
+/// `imports` is the dedicated import-site facet; `language`
+/// narrows to one ingested language's hits (hits carry a
 /// `language` field, and per-language filtering is a documented consumer
 /// option); `kind` is a **strict filter** (WHERE-clause exact-match, never a
 /// ranking boost) on the matched node's structural kind — a verified bake-off
@@ -35,7 +35,7 @@ use crate::veracity::Veracity;
 /// "imports of glamour, Go only, kind X" without depending on tokenizer
 /// heuristics to infer facets from free text.
 ///
-/// `after` resumes a previously-truncated [`crate::Page`] (SPEC §1.1.22 NO
+/// `after` resumes a previously-truncated [`crate::Page`] (NO
 /// SILENT CAPS: a page reported truncated must actually be walkable) — it
 /// carries whatever opaque [`Cursor`] the adapter's own `search` previously
 /// returned as `next_cursor`, and only that adapter's `search` may interpret
@@ -63,7 +63,7 @@ pub struct SearchQuery {
     /// compiling with default-`None` HEAD semantics. This is deliberately NOT
     /// the final contract — unit B3 makes the snapshot MANDATORY at the MCP
     /// layer, where a `version`/git-hash range RESOLVES to a
-    /// [`SnapshotPredicate`] (SPEC §3.1.2, F12: storage stays snapshot-domain)
+    /// [`SnapshotPredicate`] (F12: storage stays snapshot-domain)
     /// and an absent/unresolvable pin is a fail-loud error, never a silent HEAD
     /// default. Storage honors `Some(pred)` with the SAME comparator + working-
     /// band exclusion the node/edge reads use; `None` selects the open window.
@@ -80,7 +80,7 @@ pub struct SearchQuery {
 
 /// One search result.
 ///
-/// Carries `language` on every hit (SPEC §6.4: cross-language searches
+/// Carries `language` on every hit (cross-language searches
 /// return matches from every ingested language adapter, and callers narrow
 /// by language at their option) and a `score` so a caller can rank/cut a
 /// hybrid (keyword + vector) result set without re-deriving relevance.
@@ -176,7 +176,7 @@ impl MatchTier {
 
 /// How a vector search chooses its neighbours.
 ///
-/// Absent declaration = [`VectorSearchMode::Exact`] (DL-345 item 6): exact is
+/// Absent declaration = [`VectorSearchMode::Exact`]: exact is
 /// never silently traded for speed. Approximate is reachable only by
 /// declaration and carries its own parameter, never a compiled one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

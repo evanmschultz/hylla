@@ -29,14 +29,14 @@ use crate::scope::{Scope, corpus_concept_namespace};
 use crate::snapshot::SnapshotWindow;
 
 /// Deterministic xxHash64 fingerprint of a node's CONTENT-defining fields — the
-/// second CAS anchor a locator-less paper root has (DL-44), keyed alongside
-/// `version_start` on the [`crate::ChangeSet`] §14.4 `VeracityWrite` path.
+/// second CAS anchor a locator-less paper root has, keyed alongside
+/// `version_start` on the [`crate::ChangeSet`] `VeracityWrite` path.
 ///
 /// WHY it exists: `version_start` alone is NOT a sufficient CAS token for a
 /// veracity write. A same-`version_start` in-place re-apply (the idempotent /
 /// crash wipe+redo path) mutates a paper root's content WITHOUT advancing the
 /// snapshot, so a stale-read veracity CAS gated on `version_start` only would
-/// pass and clobber the concurrent re-ingest (DL-43 MAJOR-1). A code node closes
+/// pass and clobber the concurrent re-ingest. A code node closes
 /// this via its locator's `region_hash`; a paper root has no locator, so this
 /// content fingerprint IS its region-hash analog (the GDD anchor idiom).
 ///
@@ -81,7 +81,7 @@ pub fn content_fingerprint(
         Some(l) => {
             buf.push(1);
             // `file_path` IS structural content: a re-ingest that relocates a
-            // node to a new path rewrites it (DL-46.4), so a same-`version_start`
+            // node to a new path rewrites it, so a same-`version_start`
             // in-place move must read as content drift and reject a stale
             // VeracityWrite CAS — folding the path in is what makes it. `start_
             // line/col`/`end_line/col` are excluded as DERIVED/REDUNDANT, NOT as
@@ -113,7 +113,7 @@ pub fn content_fingerprint(
 /// `hylla-ingest`'s `builder::registry::bookkeeping_node`.
 ///
 /// Public here because [`NodeCore::embedding_eligibility`] is the single
-/// authority over §6.3.2 embed-pass entry, and its bookkeeping arm matches this
+/// authority over embed-pass entry, and its bookkeeping arm matches this
 /// kind EXACTLY — never a `registry.*` prefix glob, so a future real
 /// `registry.*` content node is not silently excluded. Downstream filters keep
 /// their own lists; this is the model-level spelling the embed/enrich gates
@@ -125,7 +125,7 @@ pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 /// the ordered piece edges whose offsets are file-relative.
 ///
 /// OUTSIDE the `code.` namespace by construction: a code node is a language
-/// unit, and no language calls a file one (DL-348 item 2). The prefix is what
+/// unit, and no language calls a file one. The prefix is what
 /// routes a node to a per-language parser-kind declaration, and no declaration
 /// can speak for a node Hylla's own builder mints.
 ///
@@ -137,17 +137,17 @@ pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 /// [`EmbeddingIneligibleReason::NoContent`] for a file that HAS bytes.
 pub const SOURCE_FILE_KIND: &str = "file.Source";
 
-/// Whether a node may enter the §6.3.2 structural-exit content-embedding pass.
+/// Whether a node may enter the structural-exit content-embedding pass.
 ///
 /// Purely STRUCTURAL: derived from `kind`/`content`/`locator` alone — no model,
 /// tokenizer, cap, or I/O. It answers "is there, in principle, content to
 /// embed?", never "did the embed succeed?".
 ///
 /// **Not `embedding_rejected`.** [`NodeCore::embedding_rejected`] is the
-/// QUERYABLE half of SPEC §1.1.17/§6.3.2's vector-OR-rejected XOR: the pass RAN
+/// QUERYABLE half of the vector-OR-rejected XOR: the pass RAN
 /// and refused an over-cap input. Structural ineligibility sits OUTSIDE that
 /// XOR — an ineligible node gets neither a vector nor the flag, and B1R reports
-/// the two populations SEPARATELY (SPEC §6.3.2: "Contentless ineligible nodes
+/// the two populations SEPARATELY ("Contentless ineligible nodes
 /// are reported separately and never masquerade as rejection").
 ///
 /// Derives are ordinary typed equality/debug/copy only: this is a computed
@@ -169,7 +169,7 @@ pub enum EmbeddingEligibility {
     /// Embedding `name`/`kind` in its place would persist a fabricated vector.
     ///
     /// **When those bytes are not valid UTF-8**, B1R MUST emit a TYPED, REPORTED
-    /// per-item outcome for that node (the §6.3.2 index-preserving per-item
+    /// per-item outcome for that node (the index-preserving per-item
     /// result shape, siblings unaffected) — NEVER `String::from_utf8_lossy`
     /// (a silently degraded vector over replacement characters) and NEVER
     /// `name`/`kind` substitution. Structural eligibility says only that bytes
@@ -194,7 +194,7 @@ pub enum EmbeddingEligibility {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddingIneligibleReason {
     /// Exactly [`SLOT_ANCHOR_KIND`] — a slug-slot shadow row, never a semantic
-    /// unit. Wins over EVERY other signal (DL-124), including a malformed
+    /// unit. Wins over EVERY other signal, including a malformed
     /// anchor that somehow carries content and/or a locator: such a row's vector
     /// would pollute similarity search regardless of its payload.
     Bookkeeping,
@@ -303,7 +303,7 @@ pub enum NodeError {
     #[error("node version window invalid: {0}")]
     InvalidWindow(#[from] ModelError),
     /// `veracity`, when present, is a durable external-fact weight defined on
-    /// `[0.0, 1.0]` (DL-33 OQ1) — mirrors [`crate::edge::EdgeError`]'s
+    /// `[0.0, 1.0]` — mirrors [`crate::edge::EdgeError`]'s
     /// `ConfidenceOutOfRange`. `None` (no external fact) is always valid;
     /// out-of-band `Some` fails loud, never clamped. The interval itself is
     /// [`crate::Veracity`]'s, so this arm and [`crate::SearchHit`]'s field
@@ -324,7 +324,7 @@ pub enum NodeError {
     #[error("node scope invalid: {0}")]
     InvalidScope(ModelError),
     /// A node of the plain-text route without its label, or a label no size
-    /// could have cut at (DL-386 item 2). Refused at the write boundary, so
+    /// could have cut at. Refused at the write boundary, so
     /// no path can store a size-cut node a reader takes for a structural one.
     #[error(
         "node {id} (kind {kind}) must carry the `plain-text` label with its splitter version and a non-zero size"
@@ -345,7 +345,7 @@ pub enum NodeError {
 // reason). `PartialEq` covers every equality assertion in the crate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeCore {
-    /// Stable hierarchical identifier (SPEC §6.9).
+    /// Stable hierarchical identifier.
     pub id: NodeId,
     /// Where this node lives: one artifact, or corpus-wide (concepts only).
     pub scope: Scope,
@@ -354,18 +354,18 @@ pub struct NodeCore {
     /// Human-readable display name.
     pub name: SmolStr,
     /// Byte-range/hash locator bundle; `None` for non-byte-addressable
-    /// content (PDF/EPUB pages, `Position == nil` per SPEC §6.6).
+    /// content (PDF/EPUB pages, `Position == nil`).
     pub locator: Option<Locator>,
     /// Raw text a node carries directly. Presence is NOT "locator-less only" —
     /// the ACTUAL producer shapes (byte-verified) are:
     ///
-    /// * **Locator-less + content**: PDF/EPUB page text (SPEC §6.6.6;
-    ///   `hylla-ingest` `builder::docload` `page_node`, `Some(text)` iff
-    ///   non-empty) and — since E6/DL-89 (R6 closed) — a `concept.*` node's
+    /// * **Locator-less + content**: PDF/EPUB page text (`hylla-ingest`
+    ///   `builder::docload` `page_node`, `Some(text)` iff non-empty) and — since E6 (R6
+    ///   closed) — a `concept.*` node's
     ///   grounded summary, whose durable home IS this field (a corpus concept
     ///   node is locator-less, so its summary has nowhere else to live).
     /// * **`file.Source`**: carries the WHOLE file source (`builder::code`
-    ///   `file_node`, DL-45 full conformance) so a skill/enrichment reader never
+    ///   `file_node`, full conformance) so a skill/enrichment reader never
     ///   re-reads disk; `None` iff the file is not valid UTF-8.
     /// * **Declarations and tier-2 sites**: carry the EXACT source slice of
     ///   their locator's byte range (`builder::code` `decl_node`, tier-2 site
@@ -383,7 +383,7 @@ pub struct NodeCore {
     /// is a per-kind producer convention, not an invariant.
     pub content: Option<String>,
     /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
-    /// 2026-07-12; DL-33 OQ1) — `veracity` ≠ `confidence` (provenance trust)
+    /// 2026-07-12) — `veracity` ≠ `confidence` (provenance trust)
     /// ≠ `activation` (usage). `None` = NO external fact asserted, the ONLY
     /// truthful legacy value: writing `1.0` as a fabricated measurement is
     /// forbidden (OQ1). Flows through `apply()`; validated in `[0.0, 1.0]`
@@ -392,8 +392,8 @@ pub struct NodeCore {
     #[serde(default)]
     pub veracity: Option<f32>,
     /// `true` when the structural-exit embed pass REJECTED this node's content
-    /// as over-cap (per-model `max_input_tokens` guard, SPEC §6.3.2) so no
-    /// vector was written — the QUERYABLE half of SPEC §1.1.17's invariant
+    /// as over-cap (per-model `max_input_tokens` guard) so no
+    /// vector was written — the QUERYABLE half of the invariant
     /// (every node has a vector OR a queryable rejected flag). `false` = the
     /// truthful legacy/default (embedded, or not yet embed-attempted); a
     /// re-embed that later succeeds flips it back. `#[serde(default)]` keeps
@@ -408,22 +408,22 @@ pub struct NodeCore {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_calls: Vec<ExternalCall>,
     /// How this node's bytes were cut when no parser shaped them: set on
-    /// every node of the opt-in plain-text route (DL-386 item 2), `None` on
+    /// every node of the opt-in plain-text route, `None` on
     /// every node a parser or a declared file rule built. A reader, a ranker
     /// or a reviewer can then tell a size-cut piece from a structural one
     /// without parsing its kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_label: Option<SplitLabel>,
-    /// `true` when a declared structural-only ingest wrote this node (DL-320
-    /// item 4, DL-328): its content has NO embedding, so vector search cannot
-    /// reach it, and ingest wrote NO summary for it. `false` for every node an
-    /// embedding ingest wrote. A reader must never treat a labelled node as
-    /// searchable by meaning.
+    /// `true` when a declared structural-only ingest wrote this node: its
+    /// content has NO embedding, so vector search cannot reach it, and ingest
+    /// wrote NO summary for it. `false` for every node an embedding ingest
+    /// wrote. A reader must never treat a labelled node as searchable by
+    /// meaning.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub structural_only: bool,
 }
 
-/// The label a size-cut node carries (DL-386 item 2): which splitter cut it,
+/// The label a size-cut node carries: which splitter cut it,
 /// that splitter's version, and the declared size it cut at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SplitLabel {
@@ -435,7 +435,7 @@ pub struct SplitLabel {
     pub size_chars: u64,
 }
 
-/// The label of the opt-in plain-text route (DL-386 item 2).
+/// The label of the opt-in plain-text route.
 pub const PLAIN_TEXT_LABEL: &str = "plain-text";
 
 /// One call to a declaration outside the graph, as a language server's call
@@ -533,8 +533,8 @@ fn af8_incoherent_default_id() -> NodeId {
 }
 
 impl NodeCore {
-    /// This node's [`content_fingerprint`] — the §14.4 `VeracityWrite` CAS
-    /// content anchor (DL-44). The caller-side counterpart to the gate's
+    /// This node's [`content_fingerprint`] — the `VeracityWrite` CAS
+    /// content anchor. The caller-side counterpart to the gate's
     /// row-derived hash: a retraction-pipeline writer reads a paper root, calls
     /// this on what it read, and passes the result as its CAS expectation so a
     /// concurrent same-`version_start` content mutation is caught, never
@@ -549,7 +549,7 @@ impl NodeCore {
         )
     }
 
-    /// This node's structural [`EmbeddingEligibility`] for the §6.3.2
+    /// This node's structural [`EmbeddingEligibility`] for the
     /// content-embedding pass — PURE (no I/O, no model, no mutation).
     ///
     /// Precedence, in order (each arm shadows the ones below):
@@ -688,7 +688,7 @@ pub struct Node {
     /// Identity, kind, and locator.
     pub core: NodeCore,
     /// The `(version_start, version_end)` lineage window this row is valid
-    /// for (SPEC §3.1.2).
+    /// for.
     pub version: SnapshotWindow,
     /// Enrichment state, once the bottom-up summary pipeline has reached
     /// this node; `None` before enrichment (or forever, for a node that is
@@ -756,8 +756,8 @@ mod tests {
         assert!(node_core().validate().is_ok());
     }
 
-    /// A plain-text node owes its label, and any label must name a real cut
-    /// (DL-386 item 2); a node of any other kind carries none or a valid one.
+    /// A plain-text node owes its label, and any label must name a real cut;
+    /// a node of any other kind carries none or a valid one.
     #[test]
     fn a_plain_text_node_without_its_label_is_refused() {
         let label = SplitLabel {
@@ -821,7 +821,7 @@ mod tests {
             veracity_only.content_fingerprint(),
             "veracity is excluded from the content anchor"
         );
-        // Any real content change MUST move the hash (the DL-44 anchor's point).
+        // Any real content change MUST move the hash (the anchor's point).
         let mut mutated = base.clone();
         mutated.content = Some("new body".into());
         assert_ne!(
@@ -842,7 +842,7 @@ mod tests {
     #[test]
     fn content_fingerprint_tracks_file_path_but_ignores_line_col() {
         let base = node_core();
-        // DL-46.4: a re-ingest that relocates the node to a new path REWRITES it,
+        // A re-ingest that relocates the node to a new path REWRITES it,
         // so the path is structural content — moving it must change the anchor.
         let mut moved = base.clone();
         moved.locator.as_mut().unwrap().file_path = Utf8PathBuf::from("src/other.rs");
@@ -1206,7 +1206,7 @@ mod tests {
         assert!(spread.validate().is_ok(), "the spread-built node is valid");
     }
 
-    /// The structural-only label (DL-320 item 4) is on the wire when set and
+    /// The structural-only label is on the wire when set and
     /// absent otherwise, so JSON written before the field existed still reads
     /// as an unlabelled node and an embedded node's JSON does not change.
     #[test]
@@ -1305,7 +1305,7 @@ mod tests {
 
     #[test]
     fn corpus_concept_node_with_summary_content_validates() {
-        // E6/DL-89: a concept node's grounded summary lives in `content`.
+        // E6: a concept node's grounded summary lives in `content`.
         // `validate` imposes NO content-presence rule, so the production shape
         // (corpus scope, corpus-namespace id, locator None, content Some) is Ok.
         let mut n = node_core();
@@ -1352,7 +1352,7 @@ mod tests {
     fn embedding_eligibility_precedence_table() {
         // Rows: (kind, content, locator byte range, expected, why).
         // Arm 1 — the exact bookkeeping kind wins over EVERY other signal,
-        //   including anchor rows that (wrongly) carry payload (DL-124) — but
+        //   including anchor rows that (wrongly) carry payload — but
         //   by EXACT full-kind equality, never a `registry.` glob, so a future
         //   real registry-family content node stays embeddable.
         // Arm 2/3 — Some(non-whitespace) embeds; Some(empty|whitespace) ASSERTS
@@ -1426,7 +1426,7 @@ mod tests {
         // The producer shape a non-UTF-8 file exits ingest with
         // (hylla-ingest `builder::code::file_node`: locator-less, `content: None`
         // IFF the bytes did not decode). The file HAS bytes, so `NoContent` is a
-        // falsehood the §6.3.2 receipt would carry.
+        // falsehood the receipt would carry.
         assert_eq!(SOURCE_FILE_KIND, "file.Source");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
         let file = NodeCore {

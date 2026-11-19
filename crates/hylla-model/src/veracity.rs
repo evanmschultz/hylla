@@ -23,7 +23,7 @@ pub struct VeracityOutOfRange {
     pub value: f32,
 }
 
-/// A durable external-fact weight on `[0.0, 1.0]` (DL-33 OQ1).
+/// A durable external-fact weight on `[0.0, 1.0]`.
 ///
 /// `0` = retracted, `1` = fully asserted. Absence of a fact is `Option::None`
 /// at the field, never a value here — the blend must not penalize a node no

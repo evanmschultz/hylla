@@ -511,7 +511,7 @@ pub enum StorageError {
 
     /// The artifact holds GDD working rows inside the candidate-application
     /// transaction: an edit session is open. The candidate writes nothing and
-    /// the rows are left exactly as found (DL-234).
+    /// the rows are left exactly as found.
     #[error(
         "ingest working-state drift for {artifact}: {rows} working rows in band {band} at candidate apply"
     )]
@@ -611,7 +611,7 @@ pub enum StorageError {
     },
 
     /// A plain [`crate::traits::Storage::apply`] batch (the GENERAL write unit)
-    /// carried TWO+ rows for ONE node/edge identity (DL-63 ruling 1). The
+    /// carried TWO+ rows for ONE node/edge identity. The
     /// adapter's ordered `ON CONFLICT (… version_start) DO UPDATE` upsert would
     /// resolve them as a silent in-place clobber, whose OUTCOME depends on
     /// batch order — a
@@ -649,7 +649,7 @@ pub enum StorageError {
     /// `record_snapshot_version` or mapping hydration observed a snapshot that
     /// is not committed: negative values and actual GDD working-band values
     /// cannot name durable snapshot↔release identity. Legacy nonnegative raw
-    /// band-0 values remain accepted for DL-71 compatibility.
+    /// band-0 values remain accepted for compatibility.
     #[error(
         "snapshot-version mapping for {artifact} requires a committed snapshot, got {snapshot}"
     )]
@@ -662,7 +662,7 @@ pub enum StorageError {
 
     /// A `git_hash` already recorded at a committed snapshot was re-offered for
     /// a DIFFERENT snapshot — the hash->ordinal mapping is INJECTIVE (write-once
-    /// per hash, DL-82(3)). The trigger class: a net-no-op GDD session
+    /// per hash). The trigger class: a net-no-op GDD session
     /// (edit-then-revert) whose git leg REUSED HEAD's already-mapped hash;
     /// promoting it would map ONE git commit to TWO committed ordinals, silently
     /// masking git-hash temporal resolution (`as_of git_hash` first-match). LOUD,
@@ -683,7 +683,7 @@ pub enum StorageError {
     },
 
     /// `snapshot_versions` carried a row with a NON-NULL `version` but a NULL
-    /// `scheme` (DL-25 F8): a STALE row written before the scheme discriminator
+    /// `scheme` (F8): a STALE row written before the scheme discriminator
     /// existed, whose release encoding is now unknowable. Hydration fails LOUD
     /// naming re-ingest rather than silently defaulting the scheme (which would
     /// mis-order a git ordinal against packed semver) — a value without its
@@ -700,7 +700,7 @@ pub enum StorageError {
     },
 
     /// [`crate::traits::Storage::advance_working`]'s compare-and-set did not
-    /// hold (F5 substrate, DL-5): the open row the GDD working-band edit
+    /// hold (F5 substrate): the open row the GDD working-band edit
     /// targeted drifted its working snapshot or its `region_hash`, or was
     /// evicted / duplicated / lost its locator between the caller's read and
     /// the advance. A LOUD, zero-write reject carrying a typed
@@ -788,7 +788,7 @@ pub enum StorageError {
     ActivationUnsupported,
 
     /// [`crate::traits::Storage::apply_enrichment_submit`]'s DEFAULT reject: a
-    /// summary is ALWAYS embedded (DL-320 item 3), so an adapter that cannot
+    /// summary is ALWAYS embedded, so an adapter that cannot
     /// land the summary and its vector in ONE transaction refuses rather than
     /// landing the text and dropping the vector — which would leave the node
     /// permanently unsearchable by its summary with nothing left to retry. The
@@ -841,7 +841,7 @@ pub enum StorageError {
     /// (`>= SCALE`, off a committed `SCALE` boundary). A veracity write / general
     /// apply targets COMMITTED content, so a working-band row would read as an
     /// open edit session that blocks every later ingest and that an abandon
-    /// deletes (DL-43 MAJOR-2) — rejected LOUD with zero writes. Distinct from
+    /// deletes — rejected LOUD with zero writes. Distinct from
     /// [`StorageError::WorkingAdvance`], the LEGITIMATE GDD edit primitive: this
     /// is the general/veracity path refusing working-band residue it must never
     /// create. Callers branch on the VARIANT, never `Display` text.
@@ -1013,12 +1013,12 @@ pub enum StorageError {
     },
 
     /// [`crate::traits::Storage::promote_working`] was handed a band that is not
-    /// a real GDD working band (DL-70 ruling 2). A promote commits working band
+    /// a real GDD working band. A promote commits working band
     /// `N` (`>= 1`) to `committed(N+1)`; `band < 1` (band 0 addresses the legacy
     /// RAW committed content in `1..SCALE`, band `< 0` is nonsense) would make
     /// the re-stamp interval `(N*SCALE, (N+1)*SCALE)` select COMMITTED rows and
     /// re-stamp them as if they were working edits (executed band-0/band=-1
-    /// probes). Rejected LOUD, zero writes, reusing the DL-69 single-source
+    /// probes). Rejected LOUD, zero writes, reusing the single-source
     /// working-band predicate. Callers branch on the VARIANT, never `Display`.
     #[error(
         "promote_working rejected: band {band} is not a GDD working band (working bands start at N >= 1)"
@@ -1029,7 +1029,7 @@ pub enum StorageError {
     },
 
     /// [`crate::traits::Storage::promote_working`] was asked to promote a band
-    /// AHEAD of the artifact's current session band (DL-73 ruling 2 session-band
+    /// AHEAD of the artifact's current session band (session-band
     /// authority, extended to the promote door). The promoted working band `N`
     /// MUST equal the current session band `max(head_committed_band, 1)` — the
     /// ONLY band `advance`/`apply_cas` will mint working rows into. `band` above
@@ -1062,7 +1062,7 @@ pub enum StorageError {
 
 /// The typed discriminant of a [`StorageError::WorkingAdvance`] — the specific
 /// invariant the open row violated when [`crate::traits::Storage::advance_working`]
-/// ran its compare-and-set (DL-5). Kept a separate,
+/// ran its compare-and-set. Kept a separate,
 /// exhaustively-branchable enum (never a free-text `detail` string) so a GDD
 /// caller can react per case — retry on `StaleSeq`, re-anchor on `RegionHash`,
 /// fail the session on a corrupt-lineage `MultipleOpenRows` — without ever
@@ -1094,8 +1094,8 @@ pub enum WorkingAdvanceConflict {
     /// span, hence no `region_hash`) and its
     /// [`hylla_model::content_fingerprint`] no longer matches the caller's
     /// expectation — the content-hash drift guard the metadata-advance path uses
-    /// INSTEAD of a `region_hash` compare (DL-66 1b, the locator-less anchor idiom
-    /// of the VeracityWrite path, DL-44). Replaces the old `NoLocator` hard-reject:
+    /// INSTEAD of a `region_hash` compare (the locator-less anchor idiom
+    /// of the VeracityWrite path). Replaces the old `NoLocator` hard-reject:
     /// a locator-less node is no longer un-advanceable, it CAS-es on content.
     #[error("content_hash drift: open row hashes {actual}, caller expected {expected}")]
     ContentHash {
@@ -1152,7 +1152,7 @@ pub enum WorkingAdvanceConflict {
     /// A [`crate::WorkingSetOp::Open`] tried to land AT or BEHIND the node
     /// identity's latest existing window boundary (F-D3s-1a-2 ruling 2, forward
     /// guard): the open row (if any) or the max `version_end` of closed history.
-    /// A backward re-open reintroduces the DL-63-dead overlap (TWO rows resolvable
+    /// A backward re-open reintroduces the dead overlap (TWO rows resolvable
     /// at one `as_of` — runtime-proven probe S1), so it is a LOUD zero-write
     /// reject. The open must land STRICTLY forward of all prior lineage.
     #[error(
@@ -1179,9 +1179,9 @@ pub enum WorkingAdvanceConflict {
         snapshot: i64,
     },
     /// A [`crate::WorkingSetOp::Open`] carried a `version_start` whose BAND is
-    /// not the artifact's current SESSION band (DL-73 ruling 2, W11-5b). A
+    /// not the artifact's current SESSION band (W11-5b). A
     /// working-band mint MUST open at `max(artifact_head_committed_band, 1)` —
-    /// the ONE authoritative in-txn head source (DL-73 ruling 1). A RETIRED band
+    /// the ONE authoritative in-txn head source. A RETIRED band
     /// (below head — the executed P3 shape: a second session opening
     /// `working(1,1)` AFTER promote #1 advanced head to 2, which mints an
     /// un-promotable edit reconcile then silently deletes) OR a FUTURE/leapfrog
@@ -1292,7 +1292,7 @@ pub enum WorkingEdgeConflict {
     ClosedOpenWindow,
     /// A [`crate::WorkingSetOp::EdgeOpen`] tried to land AT or BEHIND the edge
     /// identity's latest existing window boundary (F-D3s-1a-2 ruling 2, forward
-    /// guard): a backward re-open reintroduces the DL-63-dead overlap (probe S1),
+    /// guard): a backward re-open reintroduces the dead overlap (probe S1),
     /// so it is a LOUD zero-write reject. The open must land STRICTLY forward.
     #[error(
         "backward edge open: attempted {attempted} at/behind the identity's latest boundary {latest}"
@@ -1316,10 +1316,10 @@ pub enum WorkingEdgeConflict {
         snapshot: i64,
     },
     /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `version_start` whose BAND
-    /// is not the artifact's current SESSION band (DL-73 ruling 2, W11-5b) — the
+    /// is not the artifact's current SESSION band (W11-5b) — the
     /// edge counterpart of [`WorkingAdvanceConflict::SessionBandMismatch`]. An
-    /// edge mint MUST open at `max(artifact_head_committed_band, 1)` (the DL-73
-    /// ruling-1 in-txn head source); a RETIRED band (below head, P3) or a
+    /// edge mint MUST open at `max(artifact_head_committed_band, 1)` (the
+    /// in-txn head source); a RETIRED band (below head, P3) or a
     /// FUTURE/leapfrog band (above head, P7) is a LOUD zero-write reject so a
     /// mis-predicted `gdd next_working` band can never strand a working edge in a
     /// band with no committed lineage / an un-promotable retired band. Distinct
