@@ -343,6 +343,50 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
     }
   });
 
+  it("keeps a deliberate empty edit recoverable after restoring older words and reloading recovery", async () => {
+    files[NOTES] = "on disk\n";
+    const store = new MemoryRecoveryStore();
+    const drafts = new DeviceDrafts(store);
+    installDeviceDrafts(drafts);
+    await drafts.load();
+    await setAsideKept(drafts, `editor/${NOTES}`, "older words", "box-text");
+    const first = open();
+    await waitFor(() => expect(shown(first.container)).toBe("on disk"));
+    const content = first.container.querySelector<HTMLElement>(".cm-content");
+    if (!content) throw new Error("the editor did not mount");
+    const view = EditorView.findFromDOM(content);
+    if (!view) throw new Error("no editor view");
+    act(() => {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "" },
+        userEvent: "input",
+      });
+    });
+    await waitFor(() => expect(shown(first.container)).toBe(""));
+    await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: "Restore kept copy" }));
+    await waitFor(() => expect(shown(first.container)).toBe("older words"));
+    await act(async () => {
+      expect(await flushDrafts()).toEqual([]);
+    });
+    first.unmount();
+
+    const reopened = new DeviceDrafts(store);
+    installDeviceDrafts(reopened);
+    await reopened.load();
+    const second = open();
+    await waitFor(() => expect(shown(second.container)).toBe("older words"));
+    // Both choices must survive a fresh recovery load, including deleting all text.
+    const copies = await screen.findAllByRole("button", { name: "Restore kept copy" });
+    expect(copies).toHaveLength(2);
+    const empty = copies.find((button) => button.closest("details")?.querySelector("pre")?.textContent === "");
+    expect(empty).toBeDefined();
+    fireEvent.click(empty!);
+    await waitFor(() => expect(shown(second.container)).toBe(""));
+    expect(files[NOTES]).toBe("on disk\n");
+    expect(asked).toEqual([]);
+  });
+
   it("shows a failed discard even when the copy leaves the local list", async () => {
     files[NOTES] = "on disk\n";
     const store = new MemoryRecoveryStore();
