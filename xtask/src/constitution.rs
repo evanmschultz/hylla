@@ -10,7 +10,8 @@
 //! - `install` shows every file it would write or remove, and writes them only when the person
 //!   answers `yes`: the shared rules into AGENTS.md between its two marker lines, one file per
 //!   role that has a role constitution, one SKILL.md per skill, a copy of this binary for the
-//!   hook, and a stamp of every digest.
+//!   hook, and a stamp of every digest. While it writes, a pending record names what it owns, so
+//!   a cut-off install can be run again and finished.
 //! - `hook` is the SessionStart hook: it gives the session the role file `XTASK_ROLE` names, or
 //!   says loudly why it cannot. It never picks a role.
 //!
@@ -50,6 +51,9 @@ const AGENTS_TMP: &str = ".claude/constitution/AGENTS.tmp-install";
 const ROLES_DIR: &str = ".claude/constitution/roles";
 const SKILLS_DIR: &str = ".claude/skills";
 const STAMP: &str = ".claude/constitution/stamp.json";
+/// The record of an install in progress. A cut-off install leaves it in place of a usable stamp,
+/// so the next install knows what it may replace or remove.
+const PENDING: &str = ".claude/constitution/install-pending.json";
 const HOOK_BIN: &str = ".claude/constitution/bin/constitution-hook";
 /// The variable naming the session's role, set in the launch line. Never under the product's
 /// prefix: every process the session starts inherits it, and the product reads that prefix as
@@ -69,6 +73,15 @@ struct Stamp {
     hook_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     board: Option<BoardStamp>,
+}
+
+/// What an install in progress owns: every checkout-relative path the stamp before it named and
+/// every path it writes. It is written before the old stamp goes and removed after the new stamp
+/// is written.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    files: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -362,8 +375,9 @@ fn plan(doc: &Document) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// Whether `rel` is a path an install writes: a role file or a skill's SKILL.md, each with
-/// plain-slug names, or the legacy shared file. A stamp naming anything else is not trusted to
-/// say what to remove; AGENTS.md is never removed, so it is never trusted from a stamp.
+/// plain-slug names, or the legacy shared file. A stamp or a pending record naming anything else
+/// is not trusted to say what to remove; AGENTS.md is never removed, so it is never trusted from
+/// either.
 fn installable(rel: &str) -> bool {
     // An older install's stamp names the legacy shared file. Trusting it lets this install remove
     // that copy.
@@ -390,6 +404,45 @@ fn read_stamp(root: &Path) -> Result<Option<Stamp>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
+}
+
+/// Refuses a stamp or pending record that names a path no install writes: it is not trusted to
+/// say what to remove.
+fn trusted<'a>(record: &str, mut paths: impl Iterator<Item = &'a String>) -> Result<()> {
+    if let Some(odd) = paths.find(|p| !installable(p)) {
+        bail!(
+            "{record} names {odd:?}, which no install writes; nothing written. Remove it by hand only after checking it"
+        );
+    }
+    Ok(())
+}
+
+/// The record a cut-off install left, or None when no install was cut off. A record that cannot
+/// be read is an error, never "no pending".
+fn read_pending(root: &Path) -> Result<Option<Pending>> {
+    let path = root.join(PENDING);
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Removes the file at `path`. A file already gone counts as removed: a stamp or a pending
+/// record can name a file the person or a cut-off install already removed.
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+/// The temporary copy `write_file` makes beside `path`.
+fn tmp_beside(path: &Path) -> PathBuf {
+    path.with_extension("tmp-install")
 }
 
 /// Whether git ignores `rel` in `root`. A tracked or unignored target would put generated rules in
@@ -601,34 +654,36 @@ fn install_generation(
         );
     }
     let old = read_stamp(root)?;
-    let owned: BTreeSet<&str> = old
-        .as_ref()
-        .map(|s| s.files.keys().map(String::as_str).collect())
-        .unwrap_or_default();
+    let pending = read_pending(root)?;
+    let stamped = old.iter().flat_map(|s| s.files.keys());
+    let unfinished = pending.iter().flat_map(|p| p.files.iter());
+    trusted(STAMP, stamped.clone())?;
+    trusted(PENDING, unfinished.clone())?;
+    // A cut-off install owned what its pending record names, as well as what the stamp names.
+    let owned: BTreeSet<&str> = stamped.chain(unfinished).map(String::as_str).collect();
     let removals: Vec<&str> = owned
         .iter()
         .copied()
         .filter(|p| !files.contains_key(*p))
         .collect();
-    if let Some(odd) = owned.iter().find(|p| !installable(p)) {
-        bail!(
-            "{STAMP} names {odd:?}, which no install writes; nothing written. Remove the stamp by hand only after checking it"
-        );
-    }
     let exe = std::env::current_exe().context("finding this binary")?;
     let exe_bytes = fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
 
     // AGENTS.md is not in this list: git tracks it on purpose, and the install writes only its
     // marked lines.
     let mut refusals = Vec::new();
-    for rel in files.keys().map(String::as_str).chain([STAMP, HOOK_BIN]) {
+    for rel in files
+        .keys()
+        .map(String::as_str)
+        .chain([STAMP, PENDING, HOOK_BIN])
+    {
         let target = root.join(rel);
         if !ignored(root, rel)? {
             refusals.push(format!(
                 "{rel} is not ignored by git: generated rules never enter the tree"
             ));
         }
-        let ours = owned.contains(rel) || rel == STAMP || rel == HOOK_BIN;
+        let ours = owned.contains(rel) || [STAMP, PENDING, HOOK_BIN].contains(&rel);
         if target.exists() && !ours {
             refusals.push(format!(
                 "{rel} exists and the last install did not write it"
@@ -646,7 +701,7 @@ fn install_generation(
         .keys()
         .map(String::as_str)
         .chain(removals.iter().copied())
-        .chain([STAMP, HOOK_BIN, AGENTS_FILE])
+        .chain([STAMP, PENDING, HOOK_BIN, AGENTS_FILE])
         .collect();
     let before = target_state(root, &targets)?;
     // AGENTS.md is read from the snapshot the acceptance check compares against.
@@ -671,6 +726,12 @@ fn install_generation(
         PLAIN_INSTALL
     };
     println!("constitution install will write, in {}:", root.display());
+    if let Some(p) = &pending {
+        println!(
+            "  finish the install that was cut off ({} files it owned)",
+            p.files.len()
+        );
+    }
     for (rel, bytes) in files {
         println!(
             "  write {rel} ({} bytes, ~{} tokens)",
@@ -688,7 +749,7 @@ fn install_generation(
         println!("  keep  {AGENTS_FILE} (its marked lines already match)");
     }
     for rel in &removals {
-        println!("  remove {rel} (written by the last install, no longer in {DOCUMENT})");
+        println!("  remove {rel} (an earlier install wrote it; this install does not)");
     }
     println!(
         "  copy  {} -> {HOOK_BIN} ({} bytes)",
@@ -696,6 +757,9 @@ fn install_generation(
         exe_bytes.len()
     );
     println!("  write {STAMP}");
+    println!(
+        "Run this install once in every checkout: a hook from an older install does not read AGENTS.md."
+    );
     println!("Type yes to write them:");
     let mut line = String::new();
     answer.read_line(&mut line).context("reading the answer")?;
@@ -704,7 +768,10 @@ fn install_generation(
     }
 
     revalidate()?;
-    if read_stamp(root)? != old || target_state(root, &targets)? != before {
+    if read_stamp(root)? != old
+        || read_pending(root)? != pending
+        || target_state(root, &targets)? != before
+    {
         bail!("install ownership or targets changed during acceptance; nothing written");
     }
     for rel in targets.iter().filter(|rel| **rel != AGENTS_FILE) {
@@ -712,7 +779,20 @@ fn install_generation(
             bail!("{rel} is not ignored; nothing written");
         }
     }
-    // An interrupted generation must not inherit a previous generation's usable stamp.
+    // A cut-off install leaves no usable stamp, only this record of what it owned, so the next
+    // install may replace and remove those files.
+    let record = Pending {
+        files: owned
+            .iter()
+            .copied()
+            .chain(files.keys().map(String::as_str))
+            .map(str::to_owned)
+            .collect(),
+    };
+    write_file(
+        &root.join(PENDING),
+        (serde_json::to_string_pretty(&record)? + "\n").as_bytes(),
+    )?;
     if old.is_some() {
         fs::remove_file(root.join(STAMP)).context("invalidating prior stamp")?;
     }
@@ -735,10 +815,14 @@ fn install_generation(
             &root.join(AGENTS_TMP),
             agents_new.as_bytes(),
         )?;
+    } else {
+        // A cut-off install can leave its copy behind; this install does not write over it.
+        remove_if_present(&root.join(AGENTS_TMP))?;
     }
     for rel in &removals {
         let path = root.join(rel);
-        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        remove_if_present(&path)?;
+        remove_if_present(&tmp_beside(&path))?;
         if let Some(dir) = path
             .parent()
             .filter(|d| d.starts_with(root.join(SKILLS_DIR)))
@@ -758,6 +842,7 @@ fn install_generation(
         &root.join(STAMP),
         (serde_json::to_string_pretty(&stamp)? + "\n").as_bytes(),
     )?;
+    remove_if_present(&root.join(PENDING))?;
     println!(
         "constitution install: wrote {} files, removed {}, {} {AGENTS_FILE}'s marked lines, \
          stamped {STAMP}",
@@ -822,7 +907,7 @@ fn verify_generation(
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_file_through(path, &path.with_extension("tmp-install"), bytes)
+    write_file_through(path, &tmp_beside(path), bytes)
 }
 
 /// Writes the bytes to the temporary path, then moves that file onto the target, so a reader
@@ -1406,6 +1491,33 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_of_a_missing_file_is_done_and_other_failures_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.md");
+        remove_if_present(&gone).unwrap();
+        fs::write(&gone, "x").unwrap();
+        remove_if_present(&gone).unwrap();
+        assert!(!gone.exists());
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        assert!(
+            remove_if_present(&folder).is_err(),
+            "a removal that fails for another reason is not done"
+        );
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_pending_record_that_cannot_be_read_is_an_error_never_no_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_pending(dir.path()).unwrap().is_none());
+        fs::create_dir_all(dir.path().join(PENDING).parent().unwrap()).unwrap();
+        fs::write(dir.path().join(PENDING), r#"{"files":[],"extra":1}"#).unwrap();
+        let error = format!("{:#}", read_pending(dir.path()).unwrap_err());
+        assert!(error.contains(PENDING), "{error}");
+    }
+
+    #[test]
     fn slugs_admit_only_lowercase_digits_and_inner_dashes() {
         for good in ["a", "build", "orch-git", "x1"] {
             assert!(is_slug(good), "{good}");
@@ -1474,8 +1586,10 @@ mod tests {
             ".claude/skills/build/other.md",
             ".claude/settings.json",
             STAMP,
+            PENDING,
             HOOK_BIN,
             AGENTS_FILE,
+            AGENTS_TMP,
         ] {
             assert!(!installable(bad), "{bad}");
         }

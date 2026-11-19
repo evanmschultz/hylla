@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn artifact_verification_rejects_omitted_extra_and_forged_hash_content() {
+    fn artifact_verification_rejects_omitted_extra_and_forged_content() {
         let p = prepared(&mut fixture()).unwrap();
         assert!(p.verify_artifacts(p.files()).is_ok());
         let skill = ".claude/skills/fixture/SKILL.md";
@@ -1065,12 +1065,7 @@ mod tests {
         assert!(p.verify_artifacts(&artifacts).is_err());
         let mut artifacts = p.files().clone();
         artifacts.insert(skill.into(), b"forged".to_vec());
-        let mut forged = p.manifest();
-        forged
-            .files
-            .insert(skill.into(), board_source::body_sha256(b"forged"));
         assert!(p.verify_artifacts(&artifacts).is_err());
-        assert_ne!(forged.files, p.manifest().files);
         assert_eq!(p.manifest().files.len(), 1);
     }
 

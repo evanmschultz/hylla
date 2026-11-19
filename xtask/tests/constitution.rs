@@ -27,6 +27,11 @@ const AGENTS_AFTER: &str = "\n\nHand-written rules after them, with no final new
 /// The light rendering of `document()`'s shared constitution: no rule id, no source.
 const SHARED_SECTION: &str = "\n\n# Shared contributor rules\n\nEvery agent reads these.\n\n## Rule shared-board\n\nBody of shared-board.\n\n## Rule shared-files\n\nBody of shared-files.\n\n";
 const LEGACY_SHARED: &str = ".claude/constitution/shared.md";
+const STAMP: &str = ".claude/constitution/stamp.json";
+/// The record an install in progress keeps of what it owns.
+const PENDING: &str = ".claude/constitution/install-pending.json";
+/// Where the install writes AGENTS.md's new text before it moves it into place.
+const AGENTS_TMP: &str = ".claude/constitution/AGENTS.tmp-install";
 
 /// AGENTS.md as the checkout holds it, with `between` between its two marker lines.
 fn agents_text(between: &str) -> String {
@@ -675,6 +680,178 @@ fn an_install_over_an_older_install_removes_its_shared_file() {
     let (v, ctx) = hook(&root, Some("orch"));
     assert!(v.get("systemMessage").is_none(), "{v}");
     assert!(ctx.contains(ORCH_RULE), "{v}");
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// What an install cut off after it removed the old stamp leaves: no stamp, its files on disk,
+/// and the pending record it wrote. The stamp before it also named the legacy shared file.
+fn cut_off(root: &Path) {
+    installed(root);
+    fs::write(
+        root.join(LEGACY_SHARED),
+        "# The shared rules, as an older install wrote them\n",
+    )
+    .unwrap();
+    let stamp = read_json(&root.join(STAMP));
+    let mut owned: Vec<String> = stamp["files"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    owned.push(LEGACY_SHARED.into());
+    owned.sort();
+    fs::write(
+        root.join(PENDING),
+        serde_json::to_string_pretty(&json!({ "files": owned })).unwrap(),
+    )
+    .unwrap();
+    fs::remove_file(root.join(STAMP)).unwrap();
+}
+
+/// A stamp can name a file that is already gone; removing it again is done, not an error.
+#[test]
+fn an_install_over_a_stamp_that_names_a_file_already_gone_succeeds() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let path = root.join(STAMP);
+    let mut stamp = read_json(&path);
+    stamp["files"][LEGACY_SHARED] = json!("0".repeat(64));
+    fs::write(&path, stamp.to_string()).unwrap();
+    assert!(!root.join(LEGACY_SHARED).exists());
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains(&format!(
+            "remove {LEGACY_SHARED} (an earlier install wrote it; this install does not)"
+        )),
+        "{}",
+        text(&out)
+    );
+    let stamp = read_json(&path);
+    assert!(stamp["files"].get(LEGACY_SHARED).is_none(), "{stamp}");
+    assert!(!root.join(PENDING).exists());
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains(ORCH_RULE), "{v}");
+}
+
+#[test]
+fn the_next_install_finishes_an_install_that_was_cut_off() {
+    let (_d, root) = checkout();
+    cut_off(&root);
+    let (v, ctx) = hook(&root, Some("orch"));
+    warned(&v, &ctx, "no install");
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let remove = format!("  remove {LEGACY_SHARED}");
+    for line in [
+        "  finish the install that was cut off (4 files it owned)",
+        remove.as_str(),
+    ] {
+        assert!(text(&out).contains(line), "{line:?}: {}", text(&out));
+    }
+    assert!(!root.join(LEGACY_SHARED).exists());
+    assert!(!root.join(PENDING).exists());
+    assert!(root.join(STAMP).is_file());
+    assert_eq!(agents(&root), agents_text(SHARED_SECTION));
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains(ORCH_RULE), "{v}");
+}
+
+#[test]
+fn a_cut_off_install_stays_as_it_is_unless_the_next_one_is_accepted() {
+    let (_d, root) = checkout();
+    cut_off(&root);
+    let paths = [
+        PENDING,
+        LEGACY_SHARED,
+        ".claude/constitution/roles/orch.md",
+        ".claude/skills/build/SKILL.md",
+        ".claude/skills/test/SKILL.md",
+        ".claude/constitution/bin/constitution-hook",
+        "AGENTS.md",
+    ];
+    let before: Vec<_> = paths.iter().map(|p| fs::read(root.join(p)).ok()).collect();
+    let out = xtask(&root, &["install"], "no\n", &[]);
+    refused(&out, "not accepted; nothing written");
+    refused(
+        &out,
+        "finish the install that was cut off (4 files it owned)",
+    );
+    let after: Vec<_> = paths.iter().map(|p| fs::read(root.join(p)).ok()).collect();
+    assert_eq!(before, after);
+    assert!(before.iter().all(Option::is_some));
+    assert!(!root.join(STAMP).exists());
+}
+
+#[test]
+fn install_refuses_a_pending_record_it_cannot_trust_and_writes_nothing() {
+    for (record, needle) in [
+        (r#"{"files":["../outside.md"]}"#, "which no install writes"),
+        ("not json", "parsing"),
+    ] {
+        let (_d, root) = checkout();
+        sealed(&root, &document());
+        fs::create_dir_all(root.join(".claude/constitution")).unwrap();
+        fs::write(root.join(PENDING), record).unwrap();
+        let out = xtask(&root, &["install"], "yes\n", &[]);
+        refused(&out, PENDING);
+        refused(&out, needle);
+        assert!(!text(&out).contains("Type yes"), "{}", text(&out));
+        assert_eq!(fs::read_to_string(root.join(PENDING)).unwrap(), record);
+        let left: Vec<_> = fs::read_dir(root.join(".claude/constitution"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, ["install-pending.json"], "{record}: wrote something");
+        assert!(!root.join(".claude/skills").exists(), "{record}");
+        assert_eq!(agents(&root), agents_text("\n\n"));
+    }
+}
+
+#[test]
+fn a_leftover_temporary_copy_neither_stops_nor_outlives_an_install() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    fs::create_dir_all(root.join(".claude/constitution")).unwrap();
+    fs::write(root.join(AGENTS_TMP), "bytes a cut-off install left").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!root.join(AGENTS_TMP).exists());
+    // A second install keeps AGENTS.md as it is, so it writes no copy over the leftover.
+    let skill_tmp = root.join(".claude/skills/build/SKILL.tmp-install");
+    for leftover in [root.join(AGENTS_TMP), skill_tmp.clone()] {
+        fs::write(leftover, "bytes a cut-off install left").unwrap();
+    }
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("keep  AGENTS.md (its marked lines already match)"),
+        "{}",
+        text(&out)
+    );
+    assert!(!root.join(AGENTS_TMP).exists());
+    assert!(!skill_tmp.exists());
+    assert_eq!(agents(&root), agents_text(SHARED_SECTION));
+}
+
+#[test]
+fn the_printed_list_says_once_to_install_in_every_checkout() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    let out = xtask(&root, &["install"], "no\n", &[]);
+    let said = text(&out);
+    let line = "Run this install once in every checkout: a hook from an older install does not read AGENTS.md.";
+    assert_eq!(said.matches(line).count(), 1, "{said}");
+    assert!(
+        said.find(line).unwrap() < said.find("Type yes to write them:").unwrap(),
+        "{said}"
+    );
 }
 
 #[test]

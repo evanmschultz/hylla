@@ -378,6 +378,17 @@ fn mcp_fixture_process() {
                             fs::read(env!("CARGO_BIN_EXE_xtask")).unwrap()
                         );
                         assert!(!root.join(".claude/constitution/stamp.json").exists());
+                        let pending: Value = serde_json::from_slice(
+                            &fs::read(root.join(".claude/constitution/install-pending.json"))
+                                .unwrap(),
+                        )
+                        .unwrap();
+                        for path in [
+                            ".claude/constitution/roles/orch.md",
+                            ".claude/skills/test/SKILL.md",
+                        ] {
+                            assert!(pending["files"].as_array().unwrap().contains(&json!(path)));
+                        }
                         fs::write(
                             "postwrite-observed.json",
                             json!({"source_reads":source_reads,
