@@ -159,9 +159,10 @@ impl fmt::Display for RequestExtraCredential {
     }
 }
 
-/// Object keys a `request_extra` may not carry. Compared after lowercasing and
-/// removing `-`, `_`, `.` and whitespace, as a whole name, so `max_tokens`
-/// stays allowed.
+/// Object keys that name a credential. A `request_extra` may carry none; a
+/// `response_format` may carry none with a string value. Compared after
+/// lowercasing and removing `-`, `_`, `.` and whitespace, as a whole name, so
+/// `max_tokens` stays allowed.
 const CREDENTIAL_FIELD_NAMES: &[&str] = &[
     "apikey",
     "key",
@@ -689,7 +690,7 @@ fn json_object_shape(declared: &str) -> Result<(), String> {
 /// [`ConfigError::CredentialInRequestExtra`], naming the provider and never a
 /// value.
 pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
-    credential_in(declared).map_or(Ok(()), |reason| {
+    credential_in(declared, ListedNames::Any).map_or(Ok(()), |reason| {
         Err(ConfigError::CredentialInRequestExtra {
             provider: provider.as_str().to_owned(),
             reason,
@@ -697,14 +698,19 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
     })
 }
 
-/// Refuses a `response_format` that carries a credential, by the rules of
-/// [`screen_request_extra`]: it is sent to the provider in the same request body.
+/// Refuses a `response_format` that carries a credential: it is sent to the
+/// provider in the same request body as `request_extra`.
+///
+/// The value rule is [`screen_request_extra`]'s. The name rule is narrower: a
+/// name that names a credential is refused only when its value is a string,
+/// because the field holds the operator's JSON schema and a schema names its
+/// own properties.
 ///
 /// # Errors
 /// [`ConfigError::CredentialInResponseFormat`], naming the provider and never a
 /// value.
 fn screen_response_format(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
-    credential_in(declared).map_or(Ok(()), |reason| {
+    credential_in(declared, ListedNames::HoldingText).map_or(Ok(()), |reason| {
         Err(ConfigError::CredentialInResponseFormat {
             provider: provider.as_str().to_owned(),
             reason,
@@ -712,9 +718,20 @@ fn screen_response_format(provider: &ProviderRef, declared: &str) -> Result<(), 
     })
 }
 
+/// Which object keys with a name in [`CREDENTIAL_FIELD_NAMES`] a declaration
+/// may not carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListedNames {
+    /// Every one, whatever its value: `request_extra`.
+    Any,
+    /// Only one whose value is a string: `response_format`, where a schema
+    /// names its own properties and a property's value is an object.
+    HoldingText,
+}
+
 /// The first credential a JSON declaration carries, at any depth. Text that is
 /// not JSON carries none here.
-fn credential_in(declared: &str) -> Option<RequestExtraCredential> {
+fn credential_in(declared: &str, names: ListedNames) -> Option<RequestExtraCredential> {
     let parsed = serde_json::from_str::<ExtraNode>(declared).ok()?;
     // A stack, not recursion, so a deep declaration cannot exhaust the stack.
     // Each entry carries how many string-held JSON levels it sits under.
@@ -723,7 +740,11 @@ fn credential_in(declared: &str) -> Option<RequestExtraCredential> {
         match node {
             ExtraNode::Object(entries) => {
                 for (name, inner) in entries {
-                    if is_credential_field_name(&name) {
+                    let refused = match names {
+                        ListedNames::Any => true,
+                        ListedNames::HoldingText => matches!(inner, ExtraNode::Text(_)),
+                    };
+                    if refused && is_credential_field_name(&name) {
                         return Some(RequestExtraCredential::FieldName(name));
                     }
                     pending.push((inner, embedded));
