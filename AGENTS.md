@@ -142,7 +142,9 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
 
 ## Git and worktrees
 
-- Only an orchestrator session changes git. Every other agent uses read-only git.
+- Only orch touches main: the gate, pushes, pull requests, merges, new branches, worktrees (always
+  with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
+  and changes no other git state. Every other agent uses read-only git.
 - A commit message is one lowercase conventional subject, about 72 characters, with no body and
   no trailers.
 - Make and remove worktrees only with worktrunk, from the main checkout:
@@ -167,7 +169,7 @@ Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protec
 keys and his data folder.
 
 - A helper writes to the board or to git only when its brief says so. A brief never lifts the
-  rule above: only an orchestrator session changes git.
+  rule above: only orch touches main, and only a builder commits, on its own branch.
 - Images go under the folders named for them, never beside code.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
