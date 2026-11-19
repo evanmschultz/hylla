@@ -364,7 +364,9 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
     });
     await waitFor(() => expect(shown(first.container)).toBe(""));
     await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
-    fireEvent.click(await screen.findByRole("button", { name: "Restore kept copy" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restore kept copy" }),
+    );
     await waitFor(() => expect(shown(first.container)).toBe("older words"));
     await act(async () => {
       expect(await flushDrafts()).toEqual([]);
@@ -377,11 +379,18 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
     const second = open();
     await waitFor(() => expect(shown(second.container)).toBe("older words"));
     // Both choices must survive a fresh recovery load, including deleting all text.
-    const copies = await screen.findAllByRole("button", { name: "Restore kept copy" });
+    const copies = await screen.findAllByRole("button", {
+      name: "Restore kept copy",
+    });
     expect(copies).toHaveLength(2);
-    const empty = copies.find((button) => button.closest("details")?.querySelector("pre")?.textContent === "");
+    const empty = copies.find(
+      (button) =>
+        button.closest("details")?.querySelector("pre")?.textContent === "",
+    );
     expect(empty).toBeDefined();
-    fireEvent.click(empty!);
+    expect(screen.getByText("Empty copy (no text).")).toBeTruthy();
+    if (!empty) throw new Error("the empty recovery copy is missing");
+    fireEvent.click(empty);
     await waitFor(() => expect(shown(second.container)).toBe(""));
     expect(files[NOTES]).toBe("on disk\n");
     expect(asked).toEqual([]);
@@ -603,7 +612,7 @@ describe("on the phone, older edits offered over what was typed", () => {
   const HERE = "/w/here.txt";
   const TYPED = "You typed here since. Restore replaces what you typed.";
   const DISCARD_EXPLANATION =
-    "Discard removes the older edits and leaves your current text in the editor.";
+    "Discard dismisses this offer and leaves your current text in the editor.";
 
   /**
    * The file open and read while the drafts are still opening, with the

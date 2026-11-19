@@ -47,6 +47,13 @@ export function EditorRecovery({
           {draft.asides.map((aside, index) => (
             <details key={aside.key} open>
               <summary>Kept copy {index + 1}</summary>
+              {aside.text.trim() === "" ? (
+                <p>
+                  {aside.text === ""
+                    ? "Empty copy (no text)."
+                    : "Whitespace-only copy."}
+                </p>
+              ) : null}
               <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono">
                 {aside.text}
               </pre>

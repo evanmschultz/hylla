@@ -63,7 +63,7 @@ export async function flushEditorDrafts(): Promise<void> {
 export type EditorAside = Aside;
 
 export function listEditorAsides(path: string): EditorAside[] | null {
-  return asidesOf(installedDeviceDrafts(), boxOf(path));
+  return asidesOf(installedDeviceDrafts(), boxOf(path), "editor-copy");
 }
 
 const NOTICE_ID = "editor-drafts";
@@ -174,7 +174,10 @@ export function listDraftPaths(): string[] | null {
     const owner = aside.key.slice(ASIDE_PREFIX.length).split("/")[0];
     try {
       const box = decodeURIComponent(owner);
-      if (box.startsWith(EDITOR_BOX_PREFIX) && asidesOf(store, box)?.length) {
+      if (
+        box.startsWith(EDITOR_BOX_PREFIX) &&
+        asidesOf(store, box, "editor-copy")?.length
+      ) {
         paths.add(box.slice(EDITOR_BOX_PREFIX.length));
       }
     } catch {
@@ -433,17 +436,21 @@ export function useEditorDraft({
         });
       };
       const draft = session.offer;
-      if (!draft?.content.trim() || session.preserved === draft) return write();
-      return setAsideKept(store, box, draft.content, "kept-before-typing").then(
-        (key) => {
-          if (key === null)
-            throw new Error("The older editor draft was not set aside");
-          session.preserved = draft;
-          if (identityRef.current === session)
-            preservedRef.current = { draft, key };
-          return write();
-        },
-      );
+      if (draft === null || session.preserved === draft) return write();
+      return setAsideKept(
+        store,
+        box,
+        draft.content,
+        "kept-before-typing",
+        "editor-copy",
+      ).then((key) => {
+        if (key === null)
+          throw new Error("The older editor draft was not set aside");
+        session.preserved = draft;
+        if (identityRef.current === session)
+          preservedRef.current = { draft, key };
+        return write();
+      });
     }, true);
   }, [cancelTimer, enqueue]);
   const flushQuietly = useCallback(() => {
@@ -555,12 +562,7 @@ export function useEditorDraft({
   ): void | Promise<void> {
     check();
     const current = bufferRef.current;
-    if (
-      !dirtyRef.current ||
-      current === null ||
-      current === kept ||
-      !current.trim()
-    ) {
+    if (!dirtyRef.current || current === null || current === kept) {
       return replace();
     }
     return setAsideKept(
@@ -568,6 +570,7 @@ export function useEditorDraft({
       boxOf(pathRef.current),
       current,
       "box-text",
+      "editor-copy",
     ).then((key) => {
       check();
       if (key === null)
@@ -609,18 +612,19 @@ export function useEditorDraft({
       enqueue(async (check) => {
         const store = deviceDrafts();
         const box = boxOf(pathRef.current);
-        const selected = asidesOf(store, box)?.find(
+        const selected = asidesOf(store, box, "editor-copy")?.find(
           (aside) => aside.key === key,
         );
         if (!selected)
           throw new Error("This editor recovery copy is unavailable");
         const draft = offerRef.current;
-        if (draft?.content.trim() && preservedRef.current?.draft !== draft) {
+        if (draft !== null && preservedRef.current?.draft !== draft) {
           const saved = await setAsideKept(
             store,
             box,
             draft.content,
             "kept-before-typing",
+            "editor-copy",
           );
           check();
           if (saved === null)

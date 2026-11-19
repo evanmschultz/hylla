@@ -142,8 +142,37 @@ afterEach(() => {
 });
 
 describe("editor aside recovery", () => {
-  it("keeps new words over a blank offer without creating an aside", async () => {
-    writeDraft(PATH, "  \n");
+  it.each([
+    "",
+    "  \n",
+  ])("restores an older offer without losing current blank edit %j", async (blank) => {
+    writeDraft(PATH, "older words");
+    const apply = vi.fn();
+    const { result, rerender, unmount } = mount(apply);
+    act(() => result.current.note(blank));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    await act(async () => {
+      result.current.restore();
+      await flushEditorDrafts();
+    });
+    expect(apply).toHaveBeenLastCalledWith("older words");
+    await deviceDrafts().flush();
+    unmount();
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    await deviceDrafts().load();
+    const copy = listEditorAsides(PATH)?.find((aside) => aside.text === blank);
+    expect(copy).toBeDefined();
+    const restored = mount(apply);
+    if (!copy) throw new Error("the blank recovery copy is missing");
+    await act(async () => restored.result.current.restoreAside(copy.key));
+    expect(apply).toHaveBeenLastCalledWith(blank);
+    expect(readDraft(PATH)?.content).toBe(blank);
+  });
+  it.each([
+    "",
+    "  \n",
+  ])("keeps new words and the older blank offer %j", async (blank) => {
+    writeDraft(PATH, blank);
     const { result, rerender, unmount } = mount(vi.fn());
     act(() => result.current.note("new words"));
     rerender({ dirty: true, ready: true, disk: "disk\n" });
@@ -153,7 +182,14 @@ describe("editor aside recovery", () => {
     installDeviceDrafts(new DeviceDrafts(recovery));
     await deviceDrafts().load();
     expect(readDraft(PATH)?.content).toBe("new words");
-    expect(listEditorAsides(PATH)).toEqual([]);
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([blank]);
+    const apply = vi.fn();
+    const restored = mount(apply);
+    const copy = listEditorAsides(PATH)?.[0];
+    if (!copy) throw new Error("the older blank recovery copy is missing");
+    await act(async () => restored.result.current.restoreAside(copy.key));
+    expect(apply).toHaveBeenLastCalledWith(blank);
+    expect(readDraft(PATH)?.content).toBe(blank);
   });
   it("drains preservation already started before unmount with the latest typing", async () => {
     writeDraft(PATH, "older offer");
@@ -228,8 +264,12 @@ describe("editor aside recovery", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it("keeps an outstanding primary offer when restoring an aside before typing", async () => {
-    writeDraft(PATH, "primary offer");
+  it.each([
+    "primary offer",
+    "",
+    "  \n",
+  ])("keeps an outstanding primary offer %j when restoring an aside before typing", async (primary) => {
+    writeDraft(PATH, primary);
     const key = await setAsideKept(
       deviceDrafts(),
       BOX,
@@ -243,7 +283,7 @@ describe("editor aside recovery", () => {
     expect(readDraft(PATH)?.base).toBeUndefined();
     expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
       "aside words",
-      "primary offer",
+      primary,
     ]);
     cleanup();
     installDeviceDrafts(new DeviceDrafts(recovery));
@@ -251,7 +291,7 @@ describe("editor aside recovery", () => {
     expect(readDraft(PATH)?.content).toBe("aside words");
     expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
       "aside words",
-      "primary offer",
+      primary,
     ]);
   });
 
