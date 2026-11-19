@@ -50,7 +50,7 @@ export function DraftOffer({
           <>
             <p>You typed here since. Restore replaces what you typed.</p>
             <p>
-              Edits not kept. Choose Restore or Discard to keep your typing.
+              Discard removes the older edits and leaves your current text in the editor.
             </p>
           </>
         ) : null}

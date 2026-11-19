@@ -5,6 +5,13 @@ import {
   installedDeviceDrafts,
 } from "@/lib/fieldDraft";
 import {
+  ASIDE_PREFIX,
+  type Aside,
+  asidesOf,
+  discardAside,
+  setAsideKept,
+} from "@/lib/setAside";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -31,15 +38,32 @@ import { toast } from "sonner";
 export const DRAFT_FLUSH_MS = 400;
 
 /** The flush of every open editor's buffer. */
-const liveFlushers = new Set<() => void>();
+const liveFlushers = new Set<() => Promise<void>>();
+// Started writes outlive their editor; a quit must still wait for them.
+const pendingWrites = new Set<Promise<void>>();
 
 /**
  * Keeps a recovery copy of every open file with unsaved changes now, without
  * waiting for the keystroke pause. The store's own drain says when the copies
  * are on disk (`flushDrafts` in `lib/flushDrafts.ts`).
  */
-export function flushEditorDrafts(): void {
-  for (const flush of [...liveFlushers]) flush();
+export async function flushEditorDrafts(): Promise<void> {
+  const started = [...liveFlushers].map((flush) => flush());
+  const results = await Promise.allSettled([...started, ...pendingWrites]);
+  const errors = results.flatMap((r) =>
+    r.status === "rejected" ? [r.reason] : [],
+  );
+  if (errors.length)
+    throw new Error(
+      `Editor drafts could not be kept: ${errors.map(String).join("; ")}`,
+    );
+}
+
+/** Recovery choices contain words, not an invented disk base or save date. */
+export type EditorAside = Aside;
+
+export function listEditorAsides(path: string): EditorAside[] | null {
+  return asidesOf(installedDeviceDrafts(), boxOf(path));
 }
 
 const NOTICE_ID = "editor-drafts";
@@ -138,9 +162,26 @@ export function clearDraft(path: string): void {
  * opening, or holding a box it cannot read.
  */
 export function listDraftPaths(): string[] | null {
-  const boxes = installedDeviceDrafts()?.under(EDITOR_BOX_PREFIX);
-  if (boxes === null || boxes === undefined) return null;
-  return boxes.map((b) => b.key.slice(EDITOR_BOX_PREFIX.length)).sort();
+  const store = installedDeviceDrafts();
+  const boxes = store?.under(EDITOR_BOX_PREFIX);
+  const prefix = ASIDE_PREFIX + encodeURIComponent(EDITOR_BOX_PREFIX);
+  const asides = store?.under(prefix);
+  if (boxes == null || asides == null) return null;
+  const paths = new Set(
+    boxes.map((b) => b.key.slice(EDITOR_BOX_PREFIX.length)),
+  );
+  for (const aside of asides) {
+    const owner = aside.key.slice(ASIDE_PREFIX.length).split("/")[0];
+    try {
+      const box = decodeURIComponent(owner);
+      if (box.startsWith(EDITOR_BOX_PREFIX) && asidesOf(store, box)?.length) {
+        paths.add(box.slice(EDITOR_BOX_PREFIX.length));
+      }
+    } catch {
+      // A malformed owner cannot name a file to open.
+    }
+  }
+  return [...paths].sort();
 }
 
 /**
@@ -202,6 +243,9 @@ export type EditorDraft = {
   note: (content: string) => void;
   restore: () => void;
   discard: () => void;
+  asides: EditorAside[] | null;
+  restoreAside: (key: string) => Promise<void>;
+  discardAside: (key: string) => Promise<void>;
 };
 
 export function useEditorDraft({
@@ -259,22 +303,152 @@ export function useEditorDraft({
     }
   }, []);
 
+  const identity = useMemo(
+    () => ({
+      path,
+      store: installedDeviceDrafts(),
+      enabled,
+      buffer: null as string | null,
+      dirty: false,
+      base: undefined as string | undefined,
+      offer: null as Draft | null,
+      preserved: null as Draft | null,
+    }),
+    [path, enabled],
+  );
+  const identityRef = useRef(identity);
+  if (
+    identityRef.current.path !== path ||
+    identityRef.current.enabled !== enabled
+  ) {
+    bufferRef.current = null;
+    offerRef.current = null;
+    unreportedRef.current = false;
+  }
+  identityRef.current = identity;
+  identity.buffer = bufferRef.current;
+  identity.dirty = dirtyRef.current;
+  identity.base = baseRef.current;
+  identity.offer = offerRef.current;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const pendingRef = useRef<Promise<void> | null>(null);
+  const preservedRef = useRef<{ draft: Draft; key: string } | null>(null);
+  const enqueue = useCallback(
+    (
+      work: (check: () => void) => void | Promise<void>,
+      persistenceOnly = false,
+    ) => {
+      const session = identityRef.current;
+      const check = () => {
+        if (
+          !mountedRef.current ||
+          identityRef.current !== session ||
+          installedDeviceDrafts() !== session.store
+        ) {
+          throw new Error("The editor recovery session changed");
+        }
+      };
+      const run = () => {
+        if (!persistenceOnly) check();
+        return work(check);
+      };
+      let result: void | Promise<void>;
+      try {
+        result = pendingRef.current
+          ? pendingRef.current.catch(() => {}).then(run)
+          : run();
+      } catch (error) {
+        warnNotKept(error);
+        return Promise.reject(error);
+      }
+      if (!result) return Promise.resolve();
+      const next = result.finally(() => {
+        if (pendingRef.current === next) pendingRef.current = null;
+        pendingWrites.delete(next);
+      });
+      pendingWrites.add(next);
+      pendingRef.current = next;
+      return next;
+    },
+    [warnNotKept],
+  );
+  const [asides, setAsides] = useState<EditorAside[] | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const store = installedDeviceDrafts();
+    const refresh = () => setAsides(listEditorAsides(path));
+    refresh();
+    return store?.subscribeAll(refresh);
+  }, [enabled, path]);
+
   const flush = useCallback(() => {
     cancelTimer();
-    // While an older draft awaits a choice, overwriting it would lose it.
-    if (!enabled || offerRef.current) return;
-    const buffer = bufferRef.current;
-    if (buffer === null) return;
-    if (!dirtyRef.current) {
-      clearDraft(pathRef.current);
-      return;
+    const session = identityRef.current;
+    if (session.store !== installedDeviceDrafts()) {
+      return Promise.reject(
+        new Error(
+          "The editor recovery store changed; reopen this file before leaving",
+        ),
+      );
     }
-    try {
-      writeDraft(pathRef.current, buffer, baseRef.current);
-    } catch (e) {
-      warnNotKept(e);
-    }
-  }, [cancelTimer, enabled, warnNotKept]);
+    session.buffer = bufferRef.current;
+    session.dirty = dirtyRef.current;
+    session.base = baseRef.current;
+    session.offer = offerRef.current;
+    if (preservedRef.current?.draft === session.offer)
+      session.preserved = session.offer;
+    return enqueue(() => {
+      if (!session.enabled || session.buffer === null) return;
+      const store = session.store;
+      if (!store) throw new Error("The editor recovery store is unavailable");
+      const box = boxOf(session.path);
+      const write = () => {
+        if (session.buffer === null) return;
+        if (!session.dirty) {
+          if (store.read(box) !== undefined) store.update(box, () => undefined);
+        } else {
+          const draft: Draft = {
+            content: session.buffer,
+            savedAt: Date.now(),
+            base: session.base,
+          };
+          store.update(box, () => ({
+            [EDITOR_DRAFT_PART]: JSON.stringify(draft),
+          }));
+        }
+        return store.flush().then((left) => {
+          // The shared drain names current-store failures by file. A detached
+          // store is not in that drain, so its failure must travel with this write.
+          if (left.includes(box) && installedDeviceDrafts() !== store) {
+            throw new Error(
+              "The editor draft could not be kept in its original store",
+            );
+          }
+        });
+      };
+      const draft = session.offer;
+      if (!draft?.content.trim() || session.preserved === draft) return write();
+      return setAsideKept(store, box, draft.content, "kept-before-typing").then(
+        (key) => {
+          if (key === null)
+            throw new Error("The older editor draft was not set aside");
+          session.preserved = draft;
+          if (identityRef.current === session)
+            preservedRef.current = { draft, key };
+          return write();
+        },
+      );
+    }, true);
+  }, [cancelTimer, enqueue]);
+  const flushQuietly = useCallback(() => {
+    void flush().catch(warnNotKept);
+  }, [flush, warnNotKept]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -315,10 +489,9 @@ export function useEditorDraft({
     setTypedFirst(bufferRef.current !== null);
     offerRef.current = draft;
     setOffer(draft);
-    // Edits typed while the store was shut are kept now, unless older ones
-    // wait for the person's choice; they are written only after it.
-    if (draft === null) flush();
-  }, [enabled, open, ready, failed, path, flush]);
+    // Keep new typing without losing the older recovery choice.
+    flushQuietly();
+  }, [enabled, open, ready, failed, path, flushQuietly]);
 
   // The kept text goes back as unsaved changes and stays kept: only a save or
   // a revert drops it. The boot notice stays up for the other files it names.
@@ -353,46 +526,139 @@ export function useEditorDraft({
   useEffect(() => {
     if (!enabled) return;
     const onHidden = () => {
-      if (document.visibilityState === "hidden") flush();
+      if (document.visibilityState === "hidden") flushQuietly();
     };
     document.addEventListener("visibilitychange", onHidden);
-    window.addEventListener("pagehide", flush);
+    window.addEventListener("pagehide", flushQuietly);
     return () => {
       document.removeEventListener("visibilitychange", onHidden);
-      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("pagehide", flushQuietly);
       cancelTimer();
     };
-  }, [enabled, flush, cancelTimer]);
+  }, [enabled, flushQuietly, cancelTimer]);
 
   const note = useCallback(
     (content: string) => {
       if (!enabled) return;
       bufferRef.current = content;
+      identityRef.current.buffer = content;
       cancelTimer();
-      timerRef.current = setTimeout(flush, DRAFT_FLUSH_MS);
+      timerRef.current = setTimeout(flushQuietly, DRAFT_FLUSH_MS);
     },
-    [enabled, cancelTimer, flush],
+    [enabled, cancelTimer, flushQuietly],
   );
 
-  const restore = useCallback(() => {
-    const draft = offerRef.current;
-    if (!draft) return;
-    offerRef.current = null;
-    setOffer(null);
-    retireNotice();
-    applyRef.current(draft.content);
-    unreportedRef.current = true;
-    dirtyRef.current = true;
+  const preserveTyping = useCallback(function keep(
+    check: () => void,
+    replace: () => void,
+    kept: string | null = null,
+  ): void | Promise<void> {
+    check();
+    const current = bufferRef.current;
+    if (
+      !dirtyRef.current ||
+      current === null ||
+      current === kept ||
+      !current.trim()
+    ) {
+      return replace();
+    }
+    return setAsideKept(
+      deviceDrafts(),
+      boxOf(pathRef.current),
+      current,
+      "box-text",
+    ).then((key) => {
+      check();
+      if (key === null)
+        throw new Error("Current editor text was not set aside");
+      return keep(check, replace, current);
+    });
   }, []);
 
+  const restore = useCallback(() => {
+    void enqueue((check) => {
+      const draft = offerRef.current;
+      if (!draft) return;
+      return preserveTyping(check, () => {
+        writeDraft(pathRef.current, draft.content, draft.base);
+        offerRef.current = null;
+        setOffer(null);
+        retireNotice();
+        bufferRef.current = draft.content;
+        unreportedRef.current = true;
+        dirtyRef.current = true;
+        applyRef.current(draft.content);
+      });
+    }).catch(warnNotKept);
+  }, [enqueue, preserveTyping, warnNotKept]);
+
   const discard = useCallback(() => {
-    offerRef.current = null;
-    setOffer(null);
-    retireNotice();
-    // Edits typed while the offer waited take the older ones' place.
-    if (bufferRef.current === null) clearDraft(pathRef.current);
-    else flush();
-  }, [flush]);
+    void enqueue(() => {
+      offerRef.current = null;
+      setOffer(null);
+      retireNotice();
+      if (bufferRef.current === null || !dirtyRef.current)
+        clearDraft(pathRef.current);
+      else writeDraft(pathRef.current, bufferRef.current, baseRef.current);
+    }).catch(warnNotKept);
+  }, [enqueue, warnNotKept]);
+
+  const restoreAside = useCallback(
+    (key: string) =>
+      enqueue(async (check) => {
+        const store = deviceDrafts();
+        const box = boxOf(pathRef.current);
+        const selected = asidesOf(store, box)?.find(
+          (aside) => aside.key === key,
+        );
+        if (!selected)
+          throw new Error("This editor recovery copy is unavailable");
+        const draft = offerRef.current;
+        if (draft?.content.trim() && preservedRef.current?.draft !== draft) {
+          const saved = await setAsideKept(
+            store,
+            box,
+            draft.content,
+            "kept-before-typing",
+          );
+          check();
+          if (saved === null)
+            throw new Error("The older editor draft was not set aside");
+          preservedRef.current = { draft, key: saved };
+        }
+        await preserveTyping(check, () => {
+          // Asides have no disk base; do not invent one for automatic restore.
+          writeDraft(pathRef.current, selected.text);
+          offerRef.current = null;
+          setOffer(null);
+          bufferRef.current = selected.text;
+          unreportedRef.current = true;
+          dirtyRef.current = true;
+          applyRef.current(selected.text);
+        });
+        const left = await store.flush();
+        if (left.includes(box))
+          throw new Error("The restored editor draft could not be kept");
+      }),
+    [enqueue, preserveTyping],
+  );
+
+  const discardEditorAside = useCallback(
+    (key: string) =>
+      enqueue(async () => {
+        if (
+          !listEditorAsides(pathRef.current)?.some((aside) => aside.key === key)
+        ) {
+          throw new Error("This editor recovery copy is unavailable");
+        }
+        discardAside(deviceDrafts(), key);
+        const left = await deviceDrafts().flush();
+        if (left.includes(key))
+          throw new Error("The editor recovery copy could not be discarded");
+      }),
+    [enqueue],
+  );
 
   // A draft on its way back into the file is no question to show.
   // `dirty`, not the noted buffer: typing undone or saved is not at stake.
@@ -402,6 +668,9 @@ export function useEditorDraft({
     note,
     restore,
     discard,
+    asides,
+    restoreAside,
+    discardAside: discardEditorAside,
   };
 }
 
@@ -417,14 +686,16 @@ function retireNotice(): void {
   toast.dismiss(NOTICE_ID);
 }
 
-function readClosed(storage: Storage | null): Record<string, number> {
+function readClosed(storage: Storage | null): Record<string, number | string> {
   const raw = storage?.getItem(CLOSED_KEY);
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return Object.fromEntries(
-        Object.entries(parsed).filter(([, at]) => typeof at === "number"),
+        Object.entries(parsed).filter(
+          ([, at]) => typeof at === "number" || typeof at === "string",
+        ),
       );
     }
   } catch {
@@ -435,7 +706,7 @@ function readClosed(storage: Storage | null): Record<string, number> {
 
 function writeClosed(
   storage: Storage | null,
-  closed: Record<string, number>,
+  closed: Record<string, number | string>,
 ): void {
   if (!storage) return;
   try {
@@ -466,7 +737,14 @@ export function useDraftNotice(
     const store = webStorage();
     const kept = (listDraftPaths() ?? []).flatMap((path) => {
       const draft = readDraft(path);
-      return draft ? [{ path, savedAt: draft.savedAt }] : [];
+      const asides = listEditorAsides(path) ?? [];
+      const savedAt = asides.length
+        ? JSON.stringify([
+            draft?.savedAt ?? null,
+            asides.map((aside) => aside.key),
+          ])
+        : draft?.savedAt;
+      return savedAt === undefined ? [] : [{ path, savedAt }];
     });
     const closed = readClosed(store);
     // A record outlives neither its draft nor a newer edit to it.

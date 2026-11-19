@@ -45,7 +45,12 @@ export function unsavedDrafts(): UnsavedDraft[] {
  * device drain must come last.
  */
 export async function flushDrafts(): Promise<UnsavedDraft[]> {
-  flushEditorDrafts();
+  const editor: UnsavedDraft[] = [];
+  try {
+    await flushEditorDrafts();
+  } catch (error) {
+    editor.push(failure("editor/save", "The editor's draft copies", error));
+  }
   let board: UnsavedDraft[];
   try {
     board = await flushBoardDrafts();
@@ -56,9 +61,13 @@ export async function flushDrafts(): Promise<UnsavedDraft[]> {
     ];
   }
   try {
-    return [...board, ...deviceLeft(await deviceDrafts().flush())];
+    return [...editor, ...board, ...deviceLeft(await deviceDrafts().flush())];
   } catch (error) {
-    return [...board, failure("device/store", "This device's drafts", error)];
+    return [
+      ...editor,
+      ...board,
+      failure("device/store", "This device's drafts", error),
+    ];
   }
 }
 

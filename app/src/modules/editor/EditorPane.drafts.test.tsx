@@ -2,11 +2,12 @@
 
 import { createHash } from "node:crypto";
 import { DeviceDrafts } from "@/lib/deviceDrafts";
-import { installDeviceDrafts } from "@/lib/fieldDraft";
-import { flushDrafts } from "@/lib/flushDrafts";
-import { EditorView } from "@codemirror/view";
+import { deviceDrafts, installDeviceDrafts } from "@/lib/fieldDraft";
 import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
+import { flushDrafts } from "@/lib/flushDrafts";
+import { setAsideKept } from "@/lib/setAside";
 import { ThemeProvider } from "@/modules/theme";
+import { EditorView } from "@codemirror/view";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -274,10 +275,12 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const loader = vi.spyOn(store, "recoveryLoad").mockImplementation(async () => {
-      await held;
-      return load();
-    });
+    const loader = vi
+      .spyOn(store, "recoveryLoad")
+      .mockImplementation(async () => {
+        await held;
+        return load();
+      });
     const firstDrafts = new DeviceDrafts(store);
     installDeviceDrafts(firstDrafts);
     const loading = firstDrafts.load();
@@ -302,10 +305,14 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
         await loading;
       });
       const pending = await offer();
-      expect(within(pending).getByRole("button", { name: "Restore" })).toBeTruthy();
-      expect(within(pending).getByText(
-        "You typed here since. Restore replaces what you typed.",
-      )).toBeTruthy();
+      expect(
+        within(pending).getByRole("button", { name: "Restore" }),
+      ).toBeTruthy();
+      expect(
+        within(pending).getByText(
+          "You typed here since. Restore replaces what you typed.",
+        ),
+      ).toBeTruthy();
       await act(async () => {
         expect(await flushDrafts()).toEqual([]);
       });
@@ -319,9 +326,11 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
       await waitFor(() =>
         expect(shown(second.container)).toBe("newer typing: on disk"),
       );
-      fireEvent.click(await screen.findByRole("button", {
-        name: "Restore kept copy",
-      }));
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Restore kept copy",
+        }),
+      );
       await waitFor(() =>
         expect(shown(second.container)).toBe("older unsaved words"),
       );
@@ -332,6 +341,62 @@ describe("on the desktop, a file with unsaved changes at a quit", () => {
       await loading;
       loader.mockRestore();
     }
+  });
+
+  it("shows a failed discard even when the copy leaves the local list", async () => {
+    files[NOTES] = "on disk\n";
+    const store = new MemoryRecoveryStore();
+    installDeviceDrafts(DeviceDrafts.loaded(store, 1));
+    await setAsideKept(
+      deviceDrafts(),
+      `editor/${NOTES}`,
+      "kept words",
+      "box-text",
+    );
+    const { container } = open();
+    await waitFor(() => expect(shown(container)).toBe("on disk"));
+    store.failWith = new Error("disk full");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard kept copy" }),
+    );
+    expect(
+      (await screen.findByRole("alert", { name: "" })).textContent,
+    ).toContain("Could not finish your choice");
+    expect(shown(container)).toBe("on disk");
+    store.failWith = null;
+    await act(async () => {
+      await deviceDrafts().flush();
+    });
+  });
+
+  it("discovers an aside-only file once and restores it only by choice", async () => {
+    files[NOTES] = "on disk\n";
+    await setAsideKept(
+      deviceDrafts(),
+      `editor/${NOTES}`,
+      "kept words\n",
+      "box-text",
+    );
+    expect(readDraft(NOTES)).toBeNull();
+    expect(bootNotice()?.description).toBe("notes.md");
+    const { container } = open();
+    await waitFor(() => expect(shown(container)).toBe("on disk"));
+    const restore = await screen.findByRole("button", {
+      name: "Restore kept copy",
+    });
+    expect(shown(container)).toBe("on disk");
+    fireEvent.click(restore);
+    await waitFor(() => expect(shown(container)).toBe("kept words"));
+    await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
+    expect(files[NOTES]).toBe("on disk\n");
+    expect(bootNotice()?.description).toBe("notes.md");
+    fireEvent.click(screen.getByRole("button", { name: "Discard kept copy" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Restore kept copy" }),
+      ).toBeNull(),
+    );
+    expect(shown(container)).toBe("kept words");
   });
 
   it("with the file changed on disk since, offers the kept text and puts nothing into the file unasked", async () => {
@@ -493,8 +558,8 @@ describe("on the phone, kept edits for a file that is gone", () => {
 describe("on the phone, older edits offered over what was typed", () => {
   const HERE = "/w/here.txt";
   const TYPED = "You typed here since. Restore replaces what you typed.";
-  const NOT_KEPT =
-    "Edits not kept. Choose Restore or Discard to keep your typing.";
+  const DISCARD_EXPLANATION =
+    "Discard removes the older edits and leaves your current text in the editor.";
 
   /**
    * The file open and read while the drafts are still opening, with the
@@ -540,19 +605,19 @@ describe("on the phone, older edits offered over what was typed", () => {
   it("say nothing of typing when nothing was typed", async () => {
     const { alert } = await openedLate(null);
     expect(within(alert).queryByText(TYPED)).toBeNull();
-    expect(within(alert).queryByText(NOT_KEPT)).toBeNull();
+    expect(within(alert).queryByText(DISCARD_EXPLANATION)).toBeNull();
   });
 
   it("say what Restore replaces, and both lines go with Discard, which keeps the typing", async () => {
     const { alert, text } = await openedLate(" typed");
     expect(within(alert).getByText(TYPED)).toBeTruthy();
-    expect(within(alert).getByText(NOT_KEPT)).toBeTruthy();
+    expect(within(alert).getByText(DISCARD_EXPLANATION)).toBeTruthy();
     fireEvent.click(within(alert).getByRole("button", { name: "Discard" }));
     await waitFor(() =>
       expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
     );
     expect(screen.queryByText(TYPED)).toBeNull();
-    expect(screen.queryByText(NOT_KEPT)).toBeNull();
+    expect(screen.queryByText(DISCARD_EXPLANATION)).toBeNull();
     expect(text()).toBe("disk typed");
   });
 
@@ -564,7 +629,7 @@ describe("on the phone, older edits offered over what was typed", () => {
       expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
     );
     expect(screen.queryByText(TYPED)).toBeNull();
-    expect(screen.queryByText(NOT_KEPT)).toBeNull();
+    expect(screen.queryByText(DISCARD_EXPLANATION)).toBeNull();
     expect(text()).toBe("older");
   });
 });
