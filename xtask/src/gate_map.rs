@@ -1005,7 +1005,7 @@ impl Plan {
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
 /// run them twice. `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
 pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
-     the push gate runs the Rust tests once (DL-591)";
+     the push gate runs the Rust tests once";
 
 const FOUNDATION: &str = "hylla-foundation";
 const FE_API: &str = "hylla-fe-api";
@@ -1090,16 +1090,16 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
 
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
-    ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
+    ("coverage", "weekly and on dispatch"),
     (
         "cache-warm",
         "every merge into main, weekly, and on dispatch, building the test artifacts only when \
-         its cache key misses; it runs no test (DL-676 item 7, DL-716 item 1)",
+         its cache key misses; it runs no test",
     ),
     (
         "e2e-full",
-        "every other night (DL-741), on dispatch, and before a release publishes: the whole \
-         browser matrix (DL-716 item 3)",
+        "every other night, on dispatch, and before a release publishes: the whole \
+         browser matrix",
     ),
 ];
 
@@ -1210,7 +1210,7 @@ pub fn local_decisions(
                         if job == ci_job::E2E {
                             format!(
                                 "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch (DL-683) and every other night in {} (DL-741)",
+                                 locally once per batch and every other night in {}",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -4110,7 +4110,7 @@ GATE_FAILURES=''
             e2e.as_ref()
                 .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
                     && w.contains(ci_job::E2E_FULL)
-                    && w.contains("DL-683")),
+                    && w.contains("locally once per batch")),
             "{e2e:?}"
         );
         let real = of_tier(&fe, Tier::RealApp);
