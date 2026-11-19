@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "ffb55d29d523e617052d4f232e965ca4419567389a0d53e0c7f0044413db9d30",
+  "digest": "04046fb3e802b2099769d412e22934e016f6383738db508fad3be8379f60ec76",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -104,8 +104,8 @@
         {
           "id": "shared-non-orch-agents-use-read-only-git",
           "title": "shared: non-orch agents use read-only git",
-          "body": "Orch alone mutates git history/index/state and worktrees. Every other agent uses read-only git, unconditionally, even if a task brief requests a write. Saved components preserve that caller limit; a delegate cannot acquire mutation authority by choosing a command wrapper.\n\nSource: process §6; DL-725 item 3. Required for every role/task, not only Orch.",
-          "source": "card constitution-shared-git-draft; DL-725 item 3"
+          "body": "Orch alone runs the gate, pushes, opens and merges pull requests, merges main into branches, cuts branches, and makes and removes worktrees. A builder commits on its own branch in the worktree orch gave it: one lowercase conventional subject, no body. It never pushes, merges, switches a branch or touches another worktree. Every other agent (verifier, researcher, planner, helper) uses read-only git, even if a brief asks for a write. A saved component keeps its caller's limit.",
+          "source": "developer, 2026-11-19, on card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19"
         },
         {
           "id": "shared-user-facing-renames-need-developer-approval",
@@ -217,8 +217,8 @@
         {
           "id": "orch-keep-git-mutation-exclusive",
           "title": "Orch: keep git mutation exclusive",
-          "body": "Only orch mutates git history/index/state or worktrees. Read intended changes before staging. Use the declared orch-only lifecycle components in the assigned root.\n\nRepository commit format: one conventional lowercase type(scope) subject, roughly 72 characters or less, except proper names/acronyms. Split oversized work. No body or trailers.\n\nA saved command never widens caller authority. A lost response must not silently replay a git write.\n\nSource: process §6; DL-725 item 3; approved map. Delegate read-only git is required in the shared constitution, not only here. This card grants no new mutation or outward permission.",
-          "source": "card constitution-orch-git-draft; DL-725 item 3"
+          "body": "Only orch changes main, the gate's checkout, branches and worktrees; builders commit on their own branches in their own worktrees. Read intended changes before staging. Use the declared orch-only lifecycle components in the assigned root.\n\nRepository commit format: one conventional lowercase type(scope) subject, roughly 72 characters or less, except proper names/acronyms. Split oversized work. No body or trailers.\n\nA saved command never widens caller authority. A lost response must not silently replay a git write.\n\nThis card grants no new mutation or outward permission.",
+          "source": "developer, 2026-11-19, card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19"
         },
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
