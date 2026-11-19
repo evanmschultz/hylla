@@ -734,6 +734,20 @@ mod tests {
 
         let db = SettingsDb::open(&path).await.expect("open");
 
+        // What a caller sees of the mode: a rival holding the file exclusively
+        // refuses a read under the rollback journal, and does not under WAL.
+        let rival = rusqlite::Connection::open(path.as_std_path()).expect("a rival");
+        rival
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect("take the file");
+        assert!(
+            db.phone_link()
+                .await
+                .expect("a read beside the rival")
+                .is_none(),
+            "a fresh file holds no phone link"
+        );
+        rival.execute_batch("ROLLBACK").expect("release the file");
         assert_eq!(journal_mode(&db).await, "wal");
         assert_eq!(mode("PRAGMA journal_mode"), "wal");
     }
