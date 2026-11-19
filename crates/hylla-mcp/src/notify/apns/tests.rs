@@ -326,7 +326,6 @@ async fn each_phone_is_sent_under_its_own_topic_and_an_older_one_under_the_decla
 /// the command it is handed with `/bin/sh`. Records that it ran in `shell-ran`.
 #[cfg(unix)]
 fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
-    use std::os::unix::fs::PermissionsExt as _;
     let ran = dir.join("shell-ran");
     let mut script = format!("#!/bin/sh\n: > '{}'\n", ran.display());
     for (name, value) in exports {
@@ -335,8 +334,8 @@ fn fake_login_shell(dir: &Path, exports: &[(&str, &str)]) -> (String, PathBuf) {
     script.push_str("while [ \"$#\" -gt 0 ] && [ \"$1\" != -c ]; do shift; done\n");
     script.push_str("exec /bin/sh \"$@\"\n");
     let path = dir.join("fake-login-shell");
-    std::fs::write(&path, script).expect("write the shell");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // The sender reads the shell under its own wait, so the file is started once here first.
+    hylla_test_support::warm_up::write_admitted_script(&path, &script);
     (path.to_str().expect("utf-8").to_owned(), ran)
 }
 

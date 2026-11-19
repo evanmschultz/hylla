@@ -792,6 +792,28 @@ fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
     }
 }
 
+/// Refuses a file a newer build wrote, with a read alone, so the refusal
+/// leaves the file as it found it. Runs before anything that writes, the
+/// journal mode included.
+///
+/// # Errors
+/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+pub(crate) fn refuse_newer(conn: &Connection) -> Result<(), AuditError> {
+    refuse_above_supported(user_version(conn)?)
+}
+
+/// [`AuditError::UnsupportedSchemaVersion`] for a version above
+/// [`SCHEMA_VERSION`].
+fn refuse_above_supported(found: i64) -> Result<(), AuditError> {
+    if found > SCHEMA_VERSION {
+        return Err(AuditError::UnsupportedSchemaVersion {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
 ///
 /// Idempotent: a file already at the target version returns `Ok` untouched. A
@@ -811,12 +833,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .seal()?;
         let v = user_version(&tx)?;
-        if v > SCHEMA_VERSION {
-            return Err(AuditError::UnsupportedSchemaVersion {
-                found: v,
-                supported: SCHEMA_VERSION,
-            });
-        }
+        refuse_above_supported(v)?;
         if v == SCHEMA_VERSION {
             tx.commit().seal()?;
             return Ok(());

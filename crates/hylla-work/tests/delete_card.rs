@@ -320,6 +320,120 @@ async fn delete_refuses_while_anything_outside_the_thread_points_at_it() {
     work.delete_card(&parent).await.expect("delete parent");
 }
 
+/// Writes an open edge of a kind no build writes from `from` to `to`,
+/// straight through storage, as a later build with a new kind would.
+async fn write_later_kind_edge(
+    work: &WorkGraph,
+    from: &hylla_model::NodeId,
+    to: &hylla_model::NodeId,
+) {
+    use hylla_model::{
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Scope, SnapshotWindow,
+    };
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next band");
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: Vec::new(),
+            edges: vec![Edge {
+                from: from.clone(),
+                to: to.clone(),
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some("kind_from_a_later_build".into()),
+                scope,
+                algo_provenance: "fixture".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                version: SnapshotWindow::open(at),
+                span: None,
+            }],
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("edge of a later build's kind");
+}
+
+/// An edge of a kind this build does not know, from outside the thread, still
+/// holds the card: deleting it would leave that edge pointing at nothing.
+#[tokio::test]
+async fn delete_refuses_while_an_edge_of_an_unknown_kind_points_at_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let target = work
+        .create_card(card("target"), &columns())
+        .await
+        .expect("card");
+    let outside = work
+        .create_card(card("outside"), &columns())
+        .await
+        .expect("card");
+    write_later_kind_edge(&work, &outside.id, &target.id).await;
+    let edges_before = open_edge_count(&work).await;
+
+    let err = work
+        .delete_card(&target)
+        .await
+        .expect_err("an unknown kind from outside must hold the card");
+    assert!(
+        matches!(
+            &err,
+            WorkError::StillReferenced { node, by }
+                if *node == target.id && *by == vec![outside.id.clone()]
+        ),
+        "{err:?}"
+    );
+    assert!(
+        work.node(&target.id).await.is_ok(),
+        "a refusal closes nothing"
+    );
+    assert_eq!(open_edge_count(&work).await, edges_before, "no edge closed");
+}
+
+/// The same holds for an edge of an unknown kind into a node of the card's
+/// thread: the comment would close and leave that edge pointing at nothing.
+#[tokio::test]
+async fn delete_refuses_while_an_edge_of_an_unknown_kind_points_into_its_thread() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let target = work
+        .create_card(card("target"), &columns())
+        .await
+        .expect("card");
+    let remark = work
+        .create(comment("remark"), &[(WorkEdgeKind::On, target.id.clone())])
+        .await
+        .expect("comment");
+    let outside = work
+        .create_card(card("outside"), &columns())
+        .await
+        .expect("card");
+    write_later_kind_edge(&work, &outside.id, &remark.id).await;
+    let edges_before = open_edge_count(&work).await;
+
+    let err = work
+        .delete_card(&target)
+        .await
+        .expect_err("an unknown kind from outside into the thread must hold the card");
+    assert!(
+        matches!(
+            &err,
+            WorkError::StillReferenced { node, by }
+                if *node == remark.id && *by == vec![outside.id.clone()]
+        ),
+        "{err:?}"
+    );
+    assert!(
+        work.node(&target.id).await.is_ok(),
+        "a refusal closes nothing"
+    );
+    assert!(work.node(&remark.id).await.is_ok(), "the comment stays");
+    assert_eq!(open_edge_count(&work).await, edges_before, "no edge closed");
+}
+
 #[tokio::test]
 async fn a_deleted_card_key_is_not_silently_reused() {
     let dir = tempfile::tempdir().expect("tempdir");

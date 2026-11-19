@@ -6,7 +6,6 @@
 // Each test crate that includes this module uses a different subset of it.
 #![allow(dead_code)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use hylla_audit::AuditDb;
@@ -19,6 +18,7 @@ use hylla_runtime::admission::mint_and_record_root;
 use hylla_runtime::run::{DeclaredRunHost, run_declared};
 use hylla_runtime::work_projection::card_key;
 use hylla_settings::{AgentRouteRow, ApiAuthMode, OutputMode, ProfileName, SettingsDb};
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, RunStatus,
@@ -80,11 +80,6 @@ fn located_hylla_bin() -> PathBuf {
         devserver.display()
     );
     hylla
-}
-
-fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
 }
 
 /// Two steps: the first gated, the second consuming the gate's answer.
@@ -197,7 +192,7 @@ impl Fixture {
             .expect("prompt body");
 
         let harness = tmp.path().join("harness.sh");
-        write_script(&harness, "printf 'stub harness done\\n'\n");
+        write_admitted_script(&harness, "#!/bin/sh\nprintf 'stub harness done\\n'\n");
         // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
         // the product actually stamps, with `argv_allow` pointed at the stub this probe runs
         // instead of a real `claude`.

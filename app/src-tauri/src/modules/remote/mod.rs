@@ -47,8 +47,8 @@ pub(crate) use share::{
 pub(crate) use share::{forget_control, holder_of as control_of, phone_attached};
 pub use share::{
     on_owner_change as on_terminal_owner_change, owner_of as terminal_owner, take as terminal_take,
-    Holder, Ownership, REPAINT_HOLD_KEY, TYPING_HOLD_KEY, TYPING_QUEUE_MAX_KEY,
-    TYPING_WAIT_LIMIT_KEY,
+    Holder, Ownership, REPAINT_HOLD_KEY, REPAINT_WAIT_LIMIT_KEY, TYPING_HOLD_KEY,
+    TYPING_QUEUE_MAX_KEY, TYPING_WAIT_LIMIT_KEY,
 };
 
 /// A handle over no window, so a test serves real calls without a display.

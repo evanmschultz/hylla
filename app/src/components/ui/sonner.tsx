@@ -1,9 +1,32 @@
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTheme } from "@/modules/theme";
-import { Toaster as Sonner, type ToasterProps } from "sonner";
+import { useEffect } from "react";
+import { Toaster as Sonner, type ToasterProps, toast } from "sonner";
+
+/** Every toast a layer of this page was drawn over: it was shown there. */
+const drawn = new Set<string | number>();
+
+/**
+ * Raises again each open toast no layer has shown. Sonner's layer hears only
+ * toasts raised once it listens, so one raised before (the page's drafts that
+ * did not open, said before the phone's paired screen loads) would be lost.
+ */
+function raiseUnshown(): void {
+  for (const t of toast.getToasts()) {
+    if ("dismiss" in t || drawn.has(t.id)) continue;
+    toast.message(t.title, t);
+  }
+}
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { resolvedMode } = useTheme();
+  // After sonner's own layer listens: a child's effect runs first.
+  useEffect(() => {
+    raiseUnshown();
+    return () => {
+      for (const t of toast.getToasts()) drawn.add(t.id);
+    };
+  }, []);
 
   return (
     <Sonner

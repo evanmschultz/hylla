@@ -736,8 +736,8 @@ fn a_blocker_gone_private_is_counted_and_never_named() {
     let free = ok_as(dir, "b-x", AVAILABLE, json!({}));
     assert!(!free.to_string().contains("secret-plan"), "{free}");
 
-    // Deleted since: nothing left proves its id may be shown, so it stays a
-    // count, the card as gone and its still-open duty as out of sight.
+    // Deleted since: nothing left proves its id may be shown, so the card stays
+    // a count, as gone. The delete ended its duty, so that holds nothing.
     set_private(dir, "backlog", false);
     let doomed = ok(dir, "hylla_card_get", json!({"card_id": "secret-plan"}));
     ok(
@@ -750,7 +750,7 @@ fn a_blocker_gone_private_is_counted_and_never_named() {
     let waiting = &gone["waiting"][0];
     assert_eq!(waiting["why"], "blocked", "{gone}");
     assert_eq!(waiting["blocked_gone"], 1, "{gone}");
-    assert_eq!(waiting["blocked_out_of_sight"], 1, "{gone}");
+    assert_eq!(waiting["blocked_out_of_sight"], 0, "{gone}");
     assert!(!gone.to_string().contains("secret-plan"), "{gone}");
 
     set_private(dir, "done", true);
@@ -1501,7 +1501,7 @@ fn a_card_leaving_an_eligible_column_pushes_the_next_row() {
     assert!(session.close().is_empty());
 }
 
-/// An unfinished duty whose card was deleted keeps holding what waits on it: a
+/// An unfinished duty left on a deleted card keeps holding what waits on it: a
 /// rewrite that leaves it out keeps it, a rewrite may name it, and the answer
 /// counts it without naming it.
 #[test]
@@ -1515,12 +1515,7 @@ fn a_rewrite_keeps_a_duty_whose_card_was_deleted() {
     let mut blocked = assigned_to("work", "b-x", 1);
     blocked["blocked_by"] = json!([duty["assignment_id"]]);
     let row = ok(dir, SET, blocked.clone());
-    let card = ok(dir, "hylla_card_get", json!({"card_id": "duty-card"}));
-    ok(
-        dir,
-        "hylla_card_delete",
-        json!({"card_key": "duty-card", "version": card["version"], "thread": []}),
-    );
+    delete_leaving_duties(dir, "duty-card");
 
     let mut rank = assigned_to("work", "b-x", 2);
     rank["version"] = row["version"].clone();
@@ -1738,31 +1733,38 @@ fn a_failed_push_leaves_the_write_standing_and_says_so() {
     assert!(answered["queue_push_failed"].is_string(), "{answered}");
 }
 
-/// A delete names the duties left on the card. A duty on a gone card reads as
-/// gone and takes only the write that finishes it. A private card is not gone:
-/// that write reads as a key naming nothing.
+/// The delete tool ends the duties on the card and names them. A duty left open on
+/// a gone card reads as gone and takes only the write that finishes it. A private
+/// card is not gone: that write reads as a key naming nothing.
 #[test]
-fn a_duty_on_a_deleted_card_is_named_and_can_only_be_finished() {
+fn a_duty_on_a_deleted_card_is_ended_and_an_open_one_can_only_be_finished() {
     let env = env();
     let dir = env.data_dir.as_path();
     bind(dir, &["b-x"]);
+    create(dir, "ended", "backlog");
     create(dir, "doomed", "backlog");
     create(dir, "hidden", "done");
+    let ended = ok(dir, SET, assigned_to("ended", "b-x", 3));
     let given = ok(dir, SET, assigned_to("doomed", "b-x", 1));
     let hidden = ok(dir, SET, assigned_to("hidden", "b-x", 2));
 
-    let card = ok(dir, "hylla_card_get", json!({"card_id": "doomed"}));
+    let card = ok(dir, "hylla_card_get", json!({"card_id": "ended"}));
     let deleted = ok(
         dir,
         "hylla_card_delete",
-        json!({"card_key": "doomed", "version": card["version"], "thread": []}),
+        json!({"card_key": "ended", "version": card["version"], "thread": []}),
     );
     assert_eq!(
-        deleted["assignments_left"],
-        json!([given["assignment_id"]]),
+        deleted["duties_ended"],
+        json!([ended["assignment_id"]]),
         "{deleted}"
     );
+    assert!(deleted.get("assignments_left").is_none(), "{deleted}");
+    assert!(deleted.get("queue_push_failed").is_none(), "{deleted}");
+    let read = ok(dir, QUEUE, json!({}));
+    assert_eq!(queue_row(&read, "ended")["state"], "done", "{read}");
 
+    delete_leaving_duties(dir, "doomed");
     let next = ok_as(dir, "b-x", NEXT, json!({}));
     let waits: Vec<&str> = next["waiting"]
         .as_array()
@@ -1913,6 +1915,18 @@ fn delete_card(data_dir: &Path, key: &str) {
     );
 }
 
+/// Deletes `key` by the work graph alone, which ends none of its duties: an open
+/// duty on a gone card, as a delete whose queue step failed leaves one. It reaches
+/// the work graph directly because no tool can leave an open duty on a deleted
+/// card.
+fn delete_leaving_duties(data_dir: &Path, key: &str) {
+    on_work(data_dir, async |work| {
+        let id = work.id_for(WorkNodeKind::Card, key).expect("an id");
+        let card = work.node(&id).await.expect("the card");
+        work.delete_card(&card).await.expect("deleted");
+    });
+}
+
 fn lock_of(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join("board-sessions").join(format!("{name}.lock"))
 }
@@ -2023,7 +2037,7 @@ fn holes_name_each_structural_state() {
 
     create(dir, "gone-card", "backlog");
     let gone = ok(dir, SET, assigned_to("gone-card", "b-x", 21));
-    delete_card(dir, "gone-card");
+    delete_leaving_duties(dir, "gone-card");
     create(dir, "done-gone", "backlog");
     let mut finished = assigned_to("done-gone", "b-x", 22);
     finished["state"] = json!("done");
@@ -3648,7 +3662,7 @@ fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
     waits["blocked_by"] = json!([given["assignment_id"]]);
     let waiting = ok(dir, SET, waits);
     assert!(waiting.get("handed_over").is_none(), "{waiting}");
-    delete_card(dir, "public-key");
+    delete_leaving_duties(dir, "public-key");
 
     set_private(dir, "vault", true);
     on_work(dir, async |work| {
@@ -3994,7 +4008,7 @@ fn an_assignee_closes_its_unstarted_duty_only_through_a_set() {
 
     create(dir, "doomed", "backlog");
     let doomed = ok(dir, SET, assigned_to("doomed", "b-x", 1));
-    delete_card(dir, "doomed");
+    delete_leaving_duties(dir, "doomed");
     let closed = ok_as(dir, "b-x", SET, closing("doomed", &doomed));
     assert_eq!(closed["state"], "done", "{closed}");
 

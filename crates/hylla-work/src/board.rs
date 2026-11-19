@@ -23,7 +23,7 @@ use hylla_settings::{
 
 use crate::assignment::Assignment;
 use crate::head::BoardOrder;
-use crate::queue::QueueRules;
+use crate::queue::{DeletedDuties, QueueRules};
 use crate::settings_request::DecisionsAhead;
 use crate::{
     Author, BoardChange, CardChange, CardDeletion, ChangeLine, DeclaredColumns, OrderWrite, Place,
@@ -406,6 +406,17 @@ pub struct MoveOutcome {
     pub changed: bool,
     /// Why what the operation released was not pushed to the agents it held. It
     /// stands, and each of them is handed its work by its next event.
+    pub queue_push_failed: Option<String>,
+}
+
+/// What [`Board::delete_card`] did.
+#[derive(Debug)]
+pub struct BoardDeletion {
+    /// What the delete closed and which of the card's duties it ended.
+    pub deleted: CardDeletion,
+    /// Why the queue's step after the delete failed, or a row on the board it
+    /// could not read. The delete stands; the duties it did not end are in
+    /// [`CardDeletion::assignments_left`].
     pub queue_push_failed: Option<String>,
 }
 
@@ -811,18 +822,70 @@ impl<'a> Board<'a> {
             .await?)
     }
 
-    /// Spends each offer a delete stopped: on work on the card or waiting on it or
-    /// on one of its questions. An agent that reads that stop goes idle, so the
-    /// write that frees the work must tell it again. A node gone frees nothing it
-    /// stopped, so each such agent is handed only its next work, by an event naming
-    /// no source, since nothing is left at a version.
+    /// Deletes `expected` with its thread, as [`WorkGraph::delete_card`] does, then
+    /// ends the card's duties and releases what the delete stopped, as one more
+    /// write. A board with no queue declared ends nothing.
     ///
     /// # Errors
-    /// As [`Self::release`], the first of them, after every node was tried.
-    /// Nothing the delete closed is undone.
-    pub async fn release_deleted(&self, deleted: &CardDeletion) -> Result<(), BoardControlError> {
+    /// As [`WorkGraph::delete_card`]: nothing was deleted. A failure after the
+    /// delete landed is in [`BoardDeletion::queue_push_failed`] instead.
+    pub async fn delete_card(&self, expected: &WorkNode) -> Result<BoardDeletion, WorkError> {
+        let deleted = self.work.delete_card(expected).await?;
+        Ok(self.end_deleted(deleted).await)
+    }
+
+    /// [`Self::delete_card`] for a caller that showed a person the thread first, as
+    /// [`WorkGraph::delete_card_seen`] takes it.
+    ///
+    /// # Errors
+    /// As [`WorkGraph::delete_card_seen`]: nothing was deleted.
+    pub async fn delete_card_seen(
+        &self,
+        expected: &WorkNode,
+        thread: &BTreeSet<NodeId>,
+    ) -> Result<BoardDeletion, WorkError> {
+        let deleted = self.work.delete_card_seen(expected, thread).await?;
+        Ok(self.end_deleted(deleted).await)
+    }
+
+    /// Ends the duties of the card `deleted` closed and releases what it stopped.
+    /// The delete has landed, so a failure here is said beside it and undoes
+    /// nothing.
+    ///
+    /// A delete stops offers: on work on the card, waiting on it or on one of its
+    /// questions. An agent that reads that stop goes idle, so this write must tell
+    /// it again. A node gone frees nothing it stopped, so each such agent is handed
+    /// only its next work, by an event naming no source.
+    async fn end_deleted(&self, mut deleted: CardDeletion) -> BoardDeletion {
+        // A second write: if it fails, the duties stay open on a card that is gone,
+        // which the queue's defects read shows. A rare edge, card
+        // edge-a-delete-whose-second-write-fails-leaves-its-duties-open-2026-11-17.
+        let queue_push_failed = match self.settle_deleted(&deleted).await {
+            Ok(settled) => {
+                // A duty finished before the delete is not open, so it is not left.
+                deleted
+                    .assignments_left
+                    .retain(|id| !settled.ended.contains(id) && !settled.finished.contains(id));
+                deleted.duties_ended = settled.ended;
+                settled.unreadable.map(|error| error.to_string())
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        BoardDeletion {
+            deleted,
+            queue_push_failed,
+        }
+    }
+
+    /// The queue's one write after `deleted` landed: the card's duties ended, and
+    /// what the delete closed and ended, released. A queue never declared does
+    /// nothing.
+    async fn settle_deleted(
+        &self,
+        deleted: &CardDeletion,
+    ) -> Result<DeletedDuties, BoardControlError> {
         let Some(queue) = self.settings.board_queue().await? else {
-            return Ok(());
+            return Ok(DeletedDuties::default());
         };
         let names = self.settings.board_names().await?;
         queue.check_names(&names)?;
@@ -833,24 +896,10 @@ impl<'a> Board<'a> {
             sight: &sight,
             names: &names,
         };
-        let mut failed = None;
-        for node in &deleted.nodes {
-            if !matches!(
-                WorkNodeKind::of_id(node),
-                Some(WorkNodeKind::Card | WorkNodeKind::Question)
-            ) {
-                continue;
-            }
-            if let Err(error) = self
-                .work
-                .queue_released(node, &queue.writes_as, rules)
-                .await
-                && failed.is_none()
-            {
-                failed = Some(error);
-            }
-        }
-        failed.map_or(Ok(()), |error| Err(error.into()))
+        Ok(self
+            .work
+            .queue_deleted(deleted, &queue.writes_as, rules)
+            .await?)
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as

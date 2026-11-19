@@ -52,8 +52,8 @@ pub enum AuthorityClass {
     /// [`Self::Wm`], gated as a corpus-scope privilege.
     C,
     /// GDD WORKING-BAND write + fixed SESSION/SHADOW identity: `hylla_graph_edit`,
-    /// its four staged Mode-2 metadata legs, and the shadow-lifecycle tools
-    /// (whose read sides ride the same fixed shadow identity). Pins: artifact+
+    /// its four staged Mode-2 metadata legs, and the `hylla_gdd_*` session legs
+    /// (`hylla_gdd_read` reads on the same fixed identity). Pins: artifact+
     /// branch + working-band snapshot + a FIXED session/shadow id the agent
     /// cannot forge — writes land only in that session's working band.
     WgS,
@@ -97,7 +97,7 @@ pub enum ToolCategory {
     Concept,
     /// Deterministic skill layer.
     Skill,
-    /// GDD graph-edit + shadow lifecycle.
+    /// GDD graph-edit and its session lifecycle.
     Gdd,
     /// Privileged ingest lifecycle.
     Ingest,
@@ -1139,7 +1139,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_delete",
-        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries. The card's board-change lines are no part of its thread: they go with it, named or not.",
+        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries. The card's board-change lines are no part of its thread: they go with it, named or not. When the board declares a queue, the card's duties are kept, each ended in the queue's finished state, and named in duties_ended.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1476,8 +1476,8 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
-    // WgS and NON-mutating, like hylla_shadow_diff: a read riding the same fixed
-    // session identity as the write legs, so it stays out of the F2 gated-write
+    // `hylla_gdd_read` is WgS and NON-mutating: a read riding the same fixed
+    // session identity as the write legs, so it stays out of the gated-write
     // inventory while keeping the write family's pins.
     ToolSpec {
         wire_name: "hylla_gdd_read",
@@ -1489,46 +1489,6 @@ pub const REGISTRY: &[ToolSpec] = &[
                   disk.",
         category: ToolCategory::Gdd,
         mutating: false,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_copy",
-        summary: "Creates a shadow workspace (a sibling branch) from a live artifact snapshot.",
-        category: ToolCategory::Gdd,
-        mutating: true,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    // `hylla_shadow_delete` closes a whole branch, so it refuses any name
-    // outside the `shadow/` namespace, any branch an ingest recorded, and
-    // every bound spawn.
-    ToolSpec {
-        wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow branch (named shadow/…): closes every open node and edge in \
-                  it at one new committed snapshot. Reads pinned before that snapshot still see \
-                  it; the live branch is untouched. Refused for a spawn pinned to an artifact, \
-                  and for a branch an ingest recorded. Refused with nothing closed if another \
-                  write lands on the shadow during the delete; call again.",
-        category: ToolCategory::Gdd,
-        mutating: true,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_diff",
-        summary: "Diffs a shadow branch's nodes against its live parent branch.",
-        category: ToolCategory::Gdd,
-        mutating: false,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_merge",
-        summary: "Promotes a shadow branch's nodes/edges onto its live parent as one new \
-                  snapshot.",
-        category: ToolCategory::Gdd,
-        mutating: true,
         authority: AuthorityClass::WgS,
         planned: false,
     },
@@ -1720,8 +1680,8 @@ mod tests {
     /// disk/graph mutation. Derived FROM the registry class (not a hand-list of
     /// gated call sites), then pinned against the expected set: a NEW WgS write
     /// tool added without wiring the gate fails this LOUD (name/count mismatch),
-    /// closing the silent-authority-bypass class the shadow legs slipped through.
-    /// `hylla_shadow_diff` is WgS but NON-mutating (a read riding the shadow
+    /// closing the silent-authority-bypass class.
+    /// `hylla_gdd_read` is WgS but NON-mutating (a read riding the session
     /// identity), so it is correctly OUT of the gated write surface.
     #[test]
     fn wgs_mutating_write_surface_is_exactly_the_authority_gated_set() {
@@ -1739,9 +1699,6 @@ mod tests {
             "hylla_gdd_commit",
             "hylla_gdd_abandon",
             "hylla_gdd_resume",
-            "hylla_shadow_copy",
-            "hylla_shadow_delete",
-            "hylla_shadow_merge",
         ]
         .into_iter()
         .collect();
@@ -2097,10 +2054,6 @@ mod tests {
             ("hylla_gdd_abandon", WgS),
             ("hylla_gdd_resume", WgS),
             ("hylla_gdd_read", WgS),
-            ("hylla_shadow_copy", WgS),
-            ("hylla_shadow_delete", WgS),
-            ("hylla_shadow_diff", WgS),
-            ("hylla_shadow_merge", WgS),
             ("hylla_ingest", P),
         ];
         assert_eq!(

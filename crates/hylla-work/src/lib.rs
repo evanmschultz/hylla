@@ -49,8 +49,8 @@ pub use archive_purge::{
 pub use assignment::{Assignment, AssignmentError, AssignmentRecord, AssignmentSet, HolderEnded};
 pub use attachment::{AttachPolicy, AttachmentFile, plain_size, probe_all};
 pub use board::{
-    Board, BoardColumns, BoardControlError, CardPatch, ColumnChange, MoveOutcome, OpenLink,
-    RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
+    Board, BoardColumns, BoardControlError, BoardDeletion, CardPatch, ColumnChange, MoveOutcome,
+    OpenLink, RecipientsSet, board_columns, board_order, check_entry_label, taken_off,
 };
 pub use card_duties::{CardDuties, CardDuty};
 pub use declared::{
@@ -165,7 +165,11 @@ pub enum WorkNodeKind {
     /// card, so no thread, board or search read meets it.
     Draft,
     /// Who owes and who does one duty on a card, and its place in the queue.
-    /// No edge ties it to the card, so writing it disturbs nothing of the card.
+    /// A [`WorkEdgeKind::DutyOf`] edge links it to its card in the graph. Every
+    /// read of a card's thread, order and last change picks its edges by kind
+    /// and leaves that one out, and a write of the duty revises only the duty's
+    /// row, so writing it disturbs nothing of the card. A card's duties are
+    /// found by their id, which starts with the card's, never by the edge.
     Assignment,
     /// One event that handed work over: what happened, recorded so a handover's
     /// line can name it. It hangs on nothing, so it holds nothing open.
@@ -302,10 +306,19 @@ pub enum WorkEdgeKind {
     /// attachment -> attachment: a marked copy to the file it was made from,
     /// both on one card.
     CopyOf,
+    /// assignment -> card: the card a duty is on. A duty's first write opens
+    /// it, and the card's delete or purge closes it with the card. It adds no
+    /// thread line, no move and no card version, since those reads pick edges
+    /// by kind. An older build that skips edge kinds it does not know refuses
+    /// to delete a card that has a duty, and its purge keeps such a card; both
+    /// damage nothing. A build older than that skip reads a duty's edges as
+    /// corrupt. A rare edge, card
+    /// edge-an-older-build-meets-a-duty-edge-it-does-not-know-2026-11-17.
+    DutyOf,
 }
 
 impl WorkEdgeKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::StepOf,
         Self::On,
         Self::Answers,
@@ -317,6 +330,7 @@ impl WorkEdgeKind {
         Self::ReceiptOf,
         Self::ReadOf,
         Self::CopyOf,
+        Self::DutyOf,
     ];
 
     /// Storage `relation_kind` token.
@@ -334,6 +348,7 @@ impl WorkEdgeKind {
             Self::ReceiptOf => "receipt_of",
             Self::ReadOf => "read_of",
             Self::CopyOf => "copy_of",
+            Self::DutyOf => "duty_of",
         }
     }
 
@@ -361,6 +376,7 @@ impl WorkEdgeKind {
             Self::ReceiptOf => from == K::Receipt && to.is_item(),
             Self::ReadOf => from == K::UserRead && (to.is_item() || to == K::Notice),
             Self::CopyOf => from == K::Attachment && to == K::Attachment,
+            Self::DutyOf => from == K::Assignment && to == K::Card,
         }
     }
 }
@@ -1601,14 +1617,20 @@ pub struct CardDeletion {
     pub card: NodeId,
     /// The card and every node of its thread, each closed.
     pub nodes: Vec<NodeId>,
-    /// Edge windows closed with them.
+    /// Edge windows closed with them, each duty's edge to the card included.
     pub edges_closed: usize,
     /// The snapshot every window closed at; a read pinned before it still
     /// sees them.
     pub closed_at: Snapshot,
-    /// Every assignment naming the card: not closed, because each duty outlives
-    /// its card until someone closes it, and named so the delete says so.
+    /// The card's duties the delete did not settle, so it says so: every one when the
+    /// queue's step after the delete did not run, else only the rows that step
+    /// could not read. A duty is a record of work, so it is never closed with its
+    /// card.
     pub assignments_left: Vec<NodeId>,
+    /// The card's duties the queue's step after the delete ended, by a new version
+    /// in the queue's finished state, in id order. [`crate::Board::delete_card`]
+    /// takes that step; [`WorkGraph::delete_card`] alone leaves this empty.
+    pub duties_ended: Vec<NodeId>,
 }
 
 /// A work edge as read back.
@@ -2955,6 +2977,68 @@ pub struct WorkGraph {
     board: tokio::sync::Mutex<Option<BoardHead>>,
     /// The stored shape of the board file, as its storage reported at open.
     format: BoardFormat,
+    /// Edge kinds a read met that this build does not know, shared with
+    /// every view this graph builds.
+    unknown_edge_kinds: Arc<UnknownEdgeKinds>,
+}
+
+/// Edge kinds a read met that this build does not know, each held once with
+/// whether a host was told of it yet. A later build may write a kind this one
+/// does not know; a read skips such an edge and notes its kind here.
+#[derive(Default)]
+struct UnknownEdgeKinds(std::sync::Mutex<BTreeMap<String, bool>>);
+
+impl UnknownEdgeKinds {
+    fn note(&self, kind: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(kind.to_owned())
+            .or_insert(false);
+    }
+
+    fn take_unreported(&self) -> Vec<String> {
+        let mut met = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        met.iter_mut()
+            .filter(|(_, told)| !**told)
+            .map(|(kind, told)| {
+                *told = true;
+                kind.clone()
+            })
+            .collect()
+    }
+}
+
+/// `rows` as typed edges. An edge of a kind this build does not know is left
+/// out and its kind noted in `unknown`, so a board a later build wrote still
+/// reads. An edge with no kind is corrupt.
+fn decode_edges<'a>(
+    rows: impl IntoIterator<Item = &'a Edge>,
+    unknown: &UnknownEdgeKinds,
+) -> Result<Vec<WorkEdge>, WorkError> {
+    let mut edges = Vec::new();
+    for e in rows {
+        let text = e
+            .relation_kind
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| WorkError::Corrupt {
+                id: e.from.clone(),
+                reason: format!("unknown edge kind {:?}", e.relation_kind),
+            })?;
+        match WorkEdgeKind::from_token(text) {
+            Some(kind) => edges.push(WorkEdge {
+                from: e.from.clone(),
+                kind,
+                to: e.to.clone(),
+            }),
+            None => unknown.note(text),
+        }
+    }
+    Ok(edges)
 }
 
 impl WorkGraph {
@@ -3078,6 +3162,14 @@ impl WorkGraph {
             .and_then(|store| store.embedding_sweep_warning())
     }
 
+    /// The edge kinds this build does not know that a read of this graph, or
+    /// of a view it built, met since the last call, each returned once. Such
+    /// an edge was skipped; a host logs each kind so the skip is seen.
+    #[must_use]
+    pub fn take_unknown_edge_kinds(&self) -> Vec<String> {
+        self.unknown_edge_kinds.take_unreported()
+    }
+
     /// The lock policy this graph's `work.db` was opened under, `None` when
     /// its storage was handed in whole.
     #[must_use]
@@ -3185,6 +3277,7 @@ impl WorkGraph {
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
             board: tokio::sync::Mutex::new(None),
+            unknown_edge_kinds: Arc::clone(&self.unknown_edge_kinds),
         })
     }
 
@@ -3259,6 +3352,7 @@ impl WorkGraph {
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             board: tokio::sync::Mutex::new(None),
+            unknown_edge_kinds: Arc::default(),
         };
         match graph.format {
             BoardFormat::Legacy => graph.refresh_legacy_projections().await?,
@@ -5215,6 +5309,11 @@ impl WorkGraph {
     /// the read of the thread and the write refuses the delete as
     /// [`WorkError::Drift`] rather than being left open on a closed card.
     ///
+    /// The card's duties stay open and are named in
+    /// [`CardDeletion::assignments_left`]; [`crate::Board::delete_card`] ends them.
+    /// Their [`WorkEdgeKind::DutyOf`] edges to the card do not refuse the delete:
+    /// they close in the same write and count in [`CardDeletion::edges_closed`].
+    ///
     /// # Errors
     /// [`WorkError::WrongKind`], [`WorkError::NotABoardCard`],
     /// [`WorkError::StillReferenced`], [`WorkError::Drift`], or storage failure.
@@ -5334,6 +5433,12 @@ impl WorkGraph {
         let mut edges = Vec::new();
         for id in &doomed {
             let into: Vec<Edge> = self.open_edges(None, Some(id)).await?;
+            // A duty's edge to its own card belongs to the card: it closes with
+            // the card. The duty itself stays open, for the board's delete to end.
+            let (duties, into): (Vec<Edge>, Vec<Edge>) = into
+                .into_iter()
+                .partition(|e| *id == expected.id && assignment::is_duty_edge_to_its_card(e));
+            edges.extend(duties);
             let outside: Vec<Edge> = into
                 .into_iter()
                 .filter(|e| !in_thread.contains(&e.from))
@@ -5354,6 +5459,9 @@ impl WorkGraph {
             if outside.iter().any(joined) {
                 return Err(thread_changed(expected));
             }
+            // Every other edge from outside refuses, a kind this build does not
+            // know included: skipping it would close the card and leave that
+            // edge pointing at nothing.
             let mut by: Vec<NodeId> = outside.into_iter().map(|e| e.from).collect();
             if !by.is_empty() {
                 by.sort();
@@ -5459,6 +5567,11 @@ impl WorkGraph {
             .await?;
         match retired {
             Ok(_) => {}
+            // A duty first written on the card between the read and this write
+            // opened an edge into the card that this write does not close, so
+            // the delete drifts on the card and its words say the card changed.
+            // A rare edge, card
+            // edge-a-duty-set-while-its-card-is-deleted-makes-the-delete-drift-2026-11-17.
             Err(StorageError::CasDrift {
                 id: drifted,
                 cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
@@ -5485,6 +5598,7 @@ impl WorkGraph {
             edges_closed,
             closed_at,
             assignments_left: assignments,
+            duties_ended: Vec::new(),
         })
     }
 
@@ -6910,10 +7024,12 @@ impl WorkGraph {
             .collect()
     }
 
-    /// Reads a node's outgoing edges at HEAD.
+    /// Reads a node's outgoing edges at HEAD. An edge of a kind this build
+    /// does not know is skipped and its kind noted for
+    /// [`take_unknown_edge_kinds`](Self::take_unknown_edge_kinds).
     ///
     /// # Errors
-    /// Malformed edge row or storage failure.
+    /// An edge with no kind, or storage failure.
     pub async fn edges_from(&self, id: &NodeId) -> Result<Vec<WorkEdge>, WorkError> {
         let rows: Vec<Edge> = self
             .storage
@@ -6924,23 +7040,7 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
-        rows.into_iter()
-            .map(|e| {
-                let kind = e
-                    .relation_kind
-                    .as_deref()
-                    .and_then(WorkEdgeKind::from_token)
-                    .ok_or_else(|| WorkError::Corrupt {
-                        id: e.from.clone(),
-                        reason: format!("unknown edge kind {:?}", e.relation_kind),
-                    })?;
-                Ok(WorkEdge {
-                    from: e.from,
-                    kind,
-                    to: e.to,
-                })
-            })
-            .collect()
+        decode_edges(&rows, &self.unknown_edge_kinds)
     }
 
     /// Whether `node` is `card` or hangs on it: a comment, question or outcome
