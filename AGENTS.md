@@ -2,8 +2,7 @@
 
 Hylla is a local-first knowledge-graph app: a Rust workspace, a Tauri and React desktop app, and
 an iPhone and iPad app. Its kanban board is served over MCP. These are contributor rules, not a
-product feature. This file holds what must be in view at every start. The shared constitution,
-loaded at the end, holds each rule in full.
+product feature. This file holds what must be in view at every start.
 
 ## Standing order
 
@@ -14,8 +13,8 @@ loaded at the end, holds each rule in full.
 - The order of work is the board: the newest order card, the Running column, and Discussions.
   No file holds it.
 - Lasting rules and procedures live in `constitutions/hylla.json`. `cargo xtask constitution
-  install` writes `.claude/constitution/shared.md`, the role files and the skills from it. Edit
-  the JSON, then run the install. Never edit a written file.
+  install` writes the shared rules into this file between its marker lines, and the role files
+  and the skills, from it. Edit the JSON, then run the install. Never edit a written file.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
   touches. (The launcher will put those titles into the first prompt; this line goes then.)
@@ -174,7 +173,9 @@ keys and his data folder.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
 
-@.claude/constitution/shared.md
+<!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
+
+<!-- constitution:shared:end -->
 
 <!-- This import leaves for orch's constitution once sessions are started by the launcher. -->
 @.hylla/MACHINE.md
