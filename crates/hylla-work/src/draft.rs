@@ -1,4 +1,4 @@
-//! The person's unsent comments and answers (DL-738): one node per card, or
+//! The person's unsent comments and answers: one node per card, or
 //! per question, they are writing on, so every device they use opens the
 //! same draft. Each device keeps its own copy for offline writing; the copy
 //! here is the one they meet.

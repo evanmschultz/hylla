@@ -38,7 +38,7 @@ pub(crate) enum AdminGroupToolError {
         /// Every referencing template's key halves, ascending.
         templates: Vec<ReferencingTemplate>,
     },
-    /// A create used a name that is taken (DL-383 item 2).
+    /// A create used a name that is taken.
     #[error(
         "a prompt component named {name:?} already exists; pick another name, or change its \
          description with hylla_admin_group_update"
@@ -181,7 +181,7 @@ pub struct AdminGroupNameParams {
 }
 
 /// Creates one prompt group (component). The description is REQUIRED: a
-/// component nobody can tell apart from another cannot be chosen (DL-378).
+/// component nobody can tell apart from another cannot be chosen.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdminGroupCreateParams {

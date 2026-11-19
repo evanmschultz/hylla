@@ -86,8 +86,9 @@ fn kind_list() -> String {
 /// stays writable and is left out.
 pub(crate) fn qualifies(r: &str) -> String {
     format!(
-        "{r}.version_end IS NULL AND {r}.kind IN ({}) AND CASE WHEN json_valid({r}.content) THEN json_type({r}.content, '$.change') IS NULL ELSE 0 END",
-        kind_list()
+        "{open} AND {r}.kind IN ({}) AND CASE WHEN json_valid({r}.content) THEN json_type({r}.content, '$.change') IS NULL ELSE 0 END",
+        kind_list(),
+        open = crate::window::open(&format!("{r}."))
     )
 }
 

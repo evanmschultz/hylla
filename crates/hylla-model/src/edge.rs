@@ -1,5 +1,4 @@
-//! `Edge` — a directed graph relationship carrying full provenance (SPEC
-//! §4.1, §6.7.8).
+//! `Edge` — a directed graph relationship carrying full provenance.
 //!
 //! Every edge is tagged with WHERE it came from (`algo_provenance`), HOW SURE
 //! we are (`confidence`), and a coarse trust bucket (`confidence_tier`) so a
@@ -21,12 +20,12 @@ use crate::node::Validate;
 use crate::scope::Scope;
 use crate::snapshot::SnapshotWindow;
 
-/// Structural edge-table family discriminator (SPEC §4.1:672, §6.7:1513).
+/// Structural edge-table family discriminator.
 ///
 /// Every edge carries exactly one family — the single physical edge table's
 /// primary discriminator. `relation_kind` (the dependency verb) is populated
 /// ONLY on [`EdgeFamily::DependsOn`] rows and is `None` on the other two
-/// (§4.1:673 — relation_kind refines `depends_on` only). Family-conditional
+/// (relation_kind refines `depends_on` only). Family-conditional
 /// validation lives in [`Edge::validate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,7 +44,7 @@ pub enum EdgeFamily {
 
 impl EdgeFamily {
     /// Stable storage/wire token (`contains` / `depends_on` /
-    /// `defines_value_of`) — matches the §6.7:1513 family names and the
+    /// `defines_value_of`) — matches the family names and the
     /// serde `snake_case` rename, so JSON and SQL agree byte-for-byte.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
@@ -69,7 +68,7 @@ impl EdgeFamily {
     }
 
     /// Whether an edge of this family carries a `relation_kind` verb — `true`
-    /// only for [`EdgeFamily::DependsOn`] (§4.1:673).
+    /// only for [`EdgeFamily::DependsOn`].
     #[must_use]
     pub fn carries_relation_kind(&self) -> bool {
         // Explicit per-family arms (no wildcard): a future 4th family fails to
@@ -81,12 +80,12 @@ impl EdgeFamily {
     }
 
     /// SINGLE-SOURCE the family/relation_kind conditional invariant: `Some`
-    /// (non-empty) IFF [`DependsOn`](EdgeFamily::DependsOn) (§4.1:673,
-    /// §2.10:298). Both [`Edge::validate`] (add path) and the `remove_edge` GDD
-    /// leg gate through here so an invalid tuple fails loud with the SAME typed
-    /// [`EdgeError`] BEFORE any storage read — never masked as a downstream
-    /// `NotFound`. Explicit per-family arms (no wildcard): a future 4th family
-    /// fails to compile until its stance is spelled out.
+    /// (non-empty) IFF [`DependsOn`](EdgeFamily::DependsOn). Both
+    /// [`Edge::validate`] (add path) and the `remove_edge` GDD leg gate through
+    /// here so an invalid tuple fails loud with the SAME typed [`EdgeError`]
+    /// BEFORE any storage read — never masked as a downstream `NotFound`.
+    /// Explicit per-family arms (no wildcard): a future 4th family fails to
+    /// compile until its stance is spelled out.
     pub fn validate_relation_kind(self, relation_kind: Option<&str>) -> Result<(), EdgeError> {
         match (self, relation_kind) {
             (EdgeFamily::DependsOn, None) => Err(EdgeError::RelationKindRequired),
@@ -106,7 +105,7 @@ impl fmt::Display for EdgeFamily {
     }
 }
 
-/// Coarse trust bucket for how an edge was sourced (SPEC §6.7.8).
+/// Coarse trust bucket for how an edge was sourced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ConfidenceTier {
@@ -125,7 +124,7 @@ pub enum ConfidenceTier {
 #[derive(Debug, Error, PartialEq)]
 pub enum EdgeError {
     /// A [`EdgeFamily::DependsOn`] edge MUST name its dependency verb; the
-    /// `relation_kind` refines `depends_on` rows (SPEC §4.1:673, §2.10:298).
+    /// `relation_kind` refines `depends_on` rows.
     #[error("depends_on edge requires a non-empty relation_kind")]
     RelationKindRequired,
     /// `relation_kind` was `Some` but empty on a `depends_on` edge — empty is
@@ -133,22 +132,22 @@ pub enum EdgeError {
     #[error("edge relation_kind must not be empty")]
     EmptyRelationKind,
     /// `relation_kind` was set on a non-`depends_on` family — it is `NULL` on
-    /// `contains` / `defines_value_of` rows (SPEC §4.1:673).
+    /// `contains` / `defines_value_of` rows.
     #[error("{family} edge must not carry a relation_kind")]
     RelationKindForbidden {
         /// The offending non-`depends_on` family.
         family: EdgeFamily,
     },
     /// Every edge must declare what produced it — `<algo>@<semver>` or
-    /// `human-curated` (SPEC §4.1).
+    /// `human-curated`.
     #[error("edge algo_provenance must not be empty")]
     EmptyAlgoProvenance,
     /// `confidence` is defined on `[0.0, 1.0]`; `1.0` is the human-curated
-    /// ceiling (SPEC §7).
+    /// ceiling.
     #[error("edge confidence must be within [0.0, 1.0], got {value}")]
     ConfidenceOutOfRange { value: f32 },
     /// `veracity`, when present, is a durable external-fact weight on
-    /// `[0.0, 1.0]` (weighted-graph ruling; DL-33 OQ1) — mirrors
+    /// `[0.0, 1.0]` (weighted-graph ruling) — mirrors
     /// `ConfidenceOutOfRange`. `None` (no external fact) always valid;
     /// out-of-band `Some` fails loud.
     #[error("edge veracity must be within [0.0, 1.0], got {value}")]
@@ -246,10 +245,10 @@ pub struct Edge {
     pub from: NodeId,
     /// Target node.
     pub to: NodeId,
-    /// Structural edge-table family — the primary discriminator (§4.1:672).
+    /// Structural edge-table family — the primary discriminator.
     pub edge_family: EdgeFamily,
     /// Dependency verb refining `depends_on` rows (e.g. `imports`, `calls`,
-    /// `analogous-to`); `None` on `contains` / `defines_value_of` (§4.1:673).
+    /// `analogous-to`); `None` on `contains` / `defines_value_of`.
     /// Invariant enforced in [`Edge::validate`]: `Some` iff
     /// `edge_family == DependsOn`.
     pub relation_kind: Option<SmolStr>,
@@ -262,7 +261,7 @@ pub struct Edge {
     /// Coarse trust bucket derived from how the edge was sourced.
     pub confidence_tier: ConfidenceTier,
     /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
-    /// 2026-07-12; DL-33 OQ2) — `veracity` ≠ `confidence`. Field exists NOW
+    /// 2026-07-12) — `veracity` ≠ `confidence`. Field exists NOW
     /// so the storage column + wire shape are fixed, but STAYS `None`: no
     /// production path writes `Some` on edges until EG1 (eval-gated TrustRank,
     /// DEFERRED.md). `None` = no external fact asserted. Validated in
@@ -356,11 +355,11 @@ impl TryFrom<EdgeWire> for Edge {
 }
 
 /// The verb from a type to the trait or interface it implements: its summary
-/// waits for, and includes, what it implements (DL-398 item 2).
+/// waits for, and includes, what it implements.
 pub const IMPLEMENTS_VERB: &str = "implements";
 
 /// The verb from a node that re-exports a name to where that name is defined:
-/// what it exposes is part of what it is (DL-398 item 1).
+/// what it exposes is part of what it is.
 pub const RE_EXPORTS_VERB: &str = "re-exports";
 
 /// The [`EdgeFamily::DependsOn`] verbs a summary accumulates through.
@@ -382,12 +381,11 @@ pub const DEPENDENCY_VERBS: [&str; 5] = [
 ///
 /// Deliberately NOT [`EdgeFamily::Contains`]: containment is how a node's
 /// bytes are tiled into pieces, so every `contains` child holds a disjoint
-/// span of its parent (DL-351 item 4) and the parent's bytes rebuild by
-/// concatenating them (DL-348 item 7). A marker holds no span of its own, and
-/// markers overlap; making one a `contains` child would put a hole in that
-/// reconstruction. It is not a [`DEPENDENCY_VERBS`] verb either — a summary
-/// accumulates through what a node USES, and a marker on it is neither used
-/// by it nor a user of it.
+/// span of its parent and the parent's bytes rebuild by concatenating them. A
+/// marker holds no span of its own, and markers overlap; making one a
+/// `contains` child would put a hole in that reconstruction. It is not a
+/// [`DEPENDENCY_VERBS`] verb either — a summary accumulates through what a
+/// node USES, and a marker on it is neither used by it nor a user of it.
 pub const ANNOTATES_VERB: &str = "annotates";
 
 impl Edge {
@@ -426,7 +424,7 @@ impl Validate for Edge {
             a.validate().map_err(EdgeError::InvalidScope)?;
         }
         // Family-conditional: relation_kind is Some(non-empty) IFF DependsOn
-        // (§4.1:673, §2.10:298) — single-sourced with the remove_edge GDD leg.
+        // — single-sourced with the remove_edge GDD leg.
         self.edge_family
             .validate_relation_kind(self.relation_kind.as_deref())?;
         // Placement here is a PRECEDENCE choice, not a type-level necessity:

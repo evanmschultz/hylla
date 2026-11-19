@@ -17,6 +17,7 @@ mod embed;
 mod ended_holder;
 mod head;
 mod link;
+mod names_offered;
 /// A new file saved into a project's own folder for attaching.
 pub mod new_file;
 mod notice;
@@ -76,6 +77,7 @@ pub use link::{
     carries_links, changes_since, check_link_keys, line_count, links_kept_by_key, mention_id,
     people_on, person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
 };
+pub use names_offered::{NamesOffered, names_offered, names_offered_by};
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use queue::{
     NextWork, QueueEvent, QueueEventSource, QueueOffer, QueueRules, QueueWait, sees_blocker,

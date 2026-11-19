@@ -26,6 +26,7 @@ pub mod admission;
 
 /// Agent end: an ended agent's record is ended, then its unfinished duties are marked.
 pub mod agent_end;
+pub mod command_run;
 
 /// Core host: the functions the core calls at its start and on each tick, and a host for tests.
 pub mod core_host;

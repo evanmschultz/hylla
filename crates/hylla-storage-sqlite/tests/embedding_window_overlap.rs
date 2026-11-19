@@ -41,7 +41,7 @@
 //! driven with a single working CLOSE, leaving a promoted EDIT that opens a
 //! successor row undriven. Verification reads enumerate ordered rows through a
 //! real SQLite connection; no `count(*)` and no bare `SELECT 1` existence probe
-//! is used as evidence about this table (DL-192 misplan hazard).
+//! is used as evidence about this table (misplan hazard).
 
 use std::num::NonZeroU32;
 

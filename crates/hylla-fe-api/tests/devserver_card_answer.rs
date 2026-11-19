@@ -279,7 +279,7 @@ async fn devserver_refuses_an_empty_or_unknown_recipient_and_defaults_a_missing_
         landed.push(made.to);
     }
     // Every write through the devserver's board, and every answer through its
-    // answer runner, stores the person's own kept id (DL-438 item 5).
+    // answer runner, stores the person's own kept id.
     let person = fixture
         .settings()
         .await

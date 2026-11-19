@@ -50,6 +50,10 @@ mod links_comments;
 /// no markup tools of its own.
 #[cfg(feature = "work-board")]
 pub mod markup;
+/// Board names the test dev server holds with no serve behind them; built only
+/// with the `devserver` feature, so the shipped app holds no name's lock.
+#[cfg(feature = "devserver")]
+pub mod name_holds;
 /// The HTTP route table over [`FeApi`], feature-gated so the default contract
 /// build links no `hylla-settings`/`hylla-workflow`.
 #[cfg(feature = "router")]

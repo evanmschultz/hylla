@@ -1,4 +1,4 @@
-//! DL-163 re-export lock: all four content-runtime names must resolve through
+//! Re-export lock: all four content-runtime names must resolve through
 //! `hylla_fe_api::` from OUTSIDE the crate — an integration target is the only
 //! place that path is real (an in-crate `#[cfg(test)]` mod can only say `crate::`).
 

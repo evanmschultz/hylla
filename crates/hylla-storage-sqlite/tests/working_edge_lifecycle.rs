@@ -2,7 +2,7 @@
 //! (real embedded SQLite, no mocks): mint working edges via the real
 //! `advance_working_set` fold, then exercise each terminal leg —
 //! `promote_working` (commit), `reconcile_working_band` (crash sweep),
-//! `abandon_working_band` (explicit discard) — plus the DL-69 ruling-3
+//! `abandon_working_band` (explicit discard) — plus the
 //! committed-`as_of` exclusion. Each test is a discriminator: it FAILS if the
 //! edge leg is absent (edges silently left in the working band) or if a
 //! committed read leaks the working overlay.
@@ -37,7 +37,7 @@ fn id_of(a: &ArtifactRef, segment: &str) -> NodeId {
 }
 
 /// Seeds a COMMITTED anchor node at `committed(band)` so the artifact's in-txn
-/// session head lands at `band` (DL-73/DL-74) — the minimal committed content a
+/// session head lands at `band` — the minimal committed content a
 /// working-band `EdgeOpen` at `band` now requires (mint band == `max(head, 1)`,
 /// W11-5b). A DISTINCT identity ("anchor") so it never collides with the edge
 /// endpoints the test drives and never appears in `head_edges`.
@@ -146,8 +146,8 @@ async fn edges_at(store: &SqliteStorage, a: &ArtifactRef, pred: SnapshotPredicat
 #[tokio::test]
 async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
     let (store, a) = fresh().await;
-    // Committed head band 2 ⇒ the working(2,1) edge opens are session-band legal
-    // (DL-73 r2); the test still discriminates promote's re-stamp of the OPEN edge
+    // Committed head band 2 ⇒ the working(2,1) edge opens are session-band legal;
+    // the test still discriminates promote's re-stamp of the OPEN edge
     // to committed(3) + DELETE of the closed-mid-session residue edge.
     seed_committed_head(&store, &a, 2).await;
     let keep = edge_at(&a, "src", "keep", Snapshot::working(2, 1).unwrap().value());
@@ -273,8 +273,8 @@ async fn promote_folds_node_and_edge_restamp_counts() {
 #[tokio::test]
 async fn reconcile_sweeps_stranded_working_edge() {
     let (store, a) = fresh().await;
-    // Committed head band 2 ⇒ the working(2,1) edge open is session-band legal
-    // (DL-73 r2); the test still discriminates that reconcile SWEEPS the stranded
+    // Committed head band 2 ⇒ the working(2,1) edge open is session-band legal;
+    // the test still discriminates that reconcile SWEEPS the stranded
     // working edge (folded into working_rows_removed) and a re-sweep is clean.
     seed_committed_head(&store, &a, 2).await;
     store
@@ -304,18 +304,18 @@ async fn reconcile_sweeps_stranded_working_edge() {
     assert!(again.is_clean(), "second sweep clean: {again:?}");
 }
 
-/// DL-73 r1 + DL-74 (item 3, session-band consequence): a working EDGE band is
+/// Session-band consequence: a working EDGE band is
 /// swept and folded into `working_rows_removed`, and the in-txn UNIFIED head
 /// source FLOORS a STALE caller `head_band=1` UP to the real committed head 3 —
 /// so a band that is AT the in-txn head is NOT false-flagged in `bands_ahead`.
 ///
-/// Under DL-73 r2 a working row can only be OPENED at the current session band
+/// A working row can only be OPENED at the current session band
 /// `max(head, 1)`, so a legally-opened working band can never exceed the in-txn
 /// committed head: the OLD "open an edge in band 3 over committed head 0" strand
 /// is now an illegal `SessionBandMismatch`. This reworks it to the reachable
 /// shape — committed head 3, a working edge legally in band 3, reconcile called
 /// with a STALE lower floor (1) — and discriminates that (a) the edge leg is
-/// still swept + counted (NO SILENT CAP on the edge table), and (b) the DL-73 r1
+/// still swept + counted (NO SILENT CAP on the edge table), and (b) the
 /// in-txn head source dominates the stale floor so band 3 is correctly NOT
 /// flagged ahead (a bare `> head_band=1` would FALSE-flag it). The genuine
 /// crash-strand "band ahead of the real committed head" is covered by the
@@ -411,7 +411,7 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
     assert!(again.is_clean(), "second abandon clean: {again:?}");
 }
 
-/// DL-69 ruling-3 at the PUBLIC edge read: a fresh working edge is a ghost at a
+/// At the PUBLIC edge read: a fresh working edge is a ghost at a
 /// committed `as_of`, yet HEAD and the working-pinned read still resolve it.
 #[tokio::test]
 async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
@@ -442,7 +442,7 @@ async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
     );
 }
 
-/// DL-70 ruling 3 (item 3): `abandon_working_band` is reachable through the
+/// `abandon_working_band` is reachable through the
 /// STORAGE PORT (`Arc<dyn Storage>`), mirroring `promote_working` — D7/D8 GDD
 /// coordinators hold a trait object, so an inherent-only method was unreachable.
 /// The `AbandonReport` is the port type re-exported from `hylla_storage`.
@@ -491,7 +491,7 @@ async fn abandon_working_band_reachable_through_port() {
     assert_eq!(head.core.name.as_str(), "v0");
 }
 
-/// DL-70 item 1 over the PUBLIC surface with a mixed node+edge session: a CLEAN
+/// Over the PUBLIC surface with a mixed node+edge session: a CLEAN
 /// promote re-stamps the pre-session node close forward, so a following abandon
 /// resurrects NOTHING (pre-fix reopened the pre-edit node, double-opening the
 /// identity) and the promoted edge stays at HEAD.

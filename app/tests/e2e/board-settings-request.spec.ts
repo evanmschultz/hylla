@@ -16,7 +16,14 @@ import {
   showKeyboard,
 } from "./fake-keyboard";
 import { expect, type Locator, type Page, test } from "./protocol-capture";
-import { workResults, workWrite, workWrites } from "./work-writes";
+import {
+  type ConnectedSession,
+  connectSession,
+  settingsSet,
+  workResults,
+  workWrite,
+  workWrites,
+} from "./work-writes";
 
 /**
  * A settings change an agent asks for, decided on the board against the LIVE
@@ -149,6 +156,19 @@ async function holdSetting(): Promise<void> {
 
 test.describe("a settings request on the board (live devserver)", () => {
   let found: number | null = null;
+  /** The sessions a case holds, ended once it is over, passed or not. */
+  const held: ConnectedSession[] = [];
+
+  /**
+   * Holds each of `names` as a live session for the rest of the case: the
+   * pickers offer only the names an agent holds now. The setting's lock
+   * keeps one case of this group running at a time.
+   */
+  async function hold(names: readonly string[]): Promise<void> {
+    // A session connects only on a board that declares how its channel polls.
+    settingsSet("board.channel", { poll_interval_ms: 200 });
+    for (const name of names) held.push(await connectSession(name));
+  }
 
   test.beforeEach(async ({ page }) => {
     test.setTimeout(240_000);
@@ -157,6 +177,7 @@ test.describe("a settings request on the board (live devserver)", () => {
   });
 
   test.afterEach(async ({ page }) => {
+    await Promise.all(held.splice(0).map((s) => s.end()));
     try {
       if (found !== null)
         await page.request.post(`${BACKEND_URL}/board_sessions_set`, {
@@ -175,6 +196,9 @@ test.describe("a settings request on the board (live devserver)", () => {
     const before = found;
     // A value no run leaves behind, so its words are this test's own.
     const days = 40 + (Date.now() % 50);
+    // The asker is held as a live session, so the denial starts addressed to
+    // it: a reply to an asker nobody holds starts from the defaults instead.
+    await hold([ASKER]);
 
     // Deny, with the reason, by keyboard alone.
     const denied = askForDays(days);
@@ -391,19 +415,24 @@ test.describe("a settings request on the board (live devserver)", () => {
       "the keyboard's line is judged at the phone and tablet sizes",
     );
     const project = testInfo.project.name;
+    // builder and the long name are held as live sessions, so the board
+    // offers them as recipients. Each name is this case's own, so no other
+    // spec's session takes it; builder's stays as long as `builder`.
+    const own = Date.now().toString(36).slice(-5);
+    const builder = `bu${own}`;
+    const longName = `${"wholeunbrokendispatchrecipient".repeat(5)}${own}`;
+    await hold([builder, longName]);
     const asked = askForDays(40 + (Date.now() % 50));
-    // builder writes on it once, so the board offers builder as a recipient.
     const cardKey = asked.cardNode.split("/").pop() ?? asked.cardNode;
     workWrites(
       [
         [
           "hylla_card_comment",
-          { card_id: cardKey, agent_id: "builder", body: "Asked." },
+          { card_id: cardKey, agent_id: builder, body: "Asked." },
         ],
       ],
-      { cardKey, agentId: "builder" },
+      { cardKey, agentId: builder },
     );
-    const longName = "wholeunbrokendispatchrecipient".repeat(5);
     workWrites(
       [
         [
@@ -438,6 +467,7 @@ test.describe("a settings request on the board (live devserver)", () => {
           asked,
           scheme,
           testInfo.outputPath("."),
+          builder,
           longName,
         ),
       );
@@ -478,6 +508,7 @@ async function answerToRoom(
   asked: Asked,
   scheme: "light" | "dark",
   outDir: string,
+  builder: string,
   longName: string,
 ): Promise<Record<string, Room>> {
   const detail = await openRequest(page, asked);
@@ -521,21 +552,21 @@ async function answerToRoom(
       .first()
       .getAttribute("data-recipients")) ?? "[]",
   ) as string[];
-  const rest = before.filter((n) => n !== "builder");
+  const rest = before.filter((n) => n !== builder);
   if (rest.length === 0) rest.push(ASKER);
   if (!rest.includes(longName)) rest.push(longName);
   for (const name of before) await tick(name);
-  await tick("builder");
+  await tick(builder);
   for (const name of rest) await tick(name);
   if ((await menu.count()) > 0) await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(form.locator("[data-recipients]").first()).toHaveAttribute(
     "data-recipients",
-    JSON.stringify(["builder", ...rest]),
+    JSON.stringify([builder, ...rest]),
   );
 
   const line = form.getByTestId("composer-to-line");
-  const expectedWords = `To ${["builder", ...rest].slice(0, -1).join(", ")} and ${rest.at(-1)}`;
+  const expectedWords = `To ${[builder, ...rest].slice(0, -1).join(", ")} and ${rest.at(-1)}`;
   const room = async () => {
     await expect(line.locator("[data-composer-to-words]")).toHaveText(
       expectedWords,

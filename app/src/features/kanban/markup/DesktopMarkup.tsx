@@ -1,5 +1,5 @@
 /**
- * Marking up on the desktop (DL-585 item 3). The app has no markup tools of
+ * Marking up on the desktop. The app has no markup tools of
  * its own, so "Mark up" saves a copy beside the file and opens it in
  * Preview: "Save there, then press Send here." Send waits until the copy's
  * bytes change, which is the person having saved it, and attaches it only
@@ -12,6 +12,7 @@ import { More } from "@/components/ui/fold-more";
 import type {
   HyllaClient,
   KanbanAttachment,
+  NotHeld,
   SavedAttachment,
 } from "@/lib/hylla";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
@@ -171,7 +172,8 @@ export function DesktopMarkupSheet({
   cardTitle: string;
   choices: readonly string[];
   defaultTo: readonly string[];
-  onSent: (nodeId: string) => void;
+  /** As {@link MarkupSheet}'s `onSent`. */
+  onSent: (nodeId: string, told?: NotHeld) => void;
 }): ReactElement | null {
   const draft = useDesktopMarkup((s) => s.draft);
   const clear = useDesktopMarkup((s) => s.clear);
@@ -231,9 +233,9 @@ export function DesktopMarkupSheet({
           },
         },
       ]}
-      onSent={(nodeId) => {
+      onSent={(nodeId, told) => {
         clear();
-        onSent(nodeId);
+        onSent(nodeId, told);
       }}
       onDiscard={async () => clear()}
       onLater={clear}

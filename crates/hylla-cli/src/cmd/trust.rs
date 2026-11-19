@@ -1,5 +1,4 @@
-//! `hylla trust {list,add,revoke}` + the CLI-side trust GATE (WAVE2 T3,
-//! DL-1/DL-12).
+//! `hylla trust {list,add,revoke}` + the CLI-side trust GATE (WAVE2 T3).
 //!
 //! Two surfaces, one canonicalize rule:
 //! - The `trust` subcommand is a thin `--json`-able CRUD shell over the T1
@@ -7,7 +6,7 @@
 //!   `trust_revoke`) so a human (or a scripting harness) can inspect + edit the
 //!   persisted trust store the GDD/edit tools gate on.
 //! - [`ensure_trusted`] is the gate a GDD/edit command entry calls BEFORE it
-//!   dispatches: `fs::canonicalize`-first (DL-12 — collapses the symlink escape
+//!   dispatches: `fs::canonicalize`-first (collapses the symlink escape
 //!   the lexical trust table cannot, see [`crate::cmd::trust::canonicalize_for_trust`])
 //!   then [`SettingsDb::trust_check`]. An [`TrustDecision::Unknown`] repo with a
 //!   real TTY prompts the VS-Code-style consent; a headless run (`--json` or no
@@ -157,7 +156,7 @@ pub enum TrustChoice {
     No,
 }
 
-/// The interactive-consent seam (A4/DL-12): `None` where no person can be
+/// The interactive-consent seam (A4): `None` where no person can be
 /// asked, [`TerminalPrompter`] where one can.
 pub trait TrustPrompter {
     /// Asks the human whether they trust `path`. IO failure is a hard error
@@ -297,7 +296,7 @@ pub enum TrustGateOutcome {
     Refused(TrustRefusal),
 }
 
-/// The DL-12 trust gate: canonicalize `repo_root` (resolving symlinks + `..`,
+/// The trust gate: canonicalize `repo_root` (resolving symlinks + `..`,
 /// closing the escape the lexical store cannot), then [`SettingsDb::trust_check`].
 ///
 /// # Intended consumer (not dead code)
@@ -353,7 +352,7 @@ pub async fn ensure_trusted(
 }
 
 /// Canonicalizes `path` to its real on-disk form (resolving symlinks + `..`)
-/// for the DL-12 trust check. A not-yet-existing leaf anchors on its existing
+/// for the trust check. A not-yet-existing leaf anchors on its existing
 /// PARENT (whose symlinks — the escape vector — are still resolved) with the
 /// final component re-attached. Any other IO failure, or a non-UTF-8 result, is
 /// a LOUD error: an unresolvable path is never checked against its raw

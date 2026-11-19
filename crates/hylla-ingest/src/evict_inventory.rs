@@ -142,7 +142,7 @@ pub fn file_roots_in<'a>(
 ) -> FileRootInventory {
     let mut by_kind: BTreeMap<SmolStr, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
     for row in rows {
-        if row.version.version_end.is_some() {
+        if row.version.is_closed() {
             continue;
         }
         let name = row.core.name.as_str();
@@ -169,7 +169,7 @@ pub fn file_roots_in<'a>(
 #[must_use]
 pub fn located_paths_in<'a>(rows: impl IntoIterator<Item = &'a Node>) -> Vec<Utf8PathBuf> {
     rows.into_iter()
-        .filter(|row| row.version.version_end.is_none())
+        .filter(|row| row.version.is_open())
         .filter_map(|row| row.core.locator.as_ref())
         .map(|locator| locator.file_path.clone())
         .collect::<BTreeSet<_>>()
@@ -810,5 +810,99 @@ mod tests {
                 ],
             }
         );
+    }
+
+    fn in_memory_artifact() -> ArtifactRef {
+        ArtifactRef::new("example/evict-inventory-rows", "main").expect("artifact")
+    }
+
+    /// A window opened at `start` and closed at `end`.
+    fn closed(start: i64, end: i64) -> hylla_model::SnapshotWindow {
+        hylla_model::SnapshotWindow::open(Snapshot::new(start))
+            .close(Snapshot::new(end))
+            .expect("the end is after the start")
+    }
+
+    /// A locator-less file root: its id is the path id of the path it names.
+    fn root_row(kind: &str, path: &str, version: hylla_model::SnapshotWindow) -> Node {
+        Node {
+            core: hylla_model::NodeCore {
+                id: NodeIdBuilder::new(&in_memory_artifact())
+                    .segment(path)
+                    .build(),
+                scope: Scope::Artifact(in_memory_artifact()),
+                kind: kind.into(),
+                name: path.into(),
+                ..hylla_model::NodeCore::default()
+            },
+            version,
+            enrichment: None,
+        }
+    }
+
+    /// A declaration named `name` located in the file at `path`.
+    fn located_row(name: &str, path: &str, version: hylla_model::SnapshotWindow) -> Node {
+        let hash = hylla_model::HashHex::parse("ef46db3751d8e999").expect("hash");
+        Node {
+            core: hylla_model::NodeCore {
+                id: NodeIdBuilder::new(&in_memory_artifact())
+                    .segment(name)
+                    .build(),
+                scope: Scope::Artifact(in_memory_artifact()),
+                kind: "code.Function".into(),
+                name: name.into(),
+                locator: Some(hylla_model::Locator {
+                    file_path: path.into(),
+                    start_byte: 0,
+                    end_byte: 1,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 1,
+                    region_hash: hash.clone(),
+                    file_raw_hash: hash.clone(),
+                    file_norm_hash: hash,
+                }),
+                ..hylla_model::NodeCore::default()
+            },
+            version,
+            enrichment: None,
+        }
+    }
+
+    /// Only an open file root is in the in-memory inventory: a closed root of
+    /// the same kind is left out, and a kind holding only closed roots has no
+    /// entry.
+    #[test]
+    fn file_roots_in_counts_open_roots_and_skips_closed_ones() {
+        let open = hylla_model::SnapshotWindow::open(Snapshot::new(2));
+        let rows = [
+            root_row("file.Source", "live.rs", open),
+            root_row("file.Source", "gone.rs", closed(1, 2)),
+            root_row("doc.File", "old.md", closed(1, 2)),
+        ];
+
+        assert_eq!(
+            file_roots_in(&in_memory_artifact(), &rows),
+            FileRootInventory {
+                kinds: vec![KindRoots {
+                    kind: "file.Source".into(),
+                    paths: vec![Utf8PathBuf::from("live.rs")],
+                }],
+            }
+        );
+    }
+
+    /// Only an open located row gives its path: a closed row's file is left
+    /// out.
+    #[test]
+    fn located_paths_in_returns_open_rows_paths_and_skips_closed_ones() {
+        let open = hylla_model::SnapshotWindow::open(Snapshot::new(2));
+        let rows = [
+            located_row("live_fn", "live.rs", open),
+            located_row("gone_fn", "gone.rs", closed(1, 2)),
+        ];
+
+        assert_eq!(located_paths_in(&rows), vec![Utf8PathBuf::from("live.rs")]);
     }
 }

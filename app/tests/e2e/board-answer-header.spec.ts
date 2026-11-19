@@ -20,7 +20,13 @@ import {
   SHIPPED_DEFAULTS_ROUTES,
   seededStoreWrites,
 } from "./tauri-shell-bridge";
-import { workWrite, workWrites } from "./work-writes";
+import {
+  type ConnectedSession,
+  connectSession,
+  settingsSet,
+  workWrite,
+  workWrites,
+} from "./work-writes";
 
 /**
  * Replying to a board question against the LIVE devserver: the
@@ -284,6 +290,35 @@ const PHONES = [
 ];
 
 test.describe("answering a board question (live devserver)", () => {
+  /**
+   * The sessions a case holds so the pickers offer their names, ended once
+   * the case is over, whether it passed or not.
+   */
+  const held: ConnectedSession[] = [];
+  test.afterEach(async () => {
+    await Promise.all(held.splice(0).map((s) => s.end()));
+  });
+
+  /**
+   * `length` lowercase letters no other case, project or retry shares, for a
+   * name only this case holds.
+   */
+  function caseLetters(testInfo: TestInfo, length: number): string {
+    let h = 0;
+    for (const c of `${testInfo.project.name}-${testInfo.testId}-${testInfo.retry}-${Date.now()}`)
+      h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return Array.from({ length }, (_, i) =>
+      String.fromCharCode(97 + (Math.floor(h / 26 ** i) % 26)),
+    ).join("");
+  }
+
+  /** Holds each of `names` as a live session until the case is over. */
+  async function hold(names: readonly string[]): Promise<void> {
+    // A session connects only on a board that declares how its channel polls.
+    settingsSet("board.channel", { poll_interval_ms: 200 });
+    for (const name of names) held.push(await connectSession(name));
+  }
+
   const metadataCases = [
     {
       fixture: "distinct native fixture",
@@ -356,11 +391,18 @@ test.describe("answering a board question (live devserver)", () => {
       // repeat) keeps each card its own.
       const key = `e2e-header-tip-${testInfo.project.name}-${height}-${zoom}-${testInfo.testId}-${testInfo.retry}-${Date.now().toString(36)}`;
       const distinct = fixture !== "duplicate-words control";
-      const author = overflow
-        ? "e2e-metadata-scroll-accessibility-review-orchestrator"
-        : distinct
-          ? "realapp-orchestrator"
-          : "e2e-orchestrator";
+      // The dismissal case types where the reply's "To" row, with its long
+      // name on it, leaves the typed line and Send no room under an open
+      // header. The row names the card's author only while a session holds
+      // that name, and one session holds a name at a time, so the case holds
+      // an author of its own, as long as the shared one.
+      const author = entropyDismissal
+        ? `e2e-metadata-scroll-accessibility-review-${caseLetters(testInfo, 12)}`
+        : overflow
+          ? "e2e-metadata-scroll-accessibility-review-orchestrator"
+          : distinct
+            ? "realapp-orchestrator"
+            : "e2e-orchestrator";
       const title = distinct
         ? "Real app header"
         : "Choose the board question layout";
@@ -372,6 +414,7 @@ test.describe("answering a board question (live devserver)", () => {
         ? "Asked by the real-app board test."
         : body;
       const step = stepClock(testInfo);
+      if (entropyDismissal) await hold([author]);
       const { made, asked } = await step(
         "write the card and its question through hylla serve",
         async () => ({
@@ -1653,8 +1696,10 @@ test.describe("answering a board question (live devserver)", () => {
       await showKeyboard(page, phone.keyboard);
       await page.keyboard.type("B, with a note.");
       await expect(detail.getByTestId("composer-to-line")).toBeVisible();
+      // The seeded asker is no session an agent holds, so the reply starts
+      // from the board's default, `orchestrator`, by its current name.
       await expect(detail.getByTestId("composer-to-line")).toHaveAccessibleName(
-        "To e2e-orchestrator and orch. Change who gets this",
+        "To orch. Change who gets this",
       );
       await shot("2-typing");
       expect((await layout(page)).head).toBe("hidden");
@@ -1844,11 +1889,17 @@ test.describe("answering a board question (live devserver)", () => {
         );
         const errors = collectBrowserErrors(page);
         let card: FreeCard;
+        // The pickers offer only the names an agent holds now, and a name is
+        // held by one session at a time, so each case holds its own. Four
+        // letters stand where `team` stood, so the names keep their length
+        // and take two lines as before.
+        const tag = caseLetters(testInfo, 4);
         const names = [
-          "e2e-accessibility-review-team",
-          "e2e-frontend-build-team",
+          `e2e-accessibility-review-${tag}`,
+          `e2e-frontend-build-${tag}`,
         ];
         if (twoLines) {
+          await hold(names);
           // The canonical run repeats each case in parallel; testId differs
           // per repeat where the clock may not.
           const key = `e2e-wrap-${testInfo.project.name}-${zoom}-${testInfo.testId}-${Date.now().toString(36)}`;
@@ -2235,6 +2286,12 @@ test.describe("answering a board question (live devserver)", () => {
         extraPhone && !phone,
         "390 control runs only in phone projects",
       );
+      // The pickers offer only the names an agent holds now and the
+      // defaults, so the second name is a session this case holds, as long
+      // as the asker's name it stands for. Held before the page reads the
+      // board, so the page's first read offers it.
+      const other = `e2e-asker-${caseLetters(testInfo, 6)}`;
+      await hold([other]);
       const card = await longCard(
         page,
         testInfo,
@@ -2248,7 +2305,7 @@ test.describe("answering a board question (live devserver)", () => {
       const picker = form.locator(
         '[data-testid="composer-to-line"]:visible, [data-testid="composer-to-folded"]:visible, [data-testid="composer-to-add"]:visible',
       );
-      for (const picked of [[], ["e2e-orchestrator", "orch"]]) {
+      for (const picked of [[], [other, "orch"]]) {
         expectBrowserErrors(errors, testInfo, `before picker ${picked.length}`);
         await picker.click();
         const choices = page.getByRole("menuitemcheckbox");
