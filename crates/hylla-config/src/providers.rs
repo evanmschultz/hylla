@@ -831,11 +831,14 @@ pub fn resolve_provider(
     let connect_timeout_ms: Resolved<NonZeroU64> =
         cascade.resolve(&format!("{root}.connect_timeout_ms"))?;
 
-    // Resolved before `request_extra`, so a bad declaration of each is reported
-    // in field order.
+    // A config file or env layer gets the same refusals as the settings surface.
+    // `response_format` is resolved and screened before `request_extra`, so a bad
+    // declaration of each is reported in field order.
     let response_format: Option<Resolved<String>> =
         cascade.resolve_optional(&format!("{root}.response_format"))?;
-    // A config file or env layer gets the same refusal as the settings surface.
+    if let Some(declared) = &response_format {
+        screen_response_format(provider, &declared.value)?;
+    }
     let request_extra: Option<Resolved<String>> =
         cascade.resolve_optional(&format!("{root}.request_extra"))?;
     if let Some(declared) = &request_extra {
@@ -1516,6 +1519,47 @@ mod tests {
                 "{declared}: {err:?}"
             );
             assert!(format!("{err}").contains("response_format"), "{err}");
+            assert_renders_no_value(&err, &declared);
+        }
+    }
+
+    /// The resolve path refuses a credential in `response_format` from a config
+    /// file and from a settings row that never went through `validate`.
+    #[test]
+    fn the_resolve_path_refuses_a_credential_in_response_format() {
+        let provider = ProviderRef::parse("p").unwrap();
+        let base = r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#;
+        for declared in response_formats_with_a_credential() {
+            let from_toml = cascade(&format!("{base}response_format = '{declared}'\n"));
+            let err = resolve_provider(&from_toml, &provider)
+                .expect_err("a config file credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInResponseFormat { provider, .. }
+                    if provider == "p"),
+                "{declared}: {err:?}"
+            );
+            assert_renders_no_value(&err, &declared);
+
+            let mut row = openrouter();
+            row.response_format = Some(declared.clone());
+            let mut from_row = Cascade::new();
+            from_row.push(Layer::from_settings_rows(std::iter::once((
+                "providers.openrouter".to_owned(),
+                row.to_layer_pairs("openrouter").expect("projects"),
+            ))));
+            let err = resolve_provider(&from_row, &ProviderRef::parse("openrouter").unwrap())
+                .expect_err("a stored row credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInResponseFormat { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
             assert_renders_no_value(&err, &declared);
         }
     }
