@@ -496,15 +496,25 @@ async fn no_key_does_not_fail_the_start() {
         "no row before the start"
     );
     let running = Running::start(&rig, Arc::clone(&rig.work));
-    eventually("a claim given back for the missing key", || {
-        (epoch(&rig) > 0 && rig.state_row().3.is_none()).then_some(())
-    })
-    .await;
+    let mut seeded = false;
+    for _ in 0..1_000 {
+        seeded = rig
+            .settings
+            .board_embed()
+            .await
+            .expect("board.embed")
+            .is_some();
+        if seeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(seeded, "the start seeded no board.embed row within 5 s");
 
     running.stop().await.expect("a missing key is no failure");
 
     assert_eq!(rig.requests(), 0, "nothing was sent");
-    assert_eq!(rig.state_row().3, None);
+    assert_eq!(epoch(&rig), 0, "without a key nothing is claimed");
     assert_eq!(
         rig.settings.board_embed().await.expect("board.embed"),
         Some(shipped_board_embed().expect("shipped")),

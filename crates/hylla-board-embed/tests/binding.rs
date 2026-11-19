@@ -100,44 +100,44 @@ async fn a_model_bound_elsewhere_at_the_send_stores_nothing_and_the_next_turn_pr
 }
 
 #[tokio::test]
-async fn a_model_that_cannot_be_prepared_waits_and_makes_no_claim_meanwhile() {
+async fn a_model_ready_after_the_wait_is_claimed_and_embeds() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.model.row().prepare_fails = Some("a broken provider declaration".to_owned());
     let settings = settings();
     let mut worker = rig.worker("w1");
-
-    let first = worker.turn().await;
-
-    assert_eq!(
-        first,
-        Turn::Unusable {
-            reason: "a broken provider declaration".to_owned()
-        }
-    );
-    assert_eq!(rig.store.row().owner, None, "lease released");
-    for _ in 0..5 {
-        rig.timer.advance(settings.idle_wait_ms);
-        assert_eq!(worker.turn().await, first, "the same cause");
-    }
-    assert_eq!(rig.store.row().claims.len(), 1, "claims inside the wait");
-    assert_eq!(rig.store.row().releases, 1, "releases inside the wait");
-    assert_eq!(
-        rig.model.row().prepares.len(),
-        1,
-        "prepares inside the wait"
-    );
-    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    worker.turn().await;
 
     rig.model.row().prepare_fails = None;
     rig.timer.advance(settings.no_key_wait_ms);
     let turn = worker.turn().await;
 
-    assert_eq!(rig.store.row().claims.len(), 2, "claims after the wait");
+    assert_eq!(rig.store.row().claims.len(), 1, "claims after the wait");
     assert!(
         matches!(turn, Turn::Published { embedded: 1, .. }),
         "{turn:?}"
     );
+}
+
+#[tokio::test]
+async fn a_live_lease_whose_new_model_cannot_be_readied_goes_back() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    let mut worker = rig.worker("w1");
+    worker.turn().await;
+    rig.model.row().prepare_fails = Some("a broken provider declaration".to_owned());
+    declare(&rig, NEW);
+
+    let turn = worker.turn().await;
+
+    assert_eq!(
+        turn,
+        Turn::Unusable {
+            reason: "a broken provider declaration".to_owned()
+        }
+    );
+    assert_eq!(rig.store.row().owner, None, "lease released");
+    assert_eq!(rig.store.row().releases, 1, "releases");
 }
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn a_new_declared_model_is_claimed_at_once_after_one_that_could_not_be_pre
 
     let turns = [worker.turn().await, worker.turn().await];
 
-    assert_eq!(rig.store.row().claims.len(), 2, "claims");
+    assert_eq!(rig.store.row().claims.len(), 1, "claims");
     assert_eq!(turns[0], Turn::Closed { more: false });
     assert!(
         matches!(turns[1], Turn::Published { embedded: 1, .. }),

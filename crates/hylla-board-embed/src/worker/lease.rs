@@ -11,24 +11,28 @@ use crate::turn::Turn;
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// The fence for this turn: the held one, renewed when little is left,
     /// or a fresh claim.
-    pub(super) async fn hold_lease(&mut self, generation: &str) -> Step<Fence> {
-        let now = self.timer.now_ms();
+    pub(super) async fn hold_lease(&mut self) -> Step<Fence> {
         match self.fence.clone() {
             Some(fence) => {
-                if fence.lease_until_ms.saturating_sub(now) < self.settings.renew_when_left_ms {
+                let left = fence.lease_until_ms.saturating_sub(self.timer.now_ms());
+                if left < self.settings.renew_when_left_ms {
                     self.renew(&fence).await
                 } else {
                     Ok(fence)
                 }
             }
-            None => self.claim(generation, now).await,
+            None => self.claim().await,
         }
     }
 
-    /// Claims the lease. A new lease prepares the model again. After the
-    /// model of `generation` could not be readied, no claim is tried until
-    /// the wait has passed, so a lasting cause costs no store write a turn.
-    async fn claim(&mut self, generation: &str, now: i64) -> Step<Fence> {
+    /// Readies the model before a claim. The first claim of a scope writes
+    /// its state row, and that row arms the store's guard on board vectors
+    /// for good, so a worker that cannot embed claims nothing and writes
+    /// nothing. After the model of `generation` could not be readied, it is
+    /// not tried again until the wait has passed; a newly declared model is
+    /// tried at once.
+    pub(super) async fn ready_to_claim(&mut self, generation: &str) -> Step<()> {
+        let now = self.timer.now_ms();
         let lifted = self
             .no_claim
             .as_ref()
@@ -46,6 +50,11 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 },
             });
         }
+        self.bind_model(generation).await
+    }
+
+    /// Claims the lease. The caller has readied the model first.
+    async fn claim(&mut self) -> Step<Fence> {
         let claimed = self
             .store
             .claim(&self.owner, self.settings.lease_ms)
@@ -55,14 +64,14 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             return Err(Turn::NoLease);
         };
         self.fence = Some(fence.clone());
-        self.prepared = None;
         Ok(fence)
     }
 
-    /// Binds the model to the turn's generation: once per claim, and again
-    /// when the declared generation changed under a live lease. Without a
-    /// key, or when the model cannot be readied, the lease goes back and
-    /// no claim is made for this generation before `no_key_wait_ms`.
+    /// Binds the model to the turn's generation: once before a claim, and
+    /// again when the declared generation changed or the model was bound
+    /// elsewhere. Without a key, or when the model cannot be readied, a held
+    /// lease goes back and the model of this generation is not tried again
+    /// before `no_key_wait_ms`.
     pub(super) async fn bind_model(&mut self, generation: &str) -> Step<()> {
         if self.prepared.as_deref() == Some(generation) {
             return Ok(());

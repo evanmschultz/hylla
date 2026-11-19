@@ -84,28 +84,126 @@ async fn prepare_runs_once_per_claim_and_not_per_batch() {
     );
 }
 
+/// The store calls so far: none means no claim and no write.
+fn no_store_calls(rig: &Rig, when: &str) {
+    assert_eq!(rig.log.store_calls(), Vec::<String>::new(), "{when}");
+}
+
 #[tokio::test]
-async fn no_key_gives_the_lease_up_and_waits_before_claiming_again() {
+async fn without_a_key_the_worker_claims_nothing() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.model.row().prepared = Prepared::NoKey;
     let mut worker = rig.worker("w1");
 
     assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
-    assert_eq!(rig.store.row().owner, None, "lease released");
+    no_store_calls(&rig, "the first turn");
+    assert_eq!(worker.fence(), None);
     rig.timer.advance(299_999);
     assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 1 });
-    assert_eq!(rig.store.row().claims.len(), 1, "claims inside the wait");
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        1,
+        "prepares inside the wait"
+    );
 
     rig.timer.advance(1);
-    rig.model.row().prepared = Prepared::Ready;
+    assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
+
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        2,
+        "looks again after the wait"
+    );
+    no_store_calls(&rig, "every turn");
+    assert!(rig.store.row().claims.is_empty(), "claims");
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+    assert_eq!(rig.published(), Vec::<Vec<String>>::new());
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_be_readied_claims_nothing() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.model.row().prepare_fails = Some("a broken provider declaration".to_owned());
+    let settings = settings();
+    let mut worker = rig.worker("w1");
+    let unusable = Turn::Unusable {
+        reason: "a broken provider declaration".to_owned(),
+    };
+
+    assert_eq!(worker.turn().await, unusable);
+    for _ in 0..5 {
+        rig.timer.advance(settings.idle_wait_ms);
+        assert_eq!(worker.turn().await, unusable, "the same cause");
+    }
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        1,
+        "prepares inside the wait"
+    );
+    no_store_calls(&rig, "inside the wait");
+
+    rig.timer.advance(settings.no_key_wait_ms);
+    assert_eq!(worker.turn().await, unusable, "after the wait");
+
+    assert_eq!(
+        rig.model.row().prepares.len(),
+        2,
+        "looks again after the wait"
+    );
+    no_store_calls(&rig, "every turn");
+    assert_eq!(worker.fence(), None);
+    assert_eq!(rig.model.row().calls.len(), 0, "model calls");
+}
+
+#[tokio::test]
+async fn with_a_key_the_first_turn_claims_and_embeds() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    let mut worker = rig.worker("w1");
+
     let turn = worker.turn().await;
 
-    assert_eq!(rig.store.row().claims.len(), 2, "claims after the wait");
     assert!(
         matches!(turn, Turn::Published { embedded: 1, .. }),
         "{turn:?}"
     );
+    assert_eq!(rig.store.row().claims, vec!["w1".to_owned()], "claims");
+    assert_eq!(
+        rig.log.store_calls().first().map(String::as_str),
+        Some("claim")
+    );
+    let entries = rig.log.entries();
+    let prepare = entries
+        .iter()
+        .position(|e| e.starts_with("model.prepare"))
+        .expect("prepare");
+    let claim = entries
+        .iter()
+        .position(|e| e == "store.claim(")
+        .expect("claim");
+    assert!(prepare < claim, "{entries:?}");
+    assert_eq!(rig.model.row().calls.len(), 1, "model calls");
+}
+
+#[tokio::test]
+async fn a_key_set_after_the_wait_claims_and_embeds() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.model.row().prepared = Prepared::NoKey;
+    let mut worker = rig.worker("w1");
+    assert_eq!(worker.turn().await, Turn::NoKey { wait_ms: 300_000 });
+
+    rig.timer.advance(300_000);
+    rig.model.row().prepared = Prepared::Ready;
+    let turn = worker.turn().await;
+
+    assert!(
+        matches!(turn, Turn::Published { embedded: 1, .. }),
+        "{turn:?}"
+    );
+    assert_eq!(rig.store.row().claims.len(), 1, "claims");
     assert_eq!(rig.model.row().calls.len(), 1, "model calls");
 }
 

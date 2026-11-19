@@ -241,7 +241,7 @@ async fn a_declared_width_other_than_the_index_stops_before_any_request() {
 }
 
 #[tokio::test]
-async fn without_a_key_the_turn_says_so_and_gives_the_lease_back() {
+async fn without_a_key_the_turn_says_so_and_writes_no_state_row() {
     let rig = Rig::new(
         "embed_keyed",
         false,
@@ -259,8 +259,12 @@ async fn without_a_key_the_turn_says_so_and_gives_the_lease_back() {
         }
     );
     assert!(worker.fence().is_none());
-    let (_, _, _, owner) = rig.state_row();
-    assert_eq!(owner, None, "the store holds no owner");
+    let state_rows: i64 = rig::raw(&rig.path)
+        .query_row("SELECT count(*) FROM board_embed_state", [], |row| {
+            row.get(0)
+        })
+        .expect("state rows");
+    assert_eq!(state_rows, 0, "no claim wrote a state row");
     assert_eq!(rig.requests(), 0);
     assert_eq!(requests.attempts(), 0);
 }

@@ -34,7 +34,7 @@ pub struct Worker<S, P, M, T> {
     /// Minted by the caller, fresh for each process start.
     owner: String,
     fence: Option<Fence>,
-    /// The generation the model is prepared for under the held lease.
+    /// The generation the model is prepared for.
     prepared: Option<String>,
     /// After the model could not be readied, no claim for it before a time.
     no_claim: Option<NoClaim>,
@@ -133,7 +133,10 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             Declared::Usable { generation } => generation,
         };
-        let fence = self.hold_lease(&generation).await?;
+        if self.fence.is_none() {
+            self.ready_to_claim(&generation).await?;
+        }
+        let fence = self.hold_lease().await?;
         self.bind_model(&generation).await?;
         let state = self.store.state().await.map_err(port)?;
         if let Some(paused) = self.paused(&state) {
