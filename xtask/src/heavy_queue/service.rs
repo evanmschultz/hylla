@@ -276,7 +276,7 @@ impl Completion {
     }
 
     /// The run's program exited with `code`, but the runner cannot affirm that no work of the run
-    /// remains: the slot stays held, with `reason` as why, until a console reconcile frees it on proof.
+    /// remains: the slot stays held, with `reason` as why; no recorded proof can free it.
     pub fn exited_held(self, code: i32, reason: impl Into<String>) {
         self.report(Outcome::Exit(code), SlotEnd::Held(reason.into()));
     }
@@ -659,11 +659,11 @@ impl Shared {
         while let Some(id) = inner.queue.pop_front() {
             inner.admitted.remove(&id);
             // A head stopped mid-admission may have taken its slot's lock before meta recorded
-            // the line, so its end keeps the claim, with why, for a reconcile on proof.
+            // the line, so its end keeps the claim, with why; no recorded proof can free it.
             let held = match inner.store.meta(id) {
                 Ok(Some(meta)) if meta.state == State::Admitting => Some(format!(
                     "the scheduler stopped while {id} was admitting; a lock of {id} may be left \
-                     in place, so the claim is kept until a console reconcile frees it on proof"
+                     in place, so the claim is held; no proof exists to free it"
                 )),
                 _ => None,
             };
@@ -1136,8 +1136,8 @@ impl Shared {
                 None,
                 None,
                 Some(format!(
-                    "{why}; a lock of {id} may be left in place, so the claim is kept until a \
-                     console reconcile frees it on proof"
+                    "{why}; a lock of {id} may be left in place, so the claim is held; no proof \
+                     exists to free it"
                 )),
             ),
             Claim::Taken(slot, line) => (
