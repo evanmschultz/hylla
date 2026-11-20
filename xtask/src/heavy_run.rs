@@ -182,13 +182,13 @@ fn parse_args(args: &[String]) -> Result<Cmd> {
 }
 
 /// A name fits in the holder's one line and is never a flag taken by mistake.
-fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.starts_with('-') && !name.contains(['\n', '\r'])
 }
 
 /// The slots' lock folders for the checkout at `root`: each of [`LOCK_DIRS`] in the root its
 /// [`ROOT_FILE`] declares, in order. Nothing else is read for the place.
-fn lock_dirs(root: &Path) -> Result<Vec<PathBuf>> {
+pub fn lock_dirs(root: &Path) -> Result<Vec<PathBuf>> {
     let lock_root = lock_root_in(&root.join(ROOT_FILE)).map_err(anyhow::Error::msg)?;
     Ok(LOCK_DIRS.iter().map(|name| lock_root.join(name)).collect())
 }
@@ -201,7 +201,7 @@ fn print_lock_paths(dirs: &[PathBuf]) {
 
 /// The lock root `file` declares, once it is checked to be an existing folder. Every refusal
 /// names `file`, says what is wrong and what to write.
-fn lock_root_in(file: &Path) -> Result<PathBuf, String> {
+pub fn lock_root_in(file: &Path) -> Result<PathBuf, String> {
     let refuse = |why: String| {
         format!(
             "heavy-run refuses and runs nothing: {} {why}. Write {ROOT_EXAMPLE} into {ROOT_FILE}, \
@@ -345,7 +345,7 @@ impl Drop for Lock {
     }
 }
 
-fn release(dir: &Path, line: &str) -> Release {
+pub fn release(dir: &Path, line: &str) -> Release {
     let holder = dir.join(HOLDER_FILE);
     match fs::read_to_string(&holder) {
         Ok(found) if found == line => {}
@@ -370,7 +370,7 @@ fn token() -> u64 {
 }
 
 /// Takes the lock at `dir` for `name`, or `None` when the folder already exists.
-fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
+pub fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
     match fs::create_dir(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(None),
@@ -397,7 +397,7 @@ fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
 }
 
 /// Who holds the lock at `dir`, as its holder file says.
-fn holder(dir: &Path) -> String {
+pub fn holder(dir: &Path) -> String {
     match fs::read_to_string(dir.join(HOLDER_FILE)) {
         Ok(text) if text.trim().is_empty() => "an empty holder file".to_owned(),
         Ok(text) => text.trim().to_owned(),
@@ -425,7 +425,7 @@ pub fn statuses(dirs: &[PathBuf]) -> String {
 
 /// Takes the first free slot of `dirs`, in order, for `name`, or `None` when every slot is held.
 /// Each try is [`take`]'s atomic folder creation, so two runs never take the same slot.
-fn take_any(dirs: &[PathBuf], name: &str) -> Result<Option<Lock>> {
+pub fn take_any(dirs: &[PathBuf], name: &str) -> Result<Option<Lock>> {
     for dir in dirs {
         if let Some(lock) = take(dir, name)? {
             return Ok(Some(lock));
@@ -515,7 +515,7 @@ fn end_unobserved(lock: Lock, program: &str, pid: u32, err: std::io::Error) -> a
 }
 
 /// The program's exit code; a death by signal gives 128 plus its number, as a shell reports it.
-fn exit_code(status: ExitStatus) -> i32 {
+pub fn exit_code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     #[cfg(not(unix))]
