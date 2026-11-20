@@ -427,6 +427,20 @@ pub struct Store {
     /// The exclusive lock on `serve.lock`. The kernel frees it when the store drops or the
     /// process dies, so a crash never leaves the store locked.
     _serve_lock: File,
+    /// Stops a submit after this step, as a crash would, so tests reach each point through the
+    /// public path.
+    #[cfg(test)]
+    crash_after: Option<CrashPoint>,
+}
+
+/// A step of submit's write order a test may stop after.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrashPoint {
+    Counter,
+    RunDir,
+    Meta,
+    KeyRecord,
 }
 
 impl Store {
@@ -444,6 +458,8 @@ impl Store {
         let store = Self {
             root: state_dir.to_path_buf(),
             _serve_lock: take_serve_lock(state_dir)?,
+            #[cfg(test)]
+            crash_after: None,
         };
         for dir in [store.state_dir(), store.keys_dir(), store.runs_dir()] {
             private_dir(&dir)?;
@@ -505,9 +521,15 @@ impl Store {
             });
         }
         let id = self.take_id()?;
+        #[cfg(test)]
+        self.crash_here(CrashPoint::Counter)?;
         self.create_run_dir(id)?;
+        #[cfg(test)]
+        self.crash_here(CrashPoint::RunDir)?;
         let meta = Meta::queued(id, spec, now);
         self.write_meta(&meta)?;
+        #[cfg(test)]
+        self.crash_here(CrashPoint::Meta)?;
         if let Err(e) = self.sync_key(&meta, now, true) {
             // The caller never queues this run, so it must not stay behind as the holder's
             // active run or answer a resubmit.
@@ -517,7 +539,18 @@ impl Store {
             }
             .into());
         }
+        #[cfg(test)]
+        self.crash_here(CrashPoint::KeyRecord)?;
         Ok(Submitted::New(id))
+    }
+
+    /// Ends a submit at `point` with no undo, leaving the store as a crash there would.
+    #[cfg(test)]
+    fn crash_here(&self, point: CrashPoint) -> Result<(), SubmitError> {
+        if self.crash_after == Some(point) {
+            return Err(SubmitError::Store(anyhow!("test crash after {point:?}")));
+        }
+        Ok(())
     }
 
     /// Removes a run whose submit failed after its meta: its key record if it names this run,
@@ -1429,75 +1462,178 @@ mod tests {
         assert_eq!(State::KilledAtStop.to_string(), "killed-at-stop");
     }
 
+    /// Calls the public submit with a crash set after `point`, drops the store as a crash would,
+    /// and reopens it. Returns the counter and the key record as the crash left them, before
+    /// recovery can write either.
+    fn crash_submit(
+        dir: &TempDir,
+        mut store: Store,
+        point: CrashPoint,
+    ) -> (Store, Vec<Leftover>, u64, Option<KeyRecord>) {
+        store.crash_after = Some(point);
+        let err = store.submit(&spec("ada", "k1", "h1"), T0).unwrap_err();
+        assert!(err.to_string().contains("test crash"), "{err}");
+        drop(store);
+        let at_crash = counter_value(dir);
+        let record = read_json::<KeyRecord>(&root(dir).join("state/keys/ada/k1.json")).unwrap();
+        let (store, leftovers) = reopen(dir, T0 + 1);
+        assert_eq!(counter_value(dir), at_crash, "a restart moved the counter");
+        (store, leftovers, at_crash, record)
+    }
+
+    /// The counter's next id, or 1 before the first submit.
+    fn counter_value(dir: &TempDir) -> u64 {
+        counter(dir).map_or(1, |text| text.trim().parse().unwrap())
+    }
+
+    /// No run is left runnable or queued for execution after a restart.
+    fn assert_nothing_runnable(store: &Store) {
+        for meta in store.runs().unwrap() {
+            assert!(meta.state.is_finished(), "{} is {}", meta.id, meta.state);
+        }
+        assert_eq!(store.active_run("ada").unwrap(), None);
+    }
+
+    /// A resubmit of the crashed key answers from its key record when one survived, and otherwise
+    /// makes exactly one new run, which a further resubmit returns.
+    fn resubmit_once(dir: &TempDir, store: &mut Store, at_crash: u64) -> Submitted {
+        let record = store.key_record("ada", "k1").unwrap();
+        let before = store.runs().unwrap().len();
+        let again = store.submit(&spec("ada", "k1", "h1"), T0 + 2).unwrap();
+        let after = counter_value(dir);
+        assert!(
+            after >= at_crash,
+            "the counter went back from {at_crash} to {after}"
+        );
+        match (&record, &again) {
+            (Some(record), Submitted::Existing { id, .. }) => {
+                assert_eq!(*id, record.id);
+                assert_eq!(store.runs().unwrap().len(), before);
+                assert_eq!(after, at_crash);
+            }
+            (None, Submitted::New(id)) => {
+                assert_eq!(store.runs().unwrap().len(), before + 1);
+                assert!(id.0 >= at_crash, "{id} reuses an id below {at_crash}");
+                let third = store.submit(&spec("ada", "k1", "h1"), T0 + 3).unwrap();
+                assert!(
+                    matches!(third, Submitted::Existing { id: same, .. } if same == *id),
+                    "{third:?}"
+                );
+                assert_eq!(store.runs().unwrap().len(), before + 1);
+            }
+            other => panic!("resubmit disagrees with the key record: {other:?}"),
+        }
+        again
+    }
+
     #[test]
     fn a_crash_after_the_counter_leaves_no_run_and_the_id_is_skipped() {
         let (dir, store) = fresh();
-        store.take_id().unwrap();
-        drop(store);
-        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        let (mut store, leftovers, at_crash, record) =
+            crash_submit(&dir, store, CrashPoint::Counter);
+        assert_eq!(at_crash, 2);
+        assert_eq!(record, None);
         assert!(leftovers.is_empty());
         assert!(store.runs().unwrap().is_empty());
-        assert_eq!(new_run(&mut store, "ada", "k1"), RunId(2));
+        assert_nothing_runnable(&store);
+        let again = resubmit_once(&dir, &mut store, at_crash);
+        assert_eq!(again, Submitted::New(RunId(2)));
     }
 
     #[test]
     fn a_crash_after_the_run_folder_leaves_an_orphan_the_sweep_removes() {
         let (dir, store) = fresh();
-        let id = store.take_id().unwrap();
-        store.create_run_dir(id).unwrap();
-        drop(store);
-        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        let (mut store, leftovers, at_crash, record) =
+            crash_submit(&dir, store, CrashPoint::RunDir);
+        assert_eq!(at_crash, 2);
+        assert_eq!(record, None);
         assert!(leftovers.is_empty());
         assert!(store.runs().unwrap().is_empty());
-        assert_eq!(store.active_run("ada").unwrap(), None);
+        assert_nothing_runnable(&store);
         let swept = store.sweep(T0 + 1, &Limits::default()).unwrap();
-        assert_eq!(swept.orphans, [id]);
-        assert!(!store.run_dir(id).exists());
-        assert_eq!(new_run(&mut store, "ada", "k1"), RunId(2));
+        assert_eq!(swept.orphans, [RunId(1)]);
+        assert!(!store.run_dir(RunId(1)).exists());
+        let again = resubmit_once(&dir, &mut store, at_crash);
+        assert_eq!(again, Submitted::New(RunId(2)));
     }
 
     #[test]
     fn a_crash_after_meta_is_cancelled_on_restart_and_a_resubmit_gets_that_run() {
         let (dir, store) = fresh();
-        let id = store.take_id().unwrap();
-        store.create_run_dir(id).unwrap();
-        store
-            .write_meta(&Meta::queued(id, &spec("ada", "k1", "h1"), T0))
-            .unwrap();
-        drop(store);
-        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        let (mut store, leftovers, at_crash, record) = crash_submit(&dir, store, CrashPoint::Meta);
+        assert_eq!(at_crash, 2);
+        // No record survived the crash, so the one a resubmit reads below is recovery's.
+        assert_eq!(record, None);
         assert!(leftovers.is_empty());
-        let meta = store.meta(id).unwrap().unwrap();
+        assert_nothing_runnable(&store);
+        let meta = store.meta(RunId(1)).unwrap().unwrap();
         assert_eq!(meta.state, State::Cancelled);
         assert_eq!(meta.reason.as_deref(), Some("service restarted"));
-        let again = store.submit(&spec("ada", "k1", "h1"), T0 + 2).unwrap();
+        let again = resubmit_once(&dir, &mut store, at_crash);
         assert_eq!(
             again,
             Submitted::Existing {
-                id,
+                id: RunId(1),
                 state: State::Cancelled,
                 code: None
             }
         );
-        assert_eq!(counter(&dir).as_deref(), Some("2\n"));
     }
 
     #[test]
     fn a_crash_after_the_key_record_is_cancelled_on_restart() {
-        let (dir, mut store) = fresh();
-        let id = new_run(&mut store, "ada", "k1");
-        drop(store);
-        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        let (dir, store) = fresh();
+        let (mut store, leftovers, at_crash, record) =
+            crash_submit(&dir, store, CrashPoint::KeyRecord);
+        assert_eq!(at_crash, 2);
+        // The submit wrote the record before the crash, so a resubmit gets the same id from it.
+        let record = record.expect("the key record was written before the crash");
+        assert_eq!((record.id, record.state), (RunId(1), State::Queued));
         assert!(leftovers.is_empty());
-        let again = store.submit(&spec("ada", "k1", "h1"), T0 + 2).unwrap();
+        assert_nothing_runnable(&store);
+        assert_eq!(
+            store.meta(RunId(1)).unwrap().unwrap().state,
+            State::Cancelled
+        );
+        let again = resubmit_once(&dir, &mut store, at_crash);
         assert_eq!(
             again,
             Submitted::Existing {
-                id,
+                id: RunId(1),
                 state: State::Cancelled,
                 code: None
             }
         );
+    }
+
+    #[test]
+    fn an_open_lock_line_is_a_leftover_on_every_restart_until_it_is_released() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        store
+            .set_state(id, State::Admitting, Change::default(), T0)
+            .unwrap();
+        let change = Change {
+            slot: Some("/locks/fable-heavy-1.lock".into()),
+            lock_line: Some(lock_line(id, "ada")),
+            ..Change::default()
+        };
+        store.set_state(id, State::Admitting, change, T0).unwrap();
+        drop(store);
+        for at in [T0 + 1, T0 + 2] {
+            let (store, leftovers) = reopen(&dir, at);
+            assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+            assert_eq!(leftovers[0].id, id);
+            assert_eq!(leftovers[0].interrupted, State::Admitting);
+            assert_eq!(leftovers[0].lock_line, Some(lock_line(id, "ada")));
+            assert_nothing_runnable(&store);
+            drop(store);
+        }
+        let (mut store, _) = reopen(&dir, T0 + 3);
+        store.mark_released(id, T0 + 3).unwrap();
+        drop(store);
+        let (_store, leftovers) = reopen(&dir, T0 + 4);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]
