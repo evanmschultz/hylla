@@ -156,7 +156,27 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         ],
         ..template
     };
-    implied.validate().unwrap();
+    let values = Values {
+        model: Some("m"),
+        first_prompt: Some("p"),
+        ..Values::default()
+    };
+    assert_eq!(
+        &implied.argv(&values).unwrap()[5..],
+        ["tool", "m", "--", "p", "m"]
+    );
+    let partial_overlap = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("tool")]]),
+            optional(&[&[Slot("model")], &[Slot("agent_name")], &[Text("--")]]),
+            optional(&[&[Slot("first_prompt")], &[Slot("model")]]),
+        ],
+    };
+    assert_eq!(
+        partial_overlap.argv(&values).unwrap_err().failure,
+        Failure::PromptPosition
+    );
     let together = Template {
         components: &[
             required(&[&[Text("tool")]]),

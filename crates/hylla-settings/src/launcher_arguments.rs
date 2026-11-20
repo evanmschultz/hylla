@@ -211,7 +211,8 @@ impl Template<'_> {
             let present = required | mask;
             for (w, word) in component.words.iter().enumerate() {
                 let at = Location::Argument(c, w);
-                if needs_separator(word) && !guards.iter().any(|&g: &u16| g & present == g) {
+                let guard_survives = |needed: &u16| *needed & !present == 0;
+                if needs_separator(word) && !guards.iter().any(guard_survives) {
                     return Err(at.error(Failure::PromptPosition));
                 }
                 if literal_separator(word) && !guards.contains(&mask) {
