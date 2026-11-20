@@ -33,7 +33,11 @@
 //! `RUN/cargo-home` (a dangling link counts as one); `TC/bin/rustc` and `TC/bin/cargo` are still
 //! regular files at their canonical paths inside `TC`, with their reviewed digests; and
 //! `PKG/Cargo.toml`, `PKG/Cargo.lock`, any `PKG/build.rs` and the files under a real `PKG/src`
-//! folder are still the same set with the digests recorded once the package was written. The
+//! folder are still the same set with the digests recorded once the package was written. It also
+//! reads the jobs cap from the job's own cargo invocation ([`invocation_jobs`]): exactly one jobs
+//! argument, from 1 to the queue's cap, no jobs key in the job's environment, and no more than the
+//! cap the service admitted the run with. With every Cargo config file refused, the command line is
+//! the only place the job's jobs can come from. The
 //! check only reads, and runs before the kqueue, the output file, the reader thread and the spawn,
 //! so its failure is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]):
 //! the service ends the run failed and frees its slot on that proof. Any failure after the check
@@ -141,6 +145,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use super::config::{Config, valid_sha256};
+use super::request::{JOBS_ENV, JOBS_MAX, argv_jobs};
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
 
@@ -163,6 +168,7 @@ pub const OWNER_FAILED: &str = "owner-failed";
 pub const CHECK_CARGO_CONFIG: &str = "cargo-config";
 pub const CHECK_TOOLCHAIN: &str = "toolchain";
 pub const CHECK_PACKAGE: &str = "package";
+pub const CHECK_JOBS: &str = "jobs";
 
 /// Every sysctl name the profile lets the job read; the module doc lists the same names.
 pub const SYSCTL_NAMES: &[&str] = &[
@@ -623,6 +629,38 @@ pub fn check_inputs(
     Ok(())
 }
 
+/// The jobs a cargo invocation with `args` and the whole environment `env` compiles with, when no
+/// cargo config file is read: its one jobs argument, from 1 to [`JOBS_MAX`]. No jobs argument, two
+/// of them, a value that is no cap, or a jobs key in `env` proves none.
+pub fn invocation_jobs(args: &[OsString], env: &[(&str, OsString)]) -> Result<u32, String> {
+    if env.iter().any(|(key, _)| *key == JOBS_ENV) {
+        return Err(format!("the job's environment sets {JOBS_ENV}"));
+    }
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("the job's argument {arg:?} is not UTF-8"))
+        })
+        .collect::<Result<_, _>>()?;
+    let found = argv_jobs(&args);
+    let [one] = found.as_slice() else {
+        return Err(format!(
+            "the job's cargo arguments set jobs {} times, not once",
+            found.len()
+        ));
+    };
+    match &one.value {
+        Ok(jobs) if (1..=JOBS_MAX).contains(jobs) => Ok(*jobs),
+        Ok(jobs) => Err(format!(
+            "`{}` sets {jobs}, not 1 to {JOBS_MAX}",
+            one.written
+        )),
+        Err(why) => Err(format!("`{}`: {why}", one.written)),
+    }
+}
+
 /// The cleared environment every fixture process gets; `PATH` and `RUSTC` only once `TC` is
 /// known.
 fn fixture_env(layout: &Layout, tc: Option<&Path>) -> Vec<(&'static str, OsString)> {
@@ -870,15 +908,33 @@ impl FixtureJob {
         self.package.as_ref()
     }
 
-    /// [`check_inputs`] against what this job recorded.
-    pub fn check_dispatch(&self) -> Result<(), String> {
+    /// [`check_inputs`] against what this job recorded, then the job's own jobs cap against
+    /// `admitted`, the cap the service admitted the run with.
+    pub fn check_dispatch(&self, admitted: u32) -> Result<(), String> {
         let package = self.package.as_ref().ok_or_else(|| {
             format!(
                 "dispatch check {CHECK_PACKAGE}: no digests were recorded for {}",
                 self.layout.pkg.display()
             )
         })?;
-        check_inputs(&self.layout, &self.toolchain, package)
+        check_inputs(&self.layout, &self.toolchain, package)?;
+        let jobs_err = |e: String| format!("dispatch check {CHECK_JOBS}: {e}");
+        let jobs = self.jobs().map_err(jobs_err)?;
+        if jobs > admitted {
+            return Err(jobs_err(format!(
+                "the job compiles with {jobs} jobs, above the {admitted} the run was admitted with"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The jobs the job's cargo compiles with, from [`FixtureJob::build_args`] and the job's
+    /// environment.
+    pub fn jobs(&self) -> Result<u32, String> {
+        invocation_jobs(
+            &self.build_args(),
+            &fixture_env(&self.layout, Some(&self.toolchain.tc)),
+        )
     }
 
     pub fn layout(&self) -> &Layout {
@@ -1891,11 +1947,17 @@ impl FixtureRunner {
     }
 
     /// Every error after the dispatch check is uncertain: a kqueue, a file or a thread may exist.
-    fn launch(&self, id: RunId, output: &Path, report: Box<dyn Report>) -> Result<(), StartError> {
+    fn launch(
+        &self,
+        id: RunId,
+        output: &Path,
+        admitted_jobs: u32,
+        report: Box<dyn Report>,
+    ) -> Result<(), StartError> {
         // First, so a failed check leaves no kqueue, output file, reader or child behind, and
         // its error can affirm that no spawn was attempted.
         self.job
-            .check_dispatch()
+            .check_dispatch(admitted_jobs)
             .map_err(StartError::SpawnNotAttempted)?;
         let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue: {e}"))?);
         let decision = Arc::new(Decision::default());
@@ -2008,7 +2070,7 @@ impl FixtureRunner {
 
 impl Runner for FixtureRunner {
     fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
-        self.launch(run.id, &run.output, Box::new(done))
+        self.launch(run.id, &run.output, run.admitted.jobs.jobs, Box::new(done))
     }
 
     /// Ok only when the cancel won the run's decision, so the run then ends cancelled; an error

@@ -1026,10 +1026,65 @@ fn a_job_with_no_recorded_package_digests_is_refused_at_dispatch() {
         toolchain: fake.toolchain.clone(),
         package: None,
     };
-    let err = job.check_dispatch().unwrap_err();
+    let err = job.check_dispatch(JOBS_MAX).unwrap_err();
     assert!(
         err.contains(&format!("dispatch check {CHECK_PACKAGE}:"))
             && err.contains(&fake.layout.pkg.display().to_string()),
+        "{err}"
+    );
+}
+
+fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn the_jobs_cap_is_read_from_the_jobs_own_invocation() {
+    let fake = FakeInputs::new();
+    let job = FixtureJob {
+        layout: fake.layout.clone(),
+        toolchain: fake.toolchain.clone(),
+        package: Some(fake.package.clone()),
+    };
+    assert_eq!(job.jobs(), Ok(1), "the reviewed job compiles with -j 1");
+    assert_eq!(job.check_dispatch(1), Ok(()));
+    assert_eq!(job.check_dispatch(JOBS_MAX), Ok(()));
+    let env = fixture_env(&fake.layout, Some(&fake.toolchain.tc));
+    let base = ["build", "--frozen", "--config", "net.offline=true"];
+    for (extra, why) in [
+        (&[] as &[&str], "0 times"),
+        (&["-j", "7"], "above the cap"),
+        (&["-j", "64"], "above the cap"),
+        (&["-j", "0"], "0 is no cap"),
+        (&["--jobs", "default"], "every core"),
+        (&["-j", "1", "--jobs", "2"], "2 times"),
+        (&["-j", "1", "--config", "build.jobs=6"], "2 times"),
+    ] {
+        let mut args = base.to_vec();
+        args.extend_from_slice(extra);
+        let err = invocation_jobs(&os(&args), &env).unwrap_err();
+        assert!(err.contains(why), "{args:?}: {err}");
+    }
+    let mut args = base.to_vec();
+    args.extend(["-j", "4"]);
+    assert_eq!(invocation_jobs(&os(&args), &env), Ok(4));
+    let mut with_jobs = env.clone();
+    with_jobs.push((JOBS_ENV, "1".into()));
+    let err = invocation_jobs(&os(&args), &with_jobs).unwrap_err();
+    assert!(err.contains(JOBS_ENV), "{err}");
+}
+
+#[test]
+fn a_job_above_the_admitted_cap_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let job = FixtureJob {
+        layout: fake.layout.clone(),
+        toolchain: fake.toolchain.clone(),
+        package: Some(fake.package.clone()),
+    };
+    let err = job.check_dispatch(0).unwrap_err();
+    assert!(
+        err.contains(&format!("dispatch check {CHECK_JOBS}:")) && err.contains("above the 0"),
         "{err}"
     );
 }

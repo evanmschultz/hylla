@@ -6,8 +6,9 @@
 //! the store cannot record still reaches its client and frees its holder. A run whose admitted
 //! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
 //! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
-//! head's claim and denies later submits. The reconcile and spawn-not-attempted tests share this
-//! harness.
+//! head's claim and denies later submits. A run whose jobs cap changes between its submit and its
+//! turn is refused at dispatch with no slot taken. The reconcile and spawn-not-attempted tests
+//! share this harness.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::protocol::Client;
+use crate::heavy_queue::request::JobsCap;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
@@ -140,6 +142,11 @@ pub(super) struct SlotState {
     pub(super) none_once: bool,
     /// The next release fails and leaves its lock in place.
     pub(super) fail_release_once: bool,
+    /// The next take finds this hold set since the hold check, as a take that rechecks the floor
+    /// does, takes nothing, and leaves it as the hold.
+    pub(super) hold_at_take: Option<String>,
+    /// The hold every hold check reads until a test clears it.
+    pub(super) hold: Option<String>,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -149,6 +156,9 @@ pub(super) fn slot_path(i: usize) -> PathBuf {
 impl Slots for TwoSlots {
     fn hold(&self) -> Option<String> {
         let state = self.state.lock().unwrap();
+        if let Some(reason) = &state.hold {
+            return Some(reason.clone());
+        }
         state
             .held
             .iter()
@@ -159,6 +169,10 @@ impl Slots for TwoSlots {
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, String> {
         let mut state = self.state.lock().unwrap();
         if std::mem::take(&mut state.none_once) {
+            return Ok(None);
+        }
+        if let Some(reason) = state.hold_at_take.take() {
+            state.hold = Some(reason);
             return Ok(None);
         }
         let Some(i) = state.held.iter().position(Option::is_none) else {
@@ -195,10 +209,11 @@ impl Slots for TwoSlots {
     }
 }
 
-/// Every lane is a worktree with its own build folder.
+/// Every lane is a worktree with its own build folder, capped at the harness's `jobs`.
 struct LaneFacts {
     main: PathBuf,
     worktrees: Vec<PathBuf>,
+    jobs: Arc<Mutex<u32>>,
 }
 
 impl FactsReader for LaneFacts {
@@ -217,7 +232,11 @@ impl FactsReader for LaneFacts {
             gate_marked: false,
             build_folder,
             build_folder_is_dir,
-            jobs_capped: true,
+            config_jobs: Ok(JobsCap {
+                jobs: *self.jobs.lock().unwrap(),
+                from: request.checkout.join(".hylla/cargo-build.toml"),
+            }),
+            unreadable: Vec::new(),
             service_env: vec![("LANG".into(), "C".into())],
         }
     }
@@ -235,6 +254,8 @@ pub(super) struct Harness {
     other_slots: Option<Arc<dyn Slots>>,
     issuer: Arc<TestIssuer>,
     pub(super) creds: BTreeMap<String, Credential>,
+    /// The jobs cap every lane's facts read, 6 until a test changes it.
+    pub(super) jobs: Arc<Mutex<u32>>,
     _tmp: TempDir,
 }
 
@@ -303,6 +324,7 @@ impl Harness {
             other_slots: None,
             issuer,
             creds,
+            jobs: Arc::new(Mutex::new(6)),
             _tmp: tmp,
         }
     }
@@ -318,7 +340,11 @@ impl Harness {
                 .other_slots
                 .clone()
                 .unwrap_or_else(|| Arc::clone(&self.slots) as Arc<dyn Slots>),
-            facts: Arc::new(LaneFacts { main, worktrees }),
+            facts: Arc::new(LaneFacts {
+                main,
+                worktrees,
+                jobs: Arc::clone(&self.jobs),
+            }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
             peer_uid: None,
             status_every: protocol::STATUS_EVERY,
@@ -923,4 +949,138 @@ fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_cla
         other => panic!("a submit after the stop was not denied: {other:?}"),
     }
     assert!(h.runner.starts().is_empty());
+}
+
+/// Queues one run while both slots are busy, sets every lane's cap to `jobs`, frees the slots and
+/// returns the run's end reason, once it is shown that the recheck ended it before its admission:
+/// no slot taken or released, no start, no claim kept, audited once.
+fn a_cap_changed_after_submit(jobs: u32) -> (Harness, String) {
+    let h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    *h.jobs.lock().unwrap() = jobs;
+    h.slots.state.lock().unwrap().held = [None, None];
+    let reason = match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+        } if id == a => reason,
+        other => panic!("the changed run was not refused: {other:?}"),
+    };
+    assert!(reason.starts_with(DISPATCH_REFUSED), "{reason}");
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert!(
+            slots.takes.is_empty(),
+            "no slot was taken: {:?}",
+            slots.takes
+        );
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+        assert!(slots.held.iter().all(Option::is_none), "{:?}", slots.held);
+    }
+    assert!(h.runner.starts().is_empty());
+    assert_eq!(h.audit_events("dispatch-refused", a), 1);
+    assert_eq!(h.audit_events("admission-failed", a), 0);
+    assert_eq!(h.audit_events("admitted", a), 0);
+    assert_eq!(h.audit_events("ended", a), 1);
+    let view = h.list();
+    assert!(view.held.is_empty(), "no claim is kept: {view:?}");
+    assert!(
+        view.queued.is_empty() && view.running.is_empty(),
+        "{view:?}"
+    );
+    let meta = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .meta(a)
+        .unwrap()
+        .unwrap();
+    assert!(!meta.lock_open(), "{meta:?}");
+    (h, reason)
+}
+
+#[test]
+fn a_cap_raised_past_six_after_submit_is_refused_at_dispatch_with_no_slot_taken() {
+    let (h, reason) = a_cap_changed_after_submit(7);
+    assert!(reason.contains("jobs = 7, not 1 to 6"), "{reason}");
+
+    // Nothing stalls, and both slots are still there to take.
+    *h.jobs.lock().unwrap() = 6;
+    let b = h.submit("bo", "k1");
+    let a2 = h.submit("ada", "k2");
+    assert_eq!(h.wait_starts(2), vec![b, a2]);
+    h.runner.finish(b);
+    h.runner.finish(a2);
+    for (holder, id) in [("bo", b), ("ada", a2)] {
+        assert!(matches!(
+            h.wait(holder, id),
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ));
+    }
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.takes.len(), 2, "{:?}", slots.takes);
+    assert_eq!(slots.releases.len(), 2, "each take freed once");
+}
+
+#[test]
+fn a_cap_lowered_after_submit_is_refused_at_dispatch_as_a_change() {
+    let (h, reason) = a_cap_changed_after_submit(4);
+    assert!(
+        reason.contains("the jobs cap is 4") && reason.contains("not the 6"),
+        "{reason}"
+    );
+
+    // A new submit is checked against the cap as it is now, and starts.
+    let a2 = h.submit("ada", "k2");
+    assert_eq!(h.wait_starts(1), vec![a2]);
+    h.runner.finish(a2);
+    assert!(matches!(
+        h.wait("ada", a2),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
+    let reason = "free space on the build volume is 24 GiB, below the floor of 25 GiB";
+    let h = Harness::start(&["ada"]);
+    h.slots.state.lock().unwrap().hold_at_take = Some(reason.into());
+    let a = h.submit("ada", "k1");
+    let deadline = Instant::now() + PATIENCE;
+    while h.list().hold.as_deref() != Some(reason) {
+        assert!(Instant::now() < deadline, "the hold never read the floor");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        h.audit_events("held", a),
+        1,
+        "the floor is the first and only hold the run shows"
+    );
+    assert!(h.slots.state.lock().unwrap().takes.is_empty());
+    assert!(h.runner.starts().is_empty());
+
+    h.slots.state.lock().unwrap().hold = None;
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.releases.len(), 1, "the one take is freed once");
 }

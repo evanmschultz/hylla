@@ -18,7 +18,8 @@
 //!
 //! Admission is held while the gate's marker exists, while the volume is not mounted, while free
 //! space on it is below the config's floor, and while every slot is taken. A take checks the
-//! marker and the mount again, since either can change between a hold check and the take. A
+//! marker, the mount and the floor again, since each can change between a hold check and the
+//! take, so the floor holds at the take itself and not only at the hold. A
 //! check that cannot answer (a missing or unreadable volume, lock root, marker or lock folder, or
 //! a failed device or free-space read) holds admission too: doubt never admits a run. There is no
 //! load or CPU check. A hold reason is shown to every session, so it names the check and the
@@ -152,6 +153,17 @@ impl LockSlots {
         }
     }
 
+    /// Why free space on the volume holds admission, if it does: it is below the floor, or it
+    /// cannot be read.
+    fn floor_hold(&self) -> Option<String> {
+        let floor = self.floor_gib.saturating_mul(GIB);
+        match (self.probe.free_bytes)(&self.disk) {
+            Ok(free) if free < floor => Some(below_floor(free, self.floor_gib)),
+            Ok(_) => None,
+            Err(e) => Some(held("free space on the build volume", &unreadable(&e))),
+        }
+    }
+
     /// The volume is a mounted folder and the lock root is a folder on it.
     fn volume_ready(&self) -> Result<(), Doubt> {
         let volume = |why: String| Doubt::new("the build volume", &self.disk, why);
@@ -191,11 +203,8 @@ impl Slots for LockSlots {
         if let Err(doubt) = self.volume_ready() {
             return Some(doubt.hold());
         }
-        let floor = self.floor_gib.saturating_mul(GIB);
-        match (self.probe.free_bytes)(&self.disk) {
-            Ok(free) if free < floor => return Some(below_floor(free, self.floor_gib)),
-            Ok(_) => {}
-            Err(e) => return Some(held("free space on the build volume", &unreadable(&e))),
+        if let Some(reason) = self.floor_hold() {
+            return Some(reason);
         }
         let mut taken = 0;
         for dir in self.dirs() {
@@ -216,7 +225,8 @@ impl Slots for LockSlots {
         if !heavy_run::valid_name(holder) {
             return Err(format!("{holder:?} cannot name a lock's holder"));
         }
-        if self.gate_hold().is_some() || self.volume_ready().is_err() {
+        if self.gate_hold().is_some() || self.volume_ready().is_err() || self.floor_hold().is_some()
+        {
             return Ok(None);
         }
         let dirs = self.dirs();
@@ -680,6 +690,28 @@ mod tests {
             "no folder could be made, so no claim is kept"
         );
         assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_take_under_the_floor_or_with_unreadable_free_space_takes_nothing() {
+        let p = place();
+        for free in [scarce, unreadable] {
+            let s = slots(&p).with_probe(probe(free));
+            assert_eq!(
+                s.take("ada run=r1"),
+                Ok(None),
+                "a take checks the floor again"
+            );
+            assert_eq!(
+                fs::read_dir(&p.locks).unwrap().count(),
+                0,
+                "nothing was made"
+            );
+        }
+        let s = slots(&p).with_probe(probe(at_floor));
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(holder_of(&slot), line, "the floor itself admits a take");
+        s.release(&slot, &line).unwrap();
     }
 
     #[test]

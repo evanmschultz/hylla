@@ -5,6 +5,9 @@
 //! the fixture runner, starts only its reviewed fixture job, as fixture proof.
 
 pub mod config;
+// The production facts reader implements the macOS-only service's trait.
+#[cfg(target_os = "macos")]
+pub mod facts;
 // Fixture proof only: a runner of one reviewed job shape under Seatbelt, kqueue and libproc,
 // beside the macOS-only service.
 #[cfg(target_os = "macos")]
@@ -35,4 +38,4 @@ pub mod service;
 pub mod store;
 
 pub use config::{Assignment, CONFIG_FILE, Config};
-pub use request::{Admitted, Denied, Facts, Request, check};
+pub use request::{Admitted, Denied, Facts, JobsCap, Request, check};

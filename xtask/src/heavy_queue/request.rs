@@ -5,11 +5,18 @@
 //! denial carries a plain reason; nothing denied is queued.
 //!
 //! [`check`] refuses the argv flags and env keys that move the build folder or lift the caps, and
-//! checks that the build folder the caller read for the checkout is that worktree's own, exists
-//! and has a jobs cap. It does not pin them: the checkout's tracked `.cargo/config.toml` includes
-//! `.hylla/cargo-build.toml`, and cargo lays the including file's own values over the included
-//! ones, so a committed `[build] target-dir` or `jobs` there still wins over what was checked. Nor
-//! does it contain the code a run executes: whoever can write in the bound worktree chooses that.
+//! checks that the build folder the caller read for the checkout is that worktree's own and
+//! exists. It derives the run's effective jobs cap, the number cargo will compile with: the cap the
+//! caller proved from the checkout's cargo config chain ([`Facts::config_jobs`]), from 1 to
+//! [`JOBS_MAX`], with no override anywhere cargo would take one. Cargo ranks `-j`/`--jobs` over
+//! `--config build.jobs`, that over `CARGO_BUILD_JOBS`, and that over its config files; every such
+//! override is refused, whatever its value, so no two sources ever need ranking. A boolean or the
+//! mere presence of `jobs` proves nothing: only the number counts. The cap is proven only for a
+//! cargo run in the checkout: `playwright` and `knip` run in `app`, where any cargo they start
+//! reads config the reader does not prove, so they are refused. The service runs the check at
+//! submit and again at dispatch. It does not contain the code a run executes: whoever can write in
+//! the bound worktree chooses that, and can change the chain between the dispatch check and the
+//! spawn.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,6 +31,12 @@ pub const BASE_ENV: [&str; 5] = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"];
 
 /// The only keys a request may add to the child's environment.
 pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
+
+/// The most jobs a run beside the gate may compile with, the cap every builder run keeps.
+pub const JOBS_MAX: u32 = 6;
+
+/// The environment key cargo reads as `build.jobs`.
+pub const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
 
 const HOLDER_MAX: usize = 64;
 const KEY_MAX: usize = 128;
@@ -48,20 +61,31 @@ pub struct Facts {
     pub main_checkout: PathBuf,
     /// The request's checkout, canonical; `None` when it does not resolve.
     pub checkout: Option<PathBuf>,
-    /// The worktrees `git worktree list --porcelain` names, canonical, read at this submit.
+    /// The main checkout and every worktree its git metadata names, canonical, as read for this
+    /// check.
     pub worktrees: Vec<PathBuf>,
     /// Whether the checkout holds `.hylla/gate-checkout`.
     pub gate_marked: bool,
-    /// The checkout's build folder as `gate_checkout::target_dir(checkout, None)` names it,
-    /// canonical when it exists.
+    /// The `[build] target-dir` the checkout's proven cargo config chain names, canonical when it
+    /// exists.
     pub build_folder: Option<PathBuf>,
     /// Whether that build folder exists as a folder.
     pub build_folder_is_dir: bool,
-    /// Whether the checkout's `.hylla/cargo-build.toml` caps `[build] jobs` at an integer from 1 to
-    /// 6, the cap every builder run beside the gate keeps. A reader sets it only on that proof.
-    pub jobs_capped: bool,
+    /// The `[build] jobs` the checkout's cargo config chain sets, with the file it comes from, or
+    /// why the reader proved none. [`check`] derives the run's effective cap from it.
+    pub config_jobs: Result<JobsCap, String>,
+    /// Each input the reader could not read, with why. Any entry denies the request: doubt never
+    /// admits a run.
+    pub unreadable: Vec<String>,
     /// The service's own environment; only the [`BASE_ENV`] keys are taken from it.
     pub service_env: Vec<(String, String)>,
+}
+
+/// A jobs cap and the file cargo reads it from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobsCap {
+    pub jobs: u32,
+    pub from: PathBuf,
 }
 
 /// A request the service may queue: what to start, where, and with what environment. The
@@ -74,6 +98,8 @@ pub struct Admitted {
     pub cwd: PathBuf,
     /// The child's whole environment: the base keys, `PATH` from config, and allowed extras.
     pub env: BTreeMap<String, String>,
+    /// The jobs cap cargo will use for the run, as the check derived it.
+    pub jobs: JobsCap,
 }
 
 /// Why a request was denied, in plain words.
@@ -124,15 +150,31 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
             request.key
         ));
     }
+    if !facts.unreadable.is_empty() {
+        return deny(format!(
+            "the service could not read what the check needs: {}",
+            facts.unreadable.join("; ")
+        ));
+    }
     let checkout = check_checkout(config, request, facts)?;
     check_build_folder(config, checkout, facts)?;
     let (program, cwd) = check_argv(config, &request.argv, checkout)?;
+    // After the argv check, which already refuses every cargo flag that sets jobs, and before the
+    // env check, so a jobs key in either environment is named as such.
+    let jobs = effective_jobs(
+        &facts.config_jobs,
+        &request.argv,
+        &request.env,
+        &facts.service_env,
+    )
+    .map_err(Denied)?;
     let env = child_env(config, &request.env, facts)?;
     Ok(Admitted {
         program,
         args: request.argv[1..].to_vec(),
         cwd,
         env,
+        jobs,
     })
 }
 
@@ -188,12 +230,16 @@ fn check_checkout<'a>(
 }
 
 /// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
-/// (`hylla-build-<worktree folder name>`), which exists and has a jobs cap. Any other folder
-/// could be another lane's, main's, the gate's or this service's own state.
+/// (`hylla-build-<worktree folder name>`), which exists, and its config chain sets a jobs cap
+/// from 1 to [`JOBS_MAX`]. Any other folder could be another lane's, main's, the gate's or this
+/// service's own state.
 fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<(), Denied> {
     let refuse = |why: String| deny(format!("no capped build folder on the build volume: {why}"));
     let Some(folder) = facts.build_folder.as_deref() else {
-        return refuse("the checkout names no build folder".into());
+        return refuse(match &facts.config_jobs {
+            Err(why) => format!("the checkout names no build folder: {why}"),
+            Ok(_) => "the checkout names no build folder".into(),
+        });
     };
     let Some(name) = checkout.file_name().and_then(|n| n.to_str()) else {
         return refuse(format!("{} has no folder name", checkout.display()));
@@ -209,12 +255,201 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
     if !facts.build_folder_is_dir {
         return refuse(format!("{} is not an existing folder", folder.display()));
     }
-    if !facts.jobs_capped {
-        return refuse(
-            "the checkout's .hylla/cargo-build.toml has no [build] jobs of at most 6".into(),
-        );
+    match &facts.config_jobs {
+        Err(why) => refuse(why.clone()),
+        Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(format!(
+            "{} sets jobs = {}, not 1 to {JOBS_MAX}",
+            cap.from.display(),
+            cap.jobs
+        )),
+        Ok(_) => Ok(()),
     }
-    Ok(())
+}
+
+/// The jobs cap cargo will use for `argv` run with `request_env` by a service whose own
+/// environment is `service_env`, when the checkout's config chain sets `config_jobs`. Any jobs
+/// setting in the argv, in either environment, or in more than one of them is refused with every
+/// place named: the cap is only ever the config chain's own, so cargo's precedence never decides.
+/// A program other than cargo is refused: whatever cargo it starts reads config the reader did not
+/// prove.
+pub fn effective_jobs(
+    config_jobs: &Result<JobsCap, String>,
+    argv: &[String],
+    request_env: &BTreeMap<String, String>,
+    service_env: &[(String, String)],
+) -> Result<JobsCap, String> {
+    match argv.first() {
+        Some(word) if word == "cargo" => {}
+        Some(word) => {
+            return Err(format!(
+                "the jobs cap is proven only for cargo run in the checkout; {word:?} may start \
+                 cargo under config the reader does not prove"
+            ));
+        }
+        None => return Err("argv is empty".to_string()),
+    }
+    let mut overrides: Vec<String> = argv_jobs(&argv[1..])
+        .iter()
+        .map(ArgvJobs::describe)
+        .collect();
+    if let Some(value) = request_env.get(JOBS_ENV) {
+        overrides.push(env_jobs("the request's env", value));
+    }
+    for (_, value) in service_env.iter().filter(|(key, _)| key == JOBS_ENV) {
+        overrides.push(env_jobs("the service's env", value));
+    }
+    if !overrides.is_empty() {
+        return Err(format!(
+            "setting jobs outside the checkout's cargo config is not allowed: {}",
+            overrides.join("; ")
+        ));
+    }
+    let cap = config_jobs
+        .as_ref()
+        .map_err(|why| format!("no jobs cap: {why}"))?;
+    if !(1..=JOBS_MAX).contains(&cap.jobs) {
+        return Err(format!(
+            "{} sets jobs = {}, not 1 to {JOBS_MAX}",
+            cap.from.display(),
+            cap.jobs
+        ));
+    }
+    Ok(cap.clone())
+}
+
+fn env_jobs(place: &str, value: &str) -> String {
+    match parse_jobs(value) {
+        Ok(_) => format!("{JOBS_ENV}={value:?} in {place}"),
+        Err(why) => format!("{JOBS_ENV}={value:?} in {place} ({why})"),
+    }
+}
+
+/// One cargo argument that sets the jobs cargo compiles with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgvJobs {
+    /// The argument as written, with its separate value when it has one.
+    pub written: String,
+    /// The value as a cap, or why it is none.
+    pub value: Result<u32, String>,
+}
+
+impl ArgvJobs {
+    fn describe(&self) -> String {
+        match &self.value {
+            Ok(_) => format!("`{}` in argv", self.written),
+            Err(why) => format!("`{}` in argv ({why})", self.written),
+        }
+    }
+}
+
+/// Every argument of a cargo argv (`args`, after the program word) that sets the jobs cargo
+/// compiles with: `-j N`, `-jN`, `--jobs N`, `--jobs=N`, nextest's `--build-jobs`, a cluster of
+/// short flags holding `j`, and `--config` with a `build.jobs` key in any TOML spelling. A
+/// `--config` value that is no TOML key-value names a config file, which may set jobs, so it
+/// counts too. The scan stops at `--`: what follows goes to a test binary, not to cargo.
+pub fn argv_jobs(args: &[String]) -> Vec<ArgvJobs> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        let jobs_flag = matches!(name, "-j" | "--jobs" | "--build-jobs");
+        if jobs_flag || name == "--config" {
+            let next = args.get(i + 1).map(String::as_str);
+            let (value, written, used) = match (inline, next) {
+                (Some(value), _) => (Some(value), arg.to_string(), 1),
+                (None, Some(next)) => (Some(next), format!("{arg} {next}"), 2),
+                (None, None) => (None, arg.to_string(), 1),
+            };
+            let parsed = match value {
+                None => Some(Err("it has no value".to_string())),
+                Some(value) if jobs_flag => Some(parse_jobs(value)),
+                Some(value) => config_arg_jobs(value),
+            };
+            if let Some(value) = parsed {
+                found.push(ArgvJobs { written, value });
+            }
+            i += used;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("-j").filter(|rest| !rest.is_empty()) {
+            found.push(ArgvJobs {
+                written: arg.to_string(),
+                value: parse_jobs(rest),
+            });
+        } else if !arg.starts_with("--") && arg.starts_with('-') && arg[1..].contains('j') {
+            found.push(ArgvJobs {
+                written: arg.to_string(),
+                value: Err("a cluster of short flags may set jobs".to_string()),
+            });
+        }
+        i += 1;
+    }
+    found
+}
+
+/// The jobs a `--config` value sets, if it may set any.
+fn config_arg_jobs(value: &str) -> Option<Result<u32, String>> {
+    let Ok(table) = value.parse::<toml::Table>() else {
+        return Some(Err(
+            "it is no TOML key-value, so cargo reads it as a config file, which may set jobs"
+                .to_string(),
+        ));
+    };
+    let jobs = table.get("build")?.as_table()?.get("jobs")?;
+    Some(toml_jobs(jobs))
+}
+
+/// A jobs value written as cargo's `-j` or `CARGO_BUILD_JOBS` takes it, when it is a cap: a whole
+/// number from 1 to [`JOBS_MAX`]. `default`, 0 and a negative number all reach past the cap.
+pub fn parse_jobs(value: &str) -> Result<u32, String> {
+    if value == "default" {
+        return Err("\"default\" takes every core".to_string());
+    }
+    let n: i64 = value
+        .parse()
+        .map_err(|_| format!("{value:?} is not a whole number"))?;
+    jobs_in_range(n)
+}
+
+/// A `jobs` value in a TOML config, when it is a cap: an integer from 1 to [`JOBS_MAX`]. Cargo
+/// reads a string there only as `default`, so a string is never a cap.
+pub fn toml_jobs(value: &toml::Value) -> Result<u32, String> {
+    match value {
+        toml::Value::Integer(n) => jobs_in_range(*n),
+        toml::Value::String(s) => Err(format!(
+            "jobs = {s:?} is a string; only a whole number from 1 to {JOBS_MAX} is a cap"
+        )),
+        other => {
+            let kind = match other {
+                toml::Value::Float(_) => "float",
+                toml::Value::Boolean(_) => "boolean",
+                _ => "value of another type",
+            };
+            Err(format!(
+                "jobs is a {kind}; only a whole number from 1 to {JOBS_MAX} is a cap"
+            ))
+        }
+    }
+}
+
+fn jobs_in_range(n: i64) -> Result<u32, String> {
+    if n < 0 {
+        return Err(format!("{n} counts back from every core"));
+    }
+    if n == 0 {
+        return Err("0 is no cap".to_string());
+    }
+    match u32::try_from(n) {
+        Ok(jobs) if jobs <= JOBS_MAX => Ok(jobs),
+        _ => Err(format!("{n} is above the cap of {JOBS_MAX}")),
+    }
 }
 
 /// The program path and cwd the allow-list entry for `argv` gives, once every argument passes.
@@ -424,7 +659,8 @@ mod tests {
             gate_marked: false,
             build_folder: Some("/Volumes/HyllaBuild/hylla-build-wt-ada".into()),
             build_folder_is_dir: true,
-            jobs_capped: true,
+            config_jobs: Ok(cap(6)),
+            unreadable: Vec::new(),
             service_env: [
                 ("HOME", "/Users/u"),
                 ("USER", "u"),
@@ -436,6 +672,17 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec(),
         }
+    }
+
+    fn cap(jobs: u32) -> JobsCap {
+        JobsCap {
+            jobs,
+            from: PathBuf::from(ADA).join(".hylla/cargo-build.toml"),
+        }
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
     }
 
     fn request(argv: &[&str]) -> Request {
@@ -512,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn playwright_test_is_admitted_in_the_app_folder() {
+    fn playwright_test_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
         let argv = [
             "playwright",
             "test",
@@ -521,17 +768,20 @@ mod tests {
             "drag",
             "--project=chromium",
         ];
-        let admitted = check(&config(), &request(&argv), &facts()).unwrap();
-        assert_eq!(admitted.program, PathBuf::from("/opt/node/bin/playwright"));
-        assert_eq!(admitted.cwd, PathBuf::from(ADA).join("app"));
+        let (program, cwd) = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
+        assert_eq!(program, PathBuf::from("/opt/node/bin/playwright"));
+        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
+        let why = denied_argv(&argv);
+        assert!(why.contains("proven only for cargo"), "{why}");
     }
 
     #[test]
-    fn knip_is_admitted_in_the_app_folder() {
-        let admitted = check(&config(), &request(&["knip"]), &facts()).unwrap();
-        assert_eq!(admitted.program, PathBuf::from("/opt/node/bin/knip"));
-        assert_eq!(admitted.cwd, PathBuf::from(ADA).join("app"));
-        assert!(admitted.args.is_empty());
+    fn knip_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
+        let (program, cwd) = check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
+        assert_eq!(program, PathBuf::from("/opt/node/bin/knip"));
+        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
+        let why = denied_argv(&["knip"]);
+        assert!(why.contains("proven only for cargo"), "{why}");
     }
 
     #[test]
@@ -656,8 +906,231 @@ mod tests {
     #[test]
     fn a_checkout_with_no_jobs_cap_is_denied() {
         let mut facts = facts();
-        facts.jobs_capped = false;
-        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
+        facts.config_jobs = Err("cargo-build.toml has no [build] jobs".into());
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("no capped build folder"), "{why}");
+        assert!(why.contains("has no [build] jobs"), "{why}");
+        facts.build_folder = None;
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(
+            why.contains("names no build folder: cargo-build.toml"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_config_cap_outside_one_to_six_is_denied() {
+        for jobs in [0, 7, 64] {
+            let mut facts = facts();
+            facts.config_jobs = Ok(cap(jobs));
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            assert!(
+                why.contains(&format!("jobs = {jobs}, not 1 to 6")),
+                "{jobs}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_admitted_run_carries_the_config_chains_numeric_cap() {
+        for jobs in [1, 4, 6] {
+            let mut facts = facts();
+            facts.config_jobs = Ok(cap(jobs));
+            let admitted = check(&config(), &request(CARGO_OK), &facts).unwrap();
+            assert_eq!(admitted.jobs, cap(jobs));
+        }
+    }
+
+    #[test]
+    fn anything_the_reader_could_not_read_denies() {
+        let mut facts = facts();
+        facts.unreadable = vec!["the main checkout /repo/main cannot be resolved".into()];
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("could not read"), "{why}");
+        assert!(why.contains("/repo/main cannot be resolved"), "{why}");
+    }
+
+    #[test]
+    fn a_jobs_value_is_a_cap_only_from_one_to_six() {
+        for (value, jobs) in [("1", 1), ("6", 6), ("+3", 3)] {
+            assert_eq!(parse_jobs(value), Ok(jobs), "{value}");
+        }
+        for (value, why) in [
+            ("0", "no cap"),
+            ("7", "above the cap"),
+            ("-1", "counts back"),
+            ("default", "every core"),
+            ("six", "not a whole number"),
+            ("", "not a whole number"),
+            (" 6", "not a whole number"),
+            ("99999999999999999999", "not a whole number"),
+        ] {
+            let err = parse_jobs(value).unwrap_err();
+            assert!(err.contains(why), "{value:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_toml_jobs_value_is_a_cap_only_as_an_integer_from_one_to_six() {
+        let jobs = |text: &str| {
+            let table: toml::Table = text.parse().unwrap();
+            toml_jobs(table.get("jobs").unwrap())
+        };
+        assert_eq!(jobs("jobs = 6"), Ok(6));
+        assert_eq!(jobs("jobs = 1"), Ok(1));
+        for (text, why) in [
+            ("jobs = 0", "no cap"),
+            ("jobs = 7", "above the cap"),
+            ("jobs = -2", "counts back"),
+            ("jobs = \"6\"", "is a string"),
+            ("jobs = \"default\"", "is a string"),
+            ("jobs = 6.0", "is a float"),
+            ("jobs = true", "is a boolean"),
+        ] {
+            let err = jobs(text).unwrap_err();
+            assert!(err.contains(why), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn every_argv_form_that_sets_jobs_is_found_with_its_value() {
+        for (args, written, value) in [
+            (&["-j", "4"][..], "-j 4", Ok(4)),
+            (&["-j4"], "-j4", Ok(4)),
+            (&["--jobs", "4"], "--jobs 4", Ok(4)),
+            (&["--jobs=4"], "--jobs=4", Ok(4)),
+            (&["--build-jobs", "2"], "--build-jobs 2", Ok(2)),
+            (
+                &["--config", "build.jobs=4"],
+                "--config build.jobs=4",
+                Ok(4),
+            ),
+            (&["--config=build.jobs=4"], "--config=build.jobs=4", Ok(4)),
+            (
+                &["--config", "build.jobs = 4"],
+                "--config build.jobs = 4",
+                Ok(4),
+            ),
+            (
+                &["--config", "build = { jobs = 3 }"],
+                "--config build = { jobs = 3 }",
+                Ok(3),
+            ),
+            (&["-j", "12"], "-j 12", Err("above the cap")),
+            (&["-j", "0"], "-j 0", Err("no cap")),
+            (&["-j", "-1"], "-j -1", Err("counts back")),
+            (&["--jobs", "default"], "--jobs default", Err("every core")),
+            (&["--jobs=x"], "--jobs=x", Err("not a whole number")),
+            (&["-j"], "-j", Err("no value")),
+            (
+                &["--config", "build.jobs=\"6\""],
+                "--config build.jobs=\"6\"",
+                Err("is a string"),
+            ),
+            (
+                &["--config", "jobs.toml"],
+                "--config jobs.toml",
+                Err("config file"),
+            ),
+            (&["-vj6"], "-vj6", Err("cluster")),
+        ] {
+            let mut args = strings(args);
+            args.insert(0, "build".into());
+            let found = argv_jobs(&args);
+            assert_eq!(found.len(), 1, "{args:?}: {found:?}");
+            assert_eq!(found[0].written, written, "{args:?}");
+            match (&found[0].value, value) {
+                (Ok(got), Ok(want)) => assert_eq!(*got, want, "{args:?}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{args:?}: {got}"),
+                (got, want) => panic!("{args:?}: {got:?}, not {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn argv_that_sets_no_jobs_finds_none() {
+        for args in [
+            &["test", "--locked", "-p", "hylla-work"][..],
+            &["build", "--config", "net.offline=true"],
+            &["test", "--locked", "--", "-j", "12"],
+            &["nextest", "run", "-E", "test(jobs)"],
+        ] {
+            let found = argv_jobs(&strings(args));
+            assert!(found.is_empty(), "{args:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn the_effective_cap_is_the_config_chains_when_nothing_overrides_it() {
+        let env = BTreeMap::new();
+        let argv = strings(CARGO_OK);
+        assert_eq!(effective_jobs(&Ok(cap(6)), &argv, &env, &[]), Ok(cap(6)));
+        let why = effective_jobs(&Err("x is missing".into()), &argv, &env, &[]).unwrap_err();
+        assert!(why.contains("no jobs cap: x is missing"), "{why}");
+        let why = effective_jobs(&Ok(cap(7)), &argv, &env, &[]).unwrap_err();
+        assert!(why.contains("jobs = 7, not 1 to 6"), "{why}");
+        // Any other program may start cargo where the reader proved nothing.
+        for argv in [&["knip"][..], &["playwright", "test"]] {
+            let why = effective_jobs(&Ok(cap(6)), &strings(argv), &env, &[]).unwrap_err();
+            assert!(why.contains("proven only for cargo"), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn any_override_is_refused_whatever_its_value() {
+        let none = BTreeMap::new();
+        for args in [
+            &["cargo", "test", "--locked", "-j", "1"][..],
+            &["cargo", "test", "--locked", "-j6"],
+            &["cargo", "test", "--locked", "--jobs", "6"],
+            &["cargo", "test", "--locked", "--jobs=2"],
+            &["cargo", "test", "--locked", "--config", "build.jobs=1"],
+            &["cargo", "test", "--locked", "--config=build.jobs = 1"],
+        ] {
+            let why = effective_jobs(&Ok(cap(6)), &strings(args), &none, &[]).unwrap_err();
+            assert!(why.contains("not allowed"), "{args:?}: {why}");
+            assert!(why.contains("in argv"), "{args:?}: {why}");
+        }
+        let argv = strings(CARGO_OK);
+        for value in ["1", "6", "12", "0", "default", "-1"] {
+            let env = BTreeMap::from([(JOBS_ENV.to_string(), value.to_string())]);
+            let why = effective_jobs(&Ok(cap(6)), &argv, &env, &[]).unwrap_err();
+            assert!(why.contains("in the request's env"), "{value}: {why}");
+            let service = [(JOBS_ENV.to_string(), value.to_string())];
+            let why = effective_jobs(&Ok(cap(6)), &argv, &none, &service).unwrap_err();
+            assert!(why.contains("in the service's env"), "{value}: {why}");
+        }
+    }
+
+    #[test]
+    fn two_overrides_are_refused_with_both_named() {
+        let env = BTreeMap::from([(JOBS_ENV.to_string(), "4".to_string())]);
+        let service = [(JOBS_ENV.to_string(), "8".to_string())];
+        let argv = strings(&["cargo", "build", "--locked", "-j", "2"]);
+        let why = effective_jobs(&Ok(cap(6)), &argv, &env, &service).unwrap_err();
+        for part in [
+            "`-j 2` in argv",
+            "in the request's env",
+            "in the service's env",
+            "above",
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_check_with_a_jobs_override_is_denied() {
+        // The allow-list refuses every jobs flag before the cap is derived.
+        let why = denied_argv(&["cargo", "test", "--locked", "-j", "4"]);
+        assert_eq!(why, r#"cargo flag "-j" is not allowed"#);
+        let mut req = request(CARGO_OK);
+        req.env.insert(JOBS_ENV.into(), "4".into());
+        let why = denied(&config(), &req, &facts());
+        assert!(why.contains("setting jobs"), "{why}");
+        let mut facts = facts();
+        facts.service_env.push((JOBS_ENV.into(), "12".into()));
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("in the service's env"), "{why}");
     }
 
     #[test]

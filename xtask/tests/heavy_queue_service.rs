@@ -21,7 +21,7 @@ use xtask::heavy_queue::Config;
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
 use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, OtherRuns, Reply};
-use xtask::heavy_queue::request::{Facts, Request};
+use xtask::heavy_queue::request::{Facts, JobsCap, Request};
 use xtask::heavy_queue::service::{
     self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartError, StartRun,
 };
@@ -270,7 +270,11 @@ impl FactsReader for FakeFacts {
             gate_marked: false,
             build_folder,
             build_folder_is_dir,
-            jobs_capped: true,
+            config_jobs: Ok(JobsCap {
+                jobs: 6,
+                from: request.checkout.join(".hylla/cargo-build.toml"),
+            }),
+            unreadable: Vec::new(),
             service_env: vec![("LANG".into(), "C".into())],
         }
     }

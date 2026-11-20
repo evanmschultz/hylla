@@ -51,7 +51,7 @@ use xtask::heavy_queue::fixture_runner::{
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
 use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
-use xtask::heavy_queue::request::{Facts, Request};
+use xtask::heavy_queue::request::{Facts, JobsCap, Request};
 use xtask::heavy_queue::service::{self, FactsReader, Parts, Runner, Service, Slots};
 use xtask::heavy_queue::store::{RunId, State};
 use xtask::heavy_run::{self, HOLDER_FILE};
@@ -399,7 +399,11 @@ impl FactsReader for LaneFacts {
             gate_marked: false,
             build_folder,
             build_folder_is_dir,
-            jobs_capped: true,
+            config_jobs: Ok(JobsCap {
+                jobs: 6,
+                from: request.checkout.join(".hylla/cargo-build.toml"),
+            }),
+            unreadable: Vec::new(),
             service_env: vec![("LANG".into(), "C".into())],
         }
     }

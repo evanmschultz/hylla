@@ -36,6 +36,12 @@
 //! An operator frees a held slot only through the service's own console
 //! ([`Service::console_on_stdin`]), never over the socket.
 //!
+//! Facts can change while a run waits (a jobs cap raised, a build folder gone, the gate's mark
+//! made), so just before the queue's head takes a slot the service reads its facts again and runs
+//! the submit check on them. A run that now fails the check, or whose start or jobs cap differ from
+//! what its submit admitted, ends cancelled with the reason before any write of its admission and
+//! before any slot is taken, and the runs behind it go on.
+//!
 //! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
 //! service with stand-ins and no real job starts.
 
@@ -89,6 +95,8 @@ const DROPPED: &str = "the runner dropped the run without reporting its end";
 const LOST_START: &str = "the service lost what the run starts";
 /// The one denial for a run that is missing or another session's, so it tells nothing of either.
 const NO_SUCH_RUN: &str = "no such run for this session";
+/// The start of the end reason of a run whose dispatch recheck failed.
+pub const DISPATCH_REFUSED: &str = "refused at dispatch";
 /// Once the scheduler has stopped: every submit's denial, every list's and the console's
 /// scheduler note, and the start of the end reason of each queued run the stop cancels.
 const SCHEDULER_DOWN: &str = "the scheduler is not running";
@@ -158,7 +166,8 @@ pub trait Slots: Send + Sync {
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
 }
 
-/// Reads what a submit check needs about a request's checkout.
+/// Reads what a submit check needs about a request's checkout. The dispatch recheck calls it again
+/// under the service's lock, so a reader starts no process and does not wait long.
 pub trait FactsReader: Send + Sync {
     fn read(&self, config: &Config, request: &Request) -> Facts;
 }
@@ -568,9 +577,9 @@ struct Inner {
     store: Store,
     outbox: Outbox,
     queue: VecDeque<RunId>,
-    /// What each queued run starts, as its check admitted it. A restart cancels queued runs, so
-    /// this lives in memory only.
-    admitted: HashMap<RunId, Admitted>,
+    /// Each queued run's request and what its submit check admitted. A restart cancels queued
+    /// runs, so this lives in memory only.
+    admitted: HashMap<RunId, Queued>,
     /// Why the queue's head last could not start.
     hold: Option<String>,
     /// Runs whose end the store could not record. Each client still hears its end, and the run's
@@ -597,6 +606,13 @@ impl Unrecorded {
             reason: self.reason.clone(),
         }
     }
+}
+
+/// A queued run's request, kept for its dispatch recheck, and what its submit check admitted.
+#[derive(Clone)]
+struct Queued {
+    request: Request,
+    admitted: Admitted,
 }
 
 /// What a failed admission may hold.
@@ -903,7 +919,13 @@ impl Shared {
                 json!({ "id": id.to_string(), "kind": "submitted", "error": format!("{e:#}") }),
             );
         }
-        inner.admitted.insert(id, admitted);
+        inner.admitted.insert(
+            id,
+            Queued {
+                request: request.clone(),
+                admitted,
+            },
+        );
         inner.queue.push_back(id);
         self.audit.write(
             "queued",
@@ -1004,11 +1026,23 @@ impl Shared {
                 return Admission::Idle;
             }
         }
-        let Some(admitted) = inner.admitted.get(&id).cloned() else {
+        let Some(queued) = inner.admitted.get(&id).cloned() else {
             inner.queue.pop_front();
             self.cancel_queued(inner, id, LOST_START, None);
             return Admission::Next;
         };
+        // Before the admitting write and the take, so a refused run holds no claim.
+        if let Err(reason) = self.recheck(&queued) {
+            inner.queue.pop_front();
+            inner.admitted.remove(&id);
+            self.audit.write(
+                "dispatch-refused",
+                json!({ "id": id.to_string(), "reason": reason }),
+            );
+            self.cancel_queued(inner, id, &reason, None);
+            return Admission::Next;
+        }
+        let admitted = queued.admitted;
         let now = unix_now();
         let meta = match inner
             .store
@@ -1043,7 +1077,13 @@ impl Shared {
                     self.fail_admission(inner, id, Claim::Nothing, &e, now);
                     return Admission::Next;
                 }
-                self.set_hold(inner, id, "no free slot".to_string());
+                // A take rechecks what the hold check read, so a hold that set in between (the
+                // floor, the gate marker, the volume) is the true reason.
+                let reason = match self.slots_hold() {
+                    Ok(Some(reason)) => reason,
+                    _ => "no free slot".to_string(),
+                };
+                self.set_hold(inner, id, reason);
                 return Admission::Idle;
             }
             // A failed take may have left its lock in place, so the claim is kept.
@@ -1100,6 +1140,39 @@ impl Shared {
             reported: false,
         };
         Admission::Start(Box::new((run, done)))
+    }
+
+    /// Reads the queued run's facts again and reruns its submit check on them. Why the run may not
+    /// start, if the check now fails, the reader panics, or the start or the jobs cap the check
+    /// gives differ from what the submit admitted.
+    fn recheck(&self, queued: &Queued) -> std::result::Result<(), String> {
+        let read = panic::catch_unwind(AssertUnwindSafe(|| {
+            self.facts.read(&self.config, &queued.request)
+        }));
+        let Ok(facts) = read else {
+            return Err(format!(
+                "{DISPATCH_REFUSED}: reading the run's facts panicked"
+            ));
+        };
+        let now = request::check(&self.config, &queued.request, &facts)
+            .map_err(|denied| format!("{DISPATCH_REFUSED}: {}", denied.0))?;
+        let was = &queued.admitted;
+        if now.jobs != was.jobs {
+            return Err(format!(
+                "{DISPATCH_REFUSED}: the jobs cap is {} from {} now, not the {} from {} its submit \
+                 was checked with",
+                now.jobs.jobs,
+                now.jobs.from.display(),
+                was.jobs.jobs,
+                was.jobs.from.display()
+            ));
+        }
+        if now != *was {
+            return Err(format!(
+                "{DISPATCH_REFUSED}: what the run would start changed since its submit"
+            ));
+        }
+        Ok(())
     }
 
     /// Takes the head, whose admission failed, out of the queue and ends it cancelled. A run
