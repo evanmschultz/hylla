@@ -1,0 +1,891 @@
+//! A submit request and the one pure check that admits or denies it.
+//!
+//! [`check`] reads no file and runs nothing: the caller gathers [`Facts`] (the worktree list,
+//! the gate mark, the build folder) and this decides from them and the config alone. Every
+//! denial carries a plain reason; nothing denied is queued.
+//!
+//! The allow-list fixes the caps and the build folder. It does not contain the code a run
+//! executes: whoever can write in the bound worktree chooses that.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::config::{Config, EXCLUDED_CI_JOBS};
+
+/// The environment keys the child takes from the service's own environment.
+pub const BASE_ENV: [&str; 5] = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"];
+
+/// The only keys a request may add to the child's environment.
+pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
+
+const HOLDER_MAX: usize = 64;
+const KEY_MAX: usize = 128;
+
+/// One submit, as the client sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub holder: String,
+    pub key: String,
+    pub checkout: PathBuf,
+    /// A program word (`cargo`, `playwright`, `knip`), then its arguments.
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// What the caller read for this request, so the check itself touches nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The main checkout, canonical.
+    pub main_checkout: PathBuf,
+    /// The request's checkout, canonical; `None` when it does not resolve.
+    pub checkout: Option<PathBuf>,
+    /// The worktrees `git worktree list --porcelain` names, canonical, read at this submit.
+    pub worktrees: Vec<PathBuf>,
+    /// Whether the checkout holds `.hylla/gate-checkout`.
+    pub gate_marked: bool,
+    /// The checkout's build folder as `gate_checkout::target_dir(checkout, None)` names it,
+    /// canonical when it exists.
+    pub build_folder: Option<PathBuf>,
+    /// Whether that build folder exists as a folder.
+    pub build_folder_is_dir: bool,
+    /// Whether the checkout's `.hylla/cargo-build.toml` holds `[build] jobs`.
+    pub jobs_capped: bool,
+    /// The service's own environment; only the [`BASE_ENV`] keys are taken from it.
+    pub service_env: Vec<(String, String)>,
+}
+
+/// A request the service may queue: what to start, where, and with what environment. The
+/// program comes from config, never from the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admitted {
+    pub program: PathBuf,
+    /// The arguments after the program.
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    /// The child's whole environment: the base keys, `PATH` from config, and allowed extras.
+    pub env: BTreeMap<String, String>,
+}
+
+/// Why a request was denied, in plain words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denied(pub String);
+
+impl fmt::Display for Denied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "denied: {}", self.0)
+    }
+}
+
+impl std::error::Error for Denied {}
+
+fn deny<T>(why: impl Into<String>) -> Result<T, Denied> {
+    Err(Denied(why.into()))
+}
+
+/// A holder name: 1 to 64 of `[A-Za-z0-9._-]`, so it cannot forge fields in a lock line, and
+/// never `.` or `..`, since it also names a folder in the run store.
+pub fn valid_holder(name: &str) -> bool {
+    safe_word(name, HOLDER_MAX) && name != "." && name != ".."
+}
+
+/// A request key: 1 to 128 of `[A-Za-z0-9._-]`.
+pub fn valid_key(key: &str) -> bool {
+    safe_word(key, KEY_MAX)
+}
+
+fn safe_word(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Admits `request` or says why not. The `(holder, key)` lookup runs before this, in the store.
+pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitted, Denied> {
+    if !valid_holder(&request.holder) {
+        return deny(format!(
+            "holder {:?} is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-]",
+            request.holder
+        ));
+    }
+    if !valid_key(&request.key) {
+        return deny(format!(
+            "key {:?} is not 1 to {KEY_MAX} of [A-Za-z0-9._-]",
+            request.key
+        ));
+    }
+    let checkout = check_checkout(config, request, facts)?;
+    check_build_folder(config, checkout, facts)?;
+    let (program, cwd) = check_argv(config, &request.argv, checkout)?;
+    let env = child_env(config, &request.env, facts)?;
+    Ok(Admitted {
+        program,
+        args: request.argv[1..].to_vec(),
+        cwd,
+        env,
+    })
+}
+
+/// The checkout is the holder's one bound worktree, a live worktree, and neither main nor the
+/// gate's.
+fn check_checkout<'a>(
+    config: &Config,
+    request: &Request,
+    facts: &'a Facts,
+) -> Result<&'a Path, Denied> {
+    let Some(bound) = config.holders.get(&request.holder) else {
+        return deny(format!(
+            "holder {:?} has no worktree in the config's [holders]",
+            request.holder
+        ));
+    };
+    if !request.checkout.is_absolute() {
+        return deny(format!(
+            "checkout {} is not an absolute path",
+            request.checkout.display()
+        ));
+    }
+    let Some(checkout) = facts.checkout.as_deref() else {
+        return deny(format!(
+            "checkout {} does not resolve",
+            request.checkout.display()
+        ));
+    };
+    if checkout == facts.main_checkout {
+        return deny("the main checkout never runs here");
+    }
+    if checkout != bound {
+        return deny(format!(
+            "checkout {} is not holder {:?}'s worktree {}",
+            checkout.display(),
+            request.holder,
+            bound.display()
+        ));
+    }
+    if facts.gate_marked {
+        return deny(format!(
+            "checkout {} is the gate's checkout",
+            checkout.display()
+        ));
+    }
+    if !facts.worktrees.iter().any(|w| w == checkout) {
+        return deny(format!(
+            "checkout {} is not in the worktree list",
+            checkout.display()
+        ));
+    }
+    Ok(checkout)
+}
+
+/// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
+/// (`hylla-build-<worktree folder name>`), which exists and has a jobs cap. Any other folder
+/// could be another lane's, main's, the gate's or this service's own state.
+fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<(), Denied> {
+    let refuse = |why: String| deny(format!("no capped build folder on the build volume: {why}"));
+    let Some(folder) = facts.build_folder.as_deref() else {
+        return refuse("the checkout names no build folder".into());
+    };
+    let Some(name) = checkout.file_name().and_then(|n| n.to_str()) else {
+        return refuse(format!("{} has no folder name", checkout.display()));
+    };
+    let own = config.disk.join(format!("hylla-build-{name}"));
+    if folder != own {
+        return refuse(format!(
+            "{} is not this worktree's own build folder {}",
+            folder.display(),
+            own.display()
+        ));
+    }
+    if !facts.build_folder_is_dir {
+        return refuse(format!("{} is not an existing folder", folder.display()));
+    }
+    if !facts.jobs_capped {
+        return refuse("the checkout's .hylla/cargo-build.toml has no [build] jobs".into());
+    }
+    Ok(())
+}
+
+/// The program path and cwd the allow-list entry for `argv` gives, once every argument passes.
+fn check_argv(
+    config: &Config,
+    argv: &[String],
+    checkout: &Path,
+) -> Result<(PathBuf, PathBuf), Denied> {
+    let Some((word, args)) = argv.split_first() else {
+        return deny("argv is empty");
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match word.as_str() {
+        "cargo" => {
+            check_cargo(config, &args)?;
+            Ok((config.cargo.clone(), checkout.to_path_buf()))
+        }
+        "playwright" => {
+            check_playwright(&args)?;
+            Ok((config.node_bin.join("playwright"), checkout.join("app")))
+        }
+        "knip" => {
+            if let Some(arg) = args.first() {
+                return deny(format!("knip takes no arguments, got {arg:?}"));
+            }
+            Ok((config.node_bin.join("knip"), checkout.join("app")))
+        }
+        other => deny(format!(
+            "program {other:?} is not allowed; only cargo, playwright and knip"
+        )),
+    }
+}
+
+/// Which cargo subcommand runs, for the flags only some of them take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    Plain,
+    Test,
+    Nextest,
+}
+
+fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
+    if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
+        return deny(format!("cargo toolchain override {first:?} is not allowed"));
+    }
+    if args.first() == Some(&"xtask") {
+        return check_ci_job(config, &args[1..]);
+    }
+    let (sub, rest) = match args {
+        ["build" | "check" | "clippy" | "doc", rest @ ..] => (Sub::Plain, rest),
+        ["test", rest @ ..] => (Sub::Test, rest),
+        ["nextest", "run", rest @ ..] => (Sub::Nextest, rest),
+        [] => return deny("cargo needs a subcommand"),
+        [first, ..] => {
+            return deny(format!(
+                "cargo {first:?} is not allowed; only build, check, test, nextest run, clippy, \
+                 doc and xtask ci-job"
+            ));
+        }
+    };
+    let testing = sub != Sub::Plain;
+    let mut locked = false;
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        if arg == "--" {
+            if !testing {
+                return deny("cargo `--` is allowed only for test and nextest run");
+            }
+            if let Some(flag) = rest.by_ref().find(|a| a.starts_with('-')) {
+                return deny(format!(
+                    "test-binary flag {flag:?} is not allowed; only test names follow `--`"
+                ));
+            }
+            break;
+        }
+        if arg.starts_with('+') {
+            return deny(format!("cargo toolchain override {arg:?} is not allowed"));
+        }
+        if !arg.starts_with('-') {
+            if testing {
+                continue;
+            }
+            return deny(format!("cargo argument {arg:?} is not allowed here"));
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        let takes_value = match name {
+            "--locked" => {
+                locked = true;
+                false
+            }
+            "--workspace"
+            | "--lib"
+            | "--bins"
+            | "--tests"
+            | "--all-targets"
+            | "--no-default-features"
+            | "--release" => false,
+            "--no-fail-fast" if testing => false,
+            "-p" | "--package" | "--bin" | "--test" | "--features" => true,
+            "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
+            _ => return deny(format!("cargo flag {name:?} is not allowed")),
+        };
+        let value = match (takes_value, inline) {
+            (false, Some(_)) => return deny(format!("cargo flag {name:?} takes no value")),
+            (false, None) => continue,
+            (true, Some(value)) => Some(value),
+            (true, None) => rest.next().copied(),
+        };
+        if !is_value(value) {
+            return deny(format!("cargo flag {name:?} needs a value"));
+        }
+    }
+    if !locked {
+        return deny("cargo needs --locked");
+    }
+    Ok(())
+}
+
+/// `cargo xtask ci-job <name>`, the name on the config's list, nothing more.
+fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
+    let ["ci-job", name] = args else {
+        return deny("cargo xtask runs only `ci-job <name>`, with nothing else");
+    };
+    if EXCLUDED_CI_JOBS.contains(name) || !config.ci_jobs.iter().any(|j| j == name) {
+        return deny(format!(
+            "ci-job {name:?} is not on the config's ci_jobs list"
+        ));
+    }
+    Ok(())
+}
+
+/// `playwright test`, then test paths, `--grep` and `--project` only.
+fn check_playwright(args: &[&str]) -> Result<(), Denied> {
+    let Some((&"test", rest)) = args.split_first() else {
+        return deny("playwright runs only `test`");
+    };
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        if !matches!(name, "--grep" | "--project") {
+            return deny(format!("playwright flag {name:?} is not allowed"));
+        }
+        if !is_value(inline.or_else(|| rest.next().copied())) {
+            return deny(format!("playwright flag {name:?} needs a value"));
+        }
+    }
+    Ok(())
+}
+
+/// A flag's value, inline or separate, is present, non-empty and not itself a flag.
+fn is_value(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && !v.starts_with('-'))
+}
+
+/// The child's cleared environment: base keys from the service, `PATH` from config, and the
+/// request's extras when every one is allowed.
+fn child_env(
+    config: &Config,
+    extras: &BTreeMap<String, String>,
+    facts: &Facts,
+) -> Result<BTreeMap<String, String>, Denied> {
+    if let Some(key) = extras.keys().find(|k| !EXTRA_ENV.contains(&k.as_str())) {
+        return deny(format!(
+            "env key {key:?} is not allowed; only {}",
+            EXTRA_ENV.join(", ")
+        ));
+    }
+    let mut env: BTreeMap<String, String> = facts
+        .service_env
+        .iter()
+        .filter(|(k, _)| BASE_ENV.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    env.insert("PATH".into(), config.path.clone());
+    env.extend(extras.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heavy_queue::config::tests::GOOD;
+
+    const MAIN: &str = "/repo/main";
+    const ADA: &str = "/repo/lanes/wt-ada";
+    const BO: &str = "/repo/lanes/wt-bo";
+    const GATE: &str = "/repo/lanes/wt-batch3";
+
+    fn config() -> Config {
+        Config::parse(GOOD).unwrap()
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            main_checkout: MAIN.into(),
+            checkout: Some(ADA.into()),
+            worktrees: [MAIN, ADA, BO, GATE].map(PathBuf::from).to_vec(),
+            gate_marked: false,
+            build_folder: Some("/Volumes/HyllaBuild/hylla-build-wt-ada".into()),
+            build_folder_is_dir: true,
+            jobs_capped: true,
+            service_env: [
+                ("HOME", "/Users/u"),
+                ("USER", "u"),
+                ("LOGNAME", "u"),
+                ("TMPDIR", "/tmp/u"),
+                ("LANG", "C"),
+                ("SECRET", "s"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
+        }
+    }
+
+    fn request(argv: &[&str]) -> Request {
+        Request {
+            holder: "ada".into(),
+            key: "build-1".into(),
+            checkout: ADA.into(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    const CARGO_OK: &[&str] = &["cargo", "test", "--locked", "-p", "hylla-work"];
+
+    fn denied(config: &Config, request: &Request, facts: &Facts) -> String {
+        match check(config, request, facts) {
+            Ok(admitted) => panic!("admitted {admitted:?}"),
+            Err(Denied(why)) => why,
+        }
+    }
+
+    fn denied_argv(argv: &[&str]) -> String {
+        denied(&config(), &request(argv), &facts())
+    }
+
+    #[test]
+    fn cargo_test_is_admitted_with_the_config_program_and_the_checkout_cwd() {
+        let admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        assert_eq!(admitted.program, PathBuf::from("/opt/cargo/bin/cargo"));
+        assert_eq!(admitted.args, ["test", "--locked", "-p", "hylla-work"]);
+        assert_eq!(admitted.cwd, PathBuf::from(ADA));
+    }
+
+    #[test]
+    fn cargo_nextest_run_with_a_filter_and_test_names_is_admitted() {
+        let argv = [
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--workspace",
+            "-E",
+            "test(foo)",
+            "--no-fail-fast",
+            "--",
+            "some_test",
+        ];
+        assert!(check(&config(), &request(&argv), &facts()).is_ok());
+    }
+
+    #[test]
+    fn cargo_build_with_inline_flag_values_is_admitted() {
+        let argv = [
+            "cargo",
+            "build",
+            "--locked",
+            "--package=xtask",
+            "--features=a,b",
+            "--release",
+        ];
+        assert!(check(&config(), &request(&argv), &facts()).is_ok());
+    }
+
+    #[test]
+    fn a_listed_ci_job_is_admitted() {
+        let admitted = check(
+            &config(),
+            &request(&["cargo", "xtask", "ci-job", "lint"]),
+            &facts(),
+        )
+        .unwrap();
+        assert_eq!(admitted.program, PathBuf::from("/opt/cargo/bin/cargo"));
+        assert_eq!(admitted.args, ["xtask", "ci-job", "lint"]);
+    }
+
+    #[test]
+    fn playwright_test_is_admitted_in_the_app_folder() {
+        let argv = [
+            "playwright",
+            "test",
+            "e2e/board.spec.ts",
+            "--grep",
+            "drag",
+            "--project=chromium",
+        ];
+        let admitted = check(&config(), &request(&argv), &facts()).unwrap();
+        assert_eq!(admitted.program, PathBuf::from("/opt/node/bin/playwright"));
+        assert_eq!(admitted.cwd, PathBuf::from(ADA).join("app"));
+    }
+
+    #[test]
+    fn knip_is_admitted_in_the_app_folder() {
+        let admitted = check(&config(), &request(&["knip"]), &facts()).unwrap();
+        assert_eq!(admitted.program, PathBuf::from("/opt/node/bin/knip"));
+        assert_eq!(admitted.cwd, PathBuf::from(ADA).join("app"));
+        assert!(admitted.args.is_empty());
+    }
+
+    #[test]
+    fn the_child_env_is_cleared_to_base_keys_config_path_and_allowed_extras() {
+        let mut req = request(CARGO_OK);
+        req.env.insert("RUST_BACKTRACE".into(), "1".into());
+        let env = check(&config(), &req, &facts()).unwrap().env;
+        let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "HOME",
+                "LANG",
+                "LOGNAME",
+                "PATH",
+                "RUST_BACKTRACE",
+                "TMPDIR",
+                "USER"
+            ]
+        );
+        assert_eq!(env["HOME"], "/Users/u");
+        assert_eq!(env["PATH"], config().path);
+    }
+
+    #[test]
+    fn a_holder_with_a_space_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.holder = "a da".into();
+        let why = denied(&config(), &req, &facts());
+        assert!(why.contains("is not 1 to 64"), "{why}");
+    }
+
+    #[test]
+    fn a_holder_too_long_or_a_dot_name_is_denied() {
+        for holder in ["a".repeat(65), ".".into(), "..".into(), String::new()] {
+            let mut req = request(CARGO_OK);
+            req.holder = holder.clone();
+            let why = denied(&config(), &req, &facts());
+            assert!(why.contains("is not 1 to 64"), "{holder:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_key_outside_its_charset_or_length_is_denied() {
+        for key in ["a".repeat(129), String::new(), "a/b".into(), "a b".into()] {
+            let mut req = request(CARGO_OK);
+            req.key = key.clone();
+            assert!(denied(&config(), &req, &facts()).contains("key"), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_holder_with_no_bound_worktree_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.holder = "cy".into();
+        assert!(denied(&config(), &req, &facts()).contains("[holders]"));
+    }
+
+    #[test]
+    fn the_main_checkout_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.checkout = MAIN.into();
+        let mut facts = facts();
+        facts.checkout = Some(MAIN.into());
+        assert!(denied(&config(), &req, &facts).contains("main checkout"));
+    }
+
+    #[test]
+    fn a_holder_bound_to_the_main_checkout_is_denied() {
+        let mut config = config();
+        config.holders.insert("ada".into(), MAIN.into());
+        let mut req = request(CARGO_OK);
+        req.checkout = MAIN.into();
+        let mut facts = facts();
+        facts.checkout = Some(MAIN.into());
+        assert!(denied(&config, &req, &facts).contains("main checkout"));
+    }
+
+    #[test]
+    fn a_gate_marked_checkout_is_denied() {
+        let mut facts = facts();
+        facts.gate_marked = true;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("gate"));
+    }
+
+    #[test]
+    fn another_holders_lane_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.checkout = BO.into();
+        let mut facts = facts();
+        facts.checkout = Some(BO.into());
+        assert!(denied(&config(), &req, &facts).contains("not holder"));
+    }
+
+    #[test]
+    fn a_checkout_missing_from_the_worktree_list_is_denied() {
+        let mut facts = facts();
+        facts.worktrees.retain(|w| w != Path::new(ADA));
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("worktree list"));
+    }
+
+    #[test]
+    fn a_relative_or_unresolved_checkout_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.checkout = "lanes/wt-ada".into();
+        assert!(denied(&config(), &req, &facts()).contains("absolute"));
+        let mut facts = facts();
+        facts.checkout = None;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("does not resolve"));
+    }
+
+    #[test]
+    fn a_checkout_with_no_jobs_cap_is_denied() {
+        let mut facts = facts();
+        facts.jobs_capped = false;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
+    }
+
+    #[test]
+    fn a_build_folder_off_the_disk_is_denied() {
+        for folder in [
+            "/Users/u/repo/target",
+            "/Volumes/HyllaBuild",
+            "/Volumes/HyllaBuildX/f",
+            "/Volumes/HyllaBuild/../x",
+        ] {
+            let mut facts = facts();
+            facts.build_folder = Some(folder.into());
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            assert!(why.contains("no capped build folder"), "{folder}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_build_folder_that_is_not_the_worktrees_own_is_denied() {
+        for folder in [
+            "/Volumes/HyllaBuild/heavy-queue",
+            "/Volumes/HyllaBuild/heavy-queue/runs",
+            "/Volumes/HyllaBuild/hylla-build-wt-bo",
+            "/Volumes/HyllaBuild/hylla-build-main",
+            "/Volumes/HyllaBuild/hylla-build-wt-ada/debug",
+        ] {
+            let mut facts = facts();
+            facts.build_folder = Some(folder.into());
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            assert!(
+                why.contains("not this worktree's own build folder"),
+                "{folder}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_build_folder_is_denied() {
+        let mut facts = facts();
+        facts.build_folder_is_dir = false;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
+        facts.build_folder = None;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
+    }
+
+    #[test]
+    fn sh_and_unlisted_programs_are_denied() {
+        for argv in [
+            &["sh", "-c", "cargo test"][..],
+            &["/opt/cargo/bin/cargo", "test", "--locked"],
+            &["vitest", "run"],
+            &["node", "x.js"],
+        ] {
+            assert!(denied_argv(argv).contains("not allowed"), "{argv:?}");
+        }
+        assert!(denied_argv(&[]).contains("empty"));
+    }
+
+    #[test]
+    fn cargo_fmt_and_other_subcommands_are_denied() {
+        for sub in ["fmt", "run", "install", "nextest"] {
+            assert!(
+                denied_argv(&["cargo", sub, "--locked"]).contains("not allowed"),
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_without_locked_is_denied() {
+        assert!(denied_argv(&["cargo", "build", "-p", "xtask"]).contains("--locked"));
+    }
+
+    #[test]
+    fn cargo_cap_and_place_flags_are_denied() {
+        for flag in [
+            &["--config", "build.jobs=12"][..],
+            &["--config=build.jobs=12"],
+            &["--profile", "gate"],
+            &["--profile=ci"],
+            &["-P", "gate"],
+            &["--cargo-profile", "release"],
+            &["--test-threads", "12"],
+            &["--test-threads=12"],
+            &["--manifest-path", "x"],
+            &["--manifest-path=x"],
+            &["--target-dir", "/tmp/t"],
+            &["--target-dir=/tmp/t"],
+            &["-j", "12"],
+            &["-j12"],
+            &["--jobs", "12"],
+            &["-Zbuild-std"],
+            &["-Z", "unstable-options"],
+        ] {
+            let mut argv = vec!["cargo", "nextest", "run", "--locked"];
+            argv.extend_from_slice(flag);
+            let why = denied_argv(&argv);
+            assert!(why.contains("not allowed"), "{flag:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_toolchain_override_is_denied() {
+        assert!(denied_argv(&["cargo", "+nightly", "build", "--locked"]).contains("toolchain"));
+        assert!(denied_argv(&["cargo", "build", "+nightly", "--locked"]).contains("toolchain"));
+    }
+
+    #[test]
+    fn test_binary_flags_after_the_separator_are_denied() {
+        let why = denied_argv(&["cargo", "test", "--locked", "--", "--test-threads=12"]);
+        assert!(why.contains("test-binary flag"), "{why}");
+    }
+
+    #[test]
+    fn a_flag_value_that_is_itself_a_flag_is_denied() {
+        let why = denied_argv(&["cargo", "build", "-p", "--config", "--locked"]);
+        assert!(why.contains("needs a value"), "{why}");
+        for flag in ["--package=-x", "--features=-y", "--package="] {
+            let why = denied_argv(&["cargo", "build", "--locked", flag]);
+            assert!(why.contains("needs a value"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_separator_is_denied_outside_test_and_nextest() {
+        let why = denied_argv(&["cargo", "build", "--locked", "--", "x"]);
+        assert!(why.contains("allowed only for test"), "{why}");
+    }
+
+    #[test]
+    fn a_positional_argument_is_denied_outside_test_and_nextest() {
+        let why = denied_argv(&["cargo", "build", "--locked", "foo"]);
+        assert!(why.contains("not allowed here"), "{why}");
+    }
+
+    #[test]
+    fn no_fail_fast_is_denied_outside_test_and_nextest() {
+        let why = denied_argv(&["cargo", "build", "--locked", "--no-fail-fast"]);
+        assert!(
+            why.contains(r#"flag "--no-fail-fast" is not allowed"#),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_no_value_flag_with_an_inline_value_is_denied() {
+        let why = denied_argv(&["cargo", "build", "--locked", "--release=x"]);
+        assert!(why.contains("takes no value"), "{why}");
+    }
+
+    #[test]
+    fn filter_expressions_are_denied_outside_nextest() {
+        for flag in ["-E", "--filterset", "--filter-expr"] {
+            let why = denied_argv(&["cargo", "test", "--locked", flag, "all()"]);
+            assert!(why.contains("not allowed"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn an_unlisted_or_excluded_ci_job_is_denied() {
+        for job in ["changed", "all", "e2e", "e2e-full", "deps-security"] {
+            let why = denied_argv(&["cargo", "xtask", "ci-job", job]);
+            assert!(why.contains("ci_jobs"), "{job}: {why}");
+        }
+    }
+
+    #[test]
+    fn an_excluded_ci_job_is_denied_even_when_listed() {
+        let mut config = config();
+        config.ci_jobs.push("changed".into());
+        let why = denied(
+            &config,
+            &request(&["cargo", "xtask", "ci-job", "changed"]),
+            &facts(),
+        );
+        assert!(why.contains("ci_jobs"), "{why}");
+    }
+
+    #[test]
+    fn other_xtask_commands_and_extra_ci_job_args_are_denied() {
+        assert!(denied_argv(&["cargo", "xtask", "heavy-run", "--status"]).contains("ci-job"));
+        assert!(denied_argv(&["cargo", "xtask", "ci-job", "lint", "--x"]).contains("ci-job"));
+    }
+
+    #[test]
+    fn playwright_config_and_worker_flags_are_denied() {
+        for flag in [
+            &["-c", "x.ts"][..],
+            &["--config", "x.ts"],
+            &["--config=x.ts"],
+            &["--workers", "12"],
+            &["--workers=12"],
+        ] {
+            let mut argv = vec!["playwright", "test"];
+            argv.extend_from_slice(flag);
+            assert!(denied_argv(&argv).contains("not allowed"), "{flag:?}");
+        }
+        assert!(denied_argv(&["playwright", "show-report"]).contains("only `test`"));
+    }
+
+    #[test]
+    fn a_playwright_flag_without_a_value_is_denied() {
+        for argv in [
+            &["playwright", "test", "--grep"][..],
+            &["playwright", "test", "--project", "--workers"],
+            &["playwright", "test", "--grep="],
+            &["playwright", "test", "--project=-x"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains("needs a value"), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn knip_with_any_argument_is_denied() {
+        assert!(denied_argv(&["knip", "--fix"]).contains("no arguments"));
+    }
+
+    #[test]
+    fn disallowed_env_keys_are_denied() {
+        for key in [
+            "CI",
+            "CARGO_TARGET_DIR",
+            "INSTA_UPDATE",
+            "NEXTEST_PROFILE",
+            "XTASK_VITEST_WORKERS",
+            "CASCADE_SCRATCH_ROOT",
+            "PATH",
+            "HOME",
+        ] {
+            let mut req = request(CARGO_OK);
+            req.env.insert(key.into(), "1".into());
+            assert!(
+                denied(&config(), &req, &facts()).contains("env key"),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_with_an_unknown_field_does_not_parse() {
+        let json =
+            r#"{"holder":"ada","key":"k","checkout":"/x","argv":["knip"],"env":{},"cwd":"/"}"#;
+        let err = serde_json::from_str::<Request>(json)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field `cwd`"), "{err}");
+    }
+}
