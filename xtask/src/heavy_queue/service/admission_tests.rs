@@ -4,8 +4,9 @@
 //! twice, the failure is audited once, and another holder's run goes on in the other slot. A
 //! write that fails before any slot is taken ends the run with no claim and stalls nothing. An end
 //! the store cannot record still reaches its client and frees its holder. A run whose admitted
-//! request the service lost ends cancelled, with an audit line and an ended notice. The reconcile
-//! tests share this harness.
+//! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
+//! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
+//! head's claim and denies later submits. The reconcile tests share this harness.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -267,6 +268,12 @@ impl Harness {
     pub(super) fn fail_next_write(&self, at: FailWrite) {
         let service = self.service.as_ref().unwrap();
         service.shared.lock().store.fail_next_write(at);
+    }
+
+    /// Panics at one chosen write of the running service's store, on the thread that makes it.
+    pub(super) fn panic_next_write(&self, at: FailWrite) {
+        let service = self.service.as_ref().unwrap();
+        service.shared.lock().store.panic_next_write(at);
     }
 
     /// Fails the running service's next record of a released lock.
@@ -677,4 +684,149 @@ fn a_run_whose_request_the_service_lost_is_cancelled_with_an_ended_notice() {
     assert!(records.iter().any(|r| r.event.id == ended), "{records:?}");
     assert!(h.runner.starts().is_empty());
     assert!(h.slots.state.lock().unwrap().takes.is_empty());
+}
+
+#[test]
+fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_claim() {
+    let h = Harness::start(&["ada", "bo", "cy"]);
+    // Both slots busy, so every run queues before any admission starts.
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let ids: Vec<(&str, RunId)> = ["ada", "bo", "cy"]
+        .into_iter()
+        .map(|holder| (holder, h.submit(holder, "k1")))
+        .collect();
+    let waits: Vec<_> = ids
+        .iter()
+        .map(|&(holder, id)| {
+            let mut client = h.client();
+            let credential = h.creds[holder].clone();
+            thread::spawn(move || {
+                client
+                    .wait(&credential, id, Some(PATIENCE.as_secs()), |_| {})
+                    .unwrap()
+            })
+        })
+        .collect();
+    let deadline = Instant::now() + PATIENCE;
+    while h.list().waiters < ids.len() {
+        assert!(Instant::now() < deadline, "the waiters never registered");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // The head's write of its lock line panics on the scheduler thread, outside every guarded
+    // slot call, so only the thread's exit guard sees it.
+    h.panic_next_write(FailWrite {
+        into: State::Admitting,
+        lock_line: true,
+        step: WriteStep::Meta,
+    });
+    h.slots.state.lock().unwrap().held = [None, None];
+
+    let why = format!("{SCHEDULER_DOWN}: the scheduler thread panicked");
+    for (wait, &(holder, id)) in waits.into_iter().zip(&ids) {
+        match wait.join().unwrap() {
+            Reply::End {
+                id: ended,
+                state: State::Cancelled,
+                code: None,
+                reason: Some(reason),
+            } if ended == id => assert!(reason.starts_with(&why), "{holder}: {reason}"),
+            other => panic!("{holder}'s waiter got no terminal outcome: {other:?}"),
+        }
+    }
+    let a = ids[0].1;
+
+    let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let stopped: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["event"] == "scheduler-stopped")
+        .collect();
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert_eq!(stopped[0]["reason"], "the scheduler thread panicked");
+
+    // The head was mid-admission with its lock taken: its end is recorded with a held reason, so
+    // its claim stays open for a hand release.
+    assert_eq!(h.audit_events("end-unrecorded", a), 0);
+    let head = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .meta(a)
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.state, State::Cancelled);
+    assert!(
+        head.held
+            .as_deref()
+            .is_some_and(|held| held.contains("was admitting")),
+        "{head:?}"
+    );
+    assert!(head.lock_released_at.is_none(), "{head:?}");
+    assert!(head.lock_open());
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.takes.len(), 1, "{:?}", slots.takes);
+        let a_line = slots.takes[0].1.clone();
+        assert!(a_line.starts_with(&format!("ada run={a} ")), "{a_line}");
+        assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()));
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    }
+    let view = h.list();
+    assert_eq!(held_ids(&view), vec![a], "{view:?}");
+    assert!(
+        view.queued.is_empty() && view.running.is_empty(),
+        "{view:?}"
+    );
+    assert_eq!(view.others.queued, 0, "{view:?}");
+    assert!(
+        view.scheduler
+            .as_deref()
+            .is_some_and(|down| down.starts_with(&why)),
+        "{view:?}"
+    );
+
+    // Every queued run, the head too, ends recorded, with its ended notice.
+    let epoch = crate::heavy_queue::store::read_epoch(&h.config.state_dir).unwrap();
+    for &(holder, id) in &ids {
+        assert_eq!(h.audit_events("ended", id), 1, "{holder}");
+        let op = Op::Notices {
+            credential: h.creds[holder].clone(),
+            holder: holder.into(),
+        };
+        let records = match h.client().call(&op).unwrap() {
+            Reply::Notices { records } => records,
+            other => panic!("{holder}: notices gave {other:?}"),
+        };
+        let ended = EventId::of(&epoch, id, EventKind::Ended);
+        assert!(
+            records.iter().any(|r| r.event.id == ended),
+            "{holder}: {records:?}"
+        );
+    }
+
+    // A same-key resubmit still finds its own run.
+    for &(holder, id) in &ids {
+        assert_eq!(h.submit(holder, "k1"), id, "{holder}");
+    }
+    // A new submit is denied: nothing would start it.
+    let op = Op::Submit {
+        credential: h.creds["bo"].clone(),
+        holder: "bo".into(),
+        key: "k2".into(),
+        checkout: h.lanes["bo"].clone(),
+        argv: CHECK.iter().map(|a| a.to_string()).collect(),
+        env: BTreeMap::new(),
+    };
+    match h.client().call(&op).unwrap() {
+        Reply::Denied { reason } => assert!(reason.starts_with(&why), "{reason}"),
+        other => panic!("a submit after the stop was not denied: {other:?}"),
+    }
+    assert!(h.runner.starts().is_empty());
 }

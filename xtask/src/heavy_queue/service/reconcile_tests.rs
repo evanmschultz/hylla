@@ -2,7 +2,9 @@
 //! a held slot of each recoverable kind (a runner never invoked, a runner that completed but whose
 //! release failed) is freed and admits the next job; an uncertain end stays held and the refusal
 //! says why; a reconcile cut off between freeing the lock and recording it is finished by the next
-//! one with no second release; and an input that is not a terminal turns the console off.
+//! one with no second release; a release whose record failed is recorded by a later reconcile that
+//! leaves a replacement lock on the slot untouched; an unparsable run id is audited and changes
+//! nothing; and an input that is not a terminal turns the console off.
 
 use std::io::Cursor;
 
@@ -291,6 +293,125 @@ fn an_input_that_is_not_a_terminal_turns_the_console_off() {
     );
     assert!(events(&h, "console-on").is_empty());
     assert_eq!(h.audit_events("reconcile-intent", a), 0);
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    assert_eq!(held_ids(&h.list()), vec![a]);
+}
+
+#[test]
+fn a_release_whose_record_failed_is_recorded_on_retry_and_a_replacement_lock_is_untouched() {
+    /// Another run's claim, placed on the slot the run freed.
+    const REPLACEMENT: &str = "bo run=r98 pid=2";
+    let h = Harness::start(&["ada", "bo"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let a_line = take_line(&h, 0);
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    // The runner affirms the end and the lock is released, but recording the release fails.
+    h.fail_next_mark_released();
+    h.runner.finish(a);
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.releases, vec![a_line.clone()]);
+        assert!(slots.held[0].is_none(), "{:?}", slots.held);
+        slots.held[0] = Some(REPLACEMENT.into());
+    }
+    assert_eq!(
+        held_ids(&h.list()),
+        vec![a],
+        "the claim stays until its release is recorded"
+    );
+    let recorded = meta(&h, a);
+    assert!(recorded.lock_released_at.is_none());
+    match recorded.evidence {
+        Some(SlotEvidence::RunnerCompleted { lock_line, .. }) => assert_eq!(lock_line, a_line),
+        other => panic!("no completion proof was recorded: {other:?}"),
+    }
+
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free"
+        )),
+        "{out}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(
+            slots.held[0].as_deref(),
+            Some(REPLACEMENT),
+            "the replacement lock is untouched"
+        );
+        assert_eq!(slots.held[1].as_deref(), Some(OTHER));
+        assert_eq!(slots.releases, vec![a_line.clone()], "released once");
+    }
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(held_ids(&h.list()).is_empty());
+
+    assert_eq!(h.audit_events("reconcile-intent", a), 1);
+    let evidence: Vec<Value> = events(&h, "reconcile-evidence")
+        .into_iter()
+        .filter(|line| line["id"] == a.to_string())
+        .collect();
+    assert_eq!(evidence.len(), 1, "{evidence:?}");
+    assert_eq!(evidence[0]["lock_line"], a_line.as_str(), "{evidence:?}");
+    let outcome: Vec<Value> = events(&h, "reconcile-outcome")
+        .into_iter()
+        .filter(|line| line["id"] == a.to_string())
+        .collect();
+    assert_eq!(outcome.len(), 1, "{outcome:?}");
+    assert_eq!(outcome[0]["outcome"], "released", "{outcome:?}");
+    assert_eq!(outcome[0]["freed_now"], false, "{outcome:?}");
+}
+
+#[test]
+fn an_unparsable_run_id_is_audited_and_changes_nothing() {
+    let h = Harness::start(&["ada"]);
+    h.fail_next_write(FailWrite {
+        into: State::Spawning,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    let a = h.submit("ada", "k1");
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+
+    let out = console(&h, "reconcile bogus\n");
+    assert!(out.contains("\"bogus\" is not a run id"), "{out}");
+    for event in [
+        "reconcile-intent",
+        "reconcile-evidence",
+        "reconcile-outcome",
+    ] {
+        let lines = events(&h, event);
+        assert_eq!(lines.len(), 1, "{event}: {lines:?}");
+        assert!(lines[0]["id"].is_null(), "{event}: {lines:?}");
+        assert_eq!(lines[0]["input"], "bogus", "{event}: {lines:?}");
+    }
+    assert_eq!(
+        events(&h, "reconcile-outcome")[0]["outcome"],
+        "not-a-run-id"
+    );
+    // No confirmation was asked, so the intent records none.
+    assert!(events(&h, "reconcile-intent")[0]["confirmed"].is_null());
+
+    // A long input is kept only to its first 64 characters.
+    let long = "x".repeat(200);
+    console(&h, &format!("reconcile {long}\n"));
+    for event in [
+        "reconcile-intent",
+        "reconcile-evidence",
+        "reconcile-outcome",
+    ] {
+        let lines = events(&h, event);
+        assert_eq!(lines.len(), 2, "{event}: {lines:?}");
+        assert_eq!(lines[1]["input"], "x".repeat(64), "{event}: {lines:?}");
+    }
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
     assert_eq!(held_ids(&h.list()), vec![a]);
 }

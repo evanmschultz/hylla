@@ -548,6 +548,10 @@ pub struct Store {
     /// the public path.
     #[cfg(test)]
     fail_write: Vec<FailWrite>,
+    /// Chosen writes of state changes that each panic once, so tests end the calling thread
+    /// outside every guarded call.
+    #[cfg(test)]
+    panic_write: Vec<FailWrite>,
     /// How many coming [`Store::mark_released`] writes fail, as an interruption there would.
     #[cfg(test)]
     fail_mark_released: usize,
@@ -652,6 +656,8 @@ impl Store {
                 crash_after: None,
                 #[cfg(test)]
                 fail_write: Vec::new(),
+                #[cfg(test)]
+                panic_write: Vec::new(),
                 #[cfg(test)]
                 fail_mark_released: 0,
             },
@@ -983,6 +989,13 @@ impl Store {
         self.fail_write.push(at);
     }
 
+    /// Makes the next [`Store::set_state`] write that `at` names panic, once, on the calling
+    /// thread. Each call adds one such panic.
+    #[cfg(test)]
+    pub(crate) fn panic_next_write(&mut self, at: FailWrite) {
+        self.panic_write.push(at);
+    }
+
     #[cfg(test)]
     fn fail_if_chosen(&mut self, (into, lock_line): (State, bool), step: WriteStep) -> Result<()> {
         let at = FailWrite {
@@ -990,6 +1003,10 @@ impl Store {
             lock_line,
             step,
         };
+        if let Some(chosen) = self.panic_write.iter().position(|chosen| *chosen == at) {
+            self.panic_write.remove(chosen);
+            panic!("test write panic at {at:?}");
+        }
         if let Some(chosen) = self.fail_write.iter().position(|chosen| *chosen == at) {
             self.fail_write.remove(chosen);
             bail!("test write failure at {at:?}");

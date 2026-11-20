@@ -80,7 +80,8 @@ const DROPPED: &str = "the runner dropped the run without reporting its end";
 const LOST_START: &str = "the service lost what the run starts";
 /// The one denial for a run that is missing or another session's, so it tells nothing of either.
 const NO_SUCH_RUN: &str = "no such run for this session";
-/// Every submit's denial, and every list's and wait's note, once the scheduler has stopped.
+/// Once the scheduler has stopped: every submit's denial, every list's and the console's
+/// scheduler note, and the start of the end reason of each queued run the stop cancels.
 const SCHEDULER_DOWN: &str = "the scheduler is not running";
 
 /// An admitted run, as the service hands it to a [`Runner`].
@@ -544,7 +545,16 @@ impl Shared {
         inner.hold = None;
         while let Some(id) = inner.queue.pop_front() {
             inner.admitted.remove(&id);
-            self.cancel_queued(inner, id, &reason);
+            // A head stopped mid-admission may have taken its slot's lock before meta recorded
+            // the line, so its end keeps the claim, with why, for a hand release.
+            let held = match inner.store.meta(id) {
+                Ok(Some(meta)) if meta.state == State::Admitting => Some(format!(
+                    "the scheduler stopped while {id} was admitting; a lock of {id} may be left \
+                     in place, so the claim is kept until it is freed by hand"
+                )),
+                _ => None,
+            };
+            self.cancel_queued(inner, id, &reason, held);
         }
         self.changed.notify_all();
     }
@@ -883,7 +893,7 @@ impl Shared {
         }
         let Some(admitted) = inner.admitted.get(&id).cloned() else {
             inner.queue.pop_front();
-            self.cancel_queued(inner, id, LOST_START);
+            self.cancel_queued(inner, id, LOST_START, None);
             return Admission::Next;
         };
         let now = unix_now();
@@ -1074,14 +1084,16 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// Cancels a run already out of the queue that took no slot, with `reason`.
-    fn cancel_queued(&self, inner: &mut Inner, id: RunId, reason: &str) {
+    /// Cancels a run already out of the queue, with `reason`. A run that may hold a slot lock
+    /// passes `held`, why its claim is kept; a run that took no slot passes none.
+    fn cancel_queued(&self, inner: &mut Inner, id: RunId, reason: &str, held: Option<String>) {
         let now = unix_now();
         let cancelled = inner.store.set_state(
             id,
             State::Cancelled,
             Change {
                 reason: Some(reason.into()),
+                held,
                 ..Change::default()
             },
             now,

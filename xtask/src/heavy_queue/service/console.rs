@@ -29,6 +29,8 @@ use super::*;
 const HELP: &str = "commands: held | reconcile <run id> | help | quit";
 /// Why a run's slot shows as held when its record gives no reason of its own.
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
+/// The most of an unparsable run id the audit keeps, so one long input line cannot bloat it.
+const INPUT_KEPT: usize = 64;
 
 /// Whether `input` is a terminal. The console reads only a terminal, so a redirected or null
 /// input never drives it.
@@ -106,6 +108,7 @@ impl Service {
                 }
                 ["reconcile", id] => {
                     let Some(id) = parse_run_id(id) else {
+                        shared.reconcile_unparsable(id);
                         writeln!(output, "{id:?} is not a run id")?;
                         continue;
                     };
@@ -302,6 +305,29 @@ impl Shared {
         self.audit.write(
             "reconcile-evidence",
             with(&json!({ "id": id.to_string() }), fields),
+        );
+    }
+
+    /// The intent, evidence and outcome lines of a reconcile whose id does not parse: no run is
+    /// read and nothing changes.
+    fn reconcile_unparsable(&self, input: &str) {
+        let input: String = input.chars().take(INPUT_KEPT).collect();
+        self.audit.write(
+            "reconcile-intent",
+            json!({ "id": null, "input": input, "by": "console", "confirmed": null }),
+        );
+        self.audit.write(
+            "reconcile-evidence",
+            json!({
+                "id": null,
+                "input": input,
+                "evidence": null,
+                "read": "no: the input is not a run id",
+            }),
+        );
+        self.audit.write(
+            "reconcile-outcome",
+            json!({ "id": null, "input": input, "outcome": "not-a-run-id" }),
         );
     }
 
