@@ -1,8 +1,8 @@
 //! The heavy-run queue service: its typed config, its pure submit check, its requester identity,
-//! its run store, its notice outbox, its socket protocol and client, and the service that queues runs and hands each admitted
-//! one to a runner. Nothing here talks to the board: a holder's client writes its own notices. A
-//! runner starts runs; the one runner here, the fixture runner, starts only its reviewed fixture
-//! job, as fixture proof.
+//! its run store, its notice outbox, its socket protocol and client, the builder slots it takes,
+//! and the service that queues runs and hands each admitted one to a runner. Nothing here talks to
+//! the board: a holder's client writes its own notices. A runner starts runs; the one runner here,
+//! the fixture runner, starts only its reviewed fixture job, as fixture proof.
 
 pub mod config;
 // Fixture proof only: a runner of one reviewed job shape under Seatbelt, kqueue and libproc,
@@ -13,6 +13,10 @@ pub mod fixture_runner;
 // from /dev/urandom through the store.
 #[cfg(unix)]
 pub mod identity;
+// The production slots: heavy-run's lock folders, with the free-space check through libc's
+// statvfs, the macOS-only dependency.
+#[cfg(target_os = "macos")]
+pub mod lock_slots;
 // The outbox shares the store's owner-only, fsynced file writes.
 #[cfg(unix)]
 pub mod outbox;

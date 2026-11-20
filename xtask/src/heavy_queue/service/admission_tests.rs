@@ -231,6 +231,8 @@ pub(super) struct Harness {
     pub(super) config: Config,
     pub(super) runner: Arc<KeepRunner>,
     pub(super) slots: Arc<TwoSlots>,
+    /// The slots the service uses in place of [`TwoSlots`], when a test gives its own.
+    other_slots: Option<Arc<dyn Slots>>,
     issuer: Arc<TestIssuer>,
     pub(super) creds: BTreeMap<String, Credential>,
     _tmp: TempDir,
@@ -238,6 +240,24 @@ pub(super) struct Harness {
 
 impl Harness {
     pub(super) fn start(holders: &[&str]) -> Self {
+        let mut h = Self::unstarted(holders);
+        h.serve();
+        h
+    }
+
+    /// Starts the service on the slots `slots` makes from the harness's own folder and config,
+    /// in place of [`TwoSlots`].
+    pub(super) fn start_with_slots(
+        holders: &[&str],
+        slots: impl FnOnce(&Path, &Config) -> Arc<dyn Slots>,
+    ) -> Self {
+        let mut h = Self::unstarted(holders);
+        h.other_slots = Some(slots(&h.root, &h.config));
+        h.serve();
+        h
+    }
+
+    fn unstarted(holders: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let disk = root.join("disk");
@@ -273,19 +293,18 @@ impl Harness {
             root = root.display(),
         );
         let config = Config::parse(&text).unwrap();
-        let mut h = Self {
+        Self {
             service: None,
             root,
             lanes,
             config,
             runner: Arc::new(KeepRunner::default()),
             slots: Arc::new(TwoSlots::default()),
+            other_slots: None,
             issuer,
             creds,
             _tmp: tmp,
-        };
-        h.serve();
-        h
+        }
     }
 
     fn parts(&self) -> Parts {
@@ -295,7 +314,10 @@ impl Harness {
         Parts {
             config: self.config.clone(),
             runner: Arc::clone(&self.runner) as Arc<dyn Runner>,
-            slots: Arc::clone(&self.slots) as Arc<dyn Slots>,
+            slots: self
+                .other_slots
+                .clone()
+                .unwrap_or_else(|| Arc::clone(&self.slots) as Arc<dyn Slots>),
             facts: Arc::new(LaneFacts { main, worktrees }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
             peer_uid: None,

@@ -2389,6 +2389,10 @@ mod spawned_tests;
 #[cfg(test)]
 mod refused_tests;
 
+// The production lock-folder slots under an owned lock root, over the admission tests' harness.
+#[cfg(test)]
+mod lock_slots_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

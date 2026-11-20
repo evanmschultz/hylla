@@ -321,6 +321,12 @@ pub struct Lock {
 }
 
 impl Lock {
+    /// The exact line this lock's holder file was written with, so a caller that keeps the lock
+    /// can later free it by that line.
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+
     /// Removes the holder file and the folder, only when the file still reads this lock's line.
     pub fn release(mut self) -> Release {
         self.done = true;

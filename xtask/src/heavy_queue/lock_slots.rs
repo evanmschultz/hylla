@@ -1,0 +1,844 @@
+//! The production builder slots: the lock folders `heavy-run` takes, taken the same way.
+//!
+//! Each slot is one of [`LOCK_DIRS`] under the lock root, and holds [`HOLDER_FILE`] with one
+//! line in heavy-run's format: the holder text the service gives (`<holder> run=r<N>`), this
+//! process id and a fresh token. A take is heavy-run's own atomic folder creation and a release is
+//! heavy-run's own release, so the queue and `heavy-run` exclude each other and
+//! `heavy-run --status` names a queued run as the holder. A folder with no holder file or another
+//! holder's line is busy: it is never taken and never removed.
+//!
+//! The lock root is the one the main checkout's `.hylla/heavy-run.toml` declares, read by
+//! heavy-run's own parser, so both tools always name one place. The queue config refuses a
+//! `lock_root` key, so that place has no second home.
+//!
+//! The build volume must be mounted: its folder lies on another device than its parent folder,
+//! and the lock root lies on the same device as the volume. A plain folder left at the volume's
+//! path while the volume is away would otherwise read the boot disk's free space and hold locks
+//! that the mounted volume then hides.
+//!
+//! Admission is held while the gate's marker exists, while the volume is not mounted, while free
+//! space on it is below the config's floor, and while every slot is taken. A take checks the
+//! marker and the mount again, since either can change between a hold check and the take. A
+//! check that cannot answer (a missing or unreadable volume, lock root, marker or lock folder, or
+//! a failed device or free-space read) holds admission too: doubt never admits a run. There is no
+//! load or CPU check. A hold reason is shown to every session, so it names the check and the
+//! error, never a path, holder or line.
+
+use std::ffi::CString;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, Release};
+
+use super::config::Config;
+use super::service::Slots;
+
+const GIB: u64 = 1 << 30;
+
+/// What the admission checks read from the volumes. A test gives its own, so it needs neither a
+/// full disk nor a mounted volume.
+#[derive(Debug, Clone, Copy)]
+pub struct Probe {
+    /// The bytes an unprivileged writer may still use on the volume that holds a path.
+    pub free_bytes: fn(&Path) -> io::Result<u64>,
+    /// The id of the device that holds a path.
+    pub device: fn(&Path) -> io::Result<u64>,
+}
+
+impl Probe {
+    /// statvfs for free space and the file's own device id.
+    pub const SYSTEM: Self = Self {
+        free_bytes: volume_free_bytes,
+        device: device_of,
+    };
+}
+
+/// The slots under one lock root, with the admission checks the queue config names.
+#[derive(Debug, Clone)]
+pub struct LockSlots {
+    lock_root: PathBuf,
+    disk: PathBuf,
+    floor_gib: u64,
+    gate_marker: PathBuf,
+    probe: Probe,
+}
+
+/// A check that could not answer or failed: what was checked, where, and why.
+struct Doubt {
+    what: &'static str,
+    path: PathBuf,
+    why: String,
+}
+
+impl Doubt {
+    fn new(what: &'static str, path: &Path, why: impl Into<String>) -> Self {
+        Self {
+            what,
+            path: path.to_path_buf(),
+            why: why.into(),
+        }
+    }
+
+    /// The text every session sees: no path.
+    fn hold(&self) -> String {
+        held(self.what, &self.why)
+    }
+
+    /// The text a console reader sees, naming the path.
+    fn named(&self) -> String {
+        format!("{} {} {}", self.what, self.path.display(), self.why)
+    }
+}
+
+impl LockSlots {
+    /// The slots for `config`, under the lock root the checkout at `main` declares in heavy-run's
+    /// file. The error is heavy-run's own refusal, naming the file and what is wrong.
+    pub fn for_checkout(config: &Config, main: &Path) -> Result<Self, String> {
+        let lock_root = heavy_run::lock_root_in(&main.join(heavy_run::ROOT_FILE))?;
+        Ok(Self::new(config, lock_root))
+    }
+
+    /// The slots for `config` under `lock_root`, reading the volumes with [`Probe::SYSTEM`].
+    pub fn new(config: &Config, lock_root: PathBuf) -> Self {
+        Self {
+            lock_root,
+            disk: config.disk.clone(),
+            floor_gib: config.floor_gib,
+            gate_marker: config.gate_marker.clone(),
+            probe: Probe::SYSTEM,
+        }
+    }
+
+    /// Reads the volumes through `probe`, so a test needs no full disk and no mounted volume.
+    pub fn with_probe(mut self, probe: Probe) -> Self {
+        self.probe = probe;
+        self
+    }
+
+    pub fn lock_root(&self) -> &Path {
+        &self.lock_root
+    }
+
+    /// The slots' lock folders, in the order a take tries them.
+    pub fn dirs(&self) -> Vec<PathBuf> {
+        LOCK_DIRS
+            .iter()
+            .map(|name| self.lock_root.join(name))
+            .collect()
+    }
+
+    /// `slot` is one of this root's lock folders; a lock anywhere else is not this queue's.
+    fn own_slot(&self, slot: &Path) -> Result<(), String> {
+        if self.dirs().iter().any(|dir| dir == slot) {
+            return Ok(());
+        }
+        Err(format!(
+            "{} is not one of the slots under the lock root {}",
+            slot.display(),
+            self.lock_root.display()
+        ))
+    }
+
+    /// Why the gate's marker holds admission, if it does: it exists, or it cannot be read.
+    fn gate_hold(&self) -> Option<String> {
+        match fs::symlink_metadata(&self.gate_marker) {
+            Ok(_) => Some("the gate's end-to-end run is on".to_string()),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => Some(held("the gate's marker", &unreadable(&e))),
+        }
+    }
+
+    /// The volume is a mounted folder and the lock root is a folder on it.
+    fn volume_ready(&self) -> Result<(), Doubt> {
+        let volume = |why: String| Doubt::new("the build volume", &self.disk, why);
+        folder(&self.disk).map_err(volume)?;
+        let device = (self.probe.device)(&self.disk).map_err(|e| volume(unreadable(&e)))?;
+        let Some(parent) = self.disk.parent() else {
+            return Err(volume(
+                "has no parent folder, so its mount cannot be told".to_string(),
+            ));
+        };
+        let parent_device = (self.probe.device)(parent).map_err(|e| {
+            volume(format!(
+                "cannot be told mounted: its parent folder {}",
+                unreadable(&e)
+            ))
+        })?;
+        if device == parent_device {
+            return Err(volume(
+                "is not mounted: it lies on its parent folder's device".to_string(),
+            ));
+        }
+        let root = |why: String| Doubt::new("the lock root", &self.lock_root, why);
+        folder(&self.lock_root).map_err(root)?;
+        let root_device = (self.probe.device)(&self.lock_root).map_err(|e| root(unreadable(&e)))?;
+        if root_device != device {
+            return Err(root("is not on the build volume".to_string()));
+        }
+        Ok(())
+    }
+}
+
+impl Slots for LockSlots {
+    fn hold(&self) -> Option<String> {
+        if let Some(reason) = self.gate_hold() {
+            return Some(reason);
+        }
+        if let Err(doubt) = self.volume_ready() {
+            return Some(doubt.hold());
+        }
+        let floor = self.floor_gib.saturating_mul(GIB);
+        match (self.probe.free_bytes)(&self.disk) {
+            Ok(free) if free < floor => return Some(below_floor(free, self.floor_gib)),
+            Ok(_) => {}
+            Err(e) => return Some(held("free space on the build volume", &unreadable(&e))),
+        }
+        let mut taken = 0;
+        for dir in self.dirs() {
+            match fs::symlink_metadata(&dir) {
+                Ok(_) => taken += 1,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Some(held("a slot's lock", &unreadable(&e))),
+            }
+        }
+        if taken < LOCK_DIRS.len() {
+            return None;
+        }
+        Some(format!("all {} slots busy", LOCK_DIRS.len()))
+    }
+
+    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
+        // Every refusal before `take_any` comes before any folder is made, so nothing was taken.
+        if !heavy_run::valid_name(holder) {
+            return Err(format!("{holder:?} cannot name a lock's holder"));
+        }
+        if self.gate_hold().is_some() || self.volume_ready().is_err() {
+            return Ok(None);
+        }
+        let dirs = self.dirs();
+        let free_before: Vec<&PathBuf> = dirs.iter().filter(|dir| absent(dir)).collect();
+        match heavy_run::take_any(&dirs, holder) {
+            Ok(lock) => Ok(lock.map(|lock| {
+                let line = lock.line().to_owned();
+                // From here the service owns the claim, and frees it only by this line.
+                (lock.keep(), line)
+            })),
+            // A take makes only a folder that was free before it. When every one of those is
+            // still absent (a lock root that went away reads so too), no lock of this run
+            // stands, so the run waits for a slot rather than keeping a claim nothing can free.
+            Err(_) if free_before.iter().all(|dir| absent(dir)) => Ok(None),
+            // Otherwise the failed take may have left its lock in place, so the claim is kept.
+            Err(e) => Err(format!("{e:#}")),
+        }
+    }
+
+    fn release(&self, slot: &Path, line: &str) -> Result<(), String> {
+        self.own_slot(slot)?;
+        let slot_shown = slot.display();
+        match heavy_run::release(slot, line) {
+            Release::Released => Ok(()),
+            Release::NotOurs(found) => Err(format!(
+                "left {slot_shown} in place: its holder file reads {:?}, not the run's line",
+                found.trim_end()
+            )),
+            Release::NoHolder => Err(format!(
+                "left {slot_shown} alone: it has no holder file, so it does not carry the run's \
+                 line"
+            )),
+            Release::Failed(why) => Err(format!("could not release {slot_shown}: {why}")),
+        }
+    }
+
+    fn holds(&self, slot: &Path, line: &str) -> Result<bool, String> {
+        self.own_slot(slot)?;
+        self.volume_ready().map_err(|doubt| doubt.named())?;
+        let holder = slot.join(HOLDER_FILE);
+        match fs::read_to_string(&holder) {
+            Ok(found) => Ok(found == line),
+            Err(e) if e.kind() == ErrorKind::NotFound => match fs::symlink_metadata(slot) {
+                // A release that removed the holder file but not the folder leaves it so, and
+                // false would record free a slot whose folder still blocks every take.
+                Ok(_) => Err(format!(
+                    "the lock folder {} stands with no holder file; a release may have stopped \
+                     half way",
+                    slot.display()
+                )),
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    // A volume or lock root that went away between the reads also reads as not
+                    // found, and false would let a reconcile record the lock free. No test
+                    // reaches this race; the check before the read covers the steady case.
+                    self.volume_ready().map_err(|doubt| doubt.named())?;
+                    Ok(false)
+                }
+                Err(e) => Err(format!("cannot read {}: {e}", slot.display())),
+            },
+            Err(e) => Err(format!("cannot read {}: {e}", holder.display())),
+        }
+    }
+}
+
+/// `path` does not exist; any doubt reads as present.
+fn absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
+}
+
+/// `path` is an existing folder; otherwise why not, as words that follow its name.
+fn folder(path: &Path) -> Result<(), String> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err("is not a folder".to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err("is missing".to_string()),
+        Err(e) => Err(unreadable(&e)),
+    }
+}
+
+/// Why a check that could not answer, or a missing place, holds admission: `what` and `why`,
+/// never a path.
+fn held(what: &str, why: &str) -> String {
+    format!("{what} {why}, so nothing is admitted")
+}
+
+fn unreadable(e: &io::Error) -> String {
+    format!("cannot be read ({e})")
+}
+
+fn below_floor(free: u64, floor_gib: u64) -> String {
+    let free_gib = free / GIB;
+    format!("free space on the build volume is {free_gib} GiB, below the floor of {floor_gib} GiB")
+}
+
+/// The id of the device that holds `path`, following a symbolic link.
+pub fn device_of(path: &Path) -> io::Result<u64> {
+    fs::metadata(path).map(|meta| meta.dev())
+}
+
+/// The bytes an unprivileged writer may still use on the volume that holds `path`: statvfs's
+/// available blocks times its fragment size, as `df` shows them.
+pub fn volume_free_bytes(path: &Path) -> io::Result<u64> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "the path holds a NUL byte"))?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c_path` is a NUL-terminated path and `stat` has room for one statvfs, which
+    // statvfs(3) fills when it returns 0.
+    if unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    let free = u128::from(stat.f_bavail) * u128::from(stat.f_frsize);
+    Ok(u64::try_from(free).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::heavy_queue::config::tests::GOOD;
+    use crate::heavy_run::Outcome;
+
+    /// An owned folder with a build volume, a lock root and the gate marker's place inside it.
+    struct Place {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        disk: PathBuf,
+        locks: PathBuf,
+        marker: PathBuf,
+        config: Config,
+    }
+
+    fn place() -> Place {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let disk = root.join("disk");
+        let locks = root.join("locks");
+        fs::create_dir(&disk).unwrap();
+        fs::create_dir(&locks).unwrap();
+        let marker = root.join("gate-e2e-running");
+        let mut config = Config::parse(GOOD).unwrap();
+        config.disk = disk.clone();
+        config.gate_marker = marker.clone();
+        config.state_dir = root.join("state");
+        assert_eq!(config.floor_gib, 25);
+        Place {
+            _tmp: tmp,
+            root,
+            disk,
+            locks,
+            marker,
+            config,
+        }
+    }
+
+    fn plenty(_: &Path) -> io::Result<u64> {
+        Ok(u64::MAX)
+    }
+
+    /// One byte short of the 25 GiB floor.
+    fn scarce(_: &Path) -> io::Result<u64> {
+        Ok(25 * GIB - 1)
+    }
+
+    /// Exactly the floor, which admits.
+    fn at_floor(_: &Path) -> io::Result<u64> {
+        Ok(25 * GIB)
+    }
+
+    fn unreadable(_: &Path) -> io::Result<u64> {
+        Err(io::Error::other("statvfs failed"))
+    }
+
+    /// The owned volume and lock root read as one mounted device, every other folder as the
+    /// boot disk's.
+    fn mounted(path: &Path) -> io::Result<u64> {
+        Ok(if path.ends_with("disk") || path.ends_with("locks") {
+            2
+        } else {
+            1
+        })
+    }
+
+    fn probe(free_bytes: fn(&Path) -> io::Result<u64>) -> Probe {
+        Probe {
+            free_bytes,
+            device: mounted,
+        }
+    }
+
+    fn slots(p: &Place) -> LockSlots {
+        LockSlots::new(&p.config, p.locks.clone()).with_probe(probe(plenty))
+    }
+
+    /// Takes read access from `dir` until the guard drops, so the temporary folder can go.
+    struct Unreadable(PathBuf);
+
+    impl Unreadable {
+        fn new(dir: &Path) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+            Self(dir.to_path_buf())
+        }
+    }
+
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// A lock another session holds, made by hand.
+    fn held_by(dir: &Path, line: &str) {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join(HOLDER_FILE), line).unwrap();
+    }
+
+    fn holder_of(dir: &Path) -> String {
+        fs::read_to_string(dir.join(HOLDER_FILE)).unwrap()
+    }
+
+    /// A hold reason, checked to name no path of the owned folder.
+    fn hold_of(p: &Place, s: &LockSlots) -> Option<String> {
+        let reason = s.hold();
+        if let Some(reason) = &reason {
+            assert!(
+                !reason.contains(p.root.to_str().unwrap()),
+                "the reason names a path: {reason}"
+            );
+        }
+        reason
+    }
+
+    #[test]
+    fn a_take_writes_heavy_runs_line_and_a_release_by_that_line_frees_it() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(slot, dirs[0]);
+        assert!(
+            line.starts_with(&format!("ada run=r1 pid={} token=", std::process::id())),
+            "{line:?}"
+        );
+        let token = line.trim_end().rsplit("token=").next().unwrap();
+        assert_eq!(token.len(), 16, "{line:?}");
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()), "{line:?}");
+        assert!(
+            line.ends_with('\n') && line.lines().count() == 1,
+            "{line:?}"
+        );
+        assert_eq!(holder_of(&slot), line, "the holder file is the exact line");
+        assert_eq!(s.holds(&slot, &line), Ok(true));
+        s.release(&slot, &line).unwrap();
+        assert!(!slot.exists(), "the lock is gone");
+        assert_eq!(s.holds(&slot, &line), Ok(false));
+        assert!(!dirs[1].exists(), "the second slot was never made");
+    }
+
+    #[test]
+    fn each_take_has_a_fresh_token() {
+        let p = place();
+        let s = slots(&p);
+        let (slot, first) = s.take("ada run=r1").unwrap().unwrap();
+        s.release(&slot, &first).unwrap();
+        let (_, second) = s.take("ada run=r1").unwrap().unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_second_take_gets_the_other_slot_and_a_third_finds_none() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        let (a, a_line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(hold_of(&p, &s), None, "one slot is still free");
+        let (b, b_line) = s.take("bo run=r2").unwrap().unwrap();
+        assert_eq!((&a, &b), (&dirs[0], &dirs[1]));
+        assert_eq!(hold_of(&p, &s).as_deref(), Some("all 2 slots busy"));
+        assert_eq!(s.take("cy run=r3").unwrap(), None);
+        assert_eq!(holder_of(&a), a_line);
+        assert_eq!(holder_of(&b), b_line);
+        assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 2, "no third lock");
+        s.release(&a, &a_line).unwrap();
+        assert_eq!(hold_of(&p, &s), None);
+        let (again, _) = s.take("cy run=r3").unwrap().unwrap();
+        assert_eq!(again, dirs[0], "the freed first slot is taken first");
+    }
+
+    #[test]
+    fn a_foreign_or_empty_lock_folder_is_busy_and_never_taken_or_removed() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        fs::create_dir(&dirs[1]).unwrap();
+        assert_eq!(hold_of(&p, &s).as_deref(), Some("all 2 slots busy"));
+        assert_eq!(s.take("ada run=r1").unwrap(), None);
+        let err = s
+            .release(&dirs[0], "ada run=r1 pid=7 token=00000000000000ff\n")
+            .unwrap_err();
+        assert!(err.contains("other pid=1 token=x"), "{err}");
+        let err = s.release(&dirs[1], "other pid=1 token=x\n").unwrap_err();
+        assert!(err.contains("no holder file"), "{err}");
+        assert_eq!(holder_of(&dirs[0]), "other pid=1 token=x\n");
+        assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 1);
+        assert!(dirs[1].is_dir(), "the empty lock folder stays");
+        assert_eq!(fs::read_dir(&dirs[1]).unwrap().count(), 0);
+        let err = s.holds(&dirs[1], "other pid=1 token=x\n").unwrap_err();
+        assert!(err.contains("stands with no holder file"), "{err}");
+    }
+
+    #[test]
+    fn a_release_with_another_line_refuses_and_leaves_the_lock() {
+        let p = place();
+        let s = slots(&p);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        for wrong in [
+            "ada run=r1 pid=1 token=0000000000000000\n".to_string(),
+            line.trim_end().to_string(),
+            format!("{line}\n"),
+        ] {
+            let err = s.release(&slot, &wrong).unwrap_err();
+            assert!(err.contains("not the run's line"), "{err}");
+            assert_eq!(holder_of(&slot), line, "the lock is untouched");
+        }
+        s.release(&slot, &line).unwrap();
+        assert!(!slot.exists());
+    }
+
+    #[test]
+    fn a_lock_outside_the_root_is_never_read_or_released() {
+        let p = place();
+        let s = slots(&p);
+        let elsewhere = p.root.join(LOCK_DIRS[0]);
+        held_by(&elsewhere, "ada run=r1 pid=7 token=00000000000000ff\n");
+        let line = holder_of(&elsewhere);
+        assert!(s.holds(&elsewhere, &line).is_err());
+        assert!(s.release(&elsewhere, &line).is_err());
+        assert_eq!(holder_of(&elsewhere), line);
+    }
+
+    #[test]
+    fn holds_matches_the_exact_line_and_errs_when_the_lock_root_is_gone() {
+        let p = place();
+        let s = slots(&p);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(s.holds(&slot, &line), Ok(true));
+        assert_eq!(s.holds(&slot, line.trim_end()), Ok(false));
+        assert_eq!(s.holds(&slot, "ada run=r1 pid=1 token=0\n"), Ok(false));
+        let replacement = "replacement pid=2 token=y\n";
+        fs::write(slot.join(HOLDER_FILE), replacement).unwrap();
+        assert_eq!(s.holds(&slot, &line), Ok(false), "a replacement");
+        fs::remove_file(slot.join(HOLDER_FILE)).unwrap();
+        fs::remove_dir(&slot).unwrap();
+        assert_eq!(s.holds(&slot, &line), Ok(false), "the line is gone");
+        fs::remove_dir(&p.locks).unwrap();
+        let err = s.holds(&slot, &line).unwrap_err();
+        assert!(err.contains("lock root"), "{err}");
+        assert!(err.contains("is missing"), "{err}");
+        fs::write(&p.locks, "").unwrap();
+        let err = s.holds(&slot, &line).unwrap_err();
+        assert!(err.contains("not a folder"), "{err}");
+    }
+
+    #[test]
+    fn hold_is_none_when_every_check_passes() {
+        let p = place();
+        assert_eq!(hold_of(&p, &slots(&p)), None);
+        let s = slots(&p).with_probe(probe(at_floor));
+        assert_eq!(hold_of(&p, &s), None, "the floor itself admits");
+    }
+
+    #[test]
+    fn the_gate_marker_holds_admission() {
+        let p = place();
+        let s = slots(&p);
+        fs::write(&p.marker, "").unwrap();
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("gate"), "{reason}");
+        assert_eq!(
+            s.take("ada run=r1"),
+            Ok(None),
+            "a take checks the marker again"
+        );
+        assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_gate_marker_holds_admission_and_takes_nothing() {
+        let p = place();
+        let s = slots(&p);
+        let gate = p.root.join("gate");
+        fs::create_dir(&gate).unwrap();
+        let mut config = p.config.clone();
+        config.gate_marker = gate.join("gate-e2e-running");
+        let s2 = LockSlots::new(&config, p.locks.clone()).with_probe(probe(plenty));
+        let _guard = Unreadable::new(&gate);
+        let reason = hold_of(&p, &s2).unwrap();
+        assert!(reason.contains("gate's marker cannot be read"), "{reason}");
+        assert_eq!(s2.take("ada run=r1"), Ok(None));
+        assert_eq!(hold_of(&p, &s), None, "the other marker's place admits");
+    }
+
+    #[test]
+    fn a_volume_that_is_not_mounted_holds_takes_nothing_and_holds_errs() {
+        let p = place();
+        let (slot, line) = slots(&p).take("ada run=r1").unwrap().unwrap();
+        // The owned folders are not mount points, so the system's own device ids show it.
+        let s = LockSlots::new(&p.config, p.locks.clone()).with_probe(Probe {
+            free_bytes: plenty,
+            device: device_of,
+        });
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("build volume is not mounted"), "{reason}");
+        assert_eq!(s.take("bo run=r2"), Ok(None));
+        assert!(!s.dirs()[1].exists(), "nothing was made");
+        let err = s.holds(&slot, &line).unwrap_err();
+        assert!(err.contains("is not mounted"), "{err}");
+        assert_eq!(holder_of(&slot), line, "the lock stays");
+    }
+
+    #[test]
+    fn a_lock_root_off_the_volume_holds_and_holds_errs() {
+        let p = place();
+        let off = p.root.join("elsewhere");
+        fs::create_dir(&off).unwrap();
+        let s = LockSlots::new(&p.config, off.clone()).with_probe(probe(plenty));
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(
+            reason.contains("lock root is not on the build volume"),
+            "{reason}"
+        );
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert_eq!(fs::read_dir(&off).unwrap().count(), 0);
+        let slot = off.join(LOCK_DIRS[0]);
+        assert!(
+            s.holds(&slot, "ada run=r1 pid=7 token=00000000000000ff\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_failed_take_that_left_nothing_takes_nothing() {
+        let p = place();
+        let s = slots(&p);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p.locks, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let taken = s.take("ada run=r1");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p.locks, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(
+            taken,
+            Ok(None),
+            "no folder could be made, so no claim is kept"
+        );
+        assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_slot_holds_admission() {
+        let p = place();
+        let s = slots(&p);
+        let _guard = Unreadable::new(&p.locks);
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("a slot's lock cannot be read"), "{reason}");
+    }
+
+    #[test]
+    fn free_space_below_the_floor_or_unreadable_holds_admission() {
+        let p = place();
+        let reason = hold_of(&p, &slots(&p).with_probe(probe(scarce))).unwrap();
+        assert!(
+            reason.contains("24 GiB") && reason.contains("below the floor of 25 GiB"),
+            "{reason}"
+        );
+        let reason = hold_of(&p, &slots(&p).with_probe(probe(unreadable))).unwrap();
+        assert!(
+            reason.contains("cannot be read") && reason.contains("statvfs failed"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_volume_or_lock_root_holds_admission() {
+        let p = place();
+        let s = slots(&p);
+        fs::remove_dir(&p.disk).unwrap();
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("build volume is missing"), "{reason}");
+        fs::write(&p.disk, "").unwrap();
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("build volume is not a folder"), "{reason}");
+        fs::remove_file(&p.disk).unwrap();
+        fs::create_dir(&p.disk).unwrap();
+        assert_eq!(hold_of(&p, &s), None);
+        fs::remove_dir(&p.locks).unwrap();
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("lock root is missing"), "{reason}");
+        fs::write(&p.locks, "").unwrap();
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("lock root is not a folder"), "{reason}");
+    }
+
+    #[test]
+    fn holds_errs_when_the_volume_is_missing() {
+        let p = place();
+        let s = slots(&p);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        fs::remove_dir(&p.disk).unwrap();
+        let err = s.holds(&slot, &line).unwrap_err();
+        assert!(
+            err.contains("build volume") && err.contains("is missing"),
+            "{err}"
+        );
+        assert_eq!(holder_of(&slot), line);
+    }
+
+    #[test]
+    fn a_take_under_a_missing_lock_root_takes_nothing_and_makes_nothing() {
+        let p = place();
+        let s = slots(&p);
+        fs::remove_dir(&p.locks).unwrap();
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert!(!p.locks.exists(), "the lock root was not made");
+    }
+
+    #[test]
+    fn a_holder_that_is_not_one_line_is_refused_before_any_folder_is_made() {
+        let p = place();
+        let s = slots(&p);
+        for holder in ["", " ", "-x", "ada\nforged pid=1"] {
+            assert!(s.take(holder).is_err(), "{holder:?}");
+        }
+        assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn statvfs_reads_free_space_and_fails_on_a_missing_path() {
+        let p = place();
+        assert!(volume_free_bytes(&p.disk).unwrap() > 0);
+        let missing = p.root.join("no-such-folder");
+        let err = volume_free_bytes(&missing).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound, "{err}");
+    }
+
+    #[test]
+    fn the_lock_root_comes_from_the_checkouts_heavy_run_file() {
+        let p = place();
+        let main = p.root.join("main");
+        fs::create_dir_all(main.join(".hylla")).unwrap();
+        let err = LockSlots::for_checkout(&p.config, &main).unwrap_err();
+        assert!(err.contains(heavy_run::ROOT_FILE), "{err}");
+        assert!(err.contains("is missing"), "{err}");
+        fs::write(
+            main.join(heavy_run::ROOT_FILE),
+            format!("lock_root = \"{}\"\n", p.locks.display()),
+        )
+        .unwrap();
+        let s = LockSlots::for_checkout(&p.config, &main).unwrap();
+        assert_eq!(s.lock_root(), p.locks);
+        assert_eq!(s.dirs(), heavy_run::lock_dirs(&main).unwrap());
+    }
+
+    #[test]
+    fn a_lock_heavy_run_takes_is_busy_to_the_queue() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        let theirs = heavy_run::take(&dirs[0], "me").unwrap().unwrap();
+        let their_line = holder_of(&dirs[0]);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(slot, dirs[1], "the queue takes the slot heavy-run left");
+        assert_eq!(hold_of(&p, &s).as_deref(), Some("all 2 slots busy"));
+        assert_eq!(s.take("bo run=r2").unwrap(), None);
+        assert!(s.release(&dirs[0], &line).is_err());
+        assert_eq!(s.holds(&dirs[0], &line), Ok(false));
+        assert_eq!(holder_of(&dirs[0]), their_line, "heavy-run's lock stays");
+        assert_eq!(theirs.release(), Release::Released);
+        assert_eq!(hold_of(&p, &s), None);
+        s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn a_lock_the_queue_takes_is_busy_to_heavy_run_and_named_by_its_status() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        let (a, a_line) = s.take("ada run=r1").unwrap().unwrap();
+        let status = heavy_run::status(&a);
+        let expected = format!("held: {} by {}", a.display(), a_line.trim_end());
+        assert_eq!(status, expected);
+        assert!(status.contains("by ada run=r1 pid="), "{status}");
+        assert_eq!(heavy_run::holder(&a), a_line.trim_end());
+        assert_eq!(heavy_run::take(&a, "me").unwrap().map(|l| l.keep()), None);
+        let (b, b_line) = s.take("bo run=r2").unwrap().unwrap();
+        let statuses = heavy_run::statuses(&dirs);
+        assert!(statuses.contains("by bo run=r2 pid="), "{statuses}");
+        let program = ["true".to_string()];
+        let outcome = heavy_run::heavy_run(&dirs, "me", None, &program).unwrap();
+        let a_held = a_line.trim_end().to_string();
+        let b_held = b_line.trim_end().to_string();
+        assert_eq!(
+            outcome,
+            Outcome::Refused {
+                holders: vec![a_held, b_held]
+            }
+        );
+        assert_eq!(
+            heavy_run::release(&a, "me pid=1 token=0000000000000000\n"),
+            Release::NotOurs(a_line.clone()),
+            "heavy-run's release leaves the queue's lock"
+        );
+        assert_eq!(holder_of(&a), a_line);
+        s.release(&a, &a_line).unwrap();
+        s.release(&b, &b_line).unwrap();
+        assert!(!a.exists() && !b.exists());
+    }
+}

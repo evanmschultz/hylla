@@ -1,10 +1,13 @@
-//! **Fixture proof only.** The heavy queue service with the fixture runner and real lock-folder
-//! slots, building the dependency-free `hq-fixture` package with the pinned cargo under the
-//! deny-default profile. Every folder is a temporary one the test owns: the fixture `ROOT` (with a
-//! level between it and `RUN`, so the ancestor config test plants only in an owned folder), the
-//! service state and the lock root. Nothing touches the build volume, the home folder or the board.
-//! No agent checkout code runs, and nothing here shows same-user immutability, production identity
-//! or a Ghostty speedup.
+//! **Fixture proof only.** The heavy queue service with the fixture runner and the production
+//! lock-folder slots ([`LockSlots`]) under an owned lock root, building the dependency-free
+//! `hq-fixture` package with the pinned cargo under the deny-default profile. Every folder is a
+//! temporary one the test owns: the fixture `ROOT` (with a level between it and `RUN`, so the
+//! ancestor config test plants only in an owned folder), the service state and the lock root.
+//! Nothing touches the build volume, the home folder or the board. The slots read the owned volume
+//! through a probe that reports it mounted with room to spare, so the host's free space and mounts
+//! never decide a job; the slots' own tests cover the floor and the mount. No agent checkout code
+//! runs, and nothing here shows
+//! same-user immutability, production identity or a Ghostty speedup.
 //!
 //! The pinned rustc is `HQ_FIXTURE_RUSTC` when set, else the `rustc` beside the cargo that built
 //! this test. It reaches the fixture only through the parsed service config's `fixture_rustc` key,
@@ -29,7 +32,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -47,11 +49,12 @@ use xtask::heavy_queue::fixture_runner::{
     CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, sha256_file,
 };
 use xtask::heavy_queue::identity::{Credential, Issuer};
+use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
 use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
 use xtask::heavy_queue::request::{Facts, Request};
 use xtask::heavy_queue::service::{self, FactsReader, Parts, Runner, Service, Slots};
 use xtask::heavy_queue::store::{RunId, State};
-use xtask::heavy_run::{self, HOLDER_FILE, Release};
+use xtask::heavy_run::{self, HOLDER_FILE};
 
 #[path = "support/heavy_issuer.rs"]
 #[allow(dead_code)]
@@ -320,64 +323,57 @@ impl Prepared {
     }
 }
 
-/// One slot, as `heavy-run` takes it: a lock folder with a holder file, under an owned lock root.
-struct LockSlots {
+/// The owned `disk` and `locks` folders read as one mounted device with room to spare, every other
+/// folder as the boot disk's.
+const OWNED_VOLUME: Probe = Probe {
+    free_bytes: |_| Ok(u64::MAX),
+    device: |path| {
+        Ok(if path.ends_with("disk") || path.ends_with("locks") {
+            2
+        } else {
+            1
+        })
+    },
+};
+
+/// The production slots under an owned lock root, with each take and release recorded with
+/// the slot and the exact line. Another holder keeps the second slot for the whole test, so
+/// every job takes the first, `dir`.
+struct RecordedSlots {
+    slots: LockSlots,
     dir: PathBuf,
-    /// Each take and release, with the slot and the exact line.
     events: Mutex<Vec<(&'static str, PathBuf, String)>>,
 }
 
-impl LockSlots {
+impl RecordedSlots {
     fn events(&self) -> Vec<(&'static str, PathBuf, String)> {
         self.events.lock().unwrap().clone()
     }
 }
 
-impl Slots for LockSlots {
+impl Slots for RecordedSlots {
     fn hold(&self) -> Option<String> {
-        self.dir.exists().then(|| "all 1 slots busy".to_string())
+        self.slots.hold()
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
-        let Some(lock) = heavy_run::take(&self.dir, holder).map_err(|e| format!("{e:#}"))? else {
-            return Ok(None);
-        };
-        let line = fs::read_to_string(self.dir.join(HOLDER_FILE));
-        // The service owns the claim from here; a failed read keeps the lock in place.
-        let dir = lock.keep();
-        let line = line.map_err(|e| format!("cannot read the line just written: {e}"))?;
-        self.events
-            .lock()
-            .unwrap()
-            .push(("take", dir.clone(), line.clone()));
-        Ok(Some((dir, line)))
+        let taken = self.slots.take(holder)?;
+        if let Some((slot, line)) = &taken {
+            let event = ("take", slot.clone(), line.clone());
+            self.events.lock().unwrap().push(event);
+        }
+        Ok(taken)
     }
 
     fn release(&self, slot: &Path, line: &str) -> Result<(), String> {
-        if slot != self.dir {
-            return Err(format!("{} is not this slot", slot.display()));
-        }
-        match heavy_run::release(slot, line) {
-            Release::Released => {
-                self.events
-                    .lock()
-                    .unwrap()
-                    .push(("release", slot.to_path_buf(), line.to_string()));
-                Ok(())
-            }
-            other => Err(format!("{other:?}")),
-        }
+        self.slots.release(slot, line)?;
+        let event = ("release", slot.to_path_buf(), line.to_string());
+        self.events.lock().unwrap().push(event);
+        Ok(())
     }
 
     fn holds(&self, slot: &Path, line: &str) -> Result<bool, String> {
-        if slot != self.dir {
-            return Ok(false);
-        }
-        match fs::read_to_string(slot.join(HOLDER_FILE)) {
-            Ok(found) => Ok(found == line),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.to_string()),
-        }
+        self.slots.holds(slot, line)
     }
 }
 
@@ -413,7 +409,7 @@ impl FactsReader for LaneFacts {
 struct Fixture {
     service: Option<Service>,
     runner: Arc<FixtureRunner>,
-    slots: Arc<LockSlots>,
+    slots: Arc<RecordedSlots>,
     config: Config,
     lanes: BTreeMap<String, PathBuf>,
     creds: BTreeMap<String, Credential>,
@@ -463,7 +459,11 @@ impl Fixture {
             socket.display()
         );
         let runner = Arc::new(FixtureRunner::new(prepared.job.clone()));
-        let slots = Arc::new(LockSlots {
+        let other = locks.join(heavy_run::LOCK_DIRS[1]);
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join(HOLDER_FILE), "other-session pid=1 token=x\n").unwrap();
+        let slots = Arc::new(RecordedSlots {
+            slots: LockSlots::new(&config, locks.clone()).with_probe(OWNED_VOLUME),
             dir: locks.join(heavy_run::LOCK_DIRS[0]),
             events: Mutex::default(),
         });

@@ -57,7 +57,8 @@ pub struct Facts {
     pub build_folder: Option<PathBuf>,
     /// Whether that build folder exists as a folder.
     pub build_folder_is_dir: bool,
-    /// Whether the checkout's `.hylla/cargo-build.toml` holds `[build] jobs`.
+    /// Whether the checkout's `.hylla/cargo-build.toml` caps `[build] jobs` at an integer from 1 to
+    /// 6, the cap every builder run beside the gate keeps. A reader sets it only on that proof.
     pub jobs_capped: bool,
     /// The service's own environment; only the [`BASE_ENV`] keys are taken from it.
     pub service_env: Vec<(String, String)>,
@@ -209,7 +210,9 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
         return refuse(format!("{} is not an existing folder", folder.display()));
     }
     if !facts.jobs_capped {
-        return refuse("the checkout's .hylla/cargo-build.toml has no [build] jobs".into());
+        return refuse(
+            "the checkout's .hylla/cargo-build.toml has no [build] jobs of at most 6".into(),
+        );
     }
     Ok(())
 }
