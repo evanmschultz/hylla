@@ -30,6 +30,9 @@ pub mod owned;
 #[cfg(unix)]
 pub mod protocol;
 pub mod request;
+// Each run's owned folders, made and removed with Unix file modes.
+#[cfg(unix)]
+pub mod run_home;
 // The peer check reads getpeereid, through the macOS-only libc dependency.
 #[cfg(target_os = "macos")]
 pub mod service;

@@ -1163,6 +1163,25 @@ fn a_binary_that_differs_from_its_reviewed_digest_is_refused_at_the_pin() {
     }
 }
 
+/// A toolchain in a Cargo or rustup home is refused before any of its binaries runs.
+#[test]
+fn a_toolchain_in_a_cargo_or_rustup_home_is_refused_at_the_pin() {
+    let fake = FakeInputs::new();
+    let reviewed = reviewed_of(&fake.toolchain);
+    let err = Toolchain::pin(
+        Path::new("/opt/u/.cargo/bin/rustc"),
+        &reviewed,
+        &fake.layout,
+    )
+    .unwrap_err();
+    assert!(err.contains("in a .cargo folder"), "{err}");
+    let moved = fake.layout.root.join(".rustup").join("tc");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&fake.toolchain.tc, &moved).unwrap();
+    let err = Toolchain::from_sysroot(&moved, &reviewed).unwrap_err();
+    assert!(err.contains("in a .rustup folder"), "{err}");
+}
+
 #[test]
 fn a_binary_that_differs_from_its_reviewed_digest_is_refused_at_dispatch() {
     for tool in [Tool::Rustc, Tool::Cargo] {

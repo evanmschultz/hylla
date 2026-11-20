@@ -42,6 +42,20 @@
 //! what its submit admitted, ends cancelled with the reason before any write of its admission and
 //! before any slot is taken, and the runs behind it go on.
 //!
+//! Each admitted run gets its own folders under `state_dir` ([`RunHome`]): its `CARGO_HOME`, its
+//! `HOME` and its `TMPDIR`, named in the run's environment by the submit check. They are made
+//! fresh once the run's slot claim is recorded, so they live with that claim: they go when the
+//! claim is recorded free, and stay with a claim an uncertain end keeps. Making them is part of
+//! the admission, so a failure there ends the admission with the claim kept, as any other failure
+//! after the take. Only folders whose owner file names the run are removed, so a leftover a make
+//! refused is never deleted; at start the service also removes each run's folders whose claim is
+//! no longer open, since a crash between the release and the removal leaves them behind.
+//!
+//! A runner that starts the request's own program starts it only through
+//! [`Admitted::command`], with the checked environment and working directory. The fixture runner
+//! starts no request's program: it runs its own reviewed job in its own owned folders with its own
+//! cleared environment, so the admitted environment and folders do not reach that job.
+//!
 //! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
 //! service with stand-ins and no real job starts.
 
@@ -67,7 +81,8 @@ use super::identity::{Credential, Issuer, Principal};
 use super::outbox::{ClientReport, Delivery, EventId, EventKind, Outbox, Record};
 use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow};
-use super::request::{self, Admitted, Facts, Request, valid_holder, valid_key};
+use super::request::{self, Admitted, Facts, Request, RunHome, valid_holder, valid_key};
+use super::run_home;
 use super::store::{
     Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
 };
@@ -467,6 +482,23 @@ pub fn start(parts: Parts) -> Result<Service> {
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
     store.sweep(now, &Limits::default())?;
+    let runs = store.runs()?;
+    let claim_open = |owner: &str| {
+        runs.iter()
+            .any(|m| m.id.to_string() == owner && m.lock_released_at.is_none())
+    };
+    for swept in run_home::sweep(&state_dir, claim_open) {
+        match swept {
+            run_home::Swept::Removed { root, owner } => audit.write(
+                "home-swept",
+                json!({ "id": owner, "path": root.display().to_string() }),
+            ),
+            run_home::Swept::Left { root, why } => audit.write(
+                "home-left",
+                json!({ "path": root.display().to_string(), "error": why }),
+            ),
+        }
+    }
 
     let socket = state_dir.join(SOCKET_FILE);
     // This service holds serve.lock, so a socket file here is a dead service's.
@@ -1134,6 +1166,12 @@ impl Shared {
             self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
             return Admission::Next;
         }
+        // Only now, so the folders exist only while a recorded claim can account for them.
+        if let Err(why) = run_home::create(&admitted.home, &id.to_string()) {
+            let e = anyhow!("making the run's owned folders failed: {why}");
+            self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
+            return Admission::Next;
+        }
         self.audit.write(
             "admitted",
             json!({
@@ -1391,6 +1429,18 @@ impl Shared {
         }
     }
 
+    /// Removes run `meta`'s owned folders, once its claim is recorded free. A failure, or folders
+    /// another run or no run made, is audited, and the folders stay for the operator.
+    fn remove_home(&self, meta: &Meta) {
+        let home = RunHome::of(&self.config.state_dir, &meta.holder, &meta.key);
+        if let Err(why) = run_home::remove(&home, &meta.id.to_string()) {
+            self.audit.write(
+                "home-left",
+                json!({ "id": meta.id.to_string(), "error": why }),
+            );
+        }
+    }
+
     /// Frees `slot` if its lock still carries `line`; a failure is audited and returned.
     fn release_slot(&self, id: RunId, slot: &Path, line: &str) -> std::result::Result<(), String> {
         self.slots.release(slot, line).inspect_err(|e| {
@@ -1613,7 +1663,10 @@ impl Shared {
         {
             match self.release_slot(id, &slot, &line) {
                 Ok(()) => match inner.store.mark_released(id, now) {
-                    Ok(()) => meta.lock_released_at = Some(now),
+                    Ok(()) => {
+                        meta.lock_released_at = Some(now);
+                        self.remove_home(&meta);
+                    }
                     // The lock is free but meta says open: a claim too many, never one too few.
                     // The end's recorded proof lets an operator's reconcile record it free.
                     Err(e) => self.error(&format!("recording the release of run {id}"), &e),
@@ -2517,6 +2570,10 @@ mod refused_tests;
 // The production lock-folder slots under an owned lock root, over the admission tests' harness.
 #[cfg(test)]
 mod lock_slots_tests;
+
+// Each run's owned CARGO_HOME and HOME, over the admission tests' harness.
+#[cfg(test)]
+mod home_tests;
 
 #[cfg(test)]
 mod tests {

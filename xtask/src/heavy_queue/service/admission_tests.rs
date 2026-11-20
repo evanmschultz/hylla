@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::protocol::Client;
-use crate::heavy_queue::request::JobsCap;
+use crate::heavy_queue::request::{JobEnv, JobsCap};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
@@ -32,6 +32,8 @@ const READ_LIMIT: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub(super) struct KeepRunner {
     starts: Mutex<Vec<RunId>>,
+    /// Every run each start was handed, in start order.
+    pub(super) runs: Mutex<Vec<StartRun>>,
     live: Mutex<HashMap<RunId, Completion>>,
     /// When set, each start records this child (pid, pgid, start time) before it returns.
     pub(super) spawn: Mutex<Option<(i32, i32, u64)>>,
@@ -48,6 +50,7 @@ pub(super) struct KeepRunner {
 impl Runner for KeepRunner {
     fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), StartError> {
         let id = run.id;
+        self.runs.lock().unwrap().push(run);
         let spawn = *self.spawn.lock().unwrap();
         if let Some((pid, pgid, start_time)) = spawn {
             if std::mem::take(&mut *self.fail_spawn_write.lock().unwrap()) {
@@ -225,6 +228,11 @@ impl FactsReader for LaneFacts {
                 .join(format!("hylla-build-{}", name.to_string_lossy()))
         });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
+        let service_env = vec![("LANG".to_string(), "C".to_string())];
+        let job = checkout
+            .clone()
+            .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
+            .ok_or_else(|| "the checkout does not resolve".to_string());
         Facts {
             main_checkout: self.main.clone(),
             checkout,
@@ -237,7 +245,10 @@ impl FactsReader for LaneFacts {
                 from: request.checkout.join(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
-            service_env: vec![("LANG".into(), "C".into())],
+            service_env,
+            job,
+            // The stand-in runner starts nothing, so nothing needs a dependency.
+            dependency_inputs: Ok(()),
         }
     }
 }

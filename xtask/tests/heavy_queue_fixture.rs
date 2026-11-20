@@ -9,13 +9,15 @@
 //! runs, and nothing here shows
 //! same-user immutability, production identity or a Ghostty speedup.
 //!
-//! The pinned rustc is `HQ_FIXTURE_RUSTC` when set, else the `rustc` beside the cargo that built
-//! this test. It reaches the fixture only through the parsed service config's `fixture_rustc` key,
-//! the route the service takes; the fixture refuses any toolchain that is not 1.99.0. The reviewed
-//! digests come from `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set, else the
-//! test computes them from the binaries it chose (the pinned rustc, and `bin/cargo` in that
-//! rustc's canonical sysroot, which is the cargo the fixture pins), so it is then its own reviewer
-//! and shows only that the digest route works, not that a person reviewed the bytes. A wrong
+//! The pinned rustc is `HQ_FIXTURE_RUSTC`, a 1.99.0 toolchain provisioned outside any Cargo or
+//! rustup home; with it unset every test here says so on stderr and passes without running, since
+//! the only other rustc at hand is the operator's own, which neither the service nor this test may
+//! read or run. It reaches the fixture only through the parsed service config's `fixture_rustc`
+//! key, the route the service takes; the fixture refuses any toolchain that is not 1.99.0. The
+//! reviewed digests come from `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set,
+//! else the test computes them from the binaries it chose (the pinned rustc, and `bin/cargo` in
+//! that rustc's canonical sysroot, which is the cargo the fixture pins), so it is then its own
+//! reviewer and shows only that the digest route works, not that a person reviewed the bytes. A wrong
 //! digest in the config makes no job.
 //!
 //! When a teardown finds a run that may not have ended (a failed join, an output reader whose pipe
@@ -44,14 +46,14 @@ use std::time::Duration;
 use serde_json::Value;
 use tempfile::TempDir;
 use xtask::heavy_queue::Config;
-use xtask::heavy_queue::config::valid_sha256;
+use xtask::heavy_queue::config::{tool_home_in, valid_sha256};
 use xtask::heavy_queue::fixture_runner::{
     CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, sha256_file,
 };
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
 use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
-use xtask::heavy_queue::request::{Facts, JobsCap, Request};
+use xtask::heavy_queue::request::{Facts, JobEnv, JobsCap, Request};
 use xtask::heavy_queue::service::{self, FactsReader, Parts, Runner, Service, Slots, TakeError};
 use xtask::heavy_queue::store::{RunId, State};
 use xtask::heavy_run::{self, HOLDER_FILE};
@@ -70,10 +72,22 @@ const JOIN_LIMIT: Duration = Duration::from_secs(30);
 /// The fixture source's message when a planted config was read.
 const PLANTED: &str = "hq-fixture: a planted cargo config was read";
 
+/// The variable that names the pinned rustc.
+const RUSTC_VAR: &str = "HQ_FIXTURE_RUSTC";
+
+/// The pinned rustc `HQ_FIXTURE_RUSTC` names, which lies in no Cargo or rustup home.
 fn pinned_rustc() -> PathBuf {
-    std::env::var_os("HQ_FIXTURE_RUSTC")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO")).with_file_name("rustc"))
+    let rustc = PathBuf::from(
+        std::env::var_os(RUSTC_VAR).unwrap_or_else(|| panic!("{RUSTC_VAR} is not set")),
+    );
+    if let Some(home) = tool_home_in(&rustc) {
+        panic!(
+            "{RUSTC_VAR} {} lies in a {home} folder; provision the toolchain apart from any Cargo \
+             or rustup home",
+            rustc.display()
+        );
+    }
+    rustc
 }
 
 /// The cargo the fixture pins: `bin/cargo` in the pinned rustc's canonical sysroot. The rustc
@@ -83,9 +97,15 @@ fn pinned_cargo() -> &'static Path {
     CARGO.get_or_init(|| {
         let rustc = pinned_rustc();
         check_digest(&rustc, &reviewed_rustc()).unwrap_or_else(|e| panic!("{e}"));
+        // An owned, empty home: a rustup proxy given in place of a toolchain's rustc then fails
+        // rather than reading the operator's rustup home.
+        let home = tempfile::tempdir().unwrap();
         let out = Command::new(&rustc)
             .args(["--print", "sysroot"])
             .env_clear()
+            .env("HOME", home.path())
+            .env("RUSTUP_HOME", home.path().join("rustup"))
+            .env("CARGO_HOME", home.path().join("cargo"))
             .output()
             .unwrap_or_else(|e| panic!("cannot run {} --print sysroot: {e}", rustc.display()));
         assert!(
@@ -99,6 +119,9 @@ fn pinned_cargo() -> &'static Path {
         let tc = Path::new(sysroot.trim())
             .canonicalize()
             .unwrap_or_else(|e| panic!("cannot resolve the sysroot {}: {e}", sysroot.trim()));
+        if let Some(home) = tool_home_in(&tc) {
+            panic!("the sysroot {} lies in a {home} folder", tc.display());
+        }
         tc.join("bin").join("cargo")
     })
 }
@@ -392,6 +415,11 @@ impl FactsReader for LaneFacts {
                 .join(format!("hylla-build-{}", name.to_string_lossy()))
         });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
+        let service_env = vec![("LANG".to_string(), "C".to_string())];
+        let job = checkout
+            .clone()
+            .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
+            .ok_or_else(|| "the checkout does not resolve".to_string());
         Facts {
             main_checkout: self.main.clone(),
             checkout,
@@ -404,7 +432,10 @@ impl FactsReader for LaneFacts {
                 from: request.checkout.join(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
-            service_env: vec![("LANG".into(), "C".into())],
+            service_env,
+            job,
+            // The fixture runner starts only its dependency-free fixture job.
+            dependency_inputs: Ok(()),
         }
     }
 }
@@ -610,6 +641,7 @@ impl Drop for Fixture {
 }
 
 #[test]
+#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn two_fixture_jobs_reuse_one_slot() {
     let fx = Fixture::new();
     let before = tree(&fx.prepared.layout().root);
@@ -642,6 +674,7 @@ fn two_fixture_jobs_reuse_one_slot() {
 }
 
 #[test]
+#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_failed_fixture_build_still_releases() {
     let fx = Fixture::with_body(BAD_BODY);
     let before = tree(&fx.prepared.layout().root);
@@ -679,6 +712,7 @@ enum Planted {
 /// `after_job` and, for a refusal, the planted file it names. The unsandboxed twins then show
 /// that cargo reads each plant without the profile.
 #[test]
+#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_planted_cargo_config_is_not_read_under_the_profile() {
     let (prepared, _state) = Prepared::alone();
     let job = &prepared.job;
@@ -774,6 +808,7 @@ fn a_planted_cargo_config_is_not_read_under_the_profile() {
 }
 
 #[test]
+#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
     let (rustc_sha256, cargo_sha256) = reviewed_digests();
     let wrong = "0".repeat(64);
@@ -810,6 +845,7 @@ fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
 }
 
 #[test]
+#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
     let fx = Fixture::new();
     let layout = fx.prepared.layout().clone();
@@ -946,6 +982,7 @@ impl Drop for Loopback {
 }
 
 #[test]
+#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn benign_controls_under_the_profile() {
     let (prepared, _state) = Prepared::alone();
     let job = &prepared.job;

@@ -17,17 +17,37 @@
 //! submit and again at dispatch. It does not contain the code a run executes: whoever can write in
 //! the bound worktree chooses that, and can change the chain between the dispatch check and the
 //! spawn.
+//!
+//! A run never sees the operator's Cargo home, home or temporary folder: the reader names one
+//! working directory and one environment ([`JobEnv`]) for the run, with an owned, empty `HOME`, an
+//! owned `CARGO_HOME` and an owned `TMPDIR` under the service's `state_dir` ([`RunHome`]) and
+//! `CARGO_NET_OFFLINE=true`, and checks cargo's config against exactly those. The check admits
+//! only that working directory and that environment, and [`Admitted::command`] starts the run with
+//! them and nothing else, so what was checked and what runs cannot differ. A job whose dependencies are not verified offline inputs
+//! is never qualified ([`Facts::dependency_inputs`]); no repository job has such inputs yet, so
+//! the production reader marks every one unqualified.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::Deserialize;
 
 use super::config::{Config, EXCLUDED_CI_JOBS};
 
-/// The environment keys the child takes from the service's own environment.
-pub const BASE_ENV: [&str; 5] = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"];
+/// The environment keys the child takes from the service's own environment. `HOME` and `TMPDIR`
+/// are never among them: the run gets an owned, empty home, so no cargo it starts can find the
+/// operator's Cargo home, and an owned temporary folder, so it shares no writable folder with the
+/// operator or another run.
+pub const BASE_ENV: [&str; 3] = ["USER", "LOGNAME", "LANG"];
+
+/// The folder under the config's `state_dir` that holds every run's owned folders.
+pub const RUN_HOMES_DIR: &str = "homes";
+
+/// Why a repository job is not qualified: no separately provisioned, verified read-only
+/// dependency inputs exist for it, and a job that would need the network never runs.
+pub const NO_OFFLINE_INPUTS: &str = "no verified offline dependency inputs";
 
 /// The only keys a request may add to the child's environment.
 pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
@@ -79,6 +99,86 @@ pub struct Facts {
     pub unreadable: Vec<String>,
     /// The service's own environment; only the [`BASE_ENV`] keys are taken from it.
     pub service_env: Vec<(String, String)>,
+    /// The run's controlled working directory and environment, as the reader computed them and
+    /// checked cargo's config against, or why it could not.
+    pub job: Result<JobEnv, String>,
+    /// Whether the job's dependencies come from verified offline inputs, or why not. A job whose
+    /// inputs are not proven is never qualified to run. A reader that qualifies a repository job
+    /// must also prove every cargo config above the run's working directory, which the production
+    /// reader never reads, since a folder there may be the operator's home.
+    pub dependency_inputs: Result<(), String>,
+}
+
+/// The folders the service owns for one run: its `CARGO_HOME`, its `HOME` and its `TMPDIR`, under
+/// `<state_dir>/homes/<holder>/key-<key>`. A key names one run of its holder, so the path is
+/// known before the run has a number, and the submit check, the dispatch recheck and the start
+/// all name the same folders. The `key-` prefix keeps a key of `.` or `..` a plain name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunHome {
+    pub root: PathBuf,
+}
+
+impl RunHome {
+    pub fn of(state_dir: &Path, holder: &str, key: &str) -> Self {
+        Self {
+            root: state_dir
+                .join(RUN_HOMES_DIR)
+                .join(holder)
+                .join(format!("key-{key}")),
+        }
+    }
+
+    /// The run's `CARGO_HOME`, made empty and private, so cargo reads no config and no cache of
+    /// the operator's.
+    pub fn cargo_home(&self) -> PathBuf {
+        self.root.join("cargo-home")
+    }
+
+    /// The run's `HOME`, made empty and read-only.
+    pub fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    /// The run's `TMPDIR`, made empty and private.
+    pub fn tmp(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+}
+
+/// The one working directory and the one environment a run is checked with and started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobEnv {
+    /// Where the run starts. Cargo reads the config of this folder and of every folder above it.
+    pub cwd: PathBuf,
+    /// The run's environment before the request's extras: the [`BASE_ENV`] keys the service has,
+    /// `PATH` from config, the owned `CARGO_HOME`, `HOME` and `TMPDIR`, and
+    /// `CARGO_NET_OFFLINE=true`.
+    pub env: BTreeMap<String, String>,
+    pub home: RunHome,
+}
+
+impl JobEnv {
+    /// The run of `request` started in `cwd` by a service whose own environment is
+    /// `service_env`. Only the [`BASE_ENV`] keys are taken from it; no other value is looked at.
+    pub fn new(
+        config: &Config,
+        request: &Request,
+        cwd: PathBuf,
+        service_env: &[(String, String)],
+    ) -> Self {
+        let home = RunHome::of(&config.state_dir, &request.holder, &request.key);
+        let mut env: BTreeMap<String, String> = service_env
+            .iter()
+            .filter(|(k, _)| BASE_ENV.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        env.insert("PATH".into(), config.path.clone());
+        env.insert("CARGO_HOME".into(), home.cargo_home().display().to_string());
+        env.insert("HOME".into(), home.home().display().to_string());
+        env.insert("TMPDIR".into(), home.tmp().display().to_string());
+        env.insert("CARGO_NET_OFFLINE".into(), "true".into());
+        Self { cwd, env, home }
+    }
 }
 
 /// A jobs cap and the file cargo reads it from.
@@ -95,11 +195,29 @@ pub struct Admitted {
     pub program: PathBuf,
     /// The arguments after the program.
     pub args: Vec<String>,
+    /// The working directory the reader checked cargo's config from.
     pub cwd: PathBuf,
-    /// The child's whole environment: the base keys, `PATH` from config, and allowed extras.
+    /// The child's whole environment: the reader's [`JobEnv::env`] and the allowed extras.
     pub env: BTreeMap<String, String>,
+    /// The run's owned folders, which the service makes at admission and removes with its claim.
+    pub home: RunHome,
     /// The jobs cap cargo will use for the run, as the check derived it.
     pub jobs: JobsCap,
+}
+
+impl Admitted {
+    /// The command that starts the run: a cleared environment holding exactly [`Admitted::env`],
+    /// in exactly [`Admitted::cwd`]. A runner starts a repository job only through this, so it
+    /// runs as it was checked.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .env_clear()
+            .envs(&self.env)
+            .current_dir(&self.cwd);
+        command
+    }
 }
 
 /// Why a request was denied, in plain words.
@@ -168,14 +286,49 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         &facts.service_env,
     )
     .map_err(Denied)?;
-    let env = child_env(config, &request.env, facts)?;
+    let job = check_job(config, request, facts, &cwd)?;
+    let env = child_env(&request.env, job)?;
+    // Last, so a job that passes every other check is named unqualified for this alone.
+    if let Err(why) = &facts.dependency_inputs {
+        return deny(format!("the job is not qualified to run: {why}"));
+    }
     Ok(Admitted {
         program,
         args: request.argv[1..].to_vec(),
         cwd,
         env,
+        home: job.home.clone(),
         jobs,
     })
+}
+
+/// The reader's run environment, started where the argv check says the run starts, and exactly
+/// the one the owned folders and the allow-list give: a reader that put anything else there is
+/// refused.
+fn check_job<'a>(
+    config: &Config,
+    request: &Request,
+    facts: &'a Facts,
+    cwd: &Path,
+) -> Result<&'a JobEnv, Denied> {
+    let job = match &facts.job {
+        Ok(job) => job,
+        Err(why) => return deny(format!("no controlled run environment: {why}")),
+    };
+    if job.cwd != cwd {
+        return deny(format!(
+            "the run would start in {}, not in {}, where its cargo config was read",
+            cwd.display(),
+            job.cwd.display()
+        ));
+    }
+    if *job != JobEnv::new(config, request, job.cwd.clone(), &facts.service_env) {
+        return deny(
+            "the run's environment is not the allow-list's keys with its own owned CARGO_HOME, \
+             HOME and TMPDIR, and CARGO_NET_OFFLINE",
+        );
+    }
+    Ok(job)
 }
 
 /// The checkout is the holder's one bound worktree, a live worktree, and neither main nor the
@@ -539,10 +692,11 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             _ => (arg, None),
         };
         let takes_value = match name {
-            "--locked" => {
+            "--locked" | "--frozen" => {
                 locked = true;
                 false
             }
+            "--offline" => false,
             "--workspace"
             | "--lib"
             | "--bins"
@@ -565,13 +719,16 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             return deny(format!("cargo flag {name:?} needs a value"));
         }
     }
+    // With CARGO_NET_OFFLINE=true in every run's env, --locked runs as --frozen.
     if !locked {
-        return deny("cargo needs --locked");
+        return deny("cargo needs --locked or --frozen");
     }
     Ok(())
 }
 
-/// `cargo xtask ci-job <name>`, the name on the config's list, nothing more.
+/// `cargo xtask ci-job <name>`, the name on the config's list, nothing more, and refused even
+/// then: the tracked `xtask` alias runs cargo with neither `--locked` nor `--frozen`, and the
+/// cargo runs a ci-job starts are not checked here, so any of them could rewrite `Cargo.lock`.
 fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
     let ["ci-job", name] = args else {
         return deny("cargo xtask runs only `ci-job <name>`, with nothing else");
@@ -581,7 +738,11 @@ fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
             "ci-job {name:?} is not on the config's ci_jobs list"
         ));
     }
-    Ok(())
+    deny(format!(
+        "ci-job {name:?} is not admitted: the tracked xtask alias runs cargo with neither \
+         --locked nor --frozen, and the cargo runs a ci-job starts are not checked, so any of them \
+         could rewrite Cargo.lock"
+    ))
 }
 
 /// `playwright test`, then test paths, `--grep` and `--project` only.
@@ -613,12 +774,11 @@ fn is_value(value: Option<&str>) -> bool {
     value.is_some_and(|v| !v.is_empty() && !v.starts_with('-'))
 }
 
-/// The child's cleared environment: base keys from the service, `PATH` from config, and the
-/// request's extras when every one is allowed.
+/// The child's cleared environment: the reader's run environment and the request's extras, when
+/// every one is allowed.
 fn child_env(
-    config: &Config,
     extras: &BTreeMap<String, String>,
-    facts: &Facts,
+    job: &JobEnv,
 ) -> Result<BTreeMap<String, String>, Denied> {
     if let Some(key) = extras.keys().find(|k| !EXTRA_ENV.contains(&k.as_str())) {
         return deny(format!(
@@ -626,13 +786,7 @@ fn child_env(
             EXTRA_ENV.join(", ")
         ));
     }
-    let mut env: BTreeMap<String, String> = facts
-        .service_env
-        .iter()
-        .filter(|(k, _)| BASE_ENV.contains(&k.as_str()))
-        .cloned()
-        .collect();
-    env.insert("PATH".into(), config.path.clone());
+    let mut env = job.env.clone();
     env.extend(extras.iter().map(|(k, v)| (k.clone(), v.clone())));
     Ok(env)
 }
@@ -671,7 +825,23 @@ mod tests {
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec(),
+            job: Ok(job()),
+            dependency_inputs: Ok(()),
         }
+    }
+
+    /// The run environment a reader computes for [`request`]'s run in `ADA`.
+    fn job() -> JobEnv {
+        let service_env = [
+            ("HOME", "/Users/u"),
+            ("USER", "u"),
+            ("LOGNAME", "u"),
+            ("TMPDIR", "/tmp/u"),
+            ("LANG", "C"),
+            ("SECRET", "s"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        JobEnv::new(&config(), &request(CARGO_OK), ADA.into(), &service_env)
     }
 
     fn cap(jobs: u32) -> JobsCap {
@@ -747,15 +917,10 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_ci_job_is_admitted() {
-        let admitted = check(
-            &config(),
-            &request(&["cargo", "xtask", "ci-job", "lint"]),
-            &facts(),
-        )
-        .unwrap();
-        assert_eq!(admitted.program, PathBuf::from("/opt/cargo/bin/cargo"));
-        assert_eq!(admitted.args, ["xtask", "ci-job", "lint"]);
+    fn a_listed_ci_job_is_refused_since_its_cargo_runs_are_not_locked() {
+        let why = denied_argv(&["cargo", "xtask", "ci-job", "lint"]);
+        assert!(why.contains("ci-job \"lint\" is not admitted"), "{why}");
+        assert!(why.contains("--locked nor --frozen"), "{why}");
     }
 
     #[test]
@@ -785,14 +950,17 @@ mod tests {
     }
 
     #[test]
-    fn the_child_env_is_cleared_to_base_keys_config_path_and_allowed_extras() {
+    fn the_child_env_is_cleared_to_base_keys_config_path_owned_homes_and_allowed_extras() {
         let mut req = request(CARGO_OK);
         req.env.insert("RUST_BACKTRACE".into(), "1".into());
-        let env = check(&config(), &req, &facts()).unwrap().env;
+        let admitted = check(&config(), &req, &facts()).unwrap();
+        let env = &admitted.env;
         let keys: Vec<&str> = env.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
             [
+                "CARGO_HOME",
+                "CARGO_NET_OFFLINE",
                 "HOME",
                 "LANG",
                 "LOGNAME",
@@ -802,8 +970,128 @@ mod tests {
                 "USER"
             ]
         );
-        assert_eq!(env["HOME"], "/Users/u");
+        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        assert_eq!(admitted.home, home);
+        assert_eq!(env["HOME"], home.home().display().to_string());
+        assert_eq!(env["CARGO_HOME"], home.cargo_home().display().to_string());
+        assert_eq!(env["TMPDIR"], home.tmp().display().to_string());
+        assert!(
+            !env.values().any(|v| v == "/tmp/u"),
+            "the service's TMPDIR never reaches the run: {env:?}"
+        );
+        assert_eq!(env["CARGO_NET_OFFLINE"], "true");
         assert_eq!(env["PATH"], config().path);
+        assert!(
+            !env.values().any(|v| v.contains("/Users/u")),
+            "the service's HOME never reaches the run: {env:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_home_is_under_the_state_dir_and_a_dot_key_stays_a_plain_name() {
+        let state = Path::new("/state");
+        for key in [".", "..", "k1"] {
+            let home = RunHome::of(state, "ada", key);
+            let named = state.join("homes/ada").join(format!("key-{key}"));
+            assert_eq!(home.root, named);
+            assert!(home.cargo_home().starts_with(&home.root));
+            assert!(home.home().starts_with(&home.root));
+            assert!(home.tmp().starts_with(&home.root));
+        }
+    }
+
+    #[test]
+    fn a_job_with_no_verified_offline_inputs_is_not_qualified() {
+        let mut facts = facts();
+        facts.dependency_inputs = Err(NO_OFFLINE_INPUTS.into());
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert_eq!(
+            why,
+            format!("the job is not qualified to run: {NO_OFFLINE_INPUTS}")
+        );
+    }
+
+    #[test]
+    fn a_run_env_other_than_the_one_the_reader_must_compute_is_denied() {
+        let mut facts = facts();
+        facts.job = Err("the checkout does not resolve".into());
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("no controlled run environment"), "{why}");
+
+        let mut facts = self::facts();
+        facts.job.as_mut().unwrap().cwd = PathBuf::from(ADA).join("app");
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("where its cargo config was read"), "{why}");
+
+        for (key, value) in [
+            ("HOME", "/Users/u"),
+            ("CARGO_HOME", "/Users/u/.cargo"),
+            ("CARGO_NET_OFFLINE", "false"),
+            ("TMPDIR", "/tmp/u"),
+            ("SECRET", "s"),
+        ] {
+            let mut facts = self::facts();
+            facts
+                .job
+                .as_mut()
+                .unwrap()
+                .env
+                .insert(key.into(), value.into());
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            assert!(why.contains("owned CARGO_HOME"), "{key}: {why}");
+        }
+
+        let mut facts = self::facts();
+        facts.job.as_mut().unwrap().home = RunHome::of(Path::new("/elsewhere"), "ada", "build-1");
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("owned CARGO_HOME"), "{why}");
+    }
+
+    #[test]
+    fn frozen_or_locked_with_offline_is_admitted_and_neither_lock_is_denied() {
+        for argv in [
+            &["cargo", "build", "--frozen"][..],
+            &["cargo", "build", "--locked", "--offline"],
+            &["cargo", "test", "--offline", "--frozen", "-p", "xtask"],
+        ] {
+            let checked = check(&config(), &request(argv), &facts());
+            assert!(checked.is_ok(), "{argv:?}: {checked:?}");
+        }
+        let why = denied_argv(&["cargo", "build", "--offline"]);
+        assert!(why.contains("--locked or --frozen"), "{why}");
+        let why = denied_argv(&["cargo", "build", "--frozen=1"]);
+        assert!(why.contains("takes no value"), "{why}");
+    }
+
+    /// The command a runner starts holds exactly the checked env, with nothing of the test
+    /// process's own, and starts in exactly the checked folder.
+    #[cfg(unix)]
+    #[test]
+    fn the_command_runs_with_exactly_the_checked_env_and_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let mut admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        admitted.cwd = cwd.clone();
+        admitted.program = "/usr/bin/env".into();
+        admitted.args = Vec::new();
+        let out = admitted.command().output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let seen: BTreeMap<String, String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let (k, v) = line.split_once('=').unwrap();
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        assert_eq!(seen, admitted.env);
+        admitted.program = "/bin/pwd".into();
+        admitted.args = vec!["-P".into()];
+        let out = admitted.command().output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let pwd = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(pwd.trim_end(), cwd.to_str().unwrap());
+        assert_eq!(admitted.command().get_current_dir(), Some(cwd.as_path()));
     }
 
     #[test]
@@ -1360,6 +1648,9 @@ mod tests {
             "CASCADE_SCRATCH_ROOT",
             "PATH",
             "HOME",
+            "CARGO_HOME",
+            "CARGO_NET_OFFLINE",
+            "TMPDIR",
         ] {
             let mut req = request(CARGO_OK);
             req.env.insert(key.into(), "1".into());

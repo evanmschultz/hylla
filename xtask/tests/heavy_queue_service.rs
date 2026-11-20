@@ -21,7 +21,7 @@ use xtask::heavy_queue::Config;
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
 use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, OtherRuns, Reply};
-use xtask::heavy_queue::request::{Facts, JobsCap, Request};
+use xtask::heavy_queue::request::{Facts, JobEnv, JobsCap, Request};
 use xtask::heavy_queue::service::{
     self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartError, StartRun,
     TakeError,
@@ -268,6 +268,11 @@ impl FactsReader for FakeFacts {
                 .join(format!("hylla-build-{}", name.to_string_lossy()))
         });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
+        let service_env = vec![("LANG".to_string(), "C".to_string())];
+        let job = checkout
+            .clone()
+            .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
+            .ok_or_else(|| "the checkout does not resolve".to_string());
         Facts {
             main_checkout: self.main.clone(),
             checkout,
@@ -280,7 +285,10 @@ impl FactsReader for FakeFacts {
                 from: request.checkout.join(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
-            service_env: vec![("LANG".into(), "C".into())],
+            service_env,
+            job,
+            // The fixture runner starts only its dependency-free fixture job.
+            dependency_inputs: Ok(()),
         }
     }
 }

@@ -14,7 +14,12 @@
 //! process group, stdin null, and stdout and stderr on one pipe whose write end the runner drops
 //! at once. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc` and `bin/cargo` must
 //! be regular files at exactly those canonical paths, give the SHA-256 digests a person reviewed,
-//! and report release 1.99.0.
+//! and report release 1.99.0. Neither the pinned rustc nor `TC` may lie in a `.cargo` or
+//! `.rustup` folder, so a toolchain is provisioned apart from any Cargo or rustup home, and the
+//! operator's is never run.
+//!
+//! The job is the runner's own: it does not take the admitted request's environment, working
+//! directory or owned folders, only its jobs cap, and runs with the environment above in `RUN`.
 //!
 //! The pinned rustc comes from the service config's `fixture_rustc` key, and the reviewed
 //! digests from its `fixture_rustc_sha256` and `fixture_cargo_sha256` keys, through
@@ -144,7 +149,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::config::{Config, valid_sha256};
+use super::config::{Config, tool_home_in, valid_sha256};
 use super::request::{JOBS_ENV, JOBS_MAX, argv_jobs};
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
@@ -358,6 +363,18 @@ impl Layout {
     }
 }
 
+/// Refuses `path`, named `what`, when it lies in a Cargo or rustup home: most often the
+/// operator's, whose binaries and proxies the fixture never runs.
+fn refuse_tool_home(what: &str, path: &Path) -> Result<(), String> {
+    match tool_home_in(path) {
+        Some(home) => Err(format!(
+            "{what} {} lies in a {home} folder; the fixture uses no Cargo or rustup home",
+            path.display()
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The SHA-256 digests a person reviewed for the two pinned binaries, as the service config's
 /// `fixture_rustc_sha256` and `fixture_cargo_sha256` give them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,6 +431,7 @@ impl Toolchain {
                 rustc.display()
             ));
         }
+        refuse_tool_home("the pinned rustc", rustc)?;
         check_digest(rustc, &reviewed.rustc)?;
         let sysroot = probe(rustc, &["--print", "sysroot"], layout, None)?;
         let pinned = Self::from_sysroot(Path::new(sysroot.trim()), reviewed)?;
@@ -429,6 +447,7 @@ impl Toolchain {
     pub fn from_sysroot(sysroot: &Path, reviewed: &ReviewedDigests) -> Result<Self, String> {
         let tc = canonical(sysroot)?;
         check_path(&tc)?;
+        refuse_tool_home("the toolchain", &tc)?;
         let pinned = Self {
             tc,
             rustc_sha256: reviewed.rustc.clone(),

@@ -1,12 +1,24 @@
 //! The production [`FactsReader`]: what the submit check and the dispatch recheck need, read with
-//! plain file reads from the main checkout's git metadata and from the request's checkout. It
-//! starts no process, so the service may call it under its lock just before a run takes a slot.
+//! plain file reads from the repository's git metadata, the request's checkout and the service's
+//! own state folder. It starts no process, so the service may call it under its lock just before a
+//! run takes a slot.
 //!
-//! Worktrees: each folder under the main checkout's `.git/worktrees` names one worktree in its
-//! `gitdir` file (the path of that worktree's `.git` file, relative to the folder when not
-//! absolute). A worktree counts only when its own `.git` file points back at that same folder, so
-//! a stale entry, a removed worktree or a copied `.git` file names none. The main checkout counts
-//! too, as `git worktree list` names it.
+//! Worktrees: the main checkout's `.git` is either the repository's own git folder, or, when the
+//! repository is bare, a file naming the main checkout's admin folder, whose `commondir` names the
+//! bare repository. Either way the common git folder's `worktrees` holds one admin folder per
+//! linked worktree, whose `gitdir` file names that worktree's `.git` file (relative to the admin
+//! folder when not absolute). A worktree counts only when its own `.git` file points back at that
+//! same folder, so a stale entry, a removed worktree or a copied `.git` file names none. The main
+//! checkout counts too, as `git worktree list` names it; in the bare layout it must itself be one
+//! of the worktrees the common folder names back.
+//!
+//! The run: the reader names its one working directory, the canonical checkout, and its one
+//! environment ([`JobEnv`]): the allow-listed keys of the service's env, `PATH` from config, an
+//! owned `CARGO_HOME` and `HOME` under the service's `state_dir`, and `CARGO_NET_OFFLINE=true`.
+//! Everything below is read against exactly that directory and that environment, and the service
+//! starts the run with them. The operator's home and Cargo home are never read: only the service's
+//! env keys a run gets, and the one jobs key the check refuses, are read from its env, by name,
+//! and the run's own folders must not exist yet, since the service makes them fresh at admission.
 //!
 //! Jobs and build folder: cargo run in a checkout reads its `.cargo/config.toml`, and the tracked
 //! one includes `../.hylla/cargo-build.toml` (relative to `.cargo`), which the worktree hook writes
@@ -20,12 +32,16 @@
 //! cargo an `xtask` run starts, and an alias for `clippy`, `nextest` or `xtask`, which are no
 //! cargo built-ins, could replace the admitted subcommand with one that sets its own jobs.
 //!
-//! Config files in the folders above the checkout and in cargo's home (`$HOME/.cargo`, with
-//! `HOME` from the service's env, which the child keeps and `CARGO_HOME` is not passed) rank below
-//! the checkout's own, so neither key can come from them; but cargo merges their aliases and
-//! `[env]` too. Each such file that exists is read, and one that aliases an admitted subcommand,
-//! sets `CARGO_BUILD_JOBS` in `[env]` or includes a file the reader does not follow proves no
-//! cap.
+//! Config files in folders above the run's working directory rank below the checkout's own, so
+//! neither key can come from them; but cargo merges their aliases and `[env]` too. Those in a
+//! folder between the working directory and the checkout are read, and one that aliases an
+//! admitted subcommand, sets `CARGO_BUILD_JOBS` in `[env]` or includes a file the reader does not
+//! follow proves no cap. Those above the checkout are never read, not even looked for: the
+//! checkouts sit below the operator's home, so a folder there may hold the operator's Cargo home,
+//! and cargo reads every one of them for a run in the checkout whatever `CARGO_HOME` says. That is
+//! one more reason no repository job is qualified here: a reader that qualifies one must start its
+//! run where no folder above it can be the operator's. The run's owned `CARGO_HOME` must hold no
+//! config file at all.
 //!
 //! Rustup picks the cargo that runs from a toolchain file in the checkout, when the configured
 //! cargo is its proxy. So the checkout's `rust-toolchain` and `rust-toolchain.toml` must match the
@@ -33,6 +49,14 @@
 //!
 //! Any other shape, or a file that cannot be read or parsed, proves no cap, and the reason says
 //! which.
+//!
+//! Dependencies: a repository job is qualified only with separately provisioned, verified
+//! read-only dependency inputs. None exist yet, so this reader marks every repository job
+//! unqualified ([`NO_OFFLINE_INPUTS`]); nothing here fetches or copies dependencies. A reader made
+//! by [`GitFactsReader::fixture_job_only`] qualifies the request instead, for a service whose
+//! runner is the fixture runner: that runner ignores the request's program and builds only its own
+//! dependency-free package in its own folders, so no repository dependency and no checkout config
+//! reaches the job.
 //!
 //! A checkout holding `.hylla/gate-checkout` is the gate's, which takes every core and is never a
 //! queue job. Anything at that path marks it, and a path that cannot be read marks it too.
@@ -45,7 +69,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::config::Config;
-use super::request::{Facts, JOBS_ENV, JobsCap, Request, toml_jobs};
+use super::request::{
+    BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, Request, RunHome, toml_jobs,
+};
 use super::service::FactsReader;
 
 /// The gate checkout's marker, relative to a checkout. The binary's `gate_checkout::MARKER` names
@@ -68,46 +94,78 @@ const ALIASABLE: [&str; 3] = ["clippy", "nextest", "xtask"];
 /// The files rustup reads to pick a toolchain, relative to a checkout.
 const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 
-/// Reads [`Facts`] from the main checkout at `main` and the request's checkout.
+/// Reads [`Facts`] from the main checkout at `main`, the request's checkout and the run's owned
+/// folders.
 #[derive(Debug, Clone)]
 pub struct GitFactsReader {
     main: PathBuf,
     env: Option<Vec<(String, String)>>,
+    job: JobKind,
+}
+
+/// Which job an admitted request leads to, which decides its dependency inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobKind {
+    /// The request's own program in its checkout, which has no verified offline inputs.
+    Repository,
+    /// The fixture runner's own dependency-free job.
+    Fixture,
 }
 
 impl GitFactsReader {
     /// A reader for the main checkout at `main`, taking the service's environment from this
-    /// process at each read.
+    /// process at each read: only the keys a run gets and the jobs key the check refuses.
     pub fn new(main: impl Into<PathBuf>) -> Self {
         Self {
             main: main.into(),
             env: None,
+            job: JobKind::Repository,
         }
     }
 
-    /// Takes `env` as the service's environment, so a test does not depend on its own.
+    /// Qualifies every request whose other facts pass, for a service whose runner is the fixture
+    /// runner, which starts no request's program and needs no dependency input. Never for a runner
+    /// that starts the request's own program.
+    pub fn fixture_job_only(mut self) -> Self {
+        self.job = JobKind::Fixture;
+        self
+    }
+
+    /// Takes `env` as the service's environment, with the same keys kept, so a test does not
+    /// depend on its own.
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
         self.env = Some(env);
         self
     }
 
+    /// The service's environment, only the keys [`service_env_keys`] names: each is read by
+    /// name, and no other value is.
     fn service_env(&self) -> Vec<(String, String)> {
         match &self.env {
-            Some(env) => env.clone(),
-            None => std::env::vars_os()
-                .map(|(k, v)| {
-                    (
-                        k.to_string_lossy().into_owned(),
-                        v.to_string_lossy().into_owned(),
-                    )
+            Some(env) => env
+                .iter()
+                .filter(|(k, _)| service_env_keys().any(|key| key == k.as_str()))
+                .cloned()
+                .collect(),
+            None => service_env_keys()
+                .filter_map(|key| {
+                    let value = std::env::var_os(key)?;
+                    Some((key.to_string(), value.to_string_lossy().into_owned()))
                 })
                 .collect(),
         }
     }
 }
 
+/// The service's env keys the reader takes: those a run gets and the one the check refuses. The
+/// operator's `HOME` and `CARGO_HOME` are not among them, so neither is ever read or reaches a
+/// run.
+fn service_env_keys() -> impl Iterator<Item = &'static str> {
+    BASE_ENV.into_iter().chain([JOBS_ENV])
+}
+
 impl FactsReader for GitFactsReader {
-    fn read(&self, _config: &Config, request: &Request) -> Facts {
+    fn read(&self, config: &Config, request: &Request) -> Facts {
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
         let main_checkout = match self.main.canonicalize() {
@@ -125,6 +183,11 @@ impl FactsReader for GitFactsReader {
             Vec::new()
         });
         let checkout = request.checkout.canonicalize().ok();
+        // A cargo run starts in the checkout itself; the argv check refuses every other program.
+        let job = match &checkout {
+            None => Err("the checkout does not resolve".to_string()),
+            Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env)),
+        };
         let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match &checkout {
             None => (
                 false,
@@ -147,7 +210,8 @@ impl FactsReader for GitFactsReader {
                     Ok((folder, from, build)) => {
                         let (folder, is_dir) = folder_state(folder, &mut unreadable);
                         let jobs = jobs_cap(from, &build).and_then(|cap| {
-                            check_outer_configs(root, &service_env)?;
+                            let job = job.as_ref().map_err(Clone::clone)?;
+                            check_outer_configs(root, &job.cwd, &job.home)?;
                             check_toolchain(&main_checkout, root)?;
                             Ok(cap)
                         });
@@ -166,33 +230,56 @@ impl FactsReader for GitFactsReader {
             config_jobs,
             unreadable,
             service_env,
+            job,
+            dependency_inputs: match self.job {
+                JobKind::Repository => Err(NO_OFFLINE_INPUTS.to_string()),
+                JobKind::Fixture => Ok(()),
+            },
         }
     }
 }
 
+/// `job`, once its owned folders are proven not to exist yet: the service makes them fresh at
+/// admission, so anything already there is another run's or a leftover, and never this run's.
+fn fresh_job(job: JobEnv) -> Result<JobEnv, String> {
+    let root = &job.home.root;
+    match fs::symlink_metadata(root) {
+        Ok(_) => Err(format!(
+            "{} already exists; a run's owned folders are made fresh at its admission",
+            root.display()
+        )),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(job),
+        Err(e) => Err(format!("{} cannot be read ({e})", root.display())),
+    }
+}
+
 /// The main checkout and every worktree its git metadata names and that names it back,
-/// canonical and sorted.
+/// canonical and sorted. The main checkout's `.git` is the common git folder itself, or, in a
+/// bare repository's layout, a file naming the main checkout's admin folder there.
 fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
     let git = main.join(".git");
-    match fs::symlink_metadata(&git) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(format!(
-                "{} is not a folder, so {} is no main checkout",
-                git.display(),
-                main.display()
-            ));
-        }
+    let kind = match fs::symlink_metadata(&git) {
+        Ok(meta) => meta.file_type(),
         Err(e) => return Err(format!("{} cannot be read ({e})", git.display())),
-    }
-    let mut found = vec![main.to_path_buf()];
-    let admin_root = git.join("worktrees");
+    };
+    let (common, mut found) = if kind.is_dir() {
+        (git.clone(), vec![main.to_path_buf()])
+    } else if kind.is_file() {
+        (bare_common(main, &git)?, Vec::new())
+    } else {
+        return Err(format!(
+            "{} is neither a folder nor a file, so {} is no main checkout",
+            git.display(),
+            main.display()
+        ));
+    };
+    let admin_root = common.join("worktrees");
     let entries = match fs::read_dir(&admin_root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{} cannot be read ({e})", admin_root.display())),
     };
-    for entry in entries {
+    for entry in entries.into_iter().flatten() {
         let entry = entry.map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?;
         let admin = entry.path();
         let kind = entry
@@ -207,7 +294,58 @@ fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
     }
     found.sort();
     found.dedup();
+    if !found.iter().any(|tree| tree == main) {
+        return Err(format!(
+            "{} names no worktree at {}, so {} is no main checkout",
+            admin_root.display(),
+            main.display(),
+            main.display()
+        ));
+    }
     Ok(found)
+}
+
+/// The common git folder of a main checkout whose `.git` is the file `git`: the bare repository
+/// its admin folder's `commondir` names, once that admin folder names the main checkout back and
+/// sits in that repository's `worktrees`.
+fn bare_common(main: &Path, git: &Path) -> Result<PathBuf, String> {
+    let no_main = |why: String| format!("{why}, so {} is no main checkout", main.display());
+    let text =
+        fs::read_to_string(git).map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
+    let Some(pointer) = text.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
+        return Err(no_main(format!("{} names no gitdir", git.display())));
+    };
+    let admin = resolve(main, pointer);
+    if worktree_of(&admin)?.as_deref() != Some(main) {
+        return Err(no_main(format!(
+            "{} names {}, which does not name it back",
+            git.display(),
+            admin.display()
+        )));
+    }
+    let commondir = admin.join("commondir");
+    let text = match fs::read_to_string(&commondir) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(no_main(format!("{} is missing", commondir.display())));
+        }
+        Err(e) => return Err(format!("{} cannot be read ({e})", commondir.display())),
+    };
+    let common = resolve(&admin, text.trim_end_matches(['\n', '\r']));
+    let common = common
+        .canonicalize()
+        .map_err(|e| format!("{} cannot be resolved ({e})", common.display()))?;
+    let admin = admin
+        .canonicalize()
+        .map_err(|e| format!("{} cannot be resolved ({e})", admin.display()))?;
+    if admin.parent() != Some(common.join("worktrees").as_path()) {
+        return Err(no_main(format!(
+            "{} is not in {}",
+            admin.display(),
+            common.join("worktrees").display()
+        )));
+    }
+    Ok(common)
 }
 
 /// The worktree the admin folder `admin` names, canonical, when that worktree's `.git` file names
@@ -377,34 +515,46 @@ fn check_checkout_keys(config_path: &Path, config: &toml::Table) -> Result<(), S
     Ok(())
 }
 
-/// Every cargo config file above the checkout and in cargo's home: none aliases a subcommand in
-/// [`ALIASABLE`], sets [`JOBS_ENV`] in `[env]`, or includes another file.
-fn check_outer_configs(root: &Path, service_env: &[(String, String)]) -> Result<(), String> {
-    let home = service_env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == "HOME")
-        .map(|(_, value)| PathBuf::from(value))
-        .filter(|home| home.is_absolute())
-        .ok_or_else(|| {
-            "the service's env has no absolute HOME, so cargo's home config is unknown".to_string()
-        })?;
-    let mut folders: Vec<PathBuf> = root.ancestors().skip(1).map(|d| d.join(".cargo")).collect();
-    folders.push(home.join(".cargo"));
-    for folder in folders {
+/// Every cargo config file from the run's working directory `cwd` up to, not including, the
+/// checkout `root`, whose own is proven apart: none aliases a subcommand in [`ALIASABLE`], sets
+/// [`JOBS_ENV`] in `[env]`, or includes another file. Nothing above `root` is looked at, since a
+/// folder there may be the operator's home. The run's owned `CARGO_HOME` holds no config file at
+/// all.
+fn check_outer_configs(root: &Path, cwd: &Path, home: &RunHome) -> Result<(), String> {
+    if !cwd.starts_with(root) {
+        return Err(format!(
+            "the run would start in {}, outside the checkout {}",
+            cwd.display(),
+            root.display()
+        ));
+    }
+    for folder in cwd.ancestors().take_while(|dir| *dir != root) {
         for name in ["config", "config.toml"] {
-            let path = folder.join(name);
-            match fs::symlink_metadata(&path) {
-                Ok(_) => {}
-                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                    continue;
-                }
-                Err(e) => return Err(format!("{} cannot be read ({e})", path.display())),
+            let path = folder.join(".cargo").join(name);
+            if exists(&path)? {
+                check_outer(&path, &read_table(&path)?)?;
             }
-            check_outer(&path, &read_table(&path)?)?;
+        }
+    }
+    for name in ["config", "config.toml"] {
+        let path = home.cargo_home().join(name);
+        if exists(&path)? {
+            return Err(format!(
+                "{} exists; the run's owned CARGO_HOME holds no config",
+                path.display()
+            ));
         }
     }
     Ok(())
+}
+
+/// Whether anything stands at `path`; a dangling link counts.
+fn exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(format!("{} cannot be read ({e})", path.display())),
+    }
 }
 
 fn check_outer(path: &Path, config: &toml::Table) -> Result<(), String> {
@@ -526,6 +676,11 @@ mod tests {
     use crate::heavy_queue::config::tests::GOOD;
     use crate::heavy_queue::request::{self, Admitted, Denied, JOBS_ENV};
 
+    /// The one denial a job gets that passes every other check.
+    fn unqualified() -> String {
+        format!("the job is not qualified to run: {NO_OFFLINE_INPUTS}")
+    }
+
     /// The checkout config as the repository tracks it: the one include, and a `[build]` table
     /// that sets nothing.
     const TRACKED: &str = concat!(
@@ -533,33 +688,67 @@ mod tests {
         "[alias]\nxtask = \"run --quiet --package xtask --\"\n\n[build]\n",
     );
 
-    /// An owned main checkout, its build volume and the lanes made in it.
+    /// An owned main checkout, its build volume, the service's state folder and the lanes made
+    /// in it.
     struct Tree {
         _tmp: TempDir,
         root: PathBuf,
         main: PathBuf,
         disk: PathBuf,
+        /// The common git folder's `worktrees`, where every lane's admin folder goes.
+        admin_root: PathBuf,
         config: Config,
         env: Vec<(String, String)>,
     }
 
+    /// A main checkout whose `.git` is the repository's own git folder.
     fn tree() -> Tree {
+        let t = tree_with(|root| root.join("main").join(".git"));
+        fs::create_dir_all(&t.admin_root).unwrap();
+        t
+    }
+
+    /// This repository's layout: the owned root holds a bare repository, the main checkout at
+    /// `main/` is one of its linked worktrees, and the lanes sit at `lanes/wt-<name>`.
+    fn bare_tree() -> Tree {
+        let t = tree_with(Path::to_path_buf);
+        fs::create_dir_all(&t.main).unwrap();
+        fs::write(
+            t.root.join("HEAD"),
+            "ref: refs/heads/main
+",
+        )
+        .unwrap();
+        fs::write(
+            t.root.join("config"),
+            "[core]
+	bare = true
+",
+        )
+        .unwrap();
+        t.link(&t.main, &t.admin_root.join("main"));
+        t
+    }
+
+    fn tree_with(common: impl FnOnce(&Path) -> PathBuf) -> Tree {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let main = root.join("main");
         let disk = root.join("disk");
-        fs::create_dir_all(main.join(".git").join("worktrees")).unwrap();
+        let admin_root = common(&root).join("worktrees");
         fs::create_dir_all(&disk).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let mut config = Config::parse(GOOD).unwrap();
         config.disk = disk.clone();
+        config.state_dir = root.join("state");
         config.holders.clear();
         Tree {
             _tmp: tmp,
             root,
             main,
             disk,
+            admin_root,
             config,
             env: vec![
                 ("HOME".into(), home.display().to_string()),
@@ -570,10 +759,20 @@ mod tests {
 
     impl Tree {
         fn admin(&self, name: &str) -> PathBuf {
-            self.main
-                .join(".git")
-                .join("worktrees")
-                .join(format!("wt-{name}"))
+            self.admin_root.join(format!("wt-{name}"))
+        }
+
+        /// Makes `tree` a linked worktree with admin folder `admin`, as git writes it with
+        /// absolute paths.
+        fn link(&self, tree: &Path, admin: &Path) {
+            fs::create_dir_all(admin).unwrap();
+            fs::write(
+                admin.join("gitdir"),
+                format!("{}\n", tree.join(".git").display()),
+            )
+            .unwrap();
+            fs::write(admin.join("commondir"), "../..\n").unwrap();
+            fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
         }
 
         fn lane_path(&self, name: &str) -> PathBuf {
@@ -588,13 +787,7 @@ mod tests {
             let admin = self.admin(name);
             fs::create_dir_all(lane.join(".cargo")).unwrap();
             fs::create_dir_all(lane.join(".hylla")).unwrap();
-            fs::create_dir_all(&admin).unwrap();
-            fs::write(
-                admin.join("gitdir"),
-                format!("{}\n", lane.join(".git").display()),
-            )
-            .unwrap();
-            fs::write(lane.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+            self.link(&lane, &admin);
             fs::write(lane.join(CARGO_CONFIG), TRACKED).unwrap();
             let folder = self.folder(name);
             fs::create_dir_all(&folder).unwrap();
@@ -636,6 +829,20 @@ mod tests {
                 Ok(admitted) => panic!("admitted {admitted:?}"),
                 Err(Denied(why)) => why,
             }
+        }
+
+        /// Whether the request passes every check but the one no repository job passes yet.
+        fn only_unqualified(&self, holder: &str, lane: &Path) -> bool {
+            self.denied(holder, lane) == unqualified()
+        }
+
+        /// What the check would admit were the job's dependencies verified offline inputs.
+        fn admitted_if_qualified(&self, holder: &str, lane: &Path) -> Admitted {
+            let request = request_for(holder, lane);
+            let mut facts = self.reader().read(&self.config, &request);
+            assert_eq!(facts.dependency_inputs, Err(NO_OFFLINE_INPUTS.to_string()));
+            facts.dependency_inputs = Ok(());
+            request::check(&self.config, &request, &facts).unwrap()
         }
     }
 
@@ -687,10 +894,18 @@ mod tests {
         };
         assert_eq!(facts.config_jobs, Ok(cap.clone()));
         assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
-        assert_eq!(facts.service_env, t.env);
-        let admitted = t.check("ada", &ada).unwrap();
+        assert_eq!(facts.service_env, [("LANG".to_string(), "C".to_string())]);
+        assert_eq!(t.denied("ada", &ada), unqualified());
+        let admitted = t.admitted_if_qualified("ada", &ada);
         assert_eq!(admitted.jobs, cap);
         assert_eq!(admitted.cwd, ada);
+        let job = facts.job.unwrap();
+        assert_eq!(job.cwd, ada, "the config is read where the run starts");
+        assert_eq!(admitted.home, job.home);
+        assert_eq!(
+            admitted.env, job.env,
+            "the run gets the env it was checked with"
+        );
     }
 
     #[test]
@@ -706,7 +921,7 @@ mod tests {
                     folder.display()
                 ),
             );
-            assert_eq!(t.check("ada", &ada).unwrap().jobs.jobs, jobs);
+            assert_eq!(t.read("ada", &ada).config_jobs.unwrap().jobs, jobs);
         }
     }
 
@@ -725,7 +940,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.read("ada", &ada).worktrees, [ada.clone(), t.main.clone()]);
-        assert!(t.check("ada", &ada).is_ok());
+        assert!(t.only_unqualified("ada", &ada));
     }
 
     #[test]
@@ -892,7 +1107,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            t.check("ada", &ada).is_ok(),
+            t.only_unqualified("ada", &ada),
             "the one include as a plain string"
         );
         fs::write(ada.join(CARGO_CONFIG), TRACKED).unwrap();
@@ -974,18 +1189,19 @@ mod tests {
             assert!(t.denied("ada", &ada).contains(why), "{text}");
         }
         fs::write(ada.join(CARGO_CONFIG), format!("{include}[build]\n")).unwrap();
-        assert!(t.check("ada", &ada).is_ok(), "no alias at all");
+        assert!(t.only_unqualified("ada", &ada), "no alias at all");
         fs::write(ada.join(CARGO_CONFIG), TRACKED).unwrap();
-        assert!(t.check("ada", &ada).is_ok(), "the reviewed alias");
+        assert!(t.only_unqualified("ada", &ada), "the reviewed alias");
     }
 
     #[test]
-    fn a_config_above_the_checkout_or_in_cargos_home_that_changes_the_run_proves_no_cap() {
+    fn a_config_inside_the_checkout_above_the_working_directory_proves_no_cap() {
         let mut t = tree();
         let ada = t.lane("ada");
-        let home = t.root.join("home");
-        let lanes = t.root.join("lanes");
-        for dir in [&lanes, &t.root, &home] {
+        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
+        let cwd = ada.join("app").join("src");
+        fs::create_dir_all(&cwd).unwrap();
+        for dir in [cwd.clone(), ada.join("app")] {
             let folder = dir.join(".cargo");
             fs::create_dir_all(&folder).unwrap();
             for name in ["config.toml", "config"] {
@@ -1008,10 +1224,9 @@ mod tests {
                     ("[alias\n", "cannot be parsed"),
                 ] {
                     fs::write(&path, text).unwrap();
-                    let err = t.read("ada", &ada).config_jobs.unwrap_err();
+                    let err = check_outer_configs(&ada, &cwd, &home).unwrap_err();
                     assert!(err.contains(why), "{}: {text}: {err}", path.display());
                     assert!(err.contains(&path.display().to_string()), "{err}");
-                    assert!(t.denied("ada", &ada).contains(why), "{text}");
                 }
                 // Keys that cannot change the run's jobs or subcommand pass.
                 fs::write(
@@ -1020,29 +1235,249 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    t.check("ada", &ada).unwrap().jobs.jobs,
-                    6,
+                    check_outer_configs(&ada, &cwd, &home),
+                    Ok(()),
                     "{}",
                     path.display()
                 );
                 fs::remove_file(&path).unwrap();
             }
         }
-        assert!(t.check("ada", &ada).is_ok());
+        assert!(t.only_unqualified("ada", &ada));
     }
 
     #[test]
-    fn a_service_env_with_no_absolute_home_proves_no_cap() {
+    fn a_config_above_the_checkout_is_never_looked_at() {
         let mut t = tree();
         let ada = t.lane("ada");
-        for env in [
-            vec![("LANG".to_string(), "C".to_string())],
-            vec![("HOME".into(), "h".into())],
-        ] {
-            t.env = env;
-            let err = t.read("ada", &ada).config_jobs.unwrap_err();
-            assert!(err.contains("no absolute HOME"), "{err}");
+        let poison = "include = [\"more.toml\"]\n[alias]\nclippy = \"build -j 64\"\n\
+                      [env]\nCARGO_BUILD_JOBS = \"64\"\n";
+        let mut guards = Vec::new();
+        for dir in [t.root.join("lanes"), t.root.clone()] {
+            let folder = dir.join(".cargo");
+            fs::create_dir_all(&folder).unwrap();
+            for name in ["config.toml", "config"] {
+                fs::write(folder.join(name), poison).unwrap();
+            }
+            // Even a look for a file there would now fail and show in the facts.
+            guards.push(Unreadable::new(&folder));
         }
+        let facts = t.read("ada", &ada);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.config_jobs.unwrap().jobs, 6);
+        assert!(t.only_unqualified("ada", &ada));
+        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
+        assert_eq!(check_outer_configs(&ada, &ada, &home), Ok(()));
+        // The fixture's reader does not look there either.
+        let request = request_for("ada", &ada);
+        let reader = t.reader().fixture_job_only();
+        let facts = reader.read(&t.config, &request);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(request::check(&t.config, &request, &facts).is_ok());
+    }
+
+    #[test]
+    fn the_operators_home_and_cargo_home_are_never_read_and_never_reach_the_run() {
+        // The lanes sit below the operator's home, as every checkout here does, and its Cargo
+        // home holds a config that would change the run.
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let home = t.root.clone();
+        let cargo = home.join(".cargo");
+        fs::create_dir_all(&cargo).unwrap();
+        let poison = "include = [\"more.toml\"]\n[alias]\nclippy = \"build -j 64\"\n\
+                      [env]\nCARGO_BUILD_JOBS = \"64\"\n";
+        for name in ["config.toml", "config"] {
+            fs::write(cargo.join(name), poison).unwrap();
+        }
+        t.env.retain(|(k, _)| k != "HOME");
+        t.env.push(("HOME".into(), home.display().to_string()));
+        t.env
+            .push(("CARGO_HOME".into(), cargo.display().to_string()));
+        t.env
+            .push(("TMPDIR".into(), home.join("tmp").display().to_string()));
+        // Any look into the poisoned Cargo home would now fail and show in the facts.
+        let _guard = Unreadable::new(&cargo);
+        let facts = t.read("ada", &ada);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.config_jobs.clone().unwrap().jobs, 6);
+        assert!(
+            !facts
+                .service_env
+                .iter()
+                .any(|(k, _)| k == "HOME" || k == "CARGO_HOME" || k == "TMPDIR"),
+            "{:?}",
+            facts.service_env
+        );
+        let job = facts.job.clone().unwrap();
+        assert!(job.home.root.starts_with(&t.config.state_dir), "{job:?}");
+        assert_eq!(job.env["HOME"], job.home.home().display().to_string());
+        assert_eq!(
+            job.env["CARGO_HOME"],
+            job.home.cargo_home().display().to_string()
+        );
+        assert_eq!(job.env["TMPDIR"], job.home.tmp().display().to_string());
+        assert_eq!(job.env["CARGO_NET_OFFLINE"], "true");
+        let shown = cargo.display().to_string();
+        assert!(!job.env.values().any(|v| v.starts_with(&shown)), "{job:?}");
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn every_repository_job_is_unqualified_with_no_verified_offline_inputs() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let facts = t.read("ada", &ada);
+        assert_eq!(facts.dependency_inputs, Err(NO_OFFLINE_INPUTS.to_string()));
+        assert_eq!(t.denied("ada", &ada), unqualified());
+    }
+
+    #[test]
+    fn a_run_whose_owned_folders_already_exist_proves_no_cap() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
+        fs::create_dir_all(&home.root).unwrap();
+        let facts = t.read("ada", &ada);
+        let why = facts.job.clone().unwrap_err();
+        assert!(why.contains("made fresh"), "{why}");
+        assert!(facts.config_jobs.unwrap_err().contains("made fresh"));
+        let denied = t.denied("ada", &ada);
+        assert!(denied.contains("made fresh"), "{denied}");
+        fs::remove_dir(&home.root).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_config_in_the_runs_owned_cargo_home_proves_no_cap() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
+        fs::create_dir_all(home.cargo_home()).unwrap();
+        for name in ["config.toml", "config"] {
+            let path = home.cargo_home().join(name);
+            fs::write(&path, "").unwrap();
+            let why = check_outer_configs(&ada, &ada, &home).unwrap_err();
+            assert!(why.contains("holds no config"), "{why}");
+            assert!(why.contains(&path.display().to_string()), "{why}");
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(t.root.join("gone"), &path).unwrap();
+            let why = check_outer_configs(&ada, &ada, &home).unwrap_err();
+            assert!(
+                why.contains("holds no config"),
+                "a dangling link counts: {why}"
+            );
+            fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(check_outer_configs(&ada, &ada, &home), Ok(()));
+    }
+
+    #[test]
+    fn the_ancestor_walk_starts_at_the_runs_working_directory() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
+        let inner = ada.join("app").join("src");
+        fs::create_dir_all(inner.join(".cargo")).unwrap();
+        let path = inner.join(".cargo").join("config.toml");
+        fs::write(&path, "[alias]\nnextest = \"build -j 64\"\n").unwrap();
+        let why = check_outer_configs(&ada, &inner, &home).unwrap_err();
+        assert!(why.contains("sets alias.nextest"), "{why}");
+        assert!(why.contains(&path.display().to_string()), "{why}");
+        // The checkout's own config is proven apart, never as an outer one.
+        assert_eq!(check_outer_configs(&ada, &ada, &home), Ok(()));
+        fs::create_dir_all(ada.join("app").join(".cargo")).unwrap();
+        let between = ada.join("app").join(".cargo").join("config");
+        fs::write(&between, "[env]\nCARGO_BUILD_JOBS = \"9\"\n").unwrap();
+        fs::remove_file(&path).unwrap();
+        let why = check_outer_configs(&ada, &inner, &home).unwrap_err();
+        assert!(why.contains(&between.display().to_string()), "{why}");
+        fs::remove_file(&between).unwrap();
+        // The walk stops at the checkout: a file above it is never looked at.
+        let above = t.root.join("lanes").join(".cargo");
+        fs::create_dir_all(&above).unwrap();
+        fs::write(
+            above.join("config.toml"),
+            "[alias]\nnextest = \"build -j 64\"\n",
+        )
+        .unwrap();
+        let _guard = Unreadable::new(&above);
+        assert_eq!(check_outer_configs(&ada, &inner, &home), Ok(()));
+        // A working directory outside the checkout is refused, not walked.
+        let why = check_outer_configs(&ada, &t.root, &home).unwrap_err();
+        assert!(why.contains("outside the checkout"), "{why}");
+        // Through the reader, every cargo run starts in the checkout itself, so this test drives
+        // the walk directly for a working directory below it.
+        assert_eq!(t.read("ada", &ada).job.unwrap().cwd, ada);
+    }
+
+    #[test]
+    fn the_fixture_job_only_reader_qualifies_what_a_repository_reader_refuses() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        assert_eq!(t.denied("ada", &ada), unqualified());
+        let request = request_for("ada", &ada);
+        let reader = t.reader().fixture_job_only();
+        let facts = reader.read(&t.config, &request);
+        assert_eq!(facts.dependency_inputs, Ok(()));
+        let admitted = request::check(&t.config, &request, &facts).unwrap();
+        assert_eq!(admitted.jobs.jobs, 6);
+        assert_eq!(admitted.env, facts.job.unwrap().env);
+        // Every other fact still holds it: a gate checkout is refused all the same.
+        fs::write(ada.join(GATE_CHECKOUT), "").unwrap();
+        let facts = reader.read(&t.config, &request);
+        assert!(request::check(&t.config, &request, &facts).is_err());
+    }
+
+    #[test]
+    fn a_bare_repository_with_main_as_a_linked_worktree_lists_main_and_every_lane() {
+        let mut t = bare_tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        assert_eq!(t.admin("ada"), t.root.join("worktrees").join("wt-ada"));
+        let facts = t.read("ada", &ada);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.main_checkout, t.main);
+        assert_eq!(facts.worktrees, [ada.clone(), bo.clone(), t.main.clone()]);
+        assert!(t.only_unqualified("ada", &ada));
+
+        // Relative pointers, as git writes them with worktree.useRelativePaths.
+        let main_admin = t.admin_root.join("main");
+        fs::write(main_admin.join("gitdir"), "../../main/.git\n").unwrap();
+        fs::write(t.main.join(".git"), "gitdir: ../worktrees/main\n").unwrap();
+        let ada_admin = t.admin("ada");
+        fs::write(ada_admin.join("gitdir"), "../../lanes/wt-ada/.git\n").unwrap();
+        fs::write(ada.join(".git"), "gitdir: ../../worktrees/wt-ada\n").unwrap();
+        assert_eq!(
+            t.read("ada", &ada).worktrees,
+            [ada.clone(), bo.clone(), t.main.clone()]
+        );
+        assert!(t.only_unqualified("ada", &ada));
+
+        // A main checkout whose admin folder names another tree is no main checkout.
+        let bo_admin = format!("gitdir: {}\n", t.admin("bo").display());
+        fs::write(t.main.join(".git"), bo_admin).unwrap();
+        let why = t.denied("ada", &ada);
+        assert!(why.contains("no main checkout"), "{why}");
+
+        // Nor is one whose admin folder has no commondir.
+        fs::write(t.main.join(".git"), "gitdir: ../worktrees/main\n").unwrap();
+        fs::remove_file(t.admin_root.join("main").join("commondir")).unwrap();
+        let why = t.denied("ada", &ada);
+        assert!(why.contains("commondir is missing"), "{why}");
+
+        // Nor one whose commondir names a repository that does not hold its admin folder.
+        fs::create_dir_all(t.root.join("other")).unwrap();
+        fs::write(t.admin_root.join("main").join("commondir"), "../../other\n").unwrap();
+        let why = t.denied("ada", &ada);
+        assert!(why.contains("no main checkout"), "{why}");
+        fs::write(t.admin_root.join("main").join("commondir"), "../..\n").unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+
+        // A main checkout the bare repository does not list is no main checkout.
+        fs::remove_dir_all(t.admin_root.join("main")).unwrap();
+        let why = t.denied("ada", &ada);
+        assert!(why.contains("no main checkout"), "{why}");
     }
 
     #[test]
@@ -1055,7 +1490,7 @@ mod tests {
             let err = t.read("ada", &ada).config_jobs.unwrap_err();
             assert!(err.contains("not the main checkout's"), "{name}: {err}");
             fs::write(t.main.join(name), pinned).unwrap();
-            assert!(t.check("ada", &ada).is_ok(), "{name}: the same bytes");
+            assert!(t.only_unqualified("ada", &ada), "{name}: the same bytes");
             fs::write(ada.join(name), "[toolchain]\nchannel = \"custom\"\n").unwrap();
             assert!(
                 t.denied("ada", &ada).contains("not the main checkout's"),
@@ -1067,7 +1502,7 @@ mod tests {
                 "{name}"
             );
             fs::remove_file(t.main.join(name)).unwrap();
-            assert!(t.check("ada", &ada).is_ok(), "{name}: absent in both");
+            assert!(t.only_unqualified("ada", &ada), "{name}: absent in both");
         }
     }
 

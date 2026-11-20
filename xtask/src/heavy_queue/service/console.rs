@@ -260,6 +260,7 @@ impl Shared {
         self.changed.notify_all();
         match recorded {
             Ok(()) => {
+                self.remove_home(&meta);
                 self.reconcile_outcome(id, "released", json!({ "freed_now": freed_now }));
                 Reconciled::Released { freed_now }
             }

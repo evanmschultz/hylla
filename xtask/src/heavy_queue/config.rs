@@ -2,7 +2,9 @@
 //!
 //! Every key but the three `fixture_*` keys is required and no other key is allowed. Every path is
 //! absolute with no `..` part: a relative path would mean a different place to each reader, so it
-//! is refused, never resolved.
+//! is refused, never resolved. No path lies in a `.cargo` or `.rustup` folder: those are a Cargo
+//! or rustup home, most often the operator's, whose binaries, proxies and config neither the
+//! service nor its jobs may use.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -181,7 +183,16 @@ impl Config {
     }
 }
 
-/// A path value is non-empty, absolute and has no `..` part.
+/// The folder names of a Cargo or rustup home, which no configured path may pass through.
+const TOOL_HOMES: [&str; 2] = [".cargo", ".rustup"];
+
+/// The Cargo or rustup home folder name `path` passes through, if any.
+pub fn tool_home_in(path: &Path) -> Option<&'static str> {
+    path.components()
+        .find_map(|c| TOOL_HOMES.into_iter().find(|h| c.as_os_str() == *h))
+}
+
+/// A path value is non-empty, absolute, has no `..` part and lies in no Cargo or rustup home.
 fn check_path(key: &str, path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err(format!("has an empty `{key}`"));
@@ -195,6 +206,13 @@ fn check_path(key: &str, path: &Path) -> Result<(), String> {
     if path.components().any(|c| c == Component::ParentDir) {
         return Err(format!(
             "has `{key}` {:?}, which contains `..`",
+            path.display()
+        ));
+    }
+    if let Some(home) = tool_home_in(path) {
+        return Err(format!(
+            "has `{key}` {:?}, which lies in a {home} folder; neither the service nor its jobs \
+             use a Cargo or rustup home",
             path.display()
         ));
     }
@@ -509,6 +527,45 @@ card = "lane-bo"
         ))
         .unwrap_err();
         assert!(err.contains("python@3.14"), "{err}");
+    }
+
+    #[test]
+    fn a_path_in_a_cargo_or_rustup_home_is_refused_naming_its_key() {
+        for (from, to, key) in [
+            (
+                r#"cargo = "/opt/cargo/bin/cargo""#,
+                r#"cargo = "/Users/u/.cargo/bin/cargo""#,
+                "cargo",
+            ),
+            (
+                r#"node_bin = "/opt/node/bin""#,
+                r#"node_bin = "/Users/u/.rustup/bin""#,
+                "node_bin",
+            ),
+            (
+                "path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"",
+                "path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/Users/u/.cargo/bin:/bin\"",
+                "path",
+            ),
+        ] {
+            let err = Config::parse(&with(from, to)).unwrap_err();
+            assert!(err.contains(&format!("`{key}`")), "{to}: {err}");
+            assert!(err.contains("Cargo or rustup home"), "{to}: {err}");
+        }
+        for rustc in [
+            "/Users/u/.cargo/bin/rustc",
+            "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc",
+        ] {
+            let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
+            let err = Config::parse(&text).unwrap_err();
+            assert!(err.contains("`fixture_rustc`"), "{rustc}: {err}");
+        }
+        // A folder only named like one is no Cargo home.
+        let text = with(
+            r#"cargo = "/opt/cargo/bin/cargo""#,
+            r#"cargo = "/opt/x.cargo/cargo""#,
+        );
+        assert!(Config::parse(&text).is_ok());
     }
 
     #[test]
