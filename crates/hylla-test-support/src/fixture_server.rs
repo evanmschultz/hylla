@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+mod gated_embeddings;
+pub use gated_embeddings::{GatedEmbeddingsServer, HeldEmbeddingsCall};
+
 /// Drains request line, headers and body off `stream`.
 ///
 /// The body must leave the socket even where the reply ignores it: leftover
