@@ -16,10 +16,11 @@
 //! 2. Preflight for the live fixture, before anything runs:
 //!    - `HQ_FIXTURE_RUSTC` is set to the exact installed 1.99.0 toolchain's own `bin/rustc`,
 //!      made canonical before it is checked or run: a regular file inside
-//!      `.rustup/toolchains/<name>/`, never a rustup proxy and never searched for; `"$HQ_FIXTURE_RUSTC" -vV` shows `release: 1.99.0`.
-//!    - `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` carry reviewed launcher digests when
-//!      a run is to count as reviewed; without them the test derives its own, which is fixture
-//!      evidence only.
+//!      `.rustup/toolchains/<name>/`, never a rustup proxy and never searched for;
+//!      `"$HQ_FIXTURE_RUSTC" -vV` shows `release: 1.99.0`.
+//!    - `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` carry reviewed launcher digests
+//!      when a run is to count as reviewed; without them the test derives its own, which is
+//!      fixture evidence only.
 //!    - The gate's `gate-e2e-running` marker is absent and the build volume has 25 GiB free.
 //! 3. `cargo test --locked -p xtask --test heavy_queue_fixture -- --nocapture`, by name: the target
 //!    sets `test = false` in `xtask/Cargo.toml`, so no default test run or product gate selects

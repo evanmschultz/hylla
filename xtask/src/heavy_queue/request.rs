@@ -23,9 +23,10 @@
 //! owned `CARGO_HOME` and an owned `TMPDIR` under the service's `state_dir` ([`RunHome`]) and
 //! `CARGO_NET_OFFLINE=true`, and checks cargo's config against exactly those. The check admits
 //! only that working directory and that environment, and [`Admitted::command`] starts the run with
-//! them and nothing else, so what was checked and what runs cannot differ. A job whose dependencies are not verified offline inputs
-//! is never qualified ([`Facts::dependency_inputs`]); no repository job has such inputs yet, so
-//! the production reader marks every one unqualified.
+//! them and nothing else, so what was checked and what runs cannot differ. A job whose
+//! dependencies are not verified offline inputs is never qualified
+//! ([`Facts::dependency_inputs`]); no repository job has such inputs yet, so the production reader
+//! marks every one unqualified.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -94,8 +95,9 @@ pub struct Facts {
     /// The `[build] jobs` the checkout's cargo config chain sets, with the file it comes from, or
     /// why the reader proved none. [`check`] derives the run's effective cap from it.
     pub config_jobs: Result<JobsCap, String>,
-    /// Each input the reader could not read, with why. Any entry denies the request: doubt never
-    /// admits a run.
+    /// Each input outside the checkout the reader could not read or prove, with why: it names a
+    /// path the requester never hears. Any entry denies the request first: doubt never admits a
+    /// run.
     pub unreadable: Vec<String>,
     /// The service's own environment; only the [`BASE_ENV`] keys are taken from it.
     pub service_env: Vec<(String, String)>,
@@ -220,20 +222,50 @@ impl Admitted {
     }
 }
 
+/// What the requester hears when the reader could not read or prove an input the check needs.
+/// The reader's entries name paths outside the requester's checkout, so only the operator's audit
+/// log holds them, as the denial's [`Denied::detail`].
+pub const UNREADABLE_FACTS: &str = "the service could not read or prove what the check needs; the \
+     operator's audit log has the detail";
+
 /// Why a request was denied, in plain words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Denied(pub String);
+pub struct Denied {
+    /// What the requester hears, and the audit log keeps.
+    pub reason: String,
+    /// What only the operator's audit log keeps: it names paths outside the requester's checkout.
+    pub detail: Option<String>,
+}
+
+impl Denied {
+    /// A denial whose reason the requester may read in full.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            detail: None,
+        }
+    }
+
+    /// The denial for the inputs the reader could not read or prove: a fixed reason for the requester, the
+    /// reader's entries for the operator.
+    fn unreadable(entries: &[String]) -> Self {
+        Self {
+            reason: UNREADABLE_FACTS.into(),
+            detail: Some(entries.join("; ")),
+        }
+    }
+}
 
 impl fmt::Display for Denied {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "denied: {}", self.0)
+        write!(f, "denied: {}", self.reason)
     }
 }
 
 impl std::error::Error for Denied {}
 
 fn deny<T>(why: impl Into<String>) -> Result<T, Denied> {
-    Err(Denied(why.into()))
+    Err(Denied::new(why))
 }
 
 /// A holder name: 1 to 64 of `[A-Za-z0-9._-]`, so it cannot forge fields in a lock line; never
@@ -269,10 +301,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         ));
     }
     if !facts.unreadable.is_empty() {
-        return deny(format!(
-            "the service could not read what the check needs: {}",
-            facts.unreadable.join("; ")
-        ));
+        return Err(Denied::unreadable(&facts.unreadable));
     }
     let checkout = check_checkout(config, request, facts)?;
     check_build_folder(config, checkout, facts)?;
@@ -285,7 +314,7 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         &request.env,
         &facts.service_env,
     )
-    .map_err(Denied)?;
+    .map_err(Denied::new)?;
     let job = check_job(config, request, facts, &cwd)?;
     let env = child_env(&request.env, job)?;
     // Last, so a job that passes every other check is named unqualified for this alone.
@@ -397,16 +426,29 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
     let Some(name) = checkout.file_name().and_then(|n| n.to_str()) else {
         return refuse(format!("{} has no folder name", checkout.display()));
     };
+    // Both refusals below name paths on the build volume, so only the audit log keeps them.
+    let hidden = |why: &str, detail: String| {
+        Err(Denied {
+            reason: format!("no capped build folder on the build volume: {why}"),
+            detail: Some(detail),
+        })
+    };
     let own = config.disk.join(format!("hylla-build-{name}"));
     if folder != own {
-        return refuse(format!(
-            "{} is not this worktree's own build folder {}",
-            folder.display(),
-            own.display()
-        ));
+        return hidden(
+            "the checkout's build folder is not this worktree's own build folder",
+            format!(
+                "{} is not this worktree's own build folder {}",
+                folder.display(),
+                own.display()
+            ),
+        );
     }
     if !facts.build_folder_is_dir {
-        return refuse(format!("{} is not an existing folder", folder.display()));
+        return hidden(
+            "the checkout's build folder is not an existing folder",
+            format!("{} is not an existing folder", folder.display()),
+        );
     }
     match &facts.config_jobs {
         Err(why) => refuse(why.clone()),
@@ -870,7 +912,7 @@ mod tests {
     fn denied(config: &Config, request: &Request, facts: &Facts) -> String {
         match check(config, request, facts) {
             Ok(admitted) => panic!("admitted {admitted:?}"),
-            Err(Denied(why)) => why,
+            Err(denied) => denied.reason,
         }
     }
 
@@ -1233,9 +1275,13 @@ mod tests {
     fn anything_the_reader_could_not_read_denies() {
         let mut facts = facts();
         facts.unreadable = vec!["the main checkout /repo/main cannot be resolved".into()];
-        let why = denied(&config(), &request(CARGO_OK), &facts);
-        assert!(why.contains("could not read"), "{why}");
-        assert!(why.contains("/repo/main cannot be resolved"), "{why}");
+        let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+        assert_eq!(denied.reason, UNREADABLE_FACTS);
+        assert!(!denied.reason.contains("/repo/main"), "{denied:?}");
+        let detail = denied
+            .detail
+            .expect("the operator keeps the reader's entries");
+        assert_eq!(detail, "the main checkout /repo/main cannot be resolved");
     }
 
     #[test]
@@ -1447,11 +1493,17 @@ mod tests {
         ] {
             let mut facts = facts();
             facts.build_folder = Some(folder.into());
-            let why = denied(&config(), &request(CARGO_OK), &facts);
+            let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
             assert!(
-                why.contains("not this worktree's own build folder"),
-                "{folder}: {why}"
+                denied
+                    .reason
+                    .contains("not this worktree's own build folder"),
+                "{folder}: {denied:?}"
             );
+            // The build volume lies outside the checkout: only the operator's detail names it.
+            assert!(!denied.reason.contains("/Volumes"), "{folder}: {denied:?}");
+            let detail = denied.detail.expect("the operator keeps the folders");
+            assert!(detail.contains(folder), "{folder}: {detail}");
         }
     }
 
@@ -1459,7 +1511,17 @@ mod tests {
     fn a_missing_build_folder_is_denied() {
         let mut facts = facts();
         facts.build_folder_is_dir = false;
-        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
+        let missing = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+        assert!(
+            missing.reason.contains("no capped build folder"),
+            "{missing:?}"
+        );
+        assert!(!missing.reason.contains("/Volumes"), "{missing:?}");
+        assert!(
+            missing
+                .detail
+                .is_some_and(|d| d.contains("not an existing folder"))
+        );
         facts.build_folder = None;
         assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
     }

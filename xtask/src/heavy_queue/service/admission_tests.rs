@@ -9,8 +9,9 @@
 //! head's claim and denies later submits. A run whose jobs cap or environment changes between its
 //! submit and its turn is refused at dispatch with no slot taken, with one ended notice. A dispatch
 //! read that blocks lets other sessions list and read results, and a head that leaves the queue
-//! while its read blocks starts nothing. The reconcile and spawn-not-attempted tests share this
-//! harness.
+//! or a stop that comes while its read blocks starts nothing. A fact the reader cannot read, at
+//! submit or at dispatch, reaches the requester as a fixed reason and the audit log in full. The
+//! reconcile and spawn-not-attempted tests share this harness.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
@@ -21,7 +22,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::protocol::Client;
-use crate::heavy_queue::request::{JobEnv, JobsCap};
+use crate::heavy_queue::request::{JobEnv, JobsCap, UNREADABLE_FACTS};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
@@ -286,6 +287,7 @@ struct LaneFacts {
     worktrees: Vec<PathBuf>,
     jobs: Arc<Mutex<u32>>,
     lang: Arc<Mutex<String>>,
+    unreadable: Arc<Mutex<Vec<String>>>,
     gate: Arc<ReadGate>,
 }
 
@@ -315,7 +317,7 @@ impl FactsReader for LaneFacts {
                 jobs: *self.jobs.lock().unwrap(),
                 from: request.checkout.join(".hylla/cargo-build.toml"),
             }),
-            unreadable: Vec::new(),
+            unreadable: self.unreadable.lock().unwrap().clone(),
             service_env,
             job,
             // The stand-in runner starts nothing, so nothing needs a dependency.
@@ -340,6 +342,8 @@ pub(super) struct Harness {
     pub(super) jobs: Arc<Mutex<u32>>,
     /// The service's `LANG` every lane's facts read, `C` until a test changes it.
     pub(super) lang: Arc<Mutex<String>>,
+    /// What every lane's facts read could not read, nothing until a test sets it.
+    pub(super) unreadable: Arc<Mutex<Vec<String>>>,
     /// Blocks a facts read once a test arms it.
     pub(super) gate: Arc<ReadGate>,
     _tmp: TempDir,
@@ -412,6 +416,7 @@ impl Harness {
             creds,
             jobs: Arc::new(Mutex::new(6)),
             lang: Arc::new(Mutex::new("C".into())),
+            unreadable: Arc::new(Mutex::new(Vec::new())),
             gate: Arc::new(ReadGate::default()),
             _tmp: tmp,
         }
@@ -433,6 +438,7 @@ impl Harness {
                 worktrees,
                 jobs: Arc::clone(&self.jobs),
                 lang: Arc::clone(&self.lang),
+                unreadable: Arc::clone(&self.unreadable),
                 gate: Arc::clone(&self.gate),
             }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
@@ -1201,6 +1207,65 @@ fn an_environment_changed_after_submit_is_refused_at_dispatch_as_a_change() {
     ));
 }
 
+/// A path outside every lane, as a reader's entry names the main checkout's git folder.
+const OUTSIDE: &str = "/elsewhere/main/.git/worktrees";
+
+/// Every audit line of `event`.
+fn audit_lines(h: &Harness, event: &str) -> Vec<Value> {
+    let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
+    text.lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["event"] == event)
+        .collect()
+}
+
+#[test]
+fn a_submit_whose_facts_cannot_be_read_tells_the_requester_no_path() {
+    let h = Harness::start(&["ada"]);
+    let entry = format!("{OUTSIDE} cannot be read (permission denied)");
+    *h.unreadable.lock().unwrap() = vec![entry.clone()];
+    let op = Op::Submit {
+        credential: h.creds["ada"].clone(),
+        holder: "ada".into(),
+        key: "k1".into(),
+        checkout: h.lanes["ada"].clone(),
+        argv: CHECK.iter().map(|a| a.to_string()).collect(),
+        env: BTreeMap::new(),
+    };
+    match h.client().call(&op).unwrap() {
+        Reply::Denied { reason } => assert_eq!(reason, UNREADABLE_FACTS),
+        other => panic!("the submit was not denied: {other:?}"),
+    }
+    let denied = audit_lines(&h, "denied");
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0]["reason"], UNREADABLE_FACTS);
+    assert_eq!(denied[0]["detail"], entry.as_str());
+    assert!(h.runner.starts().is_empty());
+}
+
+#[test]
+fn a_dispatch_read_that_cannot_be_read_ends_the_run_telling_no_path() {
+    let entry = format!("{OUTSIDE} cannot be read (permission denied)");
+    let (h, reason) =
+        a_fact_changed_after_submit(|h| *h.unreadable.lock().unwrap() = vec![entry.clone()]);
+    assert_eq!(reason, format!("{DISPATCH_REFUSED}: {UNREADABLE_FACTS}"));
+    let refused = audit_lines(&h, "dispatch-refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], reason.as_str());
+    assert_eq!(refused[0]["detail"], entry.as_str());
+    // The requester's list and notices carry the run's reason alone.
+    let view = serde_json::to_string(&h.list_as("ada")).unwrap();
+    assert!(!view.contains(OUTSIDE), "{view}");
+    let op = Op::Notices {
+        credential: h.creds["ada"].clone(),
+        holder: "ada".into(),
+    };
+    let notices = h.client().call(&op).unwrap();
+    assert!(matches!(notices, Reply::Notices { .. }), "{notices:?}");
+    let shown = serde_json::to_string(&notices).unwrap();
+    assert!(!shown.contains(OUTSIDE), "{shown}");
+}
+
 #[test]
 fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
     let reason = "free space on the build volume is 24 GiB, below the floor of 25 GiB";
@@ -1342,6 +1407,50 @@ fn a_submit_while_the_heads_read_blocks_reads_the_head_again_and_starts_it_once(
         ));
         assert_eq!(h.ended_notices(holder, id), 1);
     }
+}
+
+#[test]
+fn a_stop_that_comes_while_the_heads_read_blocks_starts_nothing() {
+    let mut h = Harness::start(&["ada"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    let release = h.gate.arm();
+    h.slots.state.lock().unwrap().held = [None, None];
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+
+    // The stop joins the scheduler, which waits on the read, so it runs on its own thread; the
+    // read goes on only once the stop has begun.
+    let service = h.service.take().unwrap();
+    let shared = Arc::clone(&service.shared);
+    let (stopped_tx, stopped) = mpsc::channel();
+    let stopper = thread::spawn(move || {
+        service.stop();
+        let _ = stopped_tx.send(());
+    });
+    let deadline = Instant::now() + PATIENCE;
+    while !shared.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the stop never began");
+        thread::sleep(Duration::from_millis(10));
+    }
+    release.release();
+    assert!(
+        stopped.recv_timeout(PATIENCE).is_ok(),
+        "the stop never ended"
+    );
+    stopper.join().unwrap();
+
+    // The scheduler has ended, so its try at the head is over.
+    assert!(h.runner.starts().is_empty(), "{:?}", h.runner.starts());
+    let slots = h.slots.state.lock().unwrap();
+    assert!(slots.takes.is_empty(), "{:?}", slots.takes);
+    assert!(slots.held.iter().all(Option::is_none), "{:?}", slots.held);
+    assert_eq!(h.audit_events("admitted", a), 0);
+    assert_eq!(h.audit_events("dispatch-refused", a), 0);
+    assert_eq!(
+        h.gate.reads_of("ada"),
+        2,
+        "one submit read and one dispatch read"
+    );
 }
 
 #[test]

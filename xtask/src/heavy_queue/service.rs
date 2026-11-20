@@ -85,7 +85,7 @@ use super::identity::{Credential, Issuer, Principal};
 use super::outbox::{ClientReport, Delivery, EventId, EventKind, Outbox, Record};
 use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow};
-use super::request::{self, Admitted, Facts, Request, RunHome, valid_holder, valid_key};
+use super::request::{self, Admitted, Denied, Facts, Request, RunHome, valid_holder, valid_key};
 use super::run_home;
 use super::store::{
     Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
@@ -938,7 +938,7 @@ impl Shared {
         let facts = self.facts.read(&self.config, request);
         let admitted = match request::check(&self.config, request, &facts) {
             Ok(admitted) => admitted,
-            Err(denied) => return Ok(self.deny(&fields, denied.0)),
+            Err(denied) => return Ok(self.deny_with(&fields, denied)),
         };
         let mut inner = self.lock();
         if let Some(reply) = self.dedup(&inner, request, &principal, &hash, &fields)? {
@@ -1084,8 +1084,16 @@ impl Shared {
     }
 
     fn deny(&self, fields: &Value, reason: String) -> Reply {
-        self.audit
-            .write("denied", with(fields, json!({ "reason": reason })));
+        self.deny_with(fields, Denied::new(reason))
+    }
+
+    /// Audits `denied` with its operator-only detail and replies with its reason alone.
+    fn deny_with(&self, fields: &Value, denied: Denied) -> Reply {
+        let Denied { reason, detail } = denied;
+        self.audit.write(
+            "denied",
+            with_detail(with(fields, json!({ "reason": reason })), detail),
+        );
         Reply::Denied { reason }
     }
 
@@ -1158,8 +1166,8 @@ impl Shared {
     /// under is stale and starts nothing, writes nothing and audits nothing, so the caller reads
     /// again for the head as it is now. A failed write, a refused take or a take that may have
     /// left a lock ends the head's admission at once, so a failure is audited once and never
-    /// blocks the runs behind it. A take that failed for a cause outside the run and left nothing holds the
-    /// head with that reason instead, so one lasting cause ends no run. A claim the run
+    /// blocks the runs behind it. A take that failed for a cause outside the run and left nothing
+    /// holds the head with that reason instead, so one lasting cause ends no run. A claim the run
     /// may hold is kept: never freed here, so no lock is released twice or left unaccounted for.
     fn try_admit(
         self: &Arc<Self>,
@@ -1185,11 +1193,11 @@ impl Shared {
             return Admission::Idle;
         }
         // Before the admitting write and the take, so a refused run holds no claim.
-        if let Err(reason) = self.recheck(&queued, facts) {
+        if let Err(Denied { reason, detail }) = self.recheck(&queued, facts) {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
-                json!({ "id": id.to_string(), "reason": reason }),
+                with_detail(json!({ "id": id.to_string(), "reason": reason }), detail),
             );
             self.cancel_queued(inner, id, &reason, None);
             return Admission::Next;
@@ -1312,30 +1320,38 @@ impl Shared {
 
     /// Reruns the queued run's submit check on the facts read again. Why the run may not start, if
     /// the check now fails, the read panicked, or the start or the jobs cap the check gives differ
-    /// from what the submit admitted.
+    /// from what the submit admitted. Only the reason reaches the run's end; the detail stays in
+    /// the audit log.
     fn recheck(
         &self,
         queued: &Queued,
         read: std::result::Result<Facts, String>,
-    ) -> std::result::Result<(), String> {
-        let facts = read?;
-        let now = request::check(&self.config, &queued.request, &facts)
-            .map_err(|denied| format!("{DISPATCH_REFUSED}: {}", denied.0))?;
+    ) -> std::result::Result<(), Denied> {
+        let facts = read.map_err(Denied::new)?;
+        let now = match request::check(&self.config, &queued.request, &facts) {
+            Ok(now) => now,
+            Err(denied) => {
+                return Err(Denied {
+                    reason: format!("{DISPATCH_REFUSED}: {}", denied.reason),
+                    ..denied
+                });
+            }
+        };
         let was = &queued.admitted;
         if now.jobs != was.jobs {
-            return Err(format!(
+            return Err(Denied::new(format!(
                 "{DISPATCH_REFUSED}: the jobs cap is {} from {} now, not the {} from {} its submit \
                  was checked with",
                 now.jobs.jobs,
                 now.jobs.from.display(),
                 was.jobs.jobs,
                 was.jobs.from.display()
-            ));
+            )));
         }
         if now != *was {
-            return Err(format!(
+            return Err(Denied::new(format!(
                 "{DISPATCH_REFUSED}: what the run would start changed since its submit"
-            ));
+            )));
         }
         Ok(())
     }
@@ -2559,6 +2575,14 @@ fn request_hash(request: &Request) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// `fields` with a denial's operator-only detail, when it has one.
+fn with_detail(fields: Value, detail: Option<String>) -> Value {
+    match detail {
+        Some(detail) => with(&fields, json!({ "detail": detail })),
+        None => fields,
+    }
 }
 
 /// `base` with `extra`'s fields added.

@@ -52,12 +52,15 @@
 //! which. A parse error is reported by its file, line and column only: a parser's own message
 //! quotes the source line, and the reason reaches the requester and the audit log.
 //!
-//! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's files
-//! from the checkout, the main checkout's from the main checkout, a worktree admin folder's from the
-//! repository's common git folder and a worktree's `.git` file from that worktree. The opened
-//! handle's own path is checked, and a file with a second name is refused, so neither a symbolic
-//! nor a hard link leads out of that folder, and no line of the file it leads to reaches a reason.
-//! The checkout's files are read only once git names the checkout a worktree.
+//! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's
+//! files from the checkout, the main checkout's from the main checkout, a worktree admin folder's
+//! from the repository's common git folder and a worktree's `.git` file from that worktree. The
+//! opened handle's own path is checked, and a file with a second name is refused, so neither a
+//! symbolic nor a hard link leads out of that folder, and no line of the file it leads to reaches
+//! a reason. The checkout's files are read only once git names the checkout a worktree. An input
+//! outside the checkout that the reader cannot read, or a run's owned folder it cannot prove
+//! fresh, reaches only the operator's audit log, since its path lies outside the checkout; the
+//! requester hears a fixed reason.
 //!
 //! Dependencies: a repository job is qualified only with separately provisioned, verified
 //! read-only dependency inputs. None exist yet, so this reader marks every repository job
@@ -109,6 +112,9 @@ const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 /// The most bytes the reader reads from one file: far above any real cargo config, toolchain file
 /// or git pointer, and small enough that one read stays short.
 const READ_MAX: u64 = 1 << 20;
+/// What stands in a reason for an input outside the checkout the reader could not prove. Its
+/// entry in `unreadable` denies first, so no requester hears this.
+const OUTSIDE_UNPROVEN: &str = "an input outside the checkout is not proven";
 
 /// Reads [`Facts`] from the main checkout at `main`, the request's checkout and the run's owned
 /// folders.
@@ -205,7 +211,8 @@ impl FactsReader for GitFactsReader {
         // A cargo run starts in the checkout itself; the argv check refuses every other program.
         let job = match &checkout {
             None => Err("the checkout does not resolve".to_string()),
-            Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env)),
+            Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env))
+                .map_err(|why| outside(&mut unreadable, why)),
         };
         let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match authorized {
             None => (
@@ -233,8 +240,10 @@ impl FactsReader for GitFactsReader {
                         let (folder, is_dir) = folder_state(folder, &mut unreadable);
                         let jobs = jobs_cap(from, &build).and_then(|cap| {
                             let job = job.as_ref().map_err(Clone::clone)?;
-                            check_outer_configs(root, &job.cwd, &job.home)?;
-                            check_toolchain(&main_checkout, root)?;
+                            check_outer_configs(root, &job.cwd)?;
+                            check_owned_cargo_home(&job.home)
+                                .map_err(|why| outside(&mut unreadable, why))?;
+                            check_toolchain(&main_checkout, root, &mut unreadable)?;
                             Ok(cap)
                         });
                         (gate_marked, Some(folder), is_dir, jobs)
@@ -259,6 +268,14 @@ impl FactsReader for GitFactsReader {
             },
         }
     }
+}
+
+/// Keeps `why`, which names a path outside the checkout, for the operator alone, and gives what
+/// stands in its place. The check denies on any `unreadable` entry before it looks at the rest,
+/// so the requester hears only the fixed reason.
+fn outside(unreadable: &mut Vec<String>, why: String) -> String {
+    unreadable.push(why);
+    OUTSIDE_UNPROVEN.to_string()
 }
 
 /// `job`, once its owned folders are proven not to exist yet: the service makes them fresh at
@@ -565,9 +582,8 @@ fn check_checkout_keys(config_path: &Path, config: &toml::Table) -> Result<(), S
 /// Every cargo config file from the run's working directory `cwd` up to, not including, the
 /// checkout `root`, whose own is proven apart: none aliases a subcommand in [`ALIASABLE`], sets
 /// [`JOBS_ENV`] in `[env]`, or includes another file. Nothing above `root` is looked at, since a
-/// folder there may be the operator's home. The run's owned `CARGO_HOME` holds no config file at
-/// all.
-fn check_outer_configs(root: &Path, cwd: &Path, home: &RunHome) -> Result<(), String> {
+/// folder there may be the operator's home.
+fn check_outer_configs(root: &Path, cwd: &Path) -> Result<(), String> {
     if !cwd.starts_with(root) {
         return Err(format!(
             "the run would start in {}, outside the checkout {}",
@@ -583,6 +599,11 @@ fn check_outer_configs(root: &Path, cwd: &Path, home: &RunHome) -> Result<(), St
             }
         }
     }
+    Ok(())
+}
+
+/// The run's owned `CARGO_HOME` holds no config file at all.
+fn check_owned_cargo_home(home: &RunHome) -> Result<(), String> {
     for name in ["config", "config.toml"] {
         let path = home.cargo_home().join(name);
         if exists(&path)? {
@@ -634,10 +655,12 @@ fn check_outer(path: &Path, config: &toml::Table) -> Result<(), String> {
     Ok(())
 }
 
-/// The checkout's toolchain files are the main checkout's, byte for byte.
-fn check_toolchain(main: &Path, root: &Path) -> Result<(), String> {
+/// The checkout's toolchain files are the main checkout's, byte for byte. A main checkout file
+/// that cannot be read goes to `unreadable`, since its path lies outside the checkout.
+fn check_toolchain(main: &Path, root: &Path, unreadable: &mut Vec<String>) -> Result<(), String> {
     for name in TOOLCHAIN_FILES {
-        let reviewed = read_optional(&main.join(name), Root::main_checkout(main))?;
+        let reviewed = read_optional(&main.join(name), Root::main_checkout(main))
+            .map_err(|why| outside(unreadable, why))?;
         let found = read_optional(&root.join(name), Root::checkout(root))?;
         if reviewed != found {
             return Err(format!(
@@ -724,10 +747,11 @@ impl<'a> Root<'a> {
 }
 
 /// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the opened file
-/// lies inside `root` and has no other name. The open does not block, and the opened handle is checked, so a FIFO, a
-/// device or a folder in a file's place is refused at once, never waited on, and a link that
-/// leads out of `root` is refused before a byte is read. At most one byte past the cap is read,
-/// so a file that grows while it is read is still refused, never read without end.
+/// lies inside `root` and has no other name. The open does not block, and the opened handle is
+/// checked, so a FIFO, a device or a folder in a file's place is refused at once, never waited
+/// on, and a link that leads out of `root` is refused before a byte is read. At most one byte
+/// past the cap is read, so a file that grows while it is read is still refused, never read
+/// without end.
 fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
@@ -855,7 +879,7 @@ mod tests {
 
     use super::*;
     use crate::heavy_queue::config::tests::GOOD;
-    use crate::heavy_queue::request::{self, Admitted, Denied, JOBS_ENV};
+    use crate::heavy_queue::request::{self, Admitted, Denied, JOBS_ENV, UNREADABLE_FACTS};
 
     /// The one denial a job gets that passes every other check.
     fn unqualified() -> String {
@@ -1005,10 +1029,27 @@ mod tests {
             )
         }
 
+        /// What the requester hears of the denial.
         fn denied(&self, holder: &str, lane: &Path) -> String {
             match self.check(holder, lane) {
                 Ok(admitted) => panic!("admitted {admitted:?}"),
-                Err(Denied(why)) => why,
+                Err(denied) => denied.reason,
+            }
+        }
+
+        /// The operator's detail of a denial for inputs the reader could not read, once it is
+        /// shown that the requester hears only the fixed reason, which names no path of the tree.
+        fn denied_unread(&self, holder: &str, lane: &Path) -> String {
+            match self.check(holder, lane) {
+                Ok(admitted) => panic!("admitted {admitted:?}"),
+                Err(Denied { reason, detail }) => {
+                    assert_eq!(reason, UNREADABLE_FACTS);
+                    assert!(
+                        !reason.contains(&self.root.display().to_string()),
+                        "{reason}"
+                    );
+                    detail.expect("the operator keeps what could not be read")
+                }
             }
         }
 
@@ -1170,17 +1211,15 @@ mod tests {
                 "{:?}",
                 facts.unreadable
             );
-            assert!(t.denied("ada", &ada).contains("could not read"));
+            let why = t.denied_unread("ada", &ada);
+            assert!(why.contains("cannot be read"), "{why}");
         }
         fs::rename(t.main.join(".git"), t.root.join("git")).unwrap();
         fs::write(t.main.join(".git"), "gitdir: elsewhere\n").unwrap();
-        let why = t.denied("ada", &ada);
-        assert!(
-            why.contains("could not read") && why.contains("no main checkout"),
-            "{why}"
-        );
+        let why = t.denied_unread("ada", &ada);
+        assert!(why.contains("no main checkout"), "{why}");
         fs::remove_dir_all(&t.main).unwrap();
-        let why = t.denied("ada", &ada);
+        let why = t.denied_unread("ada", &ada);
         assert!(why.contains("cannot be resolved"), "{why}");
     }
 
@@ -1310,16 +1349,27 @@ mod tests {
         let facts = t.read("ada", &ada);
         assert_eq!(facts.build_folder, Some(t.folder("ada")));
         assert!(!facts.build_folder_is_dir);
-        assert!(t.denied("ada", &ada).contains("not an existing folder"));
+        let shown = t.folder("ada").display().to_string();
+        let denied = t.check("ada", &ada).unwrap_err();
+        assert!(
+            denied.reason.contains("not an existing folder"),
+            "{denied:?}"
+        );
+        assert!(!denied.reason.contains(&shown), "{denied:?}");
+        assert!(denied.detail.is_some_and(|d| d.contains(&shown)));
         // A link at the folder's place leads to another lane's folder.
         let bo_folder = t.folder("bo");
         fs::create_dir_all(&bo_folder).unwrap();
         std::os::unix::fs::symlink(&bo_folder, t.folder("ada")).unwrap();
         assert_eq!(t.read("ada", &ada).build_folder, Some(bo_folder));
+        let denied = t.check("ada", &ada).unwrap_err();
         assert!(
-            t.denied("ada", &ada)
-                .contains("not this worktree's own build folder")
+            denied
+                .reason
+                .contains("not this worktree's own build folder"),
+            "{denied:?}"
         );
+        assert!(!denied.reason.contains(&shown), "{denied:?}");
     }
 
     #[test]
@@ -1380,7 +1430,6 @@ mod tests {
     fn a_config_inside_the_checkout_above_the_working_directory_proves_no_cap() {
         let mut t = tree();
         let ada = t.lane("ada");
-        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
         let cwd = ada.join("app").join("src");
         fs::create_dir_all(&cwd).unwrap();
         for dir in [cwd.clone(), ada.join("app")] {
@@ -1406,7 +1455,7 @@ mod tests {
                     ("[alias\n", "cannot be parsed"),
                 ] {
                     fs::write(&path, text).unwrap();
-                    let err = check_outer_configs(&ada, &cwd, &home).unwrap_err();
+                    let err = check_outer_configs(&ada, &cwd).unwrap_err();
                     assert!(err.contains(why), "{}: {text}: {err}", path.display());
                     assert!(err.contains(&path.display().to_string()), "{err}");
                 }
@@ -1417,7 +1466,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    check_outer_configs(&ada, &cwd, &home),
+                    check_outer_configs(&ada, &cwd),
                     Ok(()),
                     "{}",
                     path.display()
@@ -1448,8 +1497,7 @@ mod tests {
         assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
         assert_eq!(facts.config_jobs.unwrap().jobs, 6);
         assert!(t.only_unqualified("ada", &ada));
-        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
-        assert_eq!(check_outer_configs(&ada, &ada, &home), Ok(()));
+        assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
         // The fixture's reader does not look there either.
         let request = request_for("ada", &ada);
         let reader = t.reader().fixture_job_only();
@@ -1521,11 +1569,15 @@ mod tests {
         let home = RunHome::of(&t.config.state_dir, "ada", "k1");
         fs::create_dir_all(&home.root).unwrap();
         let facts = t.read("ada", &ada);
-        let why = facts.job.clone().unwrap_err();
-        assert!(why.contains("made fresh"), "{why}");
-        assert!(facts.config_jobs.unwrap_err().contains("made fresh"));
-        let denied = t.denied("ada", &ada);
-        assert!(denied.contains("made fresh"), "{denied}");
+        assert_eq!(facts.job.clone().unwrap_err(), OUTSIDE_UNPROVEN);
+        assert!(facts.config_jobs.is_err());
+        // The run's home lies in the service's state folder: only the operator's detail names it.
+        let detail = t.denied_unread("ada", &ada);
+        assert!(detail.contains("made fresh"), "{detail}");
+        assert!(
+            detail.contains(&home.root.display().to_string()),
+            "{detail}"
+        );
         fs::remove_dir(&home.root).unwrap();
         assert!(t.only_unqualified("ada", &ada));
     }
@@ -1539,40 +1591,40 @@ mod tests {
         for name in ["config.toml", "config"] {
             let path = home.cargo_home().join(name);
             fs::write(&path, "").unwrap();
-            let why = check_outer_configs(&ada, &ada, &home).unwrap_err();
+            let why = check_owned_cargo_home(&home).unwrap_err();
             assert!(why.contains("holds no config"), "{why}");
             assert!(why.contains(&path.display().to_string()), "{why}");
             fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(t.root.join("gone"), &path).unwrap();
-            let why = check_outer_configs(&ada, &ada, &home).unwrap_err();
+            let why = check_owned_cargo_home(&home).unwrap_err();
             assert!(
                 why.contains("holds no config"),
                 "a dangling link counts: {why}"
             );
             fs::remove_file(&path).unwrap();
         }
-        assert_eq!(check_outer_configs(&ada, &ada, &home), Ok(()));
+        assert_eq!(check_owned_cargo_home(&home), Ok(()));
+        assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
     }
 
     #[test]
     fn the_ancestor_walk_starts_at_the_runs_working_directory() {
         let mut t = tree();
         let ada = t.lane("ada");
-        let home = RunHome::of(&t.config.state_dir, "ada", "k1");
         let inner = ada.join("app").join("src");
         fs::create_dir_all(inner.join(".cargo")).unwrap();
         let path = inner.join(".cargo").join("config.toml");
         fs::write(&path, "[alias]\nnextest = \"build -j 64\"\n").unwrap();
-        let why = check_outer_configs(&ada, &inner, &home).unwrap_err();
+        let why = check_outer_configs(&ada, &inner).unwrap_err();
         assert!(why.contains("sets alias.nextest"), "{why}");
         assert!(why.contains(&path.display().to_string()), "{why}");
         // The checkout's own config is proven apart, never as an outer one.
-        assert_eq!(check_outer_configs(&ada, &ada, &home), Ok(()));
+        assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
         fs::create_dir_all(ada.join("app").join(".cargo")).unwrap();
         let between = ada.join("app").join(".cargo").join("config");
         fs::write(&between, "[env]\nCARGO_BUILD_JOBS = \"9\"\n").unwrap();
         fs::remove_file(&path).unwrap();
-        let why = check_outer_configs(&ada, &inner, &home).unwrap_err();
+        let why = check_outer_configs(&ada, &inner).unwrap_err();
         assert!(why.contains(&between.display().to_string()), "{why}");
         fs::remove_file(&between).unwrap();
         // The walk stops at the checkout: a file above it is never looked at.
@@ -1584,9 +1636,9 @@ mod tests {
         )
         .unwrap();
         let _guard = Unreadable::new(&above);
-        assert_eq!(check_outer_configs(&ada, &inner, &home), Ok(()));
+        assert_eq!(check_outer_configs(&ada, &inner), Ok(()));
         // A working directory outside the checkout is refused, not walked.
-        let why = check_outer_configs(&ada, &t.root, &home).unwrap_err();
+        let why = check_outer_configs(&ada, &t.root).unwrap_err();
         assert!(why.contains("outside the checkout"), "{why}");
         // Through the reader, every cargo run starts in the checkout itself, so this test drives
         // the walk directly for a working directory below it.
@@ -1639,26 +1691,26 @@ mod tests {
         // A main checkout whose admin folder names another tree is no main checkout.
         let bo_admin = format!("gitdir: {}\n", t.admin("bo").display());
         fs::write(t.main.join(".git"), bo_admin).unwrap();
-        let why = t.denied("ada", &ada);
+        let why = t.denied_unread("ada", &ada);
         assert!(why.contains("no main checkout"), "{why}");
 
         // Nor is one whose admin folder has no commondir.
         fs::write(t.main.join(".git"), "gitdir: ../worktrees/main\n").unwrap();
         fs::remove_file(t.admin_root.join("main").join("commondir")).unwrap();
-        let why = t.denied("ada", &ada);
+        let why = t.denied_unread("ada", &ada);
         assert!(why.contains("commondir is missing"), "{why}");
 
         // Nor one whose commondir names a repository that does not hold its admin folder.
         fs::create_dir_all(t.root.join("other")).unwrap();
         fs::write(t.admin_root.join("main").join("commondir"), "../../other\n").unwrap();
-        let why = t.denied("ada", &ada);
+        let why = t.denied_unread("ada", &ada);
         assert!(why.contains("no main checkout"), "{why}");
         fs::write(t.admin_root.join("main").join("commondir"), "../..\n").unwrap();
         assert!(t.only_unqualified("ada", &ada));
 
         // A main checkout the bare repository does not list is no main checkout.
         fs::remove_dir_all(t.admin_root.join("main")).unwrap();
-        let why = t.denied("ada", &ada);
+        let why = t.denied_unread("ada", &ada);
         assert!(why.contains("no main checkout"), "{why}");
     }
 
@@ -1686,6 +1738,20 @@ mod tests {
             fs::remove_file(t.main.join(name)).unwrap();
             assert!(t.only_unqualified("ada", &ada), "{name}: absent in both");
         }
+        // The main checkout lies outside the checkout: a file of it that cannot be read is named
+        // only in the operator's detail.
+        let main_file = t.main.join("rust-toolchain.toml");
+        fs::write(&main_file, pinned).unwrap();
+        {
+            let _guard = Unreadable::new(&main_file);
+            let detail = t.denied_unread("ada", &ada);
+            assert!(
+                detail.contains(&main_file.display().to_string()),
+                "{detail}"
+            );
+        }
+        fs::remove_file(&main_file).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
     }
 
     #[test]
@@ -1909,9 +1975,8 @@ mod tests {
             "{why}"
         );
         assert!(why.contains(&gitdir.display().to_string()), "{why}");
-        let denied = t.denied("ada", &ada);
-        assert!(denied.contains("could not read"), "{denied}");
-        assert!(!denied.contains("outside-gitdir"), "{denied}");
+        let detail = t.denied_unread("ada", &ada);
+        assert!(!detail.contains("outside-gitdir"), "{detail}");
     }
 
     #[test]
@@ -1925,15 +1990,18 @@ mod tests {
         fs::write(&outside, "../..\n").unwrap();
         fs::remove_file(&commondir).unwrap();
         std::os::unix::fs::symlink(&outside, &commondir).unwrap();
-        let denied = t.denied("ada", &ada);
+        // The operator's detail names the file; the requester's reason names no path.
+        let detail = t.denied_unread("ada", &ada);
         assert!(
-            denied.contains("resolves outside the repository's common git folder"),
-            "{denied}"
+            detail.contains("resolves outside the repository's common git folder"),
+            "{detail}"
         );
         assert!(
-            denied.contains(&commondir.display().to_string()),
-            "{denied}"
+            detail.contains(&commondir.display().to_string()),
+            "{detail}"
         );
+        let told = t.denied("ada", &ada);
+        assert!(!told.contains(&commondir.display().to_string()), "{told}");
         fs::remove_file(&commondir).unwrap();
         fs::write(&commondir, "../..\n").unwrap();
         assert!(t.only_unqualified("ada", &ada));
