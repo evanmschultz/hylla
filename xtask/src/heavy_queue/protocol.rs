@@ -1,0 +1,495 @@
+//! The heavy queue's socket protocol and the thin client that speaks it.
+//!
+//! One JSON object per line each way. The client's first line is a hello naming the protocol
+//! version, and a mismatch is refused: a reinstall while the service runs pairs a new client with
+//! an old service. A line over [`MAX_LINE`] is refused, and the service waits at most
+//! [`HANDSHAKE`] for each line it reads.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::outbox::{Delivery, EventId, Record};
+use super::store::{Meta, RunId, State};
+
+/// The protocol version a hello names.
+pub const VERSION: u32 = 1;
+/// The longest line either side accepts, newline excluded.
+pub const MAX_LINE: usize = 64 * 1024;
+/// How long the service waits for each line a client sends.
+pub const HANDSHAKE: Duration = Duration::from_secs(5);
+/// How often a waiting client hears why its queued run has not started.
+pub const STATUS_EVERY: Duration = Duration::from_secs(30);
+
+/// The client's exit codes besides a run's own. A program may return any of these itself, so the
+/// last stderr line ([`end_line`]) is the authoritative result.
+pub mod exit {
+    /// The service gave an error reply.
+    pub const ERROR: i32 = 1;
+    /// A usage error in the client's own arguments.
+    pub const USAGE: i32 = 64;
+    /// No service, or the service went away before the end.
+    pub const NO_SERVICE: i32 = 69;
+    /// The run ended without an exit code of its own: lost, cancelled, killed at stop, or never
+    /// started.
+    pub const NO_CODE: i32 = 70;
+    /// A result asked for while the run is still queued or running.
+    pub const NOT_FINISHED: i32 = 75;
+    /// The request was denied.
+    pub const DENIED: i32 = 77;
+    /// A wait ran out of time.
+    pub const TIMEOUT: i32 = 124;
+}
+
+/// A client's first line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    pub hello: u32,
+}
+
+/// One request after the hello.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Op {
+    Submit {
+        holder: String,
+        key: String,
+        checkout: PathBuf,
+        argv: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    /// Blocks until the run ends, or until `timeout_secs` passes.
+    Wait {
+        id: RunId,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
+    #[serde(rename = "result")]
+    RunResult {
+        id: RunId,
+    },
+    List,
+    /// The holder's pending or uncertain notices, as they stand. A look marks nothing.
+    Notices {
+        holder: String,
+    },
+    /// Hands the holder's pending or uncertain notices to its client to write. Each pending one is
+    /// marked maybe sent: the records show the mark as it stood before. Holder names are
+    /// cooperative, so only the holder's own client should claim.
+    NoticesClaim {
+        holder: String,
+    },
+    /// The holder's client wrote the notice to the board as entry `item`.
+    NoticeAck {
+        event: EventId,
+        holder: String,
+        item: String,
+    },
+    /// The holder's client cannot tell whether its write of the notice landed.
+    NoticeUncertain {
+        event: EventId,
+        holder: String,
+        reason: String,
+    },
+}
+
+/// One reply line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "kebab-case")]
+pub enum Reply {
+    Hello {
+        hello: u32,
+    },
+    /// The hello was refused; the connection closes.
+    Refused {
+        reason: String,
+    },
+    /// Queued now, or the same holder, key and request came before (`dedup`).
+    Submitted {
+        id: RunId,
+        state: State,
+        dedup: bool,
+    },
+    Denied {
+        reason: String,
+    },
+    /// A waiting client's progress line while its run has not ended.
+    Waiting {
+        id: RunId,
+        state: State,
+        hold: Option<String>,
+    },
+    End {
+        id: RunId,
+        state: State,
+        code: Option<i32>,
+        reason: Option<String>,
+    },
+    Timeout {
+        id: RunId,
+        state: State,
+    },
+    NotFinished {
+        id: RunId,
+        state: State,
+    },
+    #[serde(rename = "result")]
+    RunResult {
+        meta: Box<Meta>,
+    },
+    List {
+        view: ListView,
+    },
+    Notices {
+        records: Vec<Record>,
+    },
+    NoticeSettled {
+        event: EventId,
+        delivery: Delivery,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// Orch's view of the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListView {
+    pub serving_pid: u32,
+    /// Why the queue's head has not started, or why no capacity is free now.
+    pub hold: Option<String>,
+    /// Clients blocked in a wait.
+    pub waiters: usize,
+    pub running: Vec<RunRow>,
+    /// In FIFO order.
+    pub queued: Vec<RunRow>,
+    /// Runs a restart found live whose slot lock is not yet free.
+    pub lost: Vec<RunRow>,
+    /// The latest finished runs, newest first.
+    pub finished: Vec<RunRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRow {
+    pub id: RunId,
+    pub holder: String,
+    pub state: State,
+    pub slot: Option<PathBuf>,
+    pub child_pid: Option<i32>,
+    pub pgid: Option<i32>,
+    pub age_secs: u64,
+    pub checkout: PathBuf,
+    pub argv: Vec<String>,
+    pub code: Option<i32>,
+    pub reason: Option<String>,
+}
+
+impl RunRow {
+    pub fn of(meta: &Meta, now: u64) -> Self {
+        Self {
+            id: meta.id,
+            holder: meta.holder.clone(),
+            state: meta.state,
+            slot: meta.slot.clone(),
+            child_pid: meta.child_pid,
+            pgid: meta.pgid,
+            age_secs: now.saturating_sub(meta.started_at.unwrap_or(meta.submitted_at)),
+            checkout: meta.checkout.clone(),
+            argv: meta.argv.clone(),
+            code: meta.code,
+            reason: meta.reason.clone(),
+        }
+    }
+}
+
+/// Reads one line of at most [`MAX_LINE`] bytes. `None` at a clean end of stream; an error for
+/// a line too long, a line cut off by the end, or bytes that are not UTF-8.
+pub fn read_line<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > MAX_LINE {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "a line is over 64 KiB",
+        ));
+    } else {
+        return Err(io::Error::new(
+            ErrorKind::UnexpectedEof,
+            "the stream ended inside a line",
+        ));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidData, "a line is not UTF-8"))
+}
+
+/// Writes `value` as one JSON line and flushes it.
+pub fn write_line<W: Write, T: Serialize>(writer: &mut W, value: &T) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+pub fn parse<T: DeserializeOwned>(line: &str) -> Result<T, String> {
+    serde_json::from_str(line).map_err(|e| e.to_string())
+}
+
+/// The exit code a client returns for a reply. A run's own code for an ok or failed run that has
+/// one; see [`exit`] for the rest.
+pub fn exit_code(reply: &Reply) -> i32 {
+    match reply {
+        Reply::End { state, code, .. } => run_exit(*state, *code),
+        Reply::RunResult { meta } if meta.state.is_finished() => run_exit(meta.state, meta.code),
+        Reply::RunResult { .. } | Reply::NotFinished { .. } => exit::NOT_FINISHED,
+        Reply::Denied { .. } => exit::DENIED,
+        Reply::Timeout { .. } => exit::TIMEOUT,
+        Reply::Refused { .. } => exit::NO_SERVICE,
+        Reply::Error { .. } => exit::ERROR,
+        _ => 0,
+    }
+}
+
+/// A failed run's code passes through only when a process exit can carry it and it reads as a
+/// failure; any other code would let a failed run look ok.
+fn run_exit(state: State, code: Option<i32>) -> i32 {
+    match (state, code) {
+        (State::Ok, Some(0)) => 0,
+        (State::Failed, Some(code)) if (1..=255).contains(&code) => code,
+        _ => exit::NO_CODE,
+    }
+}
+
+/// The authoritative last stderr line of a finished run.
+pub fn end_line(id: RunId, state: State, exit: i32) -> String {
+    format!("heavy: {id} {state} exit {exit}")
+}
+
+#[derive(Debug)]
+pub enum ClientError {
+    /// Nothing listens on the socket.
+    NoService(io::Error),
+    /// The service closed the connection before its reply.
+    Gone,
+    /// The service refused the hello.
+    Refused(String),
+    /// A reply the client cannot read.
+    Protocol(String),
+}
+
+impl ClientError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            ClientError::NoService(_) | ClientError::Gone | ClientError::Refused(_) => {
+                exit::NO_SERVICE
+            }
+            ClientError::Protocol(_) => exit::ERROR,
+        }
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientError::NoService(e) => write!(f, "no service: {e}"),
+            ClientError::Gone => f.write_str("service gone"),
+            ClientError::Refused(reason) => write!(f, "refused: {reason}"),
+            ClientError::Protocol(why) => write!(f, "unreadable reply: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+/// One connection to the service, past its hello.
+pub struct Client {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+}
+
+impl Client {
+    /// Connects to `socket` and exchanges the hello.
+    pub fn connect(socket: &Path) -> Result<Self, ClientError> {
+        let stream = UnixStream::connect(socket).map_err(ClientError::NoService)?;
+        let writer = stream.try_clone().map_err(ClientError::NoService)?;
+        stream
+            .set_read_timeout(Some(HANDSHAKE))
+            .map_err(ClientError::NoService)?;
+        let mut client = Self {
+            reader: BufReader::new(stream),
+            writer,
+        };
+        client.send(&Hello { hello: VERSION })?;
+        let reply = client.recv()?;
+        // A wait blocks for as long as its run takes; the service wakes it.
+        client
+            .reader
+            .get_ref()
+            .set_read_timeout(None)
+            .map_err(ClientError::NoService)?;
+        match reply {
+            Reply::Hello { hello } if hello == VERSION => Ok(client),
+            Reply::Refused { reason } => Err(ClientError::Refused(reason)),
+            other => Err(ClientError::Protocol(format!(
+                "expected a hello, got {other:?}"
+            ))),
+        }
+    }
+
+    fn send<T: Serialize>(&mut self, value: &T) -> Result<(), ClientError> {
+        write_line(&mut self.writer, value).map_err(|_| ClientError::Gone)
+    }
+
+    fn recv(&mut self) -> Result<Reply, ClientError> {
+        match read_line(&mut self.reader) {
+            Ok(Some(line)) => parse(&line).map_err(ClientError::Protocol),
+            Ok(None) => Err(ClientError::Gone),
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                Err(ClientError::Protocol(e.to_string()))
+            }
+            Err(_) => Err(ClientError::Gone),
+        }
+    }
+
+    /// Sends one request and reads its one reply. A wait goes through [`Client::wait`].
+    pub fn call(&mut self, op: &Op) -> Result<Reply, ClientError> {
+        self.send(op)?;
+        self.recv()
+    }
+
+    /// Blocks until run `id` ends or `timeout_secs` passes, handing each progress line to
+    /// `progress`. Returns the end, timeout or error reply. The service wakes the client; the
+    /// client never polls.
+    pub fn wait(
+        &mut self,
+        id: RunId,
+        timeout_secs: Option<u64>,
+        mut progress: impl FnMut(&Reply),
+    ) -> Result<Reply, ClientError> {
+        self.send(&Op::Wait { id, timeout_secs })?;
+        loop {
+            let reply = self.recv()?;
+            match reply {
+                Reply::Waiting { .. } => progress(&reply),
+                other => return Ok(other),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end(state: State, code: Option<i32>) -> Reply {
+        Reply::End {
+            id: RunId(1),
+            state,
+            code,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_run_never_exits_zero() {
+        assert_eq!(exit_code(&end(State::Ok, Some(0))), 0);
+        assert_eq!(exit_code(&end(State::Failed, Some(3))), 3);
+        assert_eq!(exit_code(&end(State::Failed, Some(255))), 255);
+        for code in [0, -1, -9, 256, i32::MIN, i32::MAX] {
+            assert_eq!(
+                exit_code(&end(State::Failed, Some(code))),
+                exit::NO_CODE,
+                "{code}"
+            );
+        }
+        assert_eq!(exit_code(&end(State::Failed, None)), exit::NO_CODE);
+        assert_eq!(exit_code(&end(State::Lost, None)), exit::NO_CODE);
+    }
+
+    #[test]
+    fn client_errors_map_to_their_exit_codes() {
+        let gone = io::Error::from(ErrorKind::NotFound);
+        assert_eq!(ClientError::NoService(gone).exit_code(), exit::NO_SERVICE);
+        assert_eq!(ClientError::Gone.exit_code(), exit::NO_SERVICE);
+        assert_eq!(
+            ClientError::Refused("old".into()).exit_code(),
+            exit::NO_SERVICE
+        );
+        assert_eq!(ClientError::Protocol("bad".into()).exit_code(), exit::ERROR);
+        assert_eq!(
+            exit_code(&Reply::Timeout {
+                id: RunId(1),
+                state: State::Running
+            }),
+            exit::TIMEOUT
+        );
+    }
+
+    #[test]
+    fn a_line_over_the_cap_is_refused() {
+        let mut long = vec![b'a'; MAX_LINE + 1];
+        long.push(b'\n');
+        let err = read_line(&mut &long[..]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_line_at_the_cap_is_read() {
+        let mut line = vec![b'a'; MAX_LINE];
+        line.push(b'\n');
+        assert_eq!(read_line(&mut &line[..]).unwrap().unwrap().len(), MAX_LINE);
+    }
+
+    #[test]
+    fn a_cut_line_is_not_a_line() {
+        let err = read_line(&mut &b"{\"hello\":1"[..]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn ops_round_trip() {
+        let op = Op::Wait {
+            id: RunId(4),
+            timeout_secs: None,
+        };
+        let line = serde_json::to_string(&op).unwrap();
+        assert_eq!(parse::<Op>(&line).unwrap(), op);
+        assert_eq!(parse::<Op>(r#"{"op":"list"}"#).unwrap(), Op::List);
+    }
+
+    #[test]
+    fn exit_codes_follow_the_end() {
+        let end = |state, code| Reply::End {
+            id: RunId(1),
+            state,
+            code,
+            reason: None,
+        };
+        assert_eq!(exit_code(&end(State::Ok, Some(0))), 0);
+        assert_eq!(exit_code(&end(State::Failed, Some(3))), 3);
+        assert_eq!(exit_code(&end(State::Lost, None)), exit::NO_CODE);
+        assert_eq!(exit_code(&end(State::Failed, None)), exit::NO_CODE);
+        assert_eq!(
+            exit_code(&Reply::Denied {
+                reason: "no".into()
+            }),
+            exit::DENIED
+        );
+    }
+}

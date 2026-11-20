@@ -1,0 +1,1109 @@
+//! The heavy queue service through its real socket and client, with a fixture runner that starts
+//! nothing and finishes a run only when a test says so, and fake slots. Every test owns a
+//! temporary state folder; nothing touches the build volume, the home folder or the board.
+#![cfg(target_os = "macos")]
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::TempDir;
+use xtask::heavy_queue::Config;
+use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind};
+use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, Reply};
+use xtask::heavy_queue::request::{Facts, Request};
+use xtask::heavy_queue::service::{
+    self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartRun,
+};
+use xtask::heavy_queue::store::{RunId, State};
+
+const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
+const PATIENCE: Duration = Duration::from_secs(10);
+const DROPPED: &str = "the runner dropped the run without reporting its end";
+
+/// What the fixture runner does with the next start, instead of keeping its completion.
+enum Misbehave {
+    /// Returns ok and lets go of the completion.
+    Drop,
+    Panic,
+}
+
+/// Starts nothing: records each start and keeps its completion until a test finishes the run.
+#[derive(Default)]
+struct FixtureRunner {
+    state: Mutex<RunnerState>,
+    started: Condvar,
+}
+
+#[derive(Default)]
+struct RunnerState {
+    starts: Vec<RunId>,
+    live: HashMap<RunId, Completion>,
+    misbehave: VecDeque<Misbehave>,
+}
+
+impl Runner for FixtureRunner {
+    fn start(&self, run: StartRun, done: Completion) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        state.starts.push(run.id);
+        self.started.notify_all();
+        match state.misbehave.pop_front() {
+            Some(Misbehave::Panic) => {
+                // Unlocked first, so the panic poisons nothing the test reads.
+                drop(state);
+                panic!("the fixture runner panics on {}", run.id);
+            }
+            Some(Misbehave::Drop) => Ok(()),
+            None => {
+                state.live.insert(run.id, done);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl FixtureRunner {
+    fn misbehave(&self, next: Misbehave) {
+        self.state.lock().unwrap().misbehave.push_back(next);
+    }
+
+    /// Takes a live run's completion away from the runner without a report.
+    fn let_go(&self, id: RunId) -> Completion {
+        self.state
+            .lock()
+            .unwrap()
+            .live
+            .remove(&id)
+            .unwrap_or_else(|| panic!("run {id} is not live"))
+    }
+
+    /// Blocks until `n` runs have started, and returns them in start order.
+    fn wait_starts(&self, n: usize) -> Vec<RunId> {
+        let deadline = Instant::now() + PATIENCE;
+        let mut state = self.state.lock().unwrap();
+        while state.starts.len() < n {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "{n} starts never came; got {:?}",
+                state.starts
+            );
+            state = self.started.wait_timeout(state, left).unwrap().0;
+        }
+        state.starts.clone()
+    }
+
+    fn starts(&self) -> usize {
+        self.state.lock().unwrap().starts.len()
+    }
+
+    fn finish(&self, id: RunId, code: i32) {
+        let done = self
+            .state
+            .lock()
+            .unwrap()
+            .live
+            .remove(&id)
+            .unwrap_or_else(|| panic!("run {id} is not live"));
+        done.exited(code);
+    }
+}
+
+/// Slots that are only names: each take and release is recorded, with the state the run's meta
+/// held when its take came.
+struct FakeSlots {
+    state: Mutex<SlotState>,
+    state_dir: PathBuf,
+}
+
+struct SlotState {
+    slots: Vec<Option<String>>,
+    takes: Vec<(usize, String)>,
+    most_busy: usize,
+    /// Each take fails while set.
+    fail_takes: bool,
+    /// The run's recorded state at each take, failed ones too.
+    seen: Vec<Option<String>>,
+}
+
+impl FakeSlots {
+    fn new(count: usize, state_dir: PathBuf) -> Self {
+        Self {
+            state: Mutex::new(SlotState {
+                slots: vec![None; count],
+                takes: Vec::new(),
+                most_busy: 0,
+                fail_takes: false,
+                seen: Vec::new(),
+            }),
+            state_dir,
+        }
+    }
+
+    /// The state in the meta of the run a lock holder text names (`<holder> run=r<N>`).
+    fn recorded_state(&self, holder: &str) -> Option<String> {
+        let run = holder.split("run=").nth(1)?;
+        let meta = self.state_dir.join("runs").join(run).join("meta.json");
+        let meta: Value = serde_json::from_str(&fs::read_to_string(meta).ok()?).ok()?;
+        meta["state"].as_str().map(str::to_string)
+    }
+
+    fn slot_path(i: usize) -> PathBuf {
+        PathBuf::from(format!("/fake-slot-{i}"))
+    }
+}
+
+impl Slots for FakeSlots {
+    fn hold(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .slots
+            .iter()
+            .all(Option::is_some)
+            .then(|| format!("all {} slots busy", state.slots.len()))
+    }
+
+    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
+        let mut state = self.state.lock().unwrap();
+        let seen = self.recorded_state(holder);
+        state.seen.push(seen);
+        if state.fail_takes {
+            return Err("the lock folder is not writable".into());
+        }
+        let Some(i) = state.slots.iter().position(Option::is_none) else {
+            return Ok(None);
+        };
+        let line = format!("{holder} pid={}", std::process::id());
+        state.slots[i] = Some(line.clone());
+        state.takes.push((i, line.clone()));
+        let busy = state.slots.iter().filter(|s| s.is_some()).count();
+        state.most_busy = state.most_busy.max(busy);
+        Ok(Some((Self::slot_path(i), line)))
+    }
+
+    fn release(&self, slot: &Path, line: &str) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        let i = state
+            .slots
+            .iter()
+            .position(|held| held.as_deref() == Some(line))
+            .ok_or_else(|| format!("no slot holds {line:?}"))?;
+        if slot != Self::slot_path(i) {
+            return Err(format!(
+                "{line:?} is held in slot {i}, not {}",
+                slot.display()
+            ));
+        }
+        state.slots[i] = None;
+        Ok(())
+    }
+}
+
+/// Facts read from the temporary tree: every lane is a worktree with its own capped build folder.
+struct FakeFacts {
+    main: PathBuf,
+    worktrees: Vec<PathBuf>,
+}
+
+impl FactsReader for FakeFacts {
+    fn read(&self, config: &Config, request: &Request) -> Facts {
+        let checkout = request.checkout.canonicalize().ok();
+        let build_folder = checkout.as_ref().and_then(|c| c.file_name()).map(|name| {
+            config
+                .disk
+                .join(format!("hylla-build-{}", name.to_string_lossy()))
+        });
+        let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
+        Facts {
+            main_checkout: self.main.clone(),
+            checkout,
+            worktrees: self.worktrees.clone(),
+            gate_marked: false,
+            build_folder,
+            build_folder_is_dir,
+            jobs_capped: true,
+            service_env: vec![("LANG".into(), "C".into())],
+        }
+    }
+}
+
+// Fields drop in order: the service stops before its temporary folder goes.
+struct Harness {
+    service: Option<Service>,
+    root: PathBuf,
+    lanes: BTreeMap<String, PathBuf>,
+    config: Config,
+    runner: Arc<FixtureRunner>,
+    slots: Arc<FakeSlots>,
+    peer_uid: Option<u32>,
+    status_every: Duration,
+    _tmp: TempDir,
+}
+
+impl Harness {
+    fn new(holders: &[&str], slots: usize) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let disk = root.join("disk");
+        let main = root.join("main");
+        fs::create_dir_all(&main).unwrap();
+        let mut lanes = BTreeMap::new();
+        let mut holder_lines = String::new();
+        let mut notice_tables = String::new();
+        for holder in holders {
+            let lane = root.join("lanes").join(format!("wt-{holder}"));
+            fs::create_dir_all(&lane).unwrap();
+            fs::create_dir_all(disk.join(format!("hylla-build-wt-{holder}"))).unwrap();
+            holder_lines.push_str(&format!("{holder} = \"{}\"\n", lane.display()));
+            notice_tables.push_str(&format!(
+                "[notices.{holder}]\nsession = \"{holder}-session\"\ncard = \"lane-{holder}\"\n\n"
+            ));
+            lanes.insert(holder.to_string(), lane);
+        }
+        let text = format!(
+            "disk = \"{disk}\"\n\
+             floor_gib = 25\n\
+             gate_marker = \"{root}/gate-e2e-running\"\n\
+             state_dir = \"{root}/state\"\n\
+             path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
+             cargo = \"{root}/no-such-cargo\"\n\
+             node_bin = \"{root}/no-such-node-bin\"\n\
+             ci_jobs = [\"lint\"]\n\n\
+             [holders]\n{holder_lines}\n{notice_tables}",
+            disk = disk.display(),
+            root = root.display(),
+        );
+        let config = Config::parse(&text).unwrap();
+        let socket = config.state_dir.join(service::SOCKET_FILE);
+        // A Unix socket path holds at most 104 bytes on macOS.
+        assert!(
+            socket.as_os_str().len() < 100,
+            "the temporary socket path {} is too long for a Unix socket",
+            socket.display()
+        );
+        Self {
+            service: None,
+            root,
+            lanes,
+            runner: Arc::new(FixtureRunner::default()),
+            slots: Arc::new(FakeSlots::new(slots, config.state_dir.clone())),
+            config,
+            peer_uid: None,
+            status_every: protocol::STATUS_EVERY,
+            _tmp: tmp,
+        }
+    }
+
+    fn status_every(mut self, every: Duration) -> Self {
+        self.status_every = every;
+        self
+    }
+
+    fn parts(&self) -> Parts {
+        let mut worktrees: Vec<PathBuf> = self.lanes.values().cloned().collect();
+        let main = self.root.join("main");
+        worktrees.push(main.clone());
+        Parts {
+            config: self.config.clone(),
+            runner: Arc::clone(&self.runner) as Arc<dyn Runner>,
+            slots: Arc::clone(&self.slots) as Arc<dyn Slots>,
+            facts: Arc::new(FakeFacts { main, worktrees }),
+            peer_uid: self.peer_uid,
+            status_every: self.status_every,
+        }
+    }
+
+    fn start(mut self, peer_uid: Option<u32>) -> Self {
+        self.peer_uid = peer_uid;
+        // A stopped service's connection threads may hold its store for a moment after the stop.
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match service::start(self.parts()) {
+                Ok(service) => {
+                    self.service = Some(service);
+                    return self;
+                }
+                Err(e) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the service never started: {e:#}"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.service.as_ref().unwrap().socket().to_path_buf()
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(&self.socket()).unwrap()
+    }
+
+    fn submit_op(&self, holder: &str, key: &str, argv: &[&str], env: &[(&str, &str)]) -> Op {
+        Op::Submit {
+            holder: holder.into(),
+            key: key.into(),
+            checkout: self.lanes[holder].clone(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    fn submit(&self, holder: &str, key: &str, argv: &[&str], env: &[(&str, &str)]) -> Reply {
+        self.client()
+            .call(&self.submit_op(holder, key, argv, env))
+            .unwrap()
+    }
+
+    fn list(&self) -> ListView {
+        match self.client().call(&Op::List).unwrap() {
+            Reply::List { view } => view,
+            other => panic!("list gave {other:?}"),
+        }
+    }
+
+    /// A look at the holder's owed notices.
+    fn notices(&self, holder: &str) -> Vec<xtask::heavy_queue::outbox::Record> {
+        self.notices_by(&Op::Notices {
+            holder: holder.into(),
+        })
+    }
+
+    /// The holder's client claiming its owed notices to write them.
+    fn claim(&self, holder: &str) -> Vec<xtask::heavy_queue::outbox::Record> {
+        self.notices_by(&Op::NoticesClaim {
+            holder: holder.into(),
+        })
+    }
+
+    fn notices_by(&self, op: &Op) -> Vec<xtask::heavy_queue::outbox::Record> {
+        match self.client().call(op).unwrap() {
+            Reply::Notices { records } => records,
+            other => panic!("notices gave {other:?}"),
+        }
+    }
+
+    fn wait_running(&self, id: RunId) {
+        eventually("the run is recorded as running", || {
+            self.list()
+                .running
+                .iter()
+                .any(|r| r.id == id && r.state == State::Running)
+        });
+    }
+
+    fn audit(&self) -> Vec<Value> {
+        let text = fs::read_to_string(self.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn audit_events(&self, event: &str) -> Vec<Value> {
+        self.audit()
+            .into_iter()
+            .filter(|line| line["event"] == event)
+            .collect()
+    }
+}
+
+fn submitted(reply: Reply) -> (RunId, State, bool) {
+    match reply {
+        Reply::Submitted { id, state, dedup } => (id, state, dedup),
+        other => panic!("not submitted: {other:?}"),
+    }
+}
+
+/// Waits, in the test only, for a condition the service reaches on its own threads.
+fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn ids(rows: &[protocol::RunRow]) -> Vec<RunId> {
+    rows.iter().map(|r| r.id).collect()
+}
+
+#[test]
+fn two_submits_with_one_slot_run_in_order_and_the_second_reuses_the_slot() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    let mode = fs::metadata(h.socket()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the socket is owner-only");
+
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    eventually("the second run is held for the busy slot", || {
+        h.list().hold.is_some_and(|hold| hold.contains("busy"))
+    });
+    let view = h.list();
+    assert_eq!(ids(&view.running), vec![a]);
+    assert_eq!(ids(&view.queued), vec![b]);
+    assert_eq!(h.runner.starts(), 1, "the second run waits for the slot");
+
+    h.runner.finish(a, 0);
+    assert_eq!(h.runner.wait_starts(2), vec![a, b]);
+    let takes = h.slots.state.lock().unwrap().takes.clone();
+    assert_eq!(
+        takes.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+        vec![0, 0],
+        "both runs took the one slot"
+    );
+    assert!(takes[0].1.starts_with("ada run=r1 "), "{takes:?}");
+    assert!(takes[1].1.starts_with("bo run=r2 "), "{takes:?}");
+    assert_eq!(h.slots.state.lock().unwrap().most_busy, 1);
+
+    h.runner.finish(b, 0);
+    let end = h.client().wait(b, None, |_| {}).unwrap();
+    assert_eq!(protocol::exit_code(&end), 0);
+    assert!(h.slots.hold().is_none(), "the slot is free again");
+}
+
+#[test]
+fn a_waiting_client_is_woken_by_the_run_ending() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+
+    let socket = h.socket();
+    let waiter = thread::spawn(move || {
+        let mut client = Client::connect(&socket).unwrap();
+        client.wait(a, None, |_| {}).unwrap()
+    });
+    // Once the service counts the waiter, it is blocked on the service's condition variable.
+    eventually("the client waits", || h.list().waiters == 1);
+    let finished = Instant::now();
+    h.runner.finish(a, 3);
+
+    let end = waiter.join().unwrap();
+    // Well under the 30 s status interval, which would also end a wait that nothing woke.
+    assert!(
+        finished.elapsed() < PATIENCE,
+        "the end did not wake the client: {:?}",
+        finished.elapsed()
+    );
+    assert_eq!(
+        end,
+        Reply::End {
+            id: a,
+            state: State::Failed,
+            code: Some(3),
+            reason: None,
+        }
+    );
+    assert_eq!(protocol::exit_code(&end), 3);
+    assert_eq!(
+        protocol::end_line(a, State::Failed, 3),
+        "heavy: r1 failed exit 3"
+    );
+}
+
+#[test]
+fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let op = h.submit_op("ada", "k1", CHECK, &[]);
+    let (a, _, _) = submitted(h.client().call(&op).unwrap());
+    h.runner.wait_starts(1);
+
+    // A raw client starts a wait and then goes away mid-run.
+    {
+        let mut stream = UnixStream::connect(h.socket()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        stream.write_all(b"{\"hello\":1}\n").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"hello\""), "{line}");
+        let wait = serde_json::to_string(&Op::Wait {
+            id: a,
+            timeout_secs: None,
+        })
+        .unwrap();
+        stream.write_all(format!("{wait}\n").as_bytes()).unwrap();
+        eventually("the raw client waits", || h.list().waiters == 1);
+    }
+    eventually("the run is recorded as running", || {
+        h.list()
+            .running
+            .first()
+            .is_some_and(|r| r.state == State::Running)
+    });
+
+    let mut again = h.client();
+    let (same, state, dedup) = submitted(again.call(&op).unwrap());
+    assert_eq!((same, state, dedup), (a, State::Running, true));
+    h.runner.finish(a, 0);
+    let end = again.wait(a, None, |_| {}).unwrap();
+    assert_eq!(
+        end,
+        Reply::End {
+            id: a,
+            state: State::Ok,
+            code: Some(0),
+            reason: None,
+        }
+    );
+    match h.client().call(&Op::RunResult { id: a }).unwrap() {
+        Reply::RunResult { meta } => {
+            assert_eq!((meta.state, meta.code), (State::Ok, Some(0)));
+        }
+        other => panic!("result gave {other:?}"),
+    }
+    assert_eq!(h.runner.starts(), 1, "the run started once");
+}
+
+#[test]
+fn a_second_submit_with_the_same_key_returns_the_same_id() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let env = [("RUST_LOG", "quiet-value-7f3")];
+    let (first, _, dedup) = submitted(h.submit("ada", "k1", CHECK, &env));
+    assert!(!dedup);
+    match h.submit("ada", "k2", CHECK, &env) {
+        Reply::Denied { reason } => assert!(reason.contains("one at a time"), "{reason}"),
+        other => panic!("a second live run of one holder was not denied: {other:?}"),
+    }
+    // The key lookup comes before the check: with the build folder gone, the check would deny,
+    // and the same key still gets its run back.
+    fs::remove_dir(h.config.disk.join("hylla-build-wt-ada")).unwrap();
+    let (second, _, dedup) = submitted(h.submit("ada", "k1", CHECK, &env));
+    assert_eq!(second, first);
+    assert!(dedup);
+
+    let changed = h.submit("ada", "k1", &["cargo", "build", "--locked"], &env);
+    assert_eq!(
+        changed,
+        Reply::Denied {
+            reason: "key reused with a different request".into()
+        }
+    );
+    assert_eq!(h.runner.wait_starts(1), vec![first]);
+    h.runner.finish(first, 0);
+    let end = h.client().wait(first, None, |_| {}).unwrap();
+    assert_eq!(protocol::exit_code(&end), 0);
+    assert_eq!(h.runner.starts(), 1);
+
+    let audit = h.audit();
+    assert_eq!(h.audit_events("dedup-hit").len(), 1);
+    let text = serde_json::to_string(&audit).unwrap();
+    assert!(text.contains("RUST_LOG"), "the audit names env keys");
+    assert!(
+        !text.contains("quiet-value-7f3"),
+        "the audit never holds an env value"
+    );
+}
+
+#[test]
+fn a_denied_request_starts_nothing_and_gives_its_reason() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let shell = h.submit("ada", "k1", &["sh", "-c", "true"], &[]);
+    match &shell {
+        Reply::Denied { reason } => assert!(reason.contains("\"sh\" is not allowed"), "{reason}"),
+        other => panic!("not denied: {other:?}"),
+    }
+    assert_eq!(protocol::exit_code(&shell), protocol::exit::DENIED);
+    let ci = h.submit("ada", "k2", CHECK, &[("CI", "1")]);
+    match &ci {
+        Reply::Denied { reason } => assert!(reason.contains("env key \"CI\""), "{reason}"),
+        other => panic!("not denied: {other:?}"),
+    }
+
+    let view = h.list();
+    assert!(view.running.is_empty() && view.queued.is_empty() && view.finished.is_empty());
+    assert_eq!(h.runner.starts(), 0);
+    assert_eq!(h.audit_events("denied").len(), 2);
+    for event in ["submitted", "queued", "admitted"] {
+        assert!(
+            h.audit_events(event).is_empty(),
+            "a denied request was {event}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_of_another_uid_is_refused() {
+    let h = Harness::new(&["ada"], 1);
+    let our_uid = fs::metadata(&h.root).unwrap().uid();
+    let h = h.start(Some(our_uid.wrapping_add(1)));
+
+    match Client::connect(&h.socket()) {
+        Err(ClientError::Gone) => {}
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok(_) => panic!("a peer of another uid was served"),
+    }
+    eventually("the refusal is audited", || {
+        !h.audit_events("connect-denied").is_empty()
+    });
+    let denied = &h.audit_events("connect-denied")[0];
+    assert_eq!(denied["peer_uid"], our_uid);
+    assert_eq!(h.runner.starts(), 0);
+}
+
+#[test]
+fn a_holder_lists_and_acks_only_its_own_notices() {
+    let h = Harness::new(&["ada", "bo"], 2).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    h.runner.wait_starts(2);
+    let ada_submitted = EventId::of(a, EventKind::Submitted);
+    let bo_submitted = EventId::of(b, EventKind::Submitted);
+
+    let ada = h.notices("ada");
+    assert_eq!(
+        ada.iter().map(|r| r.event.id.clone()).collect::<Vec<_>>(),
+        vec![ada_submitted.clone()]
+    );
+    assert!(ada.iter().all(|r| r.event.holder == "ada"));
+
+    let mut client = h.client();
+    let stolen = client
+        .call(&Op::NoticeAck {
+            event: ada_submitted.clone(),
+            holder: "bo".into(),
+            item: "entry-1".into(),
+        })
+        .unwrap();
+    match &stolen {
+        Reply::Denied { reason } => assert!(reason.contains("belongs to holder"), "{reason}"),
+        other => panic!("bo acked ada's notice: {other:?}"),
+    }
+    let acked = client
+        .call(&Op::NoticeAck {
+            event: ada_submitted.clone(),
+            holder: "ada".into(),
+            item: "entry-1".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        acked,
+        Reply::NoticeSettled {
+            event: ada_submitted,
+            delivery: Delivery::Delivered {
+                item_id: "entry-1".into()
+            },
+        }
+    );
+    assert!(h.notices("ada").is_empty());
+
+    let uncertain = client
+        .call(&Op::NoticeUncertain {
+            event: bo_submitted.clone(),
+            holder: "bo".into(),
+            reason: "the board write timed out".into(),
+        })
+        .unwrap();
+    assert!(
+        matches!(uncertain, Reply::NoticeSettled { .. }),
+        "{uncertain:?}"
+    );
+    let bo = h.notices("bo");
+    assert_eq!(bo.len(), 1);
+    assert_eq!(bo[0].event.id, bo_submitted);
+    assert!(matches!(bo[0].delivery, Delivery::Uncertain { .. }));
+    assert_eq!(h.audit_events("notice-acked").len(), 1);
+    assert_eq!(h.audit_events("notice-uncertain").len(), 1);
+
+    h.runner.finish(a, 0);
+    h.runner.finish(b, 0);
+}
+
+#[test]
+fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.runner.finish(a, 0);
+    let end = h.client().wait(a, None, |_| {}).unwrap();
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+
+    let ended = EventId::of(a, EventKind::Ended);
+    let maybe_sent = |records: &[xtask::heavy_queue::outbox::Record]| {
+        let record = records
+            .iter()
+            .find(|r| r.event.id == ended)
+            .expect("the ended notice is owed");
+        assert!(matches!(record.delivery, Delivery::Pending { .. }));
+        record.maybe_sent
+    };
+    // A look, by anyone, marks nothing.
+    assert!(!maybe_sent(&h.notices("ada")));
+    assert!(!maybe_sent(&h.notices("ada")));
+    assert!(!maybe_sent(&h.claim("ada")));
+
+    // Claimed once, it stays owed and says it may already be written.
+    assert!(maybe_sent(&h.claim("ada")));
+    assert!(maybe_sent(&h.notices("ada")));
+
+    let acked = h
+        .client()
+        .call(&Op::NoticeAck {
+            event: ended.clone(),
+            holder: "ada".into(),
+            item: "entry-9".into(),
+        })
+        .unwrap();
+    assert!(matches!(acked, Reply::NoticeSettled { .. }), "{acked:?}");
+    let left = h.notices("ada");
+    assert_eq!(
+        left.iter().map(|r| r.event.id.clone()).collect::<Vec<_>>(),
+        vec![EventId::of(a, EventKind::Submitted)],
+        "only the unacked submitted notice is still owed"
+    );
+}
+
+#[test]
+fn queued_runs_start_in_submit_order() {
+    let h = Harness::new(&["ada", "bo", "cy"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    eventually("the other two queue", || {
+        ids(&h.list().queued) == vec![b, c]
+    });
+
+    h.runner.finish(a, 0);
+    assert_eq!(h.runner.wait_starts(2), vec![a, b]);
+    assert_eq!(ids(&h.list().queued), vec![c]);
+    h.runner.finish(b, 0);
+    assert_eq!(h.runner.wait_starts(3), vec![a, b, c]);
+    h.runner.finish(c, 0);
+}
+
+#[test]
+fn a_client_of_another_protocol_version_is_told_to_rebuild() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let mut stream = UnixStream::connect(h.socket()).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let hello = format!("{{\"hello\":{}}}\n", protocol::VERSION + 1);
+    stream.write_all(hello.as_bytes()).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    match serde_json::from_str::<Reply>(&line).unwrap() {
+        Reply::Refused { reason } => assert!(reason.starts_with("rebuild heavy"), "{reason}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    let mut rest = String::new();
+    assert_eq!(
+        reader.read_line(&mut rest).unwrap(),
+        0,
+        "still open: {rest}"
+    );
+}
+
+#[test]
+fn a_line_over_the_cap_gets_an_error_and_the_connection_closes() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let mut stream = UnixStream::connect(h.socket()).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    stream.write_all(b"{\"hello\":1}\n").unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.contains("\"hello\""), "{line}");
+    // One byte over the cap and no newline: the service reads all of it before it refuses.
+    stream
+        .write_all(&vec![b'a'; protocol::MAX_LINE + 1])
+        .unwrap();
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    match serde_json::from_str::<Reply>(&line).unwrap() {
+        Reply::Error { message } => assert!(message.contains("64 KiB"), "{message}"),
+        other => panic!("not an error: {other:?}"),
+    }
+    line.clear();
+    assert_eq!(
+        reader.read_line(&mut line).unwrap(),
+        0,
+        "still open: {line}"
+    );
+}
+
+#[test]
+fn a_second_service_on_the_same_folder_fails_and_leaves_the_first_serving() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let err = match service::start(h.parts()) {
+        Err(e) => format!("{e:#}"),
+        Ok(_) => panic!("a second service started on the same folder"),
+    };
+    assert!(err.contains("serve.lock"), "{err}");
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    h.runner.finish(a, 0);
+}
+
+#[test]
+fn a_stale_socket_file_is_replaced_by_an_owner_only_socket() {
+    let h = Harness::new(&["ada"], 1);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&h.config.state_dir)
+        .unwrap();
+    fs::write(
+        h.config.state_dir.join(service::SOCKET_FILE),
+        b"left by a dead service",
+    )
+    .unwrap();
+    let h = h.start(None);
+    let meta = fs::metadata(h.socket()).unwrap();
+    assert!(meta.file_type().is_socket());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(h.list().running.is_empty());
+}
+
+#[test]
+fn a_wait_that_runs_out_of_time_says_so_and_a_huge_timeout_is_no_deadline() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.wait_running(a);
+
+    let reply = h.client().wait(a, Some(1), |_| {}).unwrap();
+    assert_eq!(
+        reply,
+        Reply::Timeout {
+            id: a,
+            state: State::Running
+        }
+    );
+    assert_eq!(protocol::exit_code(&reply), protocol::exit::TIMEOUT);
+
+    let socket = h.socket();
+    let waiter = thread::spawn(move || {
+        Client::connect(&socket)
+            .unwrap()
+            .wait(a, Some(u64::MAX), |_| {})
+            .unwrap()
+    });
+    eventually("the client waits", || h.list().waiters == 1);
+    h.runner.finish(a, 0);
+    let end = waiter.join().unwrap();
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+}
+
+/// The hold of each progress line a wait on `id` hears within one second.
+fn holds_heard(h: &Harness, id: RunId) -> Vec<Option<String>> {
+    let mut holds = Vec::new();
+    let reply = h
+        .client()
+        .wait(id, Some(1), |progress| {
+            if let Reply::Waiting { hold, .. } = progress {
+                holds.push(hold.clone());
+            }
+        })
+        .unwrap();
+    assert!(matches!(reply, Reply::Timeout { .. }), "{reply:?}");
+    holds
+}
+
+#[test]
+fn a_queued_client_hears_why_its_run_waits() {
+    let h = Harness::new(&["ada", "bo", "cy"], 1)
+        .status_every(Duration::from_millis(50))
+        .start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    eventually("the head is held for the busy slot", || {
+        h.list().hold.is_some_and(|hold| hold.contains("busy"))
+    });
+
+    let heard = holds_heard(&h, b);
+    assert!(
+        heard
+            .iter()
+            .any(|hold| hold.as_deref().is_some_and(|hold| hold.contains("busy"))),
+        "{heard:?}"
+    );
+    let heard = holds_heard(&h, c);
+    assert!(
+        heard
+            .iter()
+            .any(|hold| hold.as_deref() == Some("queued behind 1 runs")),
+        "{heard:?}"
+    );
+
+    h.runner.finish(a, 0);
+    h.runner.wait_starts(2);
+    h.runner.finish(b, 0);
+    h.runner.wait_starts(3);
+    h.runner.finish(c, 0);
+}
+
+#[test]
+fn a_failed_slot_take_sends_the_run_back_to_the_queue_until_a_take_works() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    h.slots.state.lock().unwrap().fail_takes = true;
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    eventually("the head is held for the failed take", || {
+        h.list()
+            .hold
+            .is_some_and(|hold| hold.contains("taking a slot failed"))
+    });
+    let view = h.list();
+    assert_eq!(ids(&view.queued), vec![a]);
+    assert_eq!(view.queued[0].state, State::Queued);
+    assert!(view.running.is_empty());
+    assert_eq!(h.runner.starts(), 0);
+
+    h.slots.state.lock().unwrap().fail_takes = false;
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert!(slots.seen.len() >= 2, "{:?}", slots.seen);
+        assert!(
+            slots
+                .seen
+                .iter()
+                .all(|state| state.as_deref() == Some("admitting")),
+            "admitting is recorded before every take: {:?}",
+            slots.seen
+        );
+        assert_eq!(slots.takes.len(), 1);
+    }
+    h.runner.finish(a, 0);
+    let end = h.client().wait(a, None, |_| {}).unwrap();
+    assert_eq!(protocol::exit_code(&end), 0);
+    assert!(h.slots.hold().is_none(), "the slot is free again");
+}
+
+#[test]
+fn a_run_whose_runner_lets_go_of_it_fails_and_frees_its_slot() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    let dropped_end = |id| Reply::End {
+        id,
+        state: State::Failed,
+        code: None,
+        reason: Some(DROPPED.into()),
+    };
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.wait_running(a);
+    drop(h.runner.let_go(a));
+    assert_eq!(h.client().wait(a, None, |_| {}).unwrap(), dropped_end(a));
+    assert!(h.slots.hold().is_none(), "the slot is free again");
+
+    // Let go inside the runner's start, too.
+    h.runner.misbehave(Misbehave::Drop);
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    assert_eq!(h.client().wait(b, None, |_| {}).unwrap(), dropped_end(b));
+    assert!(h.slots.hold().is_none(), "the slot is free again");
+}
+
+#[test]
+fn a_runner_that_panics_fails_its_run_and_the_queue_goes_on() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    h.runner.misbehave(Misbehave::Panic);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    assert_eq!(
+        h.client().wait(a, None, |_| {}).unwrap(),
+        Reply::End {
+            id: a,
+            state: State::Failed,
+            code: None,
+            reason: Some("start failed: the runner panicked".into()),
+        }
+    );
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(2), vec![a, b]);
+    h.runner.finish(b, 0);
+}
+
+#[test]
+fn a_restart_audits_the_run_the_last_service_left_live() {
+    let mut h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.wait_running(a);
+    h.service.take().unwrap().stop();
+    // Let go after the stop, the run is left to the next start's recovery.
+    drop(h.runner.let_go(a));
+
+    let h = h.start(None);
+    let leftovers = h.audit_events("leftover");
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert_eq!(leftovers[0]["id"], a.to_string());
+    assert_eq!(leftovers[0]["interrupted"], "running");
+    assert!(h.list().running.is_empty());
+}
+
+#[test]
+fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let child = Command::new(env!("CARGO_BIN_EXE_heavy"))
+        .arg("--socket")
+        .arg(h.socket())
+        .args(["run", "--holder", "ada", "--key", "k1", "--checkout"])
+        .arg(&h.lanes["ada"])
+        .arg("--")
+        .args(CHECK)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let a = h.runner.wait_starts(1)[0];
+    h.runner.finish(a, 3);
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert_eq!(
+        stderr.lines().last(),
+        Some("heavy: r1 failed exit 3"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
+    let heavy = env!("CARGO_BIN_EXE_heavy");
+    let tmp = tempfile::tempdir().unwrap();
+    let none = Command::new(heavy)
+        .arg("--socket")
+        .arg(tmp.path().join("sock"))
+        .arg("list")
+        .output()
+        .unwrap();
+    assert_eq!(none.status.code(), Some(protocol::exit::NO_SERVICE));
+    let usage = Command::new(heavy).output().unwrap();
+    assert_eq!(usage.status.code(), Some(protocol::exit::USAGE));
+    let serve = Command::new(heavy).arg("serve").output().unwrap();
+    assert_eq!(serve.status.code(), Some(protocol::exit::ERROR));
+    assert!(String::from_utf8_lossy(&serve.stderr).contains("no runner"));
+}

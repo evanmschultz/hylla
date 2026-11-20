@@ -8,5 +8,5 @@ pub mod heavy_run;
 #[cfg(target_os = "macos")]
 pub mod mutant_watch;
 
-// The heavy-run queue service's config and submit check, for the `heavy` binary.
+// The heavy-run queue service and its client, for the `heavy` binary.
 pub mod heavy_queue;

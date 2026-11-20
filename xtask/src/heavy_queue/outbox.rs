@@ -158,6 +158,15 @@ pub enum Outcome {
     },
 }
 
+/// What a holder's client reports after it was handed a notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientReport {
+    /// Written to the board as this entry.
+    Delivered { item_id: String },
+    /// The write may or may not have landed.
+    Uncertain { reason: String },
+}
+
 /// A transport for notices.
 pub trait Adapter {
     /// True when a repeat send of one event id never makes a second write. Only then is an
@@ -383,6 +392,105 @@ impl Outbox {
         Ok(self
             .load(run)?
             .and_then(|n| n.events.into_iter().find(|r| r.event.id == id)))
+    }
+
+    /// The holder's notices still owed (pending or uncertain), oldest run first, as they stand. A
+    /// look changes nothing, so anyone may look without making a notice seem maybe sent.
+    pub fn owed(&self, holder: &str) -> Result<Vec<Record>> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .filter(|notices| notices.holder == holder)
+            .flat_map(|notices| notices.events)
+            .filter(|record| {
+                matches!(
+                    record.delivery,
+                    Delivery::Pending { .. } | Delivery::Uncertain { .. }
+                )
+            })
+            .collect())
+    }
+
+    /// The holder's notices still owed (pending or uncertain), oldest run first, handed to its
+    /// client, which writes them to the board. The client may write a notice before it reports
+    /// back, so each pending notice handed out is marked as maybe sent: the record returned shows
+    /// the mark as it stood before this hand-out, and a pump never resends it through an adapter
+    /// that is not idempotent.
+    pub fn hand_out(&mut self, holder: &str, now: u64) -> Result<Vec<Record>> {
+        let mut out = Vec::new();
+        for mut notices in self.all()? {
+            if notices.holder != holder {
+                continue;
+            }
+            let mut changed = settle_cut_off(&mut notices, now);
+            for record in &mut notices.events {
+                match record.delivery {
+                    Delivery::Pending { .. } => {
+                        out.push(record.clone());
+                        record.maybe_sent = true;
+                        record.sends = record.sends.saturating_add(1);
+                        record.updated_at = now;
+                        changed = true;
+                    }
+                    Delivery::Uncertain { .. } => out.push(record.clone()),
+                    Delivery::Delivered { .. } | Delivery::Failed { .. } => {}
+                }
+            }
+            if changed {
+                self.save(&notices)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Records what the holder's client says became of one of its own notices. Refused for another
+    /// holder's notice, for a delivered notice reported with another item, and for a delivered
+    /// notice reported uncertain. Returns the notice's delivery.
+    pub fn report(
+        &mut self,
+        event: &EventId,
+        holder: &str,
+        report: ClientReport,
+        now: u64,
+    ) -> Result<Delivery> {
+        for mut notices in self.all()? {
+            let Some(i) = notices.events.iter().position(|r| &r.event.id == event) else {
+                continue;
+            };
+            let record = &mut notices.events[i];
+            if record.event.holder != holder {
+                bail!(
+                    "notice {event} belongs to holder {:?}, not {holder:?}",
+                    record.event.holder
+                );
+            }
+            let next = match (&record.delivery, report) {
+                (Delivery::Delivered { item_id }, ClientReport::Delivered { item_id: new }) => {
+                    if *item_id != new {
+                        bail!("notice {event} is already delivered as item {item_id}, not {new}");
+                    }
+                    return Ok(record.delivery.clone());
+                }
+                (Delivery::Delivered { item_id }, ClientReport::Uncertain { .. }) => {
+                    bail!("notice {event} is already delivered as item {item_id}");
+                }
+                (_, ClientReport::Delivered { item_id }) => {
+                    record.last_reason = None;
+                    Delivery::Delivered { item_id }
+                }
+                (_, ClientReport::Uncertain { reason }) => {
+                    record.maybe_sent = true;
+                    record.last_reason = Some(reason.clone());
+                    Delivery::Uncertain { reason }
+                }
+            };
+            record.in_flight = false;
+            record.delivery = next.clone();
+            record.updated_at = now;
+            self.save(&notices)?;
+            return Ok(next);
+        }
+        bail!("there is no notice {event}")
     }
 
     /// Sends each due notice once (see [`is_due`]). Each send is marked in flight, durably, before

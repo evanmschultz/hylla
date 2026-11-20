@@ -1,12 +1,19 @@
-//! The heavy-run queue service's typed config, its pure submit check, its run store and its notice
-//! outbox. Nothing here opens a socket, keeps a queue, starts a process or talks to the board: the
-//! caller reads the facts and acts, this decides and records.
+//! The heavy-run queue service: its typed config, its pure submit check, its run store, its notice
+//! outbox, its socket protocol and client, and the service that queues runs and hands each admitted
+//! one to a runner. Nothing here starts a process or talks to the board: a runner starts runs, and
+//! a holder's client writes its own notices.
 
 pub mod config;
 // The outbox shares the store's owner-only, fsynced file writes.
 #[cfg(unix)]
 pub mod outbox;
+// The protocol and client speak over a Unix socket.
+#[cfg(unix)]
+pub mod protocol;
 pub mod request;
+// The peer check reads getpeereid, through the macOS-only libc dependency.
+#[cfg(target_os = "macos")]
+pub mod service;
 // The store's owner-only folders and fsyncs use Unix file modes.
 #[cfg(unix)]
 pub mod store;
