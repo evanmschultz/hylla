@@ -169,7 +169,12 @@ impl Template<'_> {
             .filter(|c| !c.optional)
             .and_then(|c| c.words.first())
             .copied();
-        if !matches!(program, Some([Part::Text(s)]) if !s.is_empty() && !s.starts_with('-')) {
+        if !program.is_some_and(|word| {
+            word.iter().all(|part| matches!(part, Part::Text(_)))
+                && leading_literal_bytes(word)
+                    .next()
+                    .is_some_and(|b| b != b'-')
+        }) {
             return Err(Location::Argument(0, 0).error(Failure::Program));
         }
 

@@ -21,6 +21,35 @@ const fn optional<'a>(words: &'a [Argument<'a>]) -> Component<'a> {
 }
 
 #[test]
+fn literal_program_fragments_preserve_the_complete_vector() {
+    let expected = ["/bin/sh", "-c", SCRIPT, "hylla-launch", "", "tool", ""];
+    for program in [&[Text("tool")][..], &[Text(""), Text("to"), Text("ol")]] {
+        let words: [Argument<'_>; 2] = [program, &[Text("")]];
+        let template = Template {
+            before: "",
+            components: &[required(&words)],
+        };
+        assert_eq!(template.argv(&Values::default()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn required_program_refuses_a_slot_even_when_it_completes_a_valid_name() {
+    let template = Template {
+        before: "",
+        components: &[required(&[&[Text("to"), Slot("model")]])],
+    };
+    let values = Values {
+        model: Some("ol"),
+        ..Values::default()
+    };
+    assert_eq!(
+        template.argv(&values).unwrap_err().failure,
+        Failure::Program
+    );
+}
+
+#[test]
 fn author_profile_uses_positional_prompt() {
     let template = Template {
         before: "export PROFILE=author",
