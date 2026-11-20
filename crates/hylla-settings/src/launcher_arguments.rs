@@ -231,7 +231,7 @@ impl Template<'_> {
         Ok(())
     }
 
-    /// Returns the entire argument vector, including the shell's argv[0].
+    /// Returns the entire argument vector, including the shell's `argv[0]`.
     pub fn argv(&self, values: &Values<'_>) -> Result<Vec<String>, ArgumentError> {
         self.validate()?;
         values.validate()?;
