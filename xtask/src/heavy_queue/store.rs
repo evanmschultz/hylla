@@ -2268,7 +2268,7 @@ mod tests {
     #[test]
     fn an_admission_cannot_end_while_its_slot_lock_is_open() {
         for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
-            let (_dir, mut store) = fresh();
+            let (dir, mut store) = fresh();
             let id = new_run(&mut store, "ada", "k1");
             // Admitting with no lock line yet: the lock may be taken but not recorded.
             store
@@ -2280,6 +2280,32 @@ mod tests {
                 "{end}: {err}"
             );
             assert_eq!(store.meta(id).unwrap().unwrap().state, State::Admitting);
+            // A restart in that window still accounts for the claim, and keeps doing so.
+            drop(store);
+            for _ in 0..2 {
+                let (again, leftovers) = reopen(&dir, T0 + 1);
+                let found: Vec<_> = leftovers.iter().map(|l| (l.id, l.interrupted)).collect();
+                assert_eq!(found, [(id, State::Admitting)], "{end}");
+                drop(again);
+            }
+            // The control: the caller shows no lock was taken, releases, and only then the claim
+            // goes.
+            let (mut store, _) = reopen(&dir, T0 + 2);
+            store.mark_released(id, T0 + 2).unwrap();
+            drop(store);
+            let (_store, leftovers) = reopen(&dir, T0 + 3);
+            assert!(leftovers.is_empty(), "{end}: {leftovers:?}");
+        }
+    }
+
+    #[test]
+    fn an_admission_ends_once_its_release_is_recorded() {
+        for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
+            let (_dir, mut store) = fresh();
+            let id = new_run(&mut store, "ada", "k1");
+            store
+                .set_state(id, State::Admitting, Change::default(), T0)
+                .unwrap();
             store.mark_released(id, T0).unwrap();
             let meta = store.set_state(id, end, Change::default(), T0).unwrap();
             assert_eq!(meta.state, end);
