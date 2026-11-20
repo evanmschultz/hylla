@@ -9,13 +9,15 @@
 //! reconcile of the first run records it free without touching the replacement's lock. A
 //! spawn-not-attempted error after a spawn, recorded or not, or from a start that kept its
 //! completion, is treated as uncertain. One whose end cannot be recorded keeps the claim for the
-//! next start's recovery. A reconcile refuses proof that contradicts the run's record: a never
+//! next start's recovery. Any end the store cannot record tells its requester, in the wait's end,
+//! the list row and the result, that capacity is held, and the next job cannot take that slot,
+//! nor a reconcile free it. A reconcile refuses proof that contradicts the run's record: a never
 //! invoked runner on a failed run, or spawn not attempted on a run that is not failed, has a
 //! start, a child or an exit code, or names another lock line.
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, audit_lines, held_ids};
+use super::admission_tests::{Harness, audit_lines, held_ids, result_of};
 use super::*;
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
@@ -342,8 +344,8 @@ fn spawn_not_attempted_whose_proof_cannot_be_recorded_keeps_the_claim_across_a_r
             state: State::Failed,
             code: None,
             reason: Some(reason),
-            held: None,
-        } if id == a => {
+            held: Some(held),
+        } if id == a && held == CAPACITY_HELD => {
             assert_eq!(reason, format!("{SPAWN_NOT_ATTEMPTED}; {END_UNRECORDED}"));
             assert!(!reason.contains("test write failure"), "{reason}");
         }
@@ -374,6 +376,87 @@ fn spawn_not_attempted_whose_proof_cannot_be_recorded_keeps_the_claim_across_a_r
     let a_meta = meta(&h, a);
     assert_eq!(a_meta.state, State::Lost, "{a_meta:?}");
     assert!(a_meta.lock_open(), "{a_meta:?}");
+    let slots = h.slots.state.lock().unwrap();
+    assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()));
+}
+
+#[test]
+fn an_end_that_cannot_be_recorded_tells_its_requester_capacity_is_held_and_keeps_the_slot() {
+    let h = Harness::start(&["ada", "bo"]);
+    // One free slot only, so a kept claim leaves the next job none.
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let a_line = take_line(&h, 0);
+    h.fail_next_write(FailWrite {
+        into: State::Ok,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    h.runner.finish(a);
+    assert_eq!(
+        h.wait("ada", a),
+        Reply::End {
+            id: a,
+            state: State::Ok,
+            code: Some(0),
+            reason: Some(END_UNRECORDED.into()),
+            held: Some(CAPACITY_HELD.into()),
+        }
+    );
+    assert!(!END_UNRECORDED.contains('/'), "{END_UNRECORDED}");
+    assert!(
+        END_UNRECORDED.contains("held until an operator check"),
+        "{END_UNRECORDED}"
+    );
+    let a_meta = meta(&h, a);
+    assert!(!a_meta.state.is_finished(), "{a_meta:?}");
+    assert!(a_meta.lock_open(), "{a_meta:?}");
+    assert_eq!(h.audit_events("end-unrecorded", a), 1);
+
+    // The list row and the result carry the same end and the held text, and no lock line.
+    let view = h.list_as("ada");
+    assert_eq!(held_ids(&view), vec![a], "{view:?}");
+    assert!(view.running.is_empty(), "{view:?}");
+    let row = &view.held[0];
+    assert_eq!(row.state, State::Ok, "{view:?}");
+    assert_eq!(row.code, Some(0), "{view:?}");
+    assert_eq!(row.reason.as_deref(), Some(END_UNRECORDED), "{view:?}");
+    assert_eq!(row.held.as_deref(), Some(CAPACITY_HELD), "{view:?}");
+    let result = result_of(&h, "ada", a);
+    match &result {
+        // The two reads may fall in different seconds, so the age is left out.
+        Reply::RunResult { run } => assert_eq!(
+            RunRow {
+                age_secs: row.age_secs,
+                ..(**run).clone()
+            },
+            *row,
+            "{result:?}"
+        ),
+        other => panic!("no result for the unrecorded end: {other:?}"),
+    }
+    for heard in [
+        serde_json::to_string(&view).unwrap(),
+        serde_json::to_string(&result).unwrap(),
+    ] {
+        assert!(!heard.contains(&a_line), "{heard}");
+    }
+
+    // The kept claim holds the only free slot: the next job stays queued with a hold, and a
+    // reconcile refuses an end that was never recorded.
+    let b = h.submit("bo", "k1");
+    assert_still_queued(&h, "bo", b);
+    let view = h.list_as("bo");
+    let queued: Vec<RunId> = view.queued.iter().map(|r| r.id).collect();
+    assert_eq!(queued, vec![b], "{view:?}");
+    assert!(view.hold.is_some(), "{view:?}");
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert_still_queued(&h, "bo", b);
+    assert_eq!(h.runner.starts(), vec![a]);
+    assert!(meta(&h, a).lock_open());
     let slots = h.slots.state.lock().unwrap();
     assert!(slots.releases.is_empty(), "{:?}", slots.releases);
     assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()));

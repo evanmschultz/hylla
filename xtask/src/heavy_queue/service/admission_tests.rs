@@ -910,8 +910,11 @@ fn an_admission_whose_failure_cannot_be_recorded_still_ends_and_frees_its_holder
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
-            held: None,
-        } if id == a => assert!(reason.starts_with("admission failed: "), "{reason}"),
+            held: Some(held),
+        } if id == a && held == CAPACITY_HELD => {
+            assert!(reason.starts_with("admission failed: "), "{reason}");
+            assert!(reason.ends_with(END_UNRECORDED), "{reason}");
+        }
         other => panic!("the unrecorded end did not end the wait: {other:?}"),
     }
     let a_line = h.slots.state.lock().unwrap().takes[0].1.clone();
@@ -1194,6 +1197,118 @@ fn a_fact_changed_after_submit(change: impl FnOnce(&Harness)) -> (Harness, Strin
 }
 
 #[test]
+fn a_dispatch_refusal_whose_end_cannot_be_recorded_holds_no_capacity_and_shows_as_finished() {
+    let h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    *h.jobs.lock().unwrap() = 4;
+    h.fail_next_write(FailWrite {
+        into: State::Cancelled,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    h.slots.state.lock().unwrap().held = [None, None];
+    match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+            held: None,
+        } if id == a => {
+            assert!(reason.starts_with(DISPATCH_REFUSED), "{reason}");
+            assert!(reason.ends_with(END_UNRECORDED), "{reason}");
+        }
+        other => panic!("the refused run's unrecorded end was not heard: {other:?}"),
+    }
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert!(slots.takes.is_empty(), "{:?}", slots.takes);
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    }
+    assert!(h.runner.starts().is_empty());
+    assert_eq!(h.audit_events("end-unrecorded", a), 1);
+
+    // No claim is kept, so the run is no held row for anyone: its requester sees the end it heard
+    // with the finished runs, and another session counts it there.
+    let view = h.list_as("ada");
+    assert!(view.held.is_empty(), "{view:?}");
+    let finished: Vec<RunId> = view.finished.iter().map(|r| r.id).collect();
+    assert_eq!(finished, vec![a], "{view:?}");
+    let row = &view.finished[0];
+    assert_eq!(row.state, State::Cancelled, "{view:?}");
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|r| r.ends_with(END_UNRECORDED)),
+        "{view:?}"
+    );
+    assert_eq!(row.held, None, "{view:?}");
+    let view = h.list_as("bo");
+    assert_eq!(view.others.held, 0, "{view:?}");
+    assert_eq!(view.others.finished, 1, "{view:?}");
+}
+
+#[test]
+fn a_scheduler_stop_mid_admission_whose_end_cannot_be_recorded_tells_capacity_is_held() {
+    let h = Harness::start(&["ada"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    // The head's write of its lock line panics on the scheduler thread, and its cancelled end
+    // then fails to record.
+    h.panic_next_write(FailWrite {
+        into: State::Admitting,
+        lock_line: true,
+        step: WriteStep::Meta,
+    });
+    h.fail_next_write(FailWrite {
+        into: State::Cancelled,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    h.slots.state.lock().unwrap().held = [None, None];
+    match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+            held: Some(held),
+        } if id == a && held == CAPACITY_HELD => {
+            assert!(reason.starts_with(SCHEDULER_DOWN), "{reason}");
+            assert!(reason.ends_with(END_UNRECORDED), "{reason}");
+        }
+        other => panic!("the head's unrecorded end did not say capacity is held: {other:?}"),
+    }
+    assert_eq!(h.audit_events("end-unrecorded", a), 1);
+    let head = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .meta(a)
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.state, State::Admitting, "{head:?}");
+    assert!(head.lock_open(), "{head:?}");
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.takes.len(), 1, "{:?}", slots.takes);
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    }
+    let view = h.list();
+    assert_eq!(held_ids(&view), vec![a], "{view:?}");
+    assert_eq!(
+        view.held[0].held.as_deref(),
+        Some(CAPACITY_HELD),
+        "{view:?}"
+    );
+    assert!(view.finished.is_empty(), "{view:?}");
+}
+
+#[test]
 fn a_cap_raised_past_six_after_submit_is_refused_at_dispatch_with_no_slot_taken() {
     let (h, reason) = a_cap_changed_after_submit(7);
     assert!(
@@ -1453,7 +1568,7 @@ fn notices_of(h: &Harness, holder: &str) -> Reply {
 }
 
 /// `holder`'s result of run `id`.
-fn result_of(h: &Harness, holder: &str, id: RunId) -> Reply {
+pub(super) fn result_of(h: &Harness, holder: &str, id: RunId) -> Reply {
     let op = Op::RunResult {
         credential: h.creds[holder].clone(),
         id,

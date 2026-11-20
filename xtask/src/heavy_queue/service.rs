@@ -127,8 +127,8 @@ pub const DISPATCH_REFUSED: &str = "refused at dispatch";
 const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
 /// What a run's end reason adds when the store could not record that end; the `end-unrecorded`
 /// audit line keeps why.
-const END_UNRECORDED: &str =
-    "the service could not record this end; the operator's audit log has the detail";
+const END_UNRECORDED: &str = "the service could not record this end, so its capacity may stay \
+     held until an operator check; the operator's audit log has the detail";
 /// The message of an error reply; the `service-error` audit line keeps the error itself, since
 /// a store error names the service's own paths.
 const SERVICE_ERROR: &str = "the service failed to answer; the operator's audit log has the detail";
@@ -723,8 +723,9 @@ struct Inner {
     /// known stale when the lock comes back. No run carries an owner or assignment generation yet;
     /// the requester bridge will bring one, and each change of it must bump this too.
     generation: u64,
-    /// Runs whose end the store could not record. Each client still hears its end, and the run's
-    /// meta, still live, comes back from the next start's recovery as a leftover with its claim.
+    /// Runs whose end the store could not record. Each client still hears its end, with the held
+    /// capacity text while the run's record keeps its claim, and the run's meta, still live, comes
+    /// back from the next start's recovery as a leftover with that claim.
     unrecorded: HashMap<RunId, Unrecorded>,
     waiters: usize,
     /// The broken notices files already reported to the audit log.
@@ -739,15 +740,36 @@ struct Unrecorded {
 }
 
 impl Unrecorded {
-    fn reply(&self, id: RunId) -> Reply {
+    /// The end its client hears; `meta` is the run's record as the store still holds it.
+    fn reply(&self, meta: &Meta) -> Reply {
         Reply::End {
-            id,
+            id: meta.id,
             state: self.state,
             code: self.code,
             reason: self.reason.clone(),
-            held: None,
+            held: unrecorded_held(meta),
         }
     }
+
+    /// The run's row for its requester: the end it heard, with the held capacity text while the
+    /// run's record keeps its claim.
+    fn row(&self, meta: &Meta, now: u64) -> RunRow {
+        RunRow {
+            state: self.state,
+            code: self.code,
+            reason: self.reason.clone(),
+            held: unrecorded_held(meta),
+            ..RunRow::of(meta, now)
+        }
+    }
+}
+
+/// [`protocol::CAPACITY_HELD`] while a run whose end went unrecorded may still hold its slot: its
+/// record shows an open claim, or names a slot with no recorded release. Nothing is released for
+/// such a run, so its slot stays taken until an operator check.
+fn unrecorded_held(meta: &Meta) -> Option<String> {
+    let claim = meta.lock_open() || (meta.slot.is_some() && meta.lock_released_at.is_none());
+    claim.then(|| protocol::CAPACITY_HELD.to_string())
 }
 
 impl Inner {
@@ -1573,7 +1595,7 @@ impl Shared {
                     Unrecorded {
                         state: State::Cancelled,
                         code: None,
-                        reason: Some(reason),
+                        reason: Some(format!("{reason}; {END_UNRECORDED}")),
                     },
                 );
             }
@@ -2051,7 +2073,7 @@ impl Shared {
                 break Some(end_reply(&meta));
             }
             if let Some(end) = inner.unrecorded.get(&id) {
-                break Some(end.reply(id));
+                break Some(end.reply(&meta));
             }
             if self.stopping.load(Ordering::SeqCst) {
                 break None;
@@ -2111,13 +2133,19 @@ impl Shared {
     /// The run's row once it has finished, for the session that submitted it. The record's slot,
     /// lock line, evidence and held reason stay with the operator's console.
     fn result(&self, principal: &Principal, id: RunId) -> Reply {
-        let meta = match self.run_of(&self.lock(), "result", id, principal) {
+        let inner = self.lock();
+        let meta = match self.run_of(&inner, "result", id, principal) {
             Ok(meta) => meta,
             Err(reply) => return reply,
         };
         if meta.state.is_finished() {
             Reply::RunResult {
                 run: Box::new(RunRow::of(&meta, unix_now())),
+            }
+        } else if let Some(end) = inner.unrecorded.get(&id) {
+            // The requester already heard this end, so its result is that end.
+            Reply::RunResult {
+                run: Box::new(end.row(&meta, unix_now())),
             }
         } else {
             Reply::NotFinished {
@@ -2155,25 +2183,49 @@ impl Shared {
         let (held, held_others) = own_rows(
             runs.iter().filter(|m| {
                 let kept = m.state.is_finished() && m.state != State::Lost && m.lock_open();
-                kept || unrecorded(m)
+                kept || (unrecorded(m) && unrecorded_held(m).is_some())
             }),
             session,
             now,
         );
+        // A run whose end went unrecorded shows the end its requester heard.
+        let held = held
+            .into_iter()
+            .map(
+                |row| match (inner.unrecorded.get(&row.id), by_id.get(&row.id)) {
+                    (Some(end), Some(meta)) => end.row(meta, now),
+                    _ => row,
+                },
+            )
+            .collect();
         let (queued, queued_others) = own_rows(
             inner.queue.iter().filter_map(|id| by_id.get(id).copied()),
             session,
             now,
         );
+        // A run whose end went unrecorded and that keeps no claim holds no capacity, so it shows
+        // with the finished runs, as the end its requester heard. Its store record has no end
+        // time, so it sorts as ending now.
+        let ended_free = |m: &Meta| unrecorded(m) && unrecorded_held(m).is_none();
         let (mut finished, finished_others): (Vec<&Meta>, Vec<&Meta>) = runs
             .iter()
-            .filter(|m| m.state.is_finished())
+            .filter(|m| m.state.is_finished() || ended_free(m))
             .partition(|m| m.owned_by(session));
-        finished.sort_by_key(|m| std::cmp::Reverse((m.ended_at.unwrap_or(0), m.id)));
+        finished.sort_by_key(|m| {
+            let ended = if ended_free(m) {
+                now
+            } else {
+                m.ended_at.unwrap_or(0)
+            };
+            std::cmp::Reverse((ended, m.id))
+        });
         let finished = finished
             .into_iter()
             .take(FINISHED_SHOWN)
-            .map(|m| RunRow::of(m, now))
+            .map(|m| match inner.unrecorded.get(&m.id) {
+                Some(end) if !m.state.is_finished() => end.row(m, now),
+                _ => RunRow::of(m, now),
+            })
             .collect();
         let others = OtherRuns {
             running: running_others,
