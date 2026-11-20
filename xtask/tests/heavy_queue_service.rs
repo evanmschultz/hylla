@@ -569,91 +569,147 @@ fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Bounded
     Bounded(rx)
 }
 
-/// The output of a child that must exit within [`PATIENCE`]; one that does not is killed.
-fn output_within(mut child: Child, spawned: Instant) -> Output {
-    // One timeline from the spawn request: when each stream first shows a byte, and the exit.
-    // A first byte is "first output", not proof of entering main; for a client that talks to the
-    // service first, it can follow socket I/O.
-    let deadline = spawned + PATIENCE;
-    let first_output: Arc<Mutex<Option<Duration>>> = Arc::default();
-    let drain = |stream: Option<Box<dyn io::Read + Send>>| {
-        let first = Arc::clone(&first_output);
+/// One stream of a child as it drains: the time of its first byte from the spawn request, seen
+/// live, and its bytes once it closes.
+struct Drain {
+    first: Arc<Mutex<Option<Duration>>>,
+    bytes: mpsc::Receiver<Vec<u8>>,
+}
+
+impl Drain {
+    fn start(stream: Option<Box<dyn io::Read + Send>>, spawned: Instant) -> Self {
+        let first: Arc<Mutex<Option<Duration>>> = Arc::default();
+        let (tx, bytes) = mpsc::channel();
+        let seen = Arc::clone(&first);
         thread::spawn(move || {
             let mut bytes = Vec::new();
-            let Some(mut stream) = stream else {
-                return bytes;
-            };
-            let mut buf = [0u8; 4096];
-            loop {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => return bytes,
-                    Ok(n) => {
-                        first
-                            .lock()
-                            .unwrap()
-                            .get_or_insert_with(|| spawned.elapsed());
-                        bytes.extend_from_slice(&buf[..n]);
+            if let Some(mut stream) = stream {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match stream.read(&mut buf) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            seen.lock()
+                                .unwrap()
+                                .get_or_insert_with(|| spawned.elapsed());
+                            bytes.extend_from_slice(&buf[..n]);
+                        }
                     }
                 }
             }
+            let _ = tx.send(bytes);
+        });
+        Self { first, bytes }
+    }
+
+    fn first(&self) -> Option<Duration> {
+        *self.first.lock().unwrap()
+    }
+
+    /// The stream's bytes, once it closes before `deadline`.
+    fn join(&self, name: &str, deadline: Instant) -> Vec<u8> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.bytes.recv_timeout(left).unwrap_or_else(|e| {
+            panic!("the child's {name} did not close within {PATIENCE:?} of its spawn request: {e}")
         })
-    };
-    let out = drain(
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn io::Read + Send>),
-    );
-    let err = drain(
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn io::Read + Send>),
-    );
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let seen = *first_output.lock().unwrap();
-            match seen {
-                None => panic!(
-                    "startup not observed: the heavy client wrote nothing within {PATIENCE:?} of its spawn request"
-                ),
-                Some(at) => panic!(
-                    "client did not finish: first output at {at:?} after its spawn request, no exit within {PATIENCE:?}"
-                ),
-            }
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let exited = spawned.elapsed();
-    let stdout = out.join().unwrap();
-    let stderr = err.join().unwrap();
-    eprintln!(
-        "heavy client timeline: first output {:?}, exit {exited:?}, both from its spawn request",
-        *first_output.lock().unwrap()
-    );
-    Output {
-        status,
-        stdout,
-        stderr,
     }
 }
 
-fn run_within(command: &mut Command) -> Output {
-    let spawned = Instant::now();
-    output_within(
-        command
+/// A child the test owns, guarded from the moment it is spawned, with both streams draining.
+/// Dropped before it is reaped, by a panic in the test's setup or at a deadline, it kills and
+/// reaps the child, so no failure leaves a process behind.
+struct OwnedChild {
+    child: Option<Child>,
+    spawned: Instant,
+    stdout: Option<Drain>,
+    stderr: Option<Drain>,
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl OwnedChild {
+    /// Spawns `command` with no input and both outputs piped, and starts draining them.
+    fn spawn(command: &mut Command) -> Self {
+        let spawned = Instant::now();
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap(),
-        spawned,
-    )
+            .unwrap();
+        let mut owned = Self {
+            child: Some(child),
+            spawned,
+            stdout: None,
+            stderr: None,
+        };
+        let child = owned.child.as_mut().unwrap();
+        let stdout = child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn io::Read + Send>);
+        let stderr = child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn io::Read + Send>);
+        owned.stdout = Some(Drain::start(stdout, spawned));
+        owned.stderr = Some(Drain::start(stderr, spawned));
+        owned
+    }
+
+    /// The child's output once it exits and both streams close, all within [`PATIENCE`] of the
+    /// spawn request; past that the child is killed and the test fails. A first byte is "first
+    /// output", not proof of entering main: a client that talks to the service first writes only
+    /// after its socket I/O.
+    fn finish(mut self) -> Output {
+        let deadline = self.spawned + PATIENCE;
+        let (stdout, stderr) = (self.stdout.take().unwrap(), self.stderr.take().unwrap());
+        let status = loop {
+            let child = self.child.as_mut().unwrap();
+            if let Some(status) = child.try_wait().unwrap() {
+                self.child = None;
+                break status;
+            }
+            if Instant::now() >= deadline {
+                // The panic drops `self`, which kills and reaps the child.
+                match (stdout.first(), stderr.first()) {
+                    (None, None) => panic!(
+                        "no output before deadline: the heavy client wrote nothing within {PATIENCE:?} of its spawn request"
+                    ),
+                    (out, err) => panic!(
+                        "client did not finish: first output on stdout at {out:?}, on stderr at {err:?}, after its spawn request; no exit within {PATIENCE:?}"
+                    ),
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        let exited = self.spawned.elapsed();
+        // Printed before the joins, so a drain that misses its deadline still leaves the timeline.
+        eprintln!(
+            "heavy client timeline: first stdout byte {:?}, first stderr byte {:?}, exit {exited:?}, each from its spawn request",
+            stdout.first(),
+            stderr.first(),
+        );
+        let out_bytes = stdout.join("stdout", deadline);
+        let err_bytes = stderr.join("stderr", deadline);
+        Output {
+            status,
+            stdout: out_bytes,
+            stderr: err_bytes,
+        }
+    }
+}
+
+fn run_within(command: &mut Command) -> Output {
+    OwnedChild::spawn(command).finish()
 }
 
 /// A socket in front of the service for one client: it passes every byte on and keeps each line
@@ -1597,23 +1653,20 @@ fn a_restart_audits_the_run_the_last_service_left_live() {
 #[test]
 fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
     let h = Harness::new(&["ada"], 1).start(None);
-    let spawned = Instant::now();
-    let child = Command::new(env!("CARGO_BIN_EXE_heavy"))
-        .env("HEAVY_CREDENTIAL", h.cred("ada").expose())
-        .arg("--socket")
-        .arg(h.socket())
-        .args(["run", "--holder", "ada", "--key", "k1", "--checkout"])
-        .arg(&h.lanes["ada"])
-        .arg("--")
-        .args(CHECK)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    // Guarded and draining from its spawn, so a failure in the steps below still reaps it.
+    let child = OwnedChild::spawn(
+        Command::new(env!("CARGO_BIN_EXE_heavy"))
+            .env("HEAVY_CREDENTIAL", h.cred("ada").expose())
+            .arg("--socket")
+            .arg(h.socket())
+            .args(["run", "--holder", "ada", "--key", "k1", "--checkout"])
+            .arg(&h.lanes["ada"])
+            .arg("--")
+            .args(CHECK),
+    );
     let a = h.runner.wait_starts(1)[0];
     h.runner.finish(a, 3);
-    let out = output_within(child, spawned);
+    let out = child.finish();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert_eq!(
@@ -2315,8 +2368,8 @@ fn a_credential_revoked_while_the_wait_sends_status_lines_is_denied_before_the_e
 }
 
 #[test]
-#[should_panic(expected = "startup not observed")]
-fn a_child_that_writes_nothing_before_the_deadline_fails_as_startup_not_observed() {
+#[should_panic(expected = "no output before deadline")]
+fn a_child_that_writes_nothing_before_the_deadline_fails_as_no_output_before_deadline() {
     // An owned stand-in that stays silent; the helper kills it at the deadline.
     run_within(Command::new("/bin/sleep").arg("30"));
 }

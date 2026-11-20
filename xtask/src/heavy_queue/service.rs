@@ -7,15 +7,18 @@
 //! served. Neither the peer's uid nor a holder name proves who asks: every request carries a
 //! credential, the trusted [`Issuer`] names the session and holder it was issued to, and the
 //! holder the request names must be that holder. A wait asks the issuer again before each line it
-//! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by holder and key
-//! first, then checked, stored with the submitting session, its submitted notice recorded, and
-//! queued. Only that session may wait on the run, read its result, see it in a list, or look at,
-//! claim or settle its notices; a list counts other sessions' runs and names none of them. Another
-//! session's run gets the same denial as a run that does not exist. A submit the run counter cannot
-//! number safely is denied, and no number is given out until a restart renews the store epoch. A client in a wait blocks on a condition variable the run's end signals, so it is
-//! woken without polling. The service makes no board call: the submitting session's client claims
-//! its notices and reports what became of each. Every event goes to `audit.jsonl` with env key
-//! names only, never their values, and never a credential.
+//! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by
+//! holder and key first, then checked, stored with the submitting session, its submitted notice
+//! recorded, and queued. Only that session may wait on the run, read its result, see it in a list,
+//! or look at, claim or settle its notices; a list counts other sessions' runs and names none of
+//! them. Another session's run gets the same denial as a run that does not exist. A submit the run
+//! counter cannot number safely is denied. A counter restored at or past every number already
+//! given out resumes numbering safely, and a restart renews the store epoch. A client in a wait
+//! blocks on a condition variable the run's end signals, so it is woken without polling. The
+//! service makes no board call: the submitting session's client claims its notices and reports
+//! what became of each; a claim whose reply the service could not send becomes uncertain. Every
+//! event goes to `audit.jsonl` with env key names only, never their values, and never a
+//! credential.
 //!
 //! The scheduler calls the slots' checks under a panic guard. A panic there, or any exit of its
 //! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
@@ -46,7 +49,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, Issuer, Principal};
-use super::outbox::{ClientReport, EventId, EventKind, Outbox};
+use super::outbox::{ClientReport, Delivery, EventId, EventKind, Outbox, Record};
 use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow};
 use super::request::{self, Admitted, Facts, Request, valid_holder, valid_key};
@@ -501,9 +504,10 @@ enum Admission {
     Next,
 }
 
-/// One served connection.
+/// One served connection. Its writer is the socket; tests put a writer of their own there to
+/// make a reply's send fail on purpose.
 struct Conn {
-    out: UnixStream,
+    out: Box<dyn Write + Send>,
     peer_uid: u32,
     peer_pid: Option<i32>,
 }
@@ -1557,9 +1561,9 @@ impl Shared {
         Ok(Reply::Notices { records })
     }
 
-    /// Hands the pending notices of the principal's own runs to its client to write; each is
+    /// Claims the pending notices of the principal's own runs for its client to write; each is
     /// claimed first and never handed out again.
-    fn claim_notices(&self, principal: &Principal) -> Result<Reply> {
+    fn claim_notices(&self, principal: &Principal) -> Result<Vec<Record>> {
         let mut guard = self.lock();
         let inner = &mut *guard;
         let records =
@@ -1577,7 +1581,53 @@ impl Shared {
             );
         }
         report_broken(&self.audit, &inner.outbox, &mut inner.broken_seen);
-        Ok(Reply::Notices { records })
+        Ok(records)
+    }
+
+    /// Sends the notices a claim handed out. A send the OS reports failed may still have put part
+    /// of the reply in front of the client, so exactly the notices this claim handed out, while
+    /// still under it, become uncertain; none is resent. A send the OS accepted proves nothing
+    /// about the client reading it, so it changes nothing and the claim's own expiry
+    /// ([`CLAIM_TIMEOUT_SECS`](super::outbox::CLAIM_TIMEOUT_SECS)) settles an unread one.
+    fn hand_over(
+        &self,
+        conn: &mut Conn,
+        principal: &Principal,
+        records: Vec<Record>,
+    ) -> io::Result<()> {
+        let handed: Vec<(EventId, u64)> = records
+            .iter()
+            .filter_map(|r| match r.delivery {
+                Delivery::Claimed { at } => Some((r.event.id.clone(), at)),
+                _ => None,
+            })
+            .collect();
+        let sent = conn.send(&Reply::Notices { records });
+        if let Err(e) = &sent
+            && !handed.is_empty()
+        {
+            let reason = format!("the reply that handed it to the client failed to send: {e}");
+            let settled = self.lock().outbox.claim_unsent(
+                &principal.holder,
+                &principal.session_id,
+                &handed,
+                &reason,
+                unix_now(),
+            );
+            match settled {
+                Ok(events) => self.audit.write(
+                    "notices-unsent",
+                    json!({
+                        "holder": principal.holder,
+                        "session": principal.session_id,
+                        "events": events.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        "error": e.to_string(),
+                    }),
+                ),
+                Err(err) => self.error("recording a claim whose reply failed to send", &err),
+            }
+        }
+        sent
     }
 
     fn report(&self, event: EventId, principal: &Principal, report: ClientReport) -> Reply {
@@ -1735,7 +1785,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream) {
     };
     let mut reader = BufReader::new(LineDeadline::new(read_half, protocol::HANDSHAKE));
     let mut conn = Conn {
-        out: stream,
+        out: Box::new(stream),
         peer_uid,
         peer_pid,
     };
@@ -1902,9 +1952,10 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
         }
         Op::NoticesClaim { credential, holder } => {
             match shared.authorize("notices-claim", &credential, Some(holder.as_str()), conn) {
-                Ok(principal) => shared
-                    .claim_notices(&principal)
-                    .unwrap_or_else(|e| error_reply(&e)),
+                Ok(principal) => match shared.claim_notices(&principal) {
+                    Ok(records) => return shared.hand_over(conn, &principal, records),
+                    Err(e) => error_reply(&e),
+                },
                 Err(reply) => reply,
             }
         }
@@ -2122,6 +2173,9 @@ mod admission_tests;
 // The console's reconcile over the admission tests' harness and the store's write seams.
 #[cfg(test)]
 mod reconcile_tests;
+
+#[cfg(test)]
+mod claim_reply_tests;
 
 #[cfg(test)]
 mod tests {

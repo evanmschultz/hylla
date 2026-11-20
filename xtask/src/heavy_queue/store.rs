@@ -35,7 +35,8 @@ const NEXT_ID_FILE: &str = "next_id";
 /// The store's epoch: a random value, and the run counter's value when it was last written. A
 /// counter found at open below that value, or missing, has started over, so the epoch is renewed
 /// and a run number used again never repeats a notice's event id. Found so while the store is
-/// open, it stops every new run until the next open renews the epoch.
+/// open, it stops every new run until the counter is restored at or past that value, which
+/// resumes numbering safely, or the next open renews the epoch.
 const EPOCH_FILE: &str = "epoch";
 const EPOCH_BYTES: usize = 16;
 const TEMP_SUFFIX: &str = ".tmp";
@@ -369,7 +370,8 @@ pub enum SubmitError {
     Invalid(String),
     KeyReused,
     /// The run counter is missing, unreadable or below the mark the epoch holds while the store is
-    /// open, so a new run number could repeat one already given out in this epoch.
+    /// open, so a new run number could repeat one already given out in this epoch; or it is at its
+    /// limit, so no number is left to give.
     Numbering(String),
     Store(anyhow::Error),
 }
@@ -776,8 +778,9 @@ impl Store {
         let path = self.state_dir().join(NEXT_ID_FILE);
         let refuse = |why: String| {
             SubmitError::Numbering(format!(
-                "{why}; the store gives out no run number until the service restarts and renews \
-                 its epoch"
+                "{why}; the store gives out no run number until its counter and epoch files are \
+                 restored at or past the numbers already given out, or the service restarts and \
+                 renews its epoch"
             ))
         };
         let next = match fs::read_to_string(&path) {
@@ -809,9 +812,13 @@ impl Store {
                 path.display()
             )));
         }
-        let after = next
-            .checked_add(1)
-            .ok_or_else(|| refuse(format!("{} is at its limit", path.display())))?;
+        // No restore or restart helps here, so this refusal names no remedy.
+        let after = next.checked_add(1).ok_or_else(|| {
+            SubmitError::Numbering(format!(
+                "{} is at its limit; the store has no run number left to give",
+                path.display()
+            ))
+        })?;
         write_epoch(&epoch_path, &self.epoch, after)?;
         write_atomic(&path, format!("{after}\n").as_bytes())?;
         self.floor = after;
@@ -1703,6 +1710,19 @@ mod tests {
         assert!(matches!(err, SubmitError::KeyReused), "{err:?}");
         assert_eq!(err.to_string(), "key reused with a different request");
         assert_eq!(counter(&dir).as_deref(), Some("2\n"));
+    }
+
+    #[test]
+    fn a_counter_at_its_limit_gives_out_no_number() {
+        let (dir, mut store) = fresh();
+        let at_limit = format!("{}\n", u64::MAX);
+        fs::write(root(&dir).join("state").join(NEXT_ID_FILE), &at_limit).unwrap();
+        let err = store.submit(&spec("ada", "k1", "h1"), T0).unwrap_err();
+        assert!(matches!(err, SubmitError::Numbering(_)), "{err:?}");
+        assert!(err.to_string().contains("is at its limit"), "{err}");
+        assert_eq!(counter(&dir), Some(at_limit));
+        assert_eq!(store.key_record("ada", "k1").unwrap(), None);
+        assert!(store.runs().unwrap().is_empty());
     }
 
     #[test]

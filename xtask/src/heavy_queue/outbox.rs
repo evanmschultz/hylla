@@ -677,6 +677,63 @@ impl Outbox {
         bail!("there is no notice {event} for this session")
     }
 
+    /// Makes uncertain each notice in `handed` (an event and the time of the claim that handed it
+    /// out) that is still under that very claim, once the reply carrying it failed to send. Part
+    /// of the reply may have reached the client, so it may write the notice: it becomes uncertain,
+    /// never pending, and nothing sends it again. A notice the client has settled since, or any
+    /// other notice, is left as it is. A file that cannot be written is listed as failing and the
+    /// other files go on; the first such error is returned once all were tried. Returns the
+    /// notices it made uncertain.
+    pub fn claim_unsent(
+        &mut self,
+        holder: &str,
+        session: &str,
+        handed: &[(EventId, u64)],
+        reason: &str,
+        now: u64,
+    ) -> Result<Vec<EventId>> {
+        let mut settled = Vec::new();
+        let mut failed = None;
+        for mut notices in self.all()? {
+            if !notices.belongs_to(holder, session) {
+                continue;
+            }
+            let mut changed = Vec::new();
+            for record in &mut notices.events {
+                let Delivery::Claimed { at } = record.delivery else {
+                    continue;
+                };
+                let ours = handed
+                    .iter()
+                    .any(|(id, claimed_at)| *id == record.event.id && *claimed_at == at);
+                if !ours {
+                    continue;
+                }
+                record.claimed = true;
+                record.maybe_sent = true;
+                record.last_reason = Some(reason.to_string());
+                record.delivery = Delivery::Uncertain {
+                    reason: reason.to_string(),
+                };
+                record.updated_at = now;
+                changed.push(record.event.id.clone());
+            }
+            if changed.is_empty() {
+                continue;
+            }
+            match self.save(&notices) {
+                Ok(()) => settled.extend(changed),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        match failed {
+            Some(e) => Err(e.context("cannot record a claim whose reply failed to send")),
+            None => Ok(settled),
+        }
+    }
+
     /// Sends each due notice once (see [`is_due`]). Each send is marked in flight, durably, before
     /// it starts; a mark still set here, left by a send whose save failed or whose adapter
     /// panicked, makes the notice uncertain first. A file that cannot be written is listed as
@@ -2219,6 +2276,71 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_unsent_claim_reply_makes_only_that_claim_uncertain() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let delivered_meta = run(&mut store, "ada", "k1");
+        let delivered_id = submitted(&mut outbox, &delivered_meta);
+        claim_one(&mut outbox, &delivered_meta, T0);
+        let report = ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        outbox
+            .report(&delivered_id, "ada", "ada-requester", report, T0 + 1)
+            .unwrap();
+        let meta = run(&mut store, "ada", "k2");
+        let id = submitted(&mut outbox, &meta);
+        let handed = claim_one(&mut outbox, &meta, T0 + 2);
+        assert_eq!(handed.delivery, Delivery::Claimed { at: T0 + 2 });
+
+        // A claim time that does not match changes nothing, and nor does a delivered notice.
+        let stale = [(id.clone(), T0 + 1), (delivered_id.clone(), T0)];
+        let changed = outbox
+            .claim_unsent("ada", "ada-requester", &stale, "the reply failed", T0 + 3)
+            .unwrap();
+        assert!(changed.is_empty(), "{changed:?}");
+        assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 + 2 });
+
+        let both = [(id.clone(), T0 + 2), (delivered_id.clone(), T0)];
+        let changed = outbox
+            .claim_unsent("ada", "ada-requester", &both, "the reply failed", T0 + 3)
+            .unwrap();
+        assert_eq!(changed, vec![id]);
+        assert_eq!(
+            delivery(&outbox, &meta),
+            Delivery::Uncertain {
+                reason: "the reply failed".into()
+            }
+        );
+        assert_eq!(
+            delivery(&outbox, &delivered_meta),
+            Delivery::Delivered {
+                item_id: "entry-1".into()
+            }
+        );
+        // Another session's request changes nothing, and nothing is handed out or sent again.
+        assert!(
+            outbox
+                .claim_unsent("ada", "bo-requester", &both, "x", T0 + 4)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            outbox
+                .hand_out("ada", "ada-requester", T0 + 4)
+                .unwrap()
+                .is_empty()
+        );
+        let mut adapter = FixtureAdapter::new(true, []);
+        assert!(
+            outbox
+                .pump(&mut adapter, &backoff(), T0 + 4)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(adapter.sends, 0);
     }
 
     #[test]
