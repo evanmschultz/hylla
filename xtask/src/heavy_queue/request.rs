@@ -187,7 +187,17 @@ impl JobEnv {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobsCap {
     pub jobs: u32,
+    /// Relative to the checkout, so a reason that names it names no folder outside the file.
     pub from: PathBuf,
+}
+
+/// Why a jobs cap outside 1 to [`JOBS_MAX`] is refused: the file it comes from, never the value
+/// the checkout's config sets there.
+fn cap_not_allowed(cap: &JobsCap) -> String {
+    format!(
+        "the jobs value in {} is not allowed; only a whole number from 1 to {JOBS_MAX} is a cap",
+        cap.from.display()
+    )
 }
 
 /// A request the service may queue: what to start, where, and with what environment. The
@@ -247,13 +257,36 @@ impl Denied {
     }
 
     /// The denial for the inputs the reader could not read or prove: a fixed reason for the requester, the
-    /// reader's entries for the operator.
+    /// reader's entries for the operator, each cut to [`UNREADABLE_ENTRY_MAX`].
     fn unreadable(entries: &[String]) -> Self {
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|entry| cut_to(entry, UNREADABLE_ENTRY_MAX))
+            .collect();
         Self {
             reason: UNREADABLE_FACTS.into(),
             detail: Some(entries.join("; ")),
         }
     }
+}
+
+/// The most bytes one unreadable entry keeps in a denial's detail: a path and an io error fit
+/// many times over, and one long entry cannot crowd out the others.
+pub const UNREADABLE_ENTRY_MAX: usize = 1024;
+/// What ends a text [`cut_to`] shortened.
+pub const CUT_MARK: &str = " [cut]";
+
+/// `text` whole when it holds at most `max` bytes; otherwise its start, cut on a char boundary,
+/// and [`CUT_MARK`], together at most `max` bytes.
+pub fn cut_to(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max.saturating_sub(CUT_MARK.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{CUT_MARK}", &text[..end])
 }
 
 impl fmt::Display for Denied {
@@ -345,11 +378,7 @@ fn check_job<'a>(
         Err(why) => return deny(format!("no controlled run environment: {why}")),
     };
     if job.cwd != cwd {
-        return deny(format!(
-            "the run would start in {}, not in {}, where its cargo config was read",
-            cwd.display(),
-            job.cwd.display()
-        ));
+        return deny("the run would not start in the folder its cargo config was read from");
     }
     if *job != JobEnv::new(config, request, job.cwd.clone(), &facts.service_env) {
         return deny(
@@ -388,24 +417,25 @@ fn check_checkout<'a>(
     if checkout == facts.main_checkout {
         return deny("the main checkout never runs here");
     }
+    // Each reason names the checkout as the request wrote it: the bound worktree is the service's
+    // setting, and the resolved path may lead where a link points.
     if checkout != bound {
         return deny(format!(
-            "checkout {} is not holder {:?}'s worktree {}",
-            checkout.display(),
-            request.holder,
-            bound.display()
+            "checkout {} is not the worktree the service binds to holder {:?}",
+            request.checkout.display(),
+            request.holder
         ));
     }
     if facts.gate_marked {
         return deny(format!(
             "checkout {} is the gate's checkout",
-            checkout.display()
+            request.checkout.display()
         ));
     }
     if !facts.worktrees.iter().any(|w| w == checkout) {
         return deny(format!(
             "checkout {} is not in the worktree list",
-            checkout.display()
+            request.checkout.display()
         ));
     }
     Ok(checkout)
@@ -424,9 +454,10 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
         });
     };
     let Some(name) = checkout.file_name().and_then(|n| n.to_str()) else {
-        return refuse(format!("{} has no folder name", checkout.display()));
+        return refuse("the checkout has no folder name".into());
     };
-    // Both refusals below name paths on the build volume, so only the audit log keeps them.
+    // Both refusals below name the service's own build volume path, so only the audit log keeps
+    // it. The detail names the config key, never the folder it sets: that is a config value.
     let hidden = |why: &str, detail: String| {
         Err(Denied {
             reason: format!("no capped build folder on the build volume: {why}"),
@@ -438,8 +469,8 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
         return hidden(
             "the checkout's build folder is not this worktree's own build folder",
             format!(
-                "{} is not this worktree's own build folder {}",
-                folder.display(),
+                "the checkout's `.hylla/cargo-build.toml` [build] target-dir does not resolve to \
+                 this worktree's own build folder {}",
                 own.display()
             ),
         );
@@ -447,16 +478,16 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
     if !facts.build_folder_is_dir {
         return hidden(
             "the checkout's build folder is not an existing folder",
-            format!("{} is not an existing folder", folder.display()),
+            format!(
+                "the checkout's `.hylla/cargo-build.toml` [build] target-dir is not an existing \
+                 folder; this worktree's own build folder is {}",
+                own.display()
+            ),
         );
     }
     match &facts.config_jobs {
         Err(why) => refuse(why.clone()),
-        Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(format!(
-            "{} sets jobs = {}, not 1 to {JOBS_MAX}",
-            cap.from.display(),
-            cap.jobs
-        )),
+        Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
         Ok(_) => Ok(()),
     }
 }
@@ -490,8 +521,10 @@ pub fn effective_jobs(
     if let Some(value) = request_env.get(JOBS_ENV) {
         overrides.push(env_jobs("the request's env", value));
     }
-    for (_, value) in service_env.iter().filter(|(key, _)| key == JOBS_ENV) {
-        overrides.push(env_jobs("the service's env", value));
+    // The service's own environment is the operator's, so the requester hears only that the key
+    // is set there, never its value.
+    if service_env.iter().any(|(key, _)| key == JOBS_ENV) {
+        overrides.push(format!("{JOBS_ENV} is set in the service's env"));
     }
     if !overrides.is_empty() {
         return Err(format!(
@@ -503,11 +536,7 @@ pub fn effective_jobs(
         .as_ref()
         .map_err(|why| format!("no jobs cap: {why}"))?;
     if !(1..=JOBS_MAX).contains(&cap.jobs) {
-        return Err(format!(
-            "{} sets jobs = {}, not 1 to {JOBS_MAX}",
-            cap.from.display(),
-            cap.jobs
-        ));
+        return Err(cap_not_allowed(cap));
     }
     Ok(cap.clone())
 }
@@ -614,12 +643,22 @@ pub fn parse_jobs(value: &str) -> Result<u32, String> {
 }
 
 /// A `jobs` value in a TOML config, when it is a cap: an integer from 1 to [`JOBS_MAX`]. Cargo
-/// reads a string there only as `default`, so a string is never a cap.
+/// reads a string there only as `default`, so a string is never a cap. The reason names the
+/// value's kind, never the value: a config file's words reach no reply, notice or audit line.
 pub fn toml_jobs(value: &toml::Value) -> Result<u32, String> {
     match value {
-        toml::Value::Integer(n) => jobs_in_range(*n),
-        toml::Value::String(s) => Err(format!(
-            "jobs = {s:?} is a string; only a whole number from 1 to {JOBS_MAX} is a cap"
+        toml::Value::Integer(n) => jobs_in_range(*n).map_err(|_| {
+            let why = if *n < 0 {
+                "is negative, which counts back from every core"
+            } else if *n == 0 {
+                "= 0 is no cap"
+            } else {
+                "is above the cap"
+            };
+            format!("jobs {why}; only a whole number from 1 to {JOBS_MAX} is a cap")
+        }),
+        toml::Value::String(_) => Err(format!(
+            "jobs is a string; only a whole number from 1 to {JOBS_MAX} is a cap"
         )),
         other => {
             let kind = match other {
@@ -768,24 +807,26 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
     Ok(())
 }
 
-/// `cargo xtask ci-job <name>`, the name on the config's list, nothing more, and refused even
-/// then: the tracked `xtask` alias runs cargo with neither `--locked` nor `--frozen`, and the
-/// cargo runs a ci-job starts are not checked here, so any of them could rewrite `Cargo.lock`.
+/// `cargo xtask ci-job <name>`, nothing more, and refused for every name: the tracked `xtask`
+/// alias runs cargo with neither `--locked` nor `--frozen`, and the cargo runs a ci-job starts
+/// are not checked here, so any of them could rewrite `Cargo.lock`. The requester hears one text
+/// for every name, so a denial tells nothing of the service's `ci_jobs` setting; whether the name
+/// is on it goes to the audit detail.
 fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
     let ["ci-job", name] = args else {
         return deny("cargo xtask runs only `ci-job <name>`, with nothing else");
     };
-    if EXCLUDED_CI_JOBS.contains(name) || !config.ci_jobs.iter().any(|j| j == name) {
-        return deny(format!(
-            "ci-job {name:?} is not on the config's ci_jobs list"
-        ));
-    }
-    deny(format!(
-        "ci-job {name:?} is not admitted: the tracked xtask alias runs cargo with neither \
-         --locked nor --frozen, and the cargo runs a ci-job starts are not checked, so any of them \
-         could rewrite Cargo.lock"
-    ))
+    let listed = !EXCLUDED_CI_JOBS.contains(name) && config.ci_jobs.iter().any(|j| j == name);
+    Err(Denied {
+        reason: CI_JOB_REFUSED.into(),
+        detail: Some(format!("on the config's ci_jobs list: {listed}")),
+    })
 }
+
+/// The one denial of every `cargo xtask ci-job <name>`.
+pub const CI_JOB_REFUSED: &str = "cargo xtask ci-job is not admitted: the tracked xtask alias \
+     runs cargo with neither --locked nor --frozen, and the cargo runs a ci-job starts are not \
+     checked, so any of them could rewrite Cargo.lock";
 
 /// `playwright test`, then test paths, `--grep` and `--project` only.
 fn check_playwright(args: &[&str]) -> Result<(), Denied> {
@@ -889,7 +930,19 @@ mod tests {
     fn cap(jobs: u32) -> JobsCap {
         JobsCap {
             jobs,
-            from: PathBuf::from(ADA).join(".hylla/cargo-build.toml"),
+            from: PathBuf::from(".hylla/cargo-build.toml"),
+        }
+    }
+
+    /// The reason a cap outside 1 to 6 gets: the file, never the value.
+    fn not_allowed(why: &str, jobs: u32) {
+        assert!(
+            why.contains("the jobs value in .hylla/cargo-build.toml is not allowed"),
+            "{jobs}: {why}"
+        );
+        // The fixed text names only the allowed bounds, 1 and 6.
+        if ![1, 6].contains(&jobs) {
+            assert!(!why.contains(&jobs.to_string()), "{jobs}: {why}");
         }
     }
 
@@ -961,8 +1014,19 @@ mod tests {
     #[test]
     fn a_listed_ci_job_is_refused_since_its_cargo_runs_are_not_locked() {
         let why = denied_argv(&["cargo", "xtask", "ci-job", "lint"]);
-        assert!(why.contains("ci-job \"lint\" is not admitted"), "{why}");
+        assert_eq!(why, CI_JOB_REFUSED);
         assert!(why.contains("--locked nor --frozen"), "{why}");
+    }
+
+    /// The config's list decides nothing the requester hears; only the audit detail says whether
+    /// the name is on it.
+    fn ci_job_denial(config: &Config, job: &str) -> Denied {
+        check(
+            config,
+            &request(&["cargo", "xtask", "ci-job", job]),
+            &facts(),
+        )
+        .unwrap_err()
     }
 
     #[test]
@@ -1063,7 +1127,10 @@ mod tests {
         let mut facts = self::facts();
         facts.job.as_mut().unwrap().cwd = PathBuf::from(ADA).join("app");
         let why = denied(&config(), &request(CARGO_OK), &facts);
-        assert!(why.contains("where its cargo config was read"), "{why}");
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
 
         for (key, value) in [
             ("HOME", "/Users/u"),
@@ -1213,7 +1280,12 @@ mod tests {
         req.checkout = BO.into();
         let mut facts = facts();
         facts.checkout = Some(BO.into());
-        assert!(denied(&config(), &req, &facts).contains("not holder"));
+        let why = denied(&config(), &req, &facts);
+        assert!(why.contains("not the worktree the service binds"), "{why}");
+        assert!(
+            !why.contains(ADA),
+            "the bound worktree is the service's setting: {why}"
+        );
     }
 
     #[test]
@@ -1254,10 +1326,7 @@ mod tests {
             let mut facts = facts();
             facts.config_jobs = Ok(cap(jobs));
             let why = denied(&config(), &request(CARGO_OK), &facts);
-            assert!(
-                why.contains(&format!("jobs = {jobs}, not 1 to 6")),
-                "{jobs}: {why}"
-            );
+            not_allowed(&why, jobs);
         }
     }
 
@@ -1402,7 +1471,7 @@ mod tests {
         let why = effective_jobs(&Err("x is missing".into()), &argv, &env, &[]).unwrap_err();
         assert!(why.contains("no jobs cap: x is missing"), "{why}");
         let why = effective_jobs(&Ok(cap(7)), &argv, &env, &[]).unwrap_err();
-        assert!(why.contains("jobs = 7, not 1 to 6"), "{why}");
+        not_allowed(&why, 7);
         // Any other program may start cargo where the reader proved nothing.
         for argv in [&["knip"][..], &["playwright", "test"]] {
             let why = effective_jobs(&Ok(cap(6)), &strings(argv), &env, &[]).unwrap_err();
@@ -1433,13 +1502,14 @@ mod tests {
             let service = [(JOBS_ENV.to_string(), value.to_string())];
             let why = effective_jobs(&Ok(cap(6)), &argv, &none, &service).unwrap_err();
             assert!(why.contains("in the service's env"), "{value}: {why}");
+            assert!(!why.contains(&format!("{value:?}")), "{value}: {why}");
         }
     }
 
     #[test]
     fn two_overrides_are_refused_with_both_named() {
-        let env = BTreeMap::from([(JOBS_ENV.to_string(), "4".to_string())]);
-        let service = [(JOBS_ENV.to_string(), "8".to_string())];
+        let env = BTreeMap::from([(JOBS_ENV.to_string(), "8".to_string())]);
+        let service = [(JOBS_ENV.to_string(), "4".to_string())];
         let argv = strings(&["cargo", "build", "--locked", "-j", "2"]);
         let why = effective_jobs(&Ok(cap(6)), &argv, &env, &service).unwrap_err();
         for part in [
@@ -1502,8 +1572,10 @@ mod tests {
             );
             // The build volume lies outside the checkout: only the operator's detail names it.
             assert!(!denied.reason.contains("/Volumes"), "{folder}: {denied:?}");
-            let detail = denied.detail.expect("the operator keeps the folders");
-            assert!(detail.contains(folder), "{folder}: {detail}");
+            // The operator's detail names the key and the own folder, never the value set.
+            let detail = denied.detail.expect("the operator keeps the key");
+            assert!(detail.contains("[build] target-dir"), "{folder}: {detail}");
+            assert!(!detail.contains(folder), "{folder}: {detail}");
         }
     }
 
@@ -1642,21 +1714,32 @@ mod tests {
     #[test]
     fn an_unlisted_or_excluded_ci_job_is_denied() {
         for job in ["changed", "all", "e2e", "e2e-full", "deps-security"] {
-            let why = denied_argv(&["cargo", "xtask", "ci-job", job]);
-            assert!(why.contains("ci_jobs"), "{job}: {why}");
+            let denied = ci_job_denial(&config(), job);
+            assert_eq!(denied.reason, CI_JOB_REFUSED, "{job}");
+            assert_eq!(
+                denied.detail.as_deref(),
+                Some("on the config's ci_jobs list: false"),
+                "{job}"
+            );
         }
+        let listed = ci_job_denial(&config(), "lint");
+        assert_eq!(listed.reason, CI_JOB_REFUSED);
+        assert_eq!(
+            listed.detail.as_deref(),
+            Some("on the config's ci_jobs list: true")
+        );
     }
 
     #[test]
     fn an_excluded_ci_job_is_denied_even_when_listed() {
         let mut config = config();
         config.ci_jobs.push("changed".into());
-        let why = denied(
-            &config,
-            &request(&["cargo", "xtask", "ci-job", "changed"]),
-            &facts(),
+        let denied = ci_job_denial(&config, "changed");
+        assert_eq!(denied.reason, CI_JOB_REFUSED);
+        assert_eq!(
+            denied.detail.as_deref(),
+            Some("on the config's ci_jobs list: false")
         );
-        assert!(why.contains("ci_jobs"), "{why}");
     }
 
     #[test]

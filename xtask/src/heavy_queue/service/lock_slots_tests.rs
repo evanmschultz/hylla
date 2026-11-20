@@ -9,7 +9,7 @@
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, held_ids};
+use super::admission_tests::{Harness, audit_lines, held_ids};
 use super::*;
 use crate::heavy_queue::lock_slots::{LockSlots, Probe};
 use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps};
@@ -197,8 +197,20 @@ fn a_lock_whose_line_changed_is_kept_until_a_reconcile_frees_it_by_its_line() {
         a_meta
             .held
             .as_deref()
-            .is_some_and(|why| why.contains("not the run's line")),
+            .is_some_and(|why| why == RELEASE_FAILED),
         "{a_meta:?}"
+    );
+    // The changed line belongs to whoever wrote it, so only the operator's audit line names it.
+    assert!(
+        !format!("{a_meta:?}").contains(FOREIGN.trim_end()),
+        "{a_meta:?}"
+    );
+    let failed = audit_lines(&h, "release-failed");
+    assert!(
+        failed.iter().any(|line| line["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("not the run's line"))),
+        "{failed:?}"
     );
     assert_eq!(holder_of(&slot), FOREIGN, "the changed lock stays");
     assert_eq!(held_ids(&h.list()), vec![a]);
@@ -283,12 +295,15 @@ fn a_take_that_made_nothing_holds_its_run_with_the_audited_reason_and_ends_no_ru
         assert!(Instant::now() < deadline, "no hold was shown");
         thread::sleep(Duration::from_millis(10));
     };
+    assert_eq!(reason, TAKE_FAILED);
+    let failed = audit_lines(&h, "take-failed");
+    assert_eq!(failed.len(), 1, "the cause is audited once: {failed:?}");
     assert!(
-        reason.starts_with("taking a slot failed and left no lock: "),
-        "{reason}"
+        failed[0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("could not be made")),
+        "{failed:?}"
     );
-    assert!(reason.contains("could not be made"), "{reason}");
-    assert!(!reason.contains(locks.to_str().unwrap()), "{reason}");
     thread::sleep(TICK + TICK / 2);
     assert_eq!(
         h.list().hold.as_deref(),
@@ -296,6 +311,11 @@ fn a_take_that_made_nothing_holds_its_run_with_the_audited_reason_and_ends_no_ru
         "a recheck holds again"
     );
     assert_eq!(h.audit_events("held", a), 1, "one audit for one reason");
+    assert_eq!(
+        h.audit_events("take-failed", a),
+        1,
+        "a recheck audits the same hold's cause no more"
+    );
     for id in [a, b] {
         assert_eq!(
             h.audit_events("admission-failed", id),
@@ -324,8 +344,16 @@ fn a_take_that_may_have_left_its_folder_keeps_a_claim_on_that_slot() {
     let slot = locks.join(LOCK_DIRS[0]);
     let a = h.submit("ada", "k1");
     let reason = cancelled_reason(&h, "ada", a);
-    assert!(reason.contains("made-up remove failure"), "{reason}");
+    assert_eq!(reason, ADMISSION_FAILED);
     assert_eq!(h.audit_events("admission-failed", a), 1);
+    let failed = audit_lines(&h, "admission-failed");
+    assert!(
+        failed.iter().any(|line| line["id"] == a.to_string()
+            && line["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("made-up remove failure"))),
+        "{failed:?}"
+    );
     let a_meta = meta(&h, a);
     assert_eq!(
         a_meta.lock_released_at, None,

@@ -114,7 +114,12 @@ fn a_slot_whose_runner_was_never_invoked_is_reconciled_and_admits_the_next_job()
     ));
     let a_line = take_line(&h, 0);
     match meta(&h, a).evidence {
-        Some(SlotEvidence::RunnerNotInvoked { lock_line, .. }) => assert_eq!(lock_line, a_line),
+        // The store's error names its own paths, so the proof the operator's record keeps holds
+        // only the fixed text.
+        Some(SlotEvidence::RunnerNotInvoked { lock_line, why, .. }) => {
+            assert_eq!(lock_line, a_line);
+            assert_eq!(why, ADMISSION_FAILED);
+        }
         other => panic!("no proof that the runner was never invoked: {other:?}"),
     }
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());

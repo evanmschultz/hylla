@@ -23,13 +23,16 @@ use super::outbox::{Delivery, EventId, Record};
 use super::store::{Meta, RunId, State};
 
 /// The protocol version a hello names.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// The longest line either side accepts, newline excluded.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long the service waits for each line a client sends.
 pub const HANDSHAKE: Duration = Duration::from_secs(5);
 /// How often a waiting client hears why its queued run has not started.
 pub const STATUS_EVERY: Duration = Duration::from_secs(30);
+/// What a requester hears of a run whose slot is kept past its end. Why it is kept, which slot and
+/// which lock line stay with the operator's console and audit log.
+pub const CAPACITY_HELD: &str = "capacity held; operator check needed";
 
 /// The client's exit codes besides a run's own. A program may return any of these itself, so the
 /// last stderr line ([`end_line`]) is the authoritative result.
@@ -145,6 +148,9 @@ pub enum Reply {
         state: State,
         code: Option<i32>,
         reason: Option<String>,
+        /// [`CAPACITY_HELD`] while the run's slot is kept past its end.
+        #[serde(default)]
+        held: Option<String>,
     },
     Timeout {
         id: RunId,
@@ -154,9 +160,10 @@ pub enum Reply {
         id: RunId,
         state: State,
     },
+    /// A finished run, as its requester may see it.
     #[serde(rename = "result")]
     RunResult {
-        meta: Box<Meta>,
+        run: Box<RunRow>,
     },
     List {
         view: Box<ListView>,
@@ -176,7 +183,6 @@ pub enum Reply {
 /// The queue as one session sees it: its own runs as rows, every other session's as counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListView {
-    pub serving_pid: u32,
     /// Why the queue's head has not started, or why no capacity is free now.
     pub hold: Option<String>,
     /// Clients blocked in a wait.
@@ -216,21 +222,22 @@ pub struct OtherRuns {
     pub finished: usize,
 }
 
-/// One of the asking session's own runs.
+/// One of the asking session's own runs, as its requester may see it: the run's number, the
+/// holder and key of its own request, its state and age, its exit code, the service's fixed
+/// reason, and [`CAPACITY_HELD`] while its slot is kept. A row names no slot, lock line, path, pid
+/// or other holder's text: those stay with the operator's console and audit log. The list rows
+/// and the result reply both carry it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunRow {
     pub id: RunId,
     pub holder: String,
+    pub key: String,
     pub state: State,
-    pub slot: Option<PathBuf>,
-    pub child_pid: Option<i32>,
-    pub pgid: Option<i32>,
     pub age_secs: u64,
-    pub checkout: PathBuf,
-    pub argv: Vec<String>,
     pub code: Option<i32>,
     pub reason: Option<String>,
-    /// Why the run's slot is kept past its end, while it is.
+    /// [`CAPACITY_HELD`] while the run's slot is kept past its end.
     #[serde(default)]
     pub held: Option<String>,
 }
@@ -241,18 +248,20 @@ impl RunRow {
         Self {
             id: meta.id,
             holder: meta.holder.clone(),
+            key: meta.key.clone(),
             state: meta.state,
-            slot: meta.slot.clone(),
-            child_pid: meta.child_pid,
-            pgid: meta.pgid,
             age_secs: now.saturating_sub(meta.started_at.unwrap_or(meta.submitted_at)),
-            checkout: meta.checkout.clone(),
-            argv: meta.argv.clone(),
             code: meta.code,
             reason: meta.reason.clone(),
-            held: meta.held.clone().filter(|_| meta.lock_open()),
+            held: capacity_held(meta),
         }
     }
+}
+
+/// [`CAPACITY_HELD`] while `meta`'s slot is kept past its end; why it is kept stays with the
+/// operator.
+pub fn capacity_held(meta: &Meta) -> Option<String> {
+    (meta.held.is_some() && meta.lock_open()).then(|| CAPACITY_HELD.to_string())
 }
 
 /// Reads one line of at most [`MAX_LINE`] bytes. `None` at a clean end of stream; an error for
@@ -301,7 +310,7 @@ pub fn parse<T: DeserializeOwned>(line: &str) -> Result<T, String> {
 pub fn exit_code(reply: &Reply) -> i32 {
     match reply {
         Reply::End { state, code, .. } => run_exit(*state, *code),
-        Reply::RunResult { meta } if meta.state.is_finished() => run_exit(meta.state, meta.code),
+        Reply::RunResult { run } if run.state.is_finished() => run_exit(run.state, run.code),
         Reply::RunResult { .. } | Reply::NotFinished { .. } => exit::NOT_FINISHED,
         Reply::Denied { .. } => exit::DENIED,
         Reply::Timeout { .. } => exit::TIMEOUT,
@@ -460,6 +469,7 @@ mod tests {
             state,
             code,
             reason: None,
+            held: None,
         }
     }
 
@@ -551,6 +561,7 @@ mod tests {
             state,
             code,
             reason: None,
+            held: None,
         };
         assert_eq!(exit_code(&end(State::Ok, Some(0))), 0);
         assert_eq!(exit_code(&end(State::Failed, Some(3))), 3);

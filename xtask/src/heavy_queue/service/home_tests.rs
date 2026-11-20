@@ -7,7 +7,7 @@
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, held_ids};
+use super::admission_tests::{Harness, audit_lines, held_ids};
 use super::*;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
@@ -22,6 +22,20 @@ fn handed(h: &Harness, id: RunId) -> StartRun {
         .find(|run| run.id == id)
         .cloned()
         .unwrap_or_else(|| panic!("run {id} was never handed to the runner"))
+}
+
+/// The requester hears the fixed admission reason; the `admission-failed` audit line of `id`
+/// keeps why the run's folders could not be made.
+fn assert_folders_failure_audited(h: &Harness, id: RunId, reason: &str) {
+    assert_eq!(reason, ADMISSION_FAILED);
+    let failed = audit_lines(h, "admission-failed");
+    assert!(
+        failed.iter().any(|line| line["id"] == id.to_string()
+            && line["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("owned folders"))),
+        "{failed:?}"
+    );
 }
 
 fn ended(reply: Reply, state: State) {
@@ -127,7 +141,7 @@ fn folders_that_cannot_be_made_fail_the_admission_and_keep_the_claim() {
             state: State::Cancelled,
             reason: Some(reason),
             ..
-        } => assert!(reason.contains("owned folders"), "{reason}"),
+        } => assert_folders_failure_audited(&h, a, &reason),
         other => panic!("not a cancelled admission: {other:?}"),
     }
     assert!(h.runner.starts().is_empty(), "the runner was never called");
@@ -149,7 +163,7 @@ fn a_leftover_a_make_refused_is_never_removed_by_the_reconcile() {
             state: State::Cancelled,
             reason: Some(reason),
             ..
-        } => assert!(reason.contains("owned folders"), "{reason}"),
+        } => assert_folders_failure_audited(&h, a, &reason),
         other => panic!("not a cancelled admission: {other:?}"),
     }
     let mut out = Vec::new();

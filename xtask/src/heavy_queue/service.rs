@@ -36,6 +36,11 @@
 //! An operator frees a held slot only through the service's own console
 //! ([`Service::console_on_stdin`]), never over the socket.
 //!
+//! A requester hears its run's number, holder, key, state, exit code and a fixed reason
+//! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
+//! line, why it is kept and every error a fixed reason stands for stay with the console and the
+//! audit log, each audit field cut to [`AUDIT_DETAIL_MAX`].
+//!
 //! Facts can change while a run waits (a jobs cap raised, a build folder gone, the gate's mark
 //! made), so just before the queue's head takes a slot the service reads its facts again and runs
 //! the submit check on them. A run that now fails the check, or whose start or jobs cap differ from
@@ -82,10 +87,12 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, Issuer, Principal};
-use super::outbox::{ClientReport, Delivery, EventId, EventKind, Outbox, Record};
+use super::outbox::{ClientReport, Delivery, EventId, EventKind, Outbox, Record, ReportRefused};
 use super::owned::{self, Owned};
-use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow};
-use super::request::{self, Admitted, Denied, Facts, Request, RunHome, valid_holder, valid_key};
+use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow, capacity_held};
+use super::request::{
+    self, Admitted, Denied, Facts, Request, RunHome, cut_to, valid_holder, valid_key,
+};
 use super::run_home;
 use super::store::{
     Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
@@ -116,6 +123,39 @@ const LOST_START: &str = "the service lost what the run starts";
 const NO_SUCH_RUN: &str = "no such run for this session";
 /// The start of the end reason of a run whose dispatch recheck failed.
 pub const DISPATCH_REFUSED: &str = "refused at dispatch";
+/// The end reason of a run whose admission failed; the `admission-failed` audit line keeps why.
+const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
+/// What a run's end reason adds when the store could not record that end; the `end-unrecorded`
+/// audit line keeps why.
+const END_UNRECORDED: &str =
+    "the service could not record this end; the operator's audit log has the detail";
+/// The message of an error reply; the `service-error` audit line keeps the error itself, since
+/// a store error names the service's own paths.
+const SERVICE_ERROR: &str = "the service failed to answer; the operator's audit log has the detail";
+/// The end reason of a run whose start failed; the `start-failed` or
+/// `start-spawn-not-attempted` audit line keeps the runner's reason, which may name the runner's
+/// own paths.
+const START_FAILED: &str = "start failed: the operator's audit log has the detail";
+/// The end reason, and the recorded proof's why, of a run whose runner affirmed it attempted no
+/// spawn; the `start-spawn-not-attempted` audit line keeps the runner's reason.
+const SPAWN_NOT_ATTEMPTED: &str = "spawn not attempted: the operator's audit log has the detail";
+/// Why a run keeps its slot when releasing it failed; the `release-failed` audit line keeps the
+/// error, which names the slot and the line found in its lock.
+const RELEASE_FAILED: &str = "releasing the slot failed; the operator's audit log has the detail";
+/// The hold of a queued head whose slot take failed for a cause outside the run and left no lock;
+/// the `take-failed` audit line keeps the cause, which may name the lock root.
+const TAKE_FAILED: &str =
+    "taking a slot failed and left no lock; the operator's audit log has the detail";
+/// The denial when the store cannot give out a run number; the `denied` audit line keeps why,
+/// which names the store's own files.
+const NUMBERING_DENIED: &str =
+    "the store cannot give out a run number now; the operator's audit log has the detail";
+/// The denial of a credential the issuer refused; the `identity-refused` audit line keeps the
+/// issuer's reason.
+const CREDENTIAL_REFUSED: &str = "credential refused";
+/// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
+/// log.
+const AUDIT_DETAIL_MAX: usize = 4096;
 /// Once the scheduler has stopped: every submit's denial, every list's and the console's
 /// scheduler note, and the start of the end reason of each queued run the stop cancels.
 const SCHEDULER_DOWN: &str = "the scheduler is not running";
@@ -176,20 +216,47 @@ pub enum TakeError {
     Refused(String),
     /// The take failed for a cause outside the run, such as a lock root that refuses a folder or a
     /// holder file that could not be written, and made nothing or removed what it made: the run
-    /// holds no claim and stays queued, held with this text. Every session sees it, so it names
-    /// no holder, line or path.
+    /// holds no claim and stays queued, held with a fixed reason. Only the operator's audit log
+    /// keeps this text.
     Failed(String),
     /// A lock the take made may still stand, at `slot` when the take knows which, so the run's
     /// claim is kept and never freed without proof.
     Uncertain { slot: Option<PathBuf>, why: String },
 }
 
+/// Why no run may be admitted now: what every session sees, and what only the operator's audit
+/// keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// Every session's list and wait lines show this fixed text, so it names no holder, run, lock
+    /// line, path, measured value or system error.
+    pub reason: String,
+    /// What only the `held` audit line keeps: a measured value or a system error.
+    pub detail: Option<String>,
+}
+
+impl Hold {
+    /// A hold whose reason is all there is to say.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            detail: None,
+        }
+    }
+
+    /// A hold whose `detail` only the operator reads.
+    pub fn with_detail(reason: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            detail: Some(detail.into()),
+        }
+    }
+}
+
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
-    /// Every session's list and wait lines show this text, so it names no holder, run, lock line
-    /// or path.
-    fn hold(&self) -> Option<String>;
+    fn hold(&self) -> Option<Hold>;
     /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
     /// slot and the exact line written into its lock, or `None` when every slot is busy or a hold
     /// set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing and
@@ -483,7 +550,11 @@ pub fn start(parts: Parts) -> Result<Service> {
     for (id, error) in &reconciled.failed {
         audit.write(
             "notice-error",
-            json!({ "id": id.to_string(), "kind": "reconcile", "error": error }),
+            json!({
+                "id": id.to_string(),
+                "kind": "reconcile",
+                "error": cut_to(error, AUDIT_DETAIL_MAX),
+            }),
         );
     }
     let mut broken_seen = HashSet::new();
@@ -502,7 +573,10 @@ pub fn start(parts: Parts) -> Result<Service> {
             ),
             run_home::Swept::Left { root, why } => audit.write(
                 "home-left",
-                json!({ "path": root.display().to_string(), "error": why }),
+                json!({
+                    "path": root.display().to_string(),
+                    "error": cut_to(&why, AUDIT_DETAIL_MAX),
+                }),
             ),
         }
     }
@@ -537,6 +611,7 @@ pub fn start(parts: Parts) -> Result<Service> {
             queue: VecDeque::new(),
             admitted: HashMap::new(),
             hold: None,
+            take_failed_cause: None,
             generation: 0,
             unrecorded: HashMap::new(),
             waiters: 0,
@@ -641,6 +716,9 @@ struct Inner {
     admitted: HashMap<RunId, Queued>,
     /// Why the queue's head last could not start.
     hold: Option<String>,
+    /// The cause the last `take-failed` audit line named, so a new cause under the one fixed
+    /// hold is audited too.
+    take_failed_cause: Option<String>,
     /// Bumped on every change to `queue` or `admitted`, so a head read with the lock let go is
     /// known stale when the lock comes back. No run carries an owner or assignment generation yet;
     /// the requester bridge will bring one, and each change of it must bump this too.
@@ -667,6 +745,7 @@ impl Unrecorded {
             state: self.state,
             code: self.code,
             reason: self.reason.clone(),
+            held: None,
         }
     }
 }
@@ -802,7 +881,7 @@ impl Shared {
     }
 
     /// The slots' hold check, with a panic turned into an error.
-    fn slots_hold(&self) -> std::result::Result<Option<String>, String> {
+    fn slots_hold(&self) -> std::result::Result<Option<Hold>, String> {
         panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold()))
             .map_err(|_| "the slots' hold check panicked".to_string())
     }
@@ -819,13 +898,19 @@ impl Shared {
         let fields = json!({ "op": op, "peer_uid": conn.peer_uid, "peer_pid": conn.peer_pid });
         let principal = match self.issuer.verify(credential) {
             Ok(principal) => principal,
+            // The issuer's own words may name its internals, so only the audit keeps them.
             Err(refused) => {
-                let reason = refused.to_string();
+                let detail = cut_to(&refused.0, AUDIT_DETAIL_MAX);
                 self.audit.write(
                     "identity-refused",
-                    with(&fields, json!({ "reason": reason })),
+                    with(
+                        &fields,
+                        json!({ "reason": CREDENTIAL_REFUSED, "detail": detail }),
+                    ),
                 );
-                return Err(Reply::Denied { reason });
+                return Err(Reply::Denied {
+                    reason: CREDENTIAL_REFUSED.into(),
+                });
             }
         };
         if let Some(holder) = holder
@@ -835,11 +920,12 @@ impl Shared {
                 "holder {holder:?} is not the credential's holder {:?}",
                 principal.holder
             );
+            let audited = cut_to(&reason, AUDIT_DETAIL_MAX);
             self.audit.write(
                 "identity-refused",
                 with(
                     &fields,
-                    json!({ "reason": reason, "session": principal.session_id }),
+                    json!({ "reason": audited, "session": principal.session_id }),
                 ),
             );
             return Err(Reply::Denied { reason });
@@ -879,7 +965,7 @@ impl Shared {
     ) -> std::result::Result<Meta, Reply> {
         let meta = match inner.store.meta(id) {
             Ok(meta) => meta.filter(|meta| meta.owned_by(&principal.session_id)),
-            Err(e) => return Err(error_reply(&e)),
+            Err(e) => return Err(self.error_reply(op, &e)),
         };
         meta.ok_or_else(|| {
             self.audit.write(
@@ -996,8 +1082,15 @@ impl Shared {
             Err(SubmitError::KeyReused) => {
                 return Ok(self.deny(&fields, "key reused with a different request".into()));
             }
-            Err(SubmitError::Invalid(why) | SubmitError::Numbering(why)) => {
+            Err(SubmitError::Invalid(why)) => {
                 return Ok(self.deny(&fields, why));
+            }
+            Err(SubmitError::Numbering(why)) => {
+                let denied = Denied {
+                    reason: NUMBERING_DENIED.into(),
+                    detail: Some(why),
+                };
+                return Ok(self.deny_with(&fields, denied));
             }
             Err(SubmitError::Store(e)) => return Err(e),
         };
@@ -1014,7 +1107,11 @@ impl Shared {
         {
             self.audit.write(
                 "notice-error",
-                json!({ "id": id.to_string(), "kind": "submitted", "error": format!("{e:#}") }),
+                json!({
+                    "id": id.to_string(),
+                    "kind": "submitted",
+                    "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+                }),
             );
         }
         inner.enqueue(
@@ -1083,6 +1180,18 @@ impl Shared {
         }))
     }
 
+    /// The error reply for `op`: the requester hears [`SERVICE_ERROR`], and the audit log keeps
+    /// the error, which may name the service's own paths.
+    fn error_reply(&self, op: &str, e: &anyhow::Error) -> Reply {
+        self.audit.write(
+            "service-error",
+            json!({ "op": op, "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX) }),
+        );
+        Reply::Error {
+            message: SERVICE_ERROR.into(),
+        }
+    }
+
     fn deny(&self, fields: &Value, reason: String) -> Reply {
         self.deny_with(fields, Denied::new(reason))
     }
@@ -1092,7 +1201,13 @@ impl Shared {
         let Denied { reason, detail } = denied;
         self.audit.write(
             "denied",
-            with_detail(with(fields, json!({ "reason": reason })), detail),
+            with_detail(
+                with(
+                    fields,
+                    json!({ "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
+                ),
+                detail,
+            ),
         );
         Reply::Denied { reason }
     }
@@ -1149,8 +1264,8 @@ impl Shared {
     /// scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         match self.slots_hold() {
-            Ok(Some(reason)) => {
-                self.set_hold(inner, id, reason);
+            Ok(Some(hold)) => {
+                self.set_hold(inner, id, hold);
                 true
             }
             Ok(None) => false,
@@ -1236,10 +1351,18 @@ impl Shared {
                 return self.hold_head(inner, id, None, now);
             }
             // Nothing of the run's stands, and the cause lies outside it, so the run waits held
-            // with the reason, audited, rather than every queued run ending on one lasting cause.
+            // with a fixed reason, each new cause audited once, rather than every queued run ending
+            // on one lasting cause.
             Err(TakeError::Failed(why)) => {
-                let reason = format!("taking a slot failed and left no lock: {why}");
-                return self.hold_head(inner, id, Some(reason), now);
+                let new_cause = inner.take_failed_cause.as_deref() != Some(why.as_str());
+                if inner.hold.as_deref() != Some(TAKE_FAILED) || new_cause {
+                    self.audit.write(
+                        "take-failed",
+                        json!({ "id": id.to_string(), "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
+                    );
+                    inner.take_failed_cause = Some(why);
+                }
+                return self.hold_head(inner, id, Some(TAKE_FAILED.into()), now);
             }
             // The run itself can never take a slot, so it ends with no claim, its reason audited.
             Err(TakeError::Refused(why)) => {
@@ -1338,15 +1461,22 @@ impl Shared {
             }
         };
         let was = &queued.admitted;
+        // The caps are the checkout's config values, so only the audit detail names them.
         if now.jobs != was.jobs {
-            return Err(Denied::new(format!(
-                "{DISPATCH_REFUSED}: the jobs cap is {} from {} now, not the {} from {} its submit \
-                 was checked with",
-                now.jobs.jobs,
-                now.jobs.from.display(),
-                was.jobs.jobs,
-                was.jobs.from.display()
-            )));
+            return Err(Denied {
+                reason: format!(
+                    "{DISPATCH_REFUSED}: the jobs value in {} changed since its submit was checked",
+                    now.jobs.from.display()
+                ),
+                detail: Some(format!(
+                    "the jobs cap is {} from {} now, not the {} from {} its submit was checked \
+                     with",
+                    now.jobs.jobs,
+                    now.jobs.from.display(),
+                    was.jobs.jobs,
+                    was.jobs.from.display()
+                )),
+            });
         }
         if now != *was {
             return Err(Denied::new(format!(
@@ -1372,14 +1502,14 @@ impl Shared {
         inner.pop_head();
         inner.hold = None;
         let error = format!("{error:#}");
-        let reason = format!("admission failed: {error}");
+        let reason = ADMISSION_FAILED.to_string();
         // Every failure here comes before the runner is called, which the run's own record keeps
         // as proof, against the exact lock line taken.
         let evidence = match &claim {
             Claim::Taken(_, line) => Some(SlotEvidence::RunnerNotInvoked {
                 lock_line: line.clone(),
                 at: now,
-                why: error.clone(),
+                why: ADMISSION_FAILED.into(),
             }),
             Claim::Nothing | Claim::Unknown { .. } => None,
         };
@@ -1426,12 +1556,13 @@ impl Shared {
             "id": id.to_string(),
             "slot": slot.as_ref().map(|s| s.to_string_lossy()),
             "lock_line": line,
-            "held": held,
-            "error": error,
+            "held": held.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
+            "error": cut_to(&error, AUDIT_DETAIL_MAX),
             "recorded": ended.is_ok(),
         });
         if let Err(e) = &ended {
-            fields = with(&fields, json!({ "record_error": format!("{e:#}") }));
+            let record_error = cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX);
+            fields = with(&fields, json!({ "record_error": record_error }));
         }
         self.audit.write("admission-failed", fields);
         match ended {
@@ -1493,13 +1624,12 @@ impl Shared {
                 "state": state.as_str(),
                 "code": code,
                 "reason": reason,
-                "error": error,
+                "error": cut_to(&error, AUDIT_DETAIL_MAX),
             }),
         );
-        let note = format!("the service could not record this end: {error}");
         let reason = Some(match reason {
-            Some(reason) => format!("{reason}; {note}"),
-            None => note,
+            Some(reason) => format!("{reason}; {END_UNRECORDED}"),
+            None => END_UNRECORDED.to_string(),
         });
         inner.unrecorded.insert(
             id,
@@ -1529,18 +1659,26 @@ impl Shared {
             self.fail_admission(inner, id, Claim::Nothing, &e, now);
             return Admission::Next;
         }
-        let reason = reason.unwrap_or_else(|| match self.slots_hold() {
-            Ok(Some(reason)) => reason,
-            _ => "no free slot".to_string(),
-        });
-        self.set_hold(inner, id, reason);
+        let hold = match reason {
+            Some(reason) => Hold::new(reason),
+            None => match self.slots_hold() {
+                Ok(Some(hold)) => hold,
+                _ => Hold::new("no free slot"),
+            },
+        };
+        self.set_hold(inner, id, hold);
         Admission::Idle
     }
 
-    fn set_hold(&self, inner: &mut Inner, id: RunId, reason: String) {
+    /// Shows `hold`'s reason, audited with its detail once per reason, so a measured value that
+    /// moves under one hold adds no line.
+    fn set_hold(&self, inner: &mut Inner, id: RunId, hold: Hold) {
+        let Hold { reason, detail } = hold;
         if inner.hold.as_deref() != Some(reason.as_str()) {
-            self.audit
-                .write("held", json!({ "id": id.to_string(), "reason": reason }));
+            self.audit.write(
+                "held",
+                with_detail(json!({ "id": id.to_string(), "reason": reason }), detail),
+            );
             inner.hold = Some(reason);
         }
     }
@@ -1552,7 +1690,7 @@ impl Shared {
         if let Err(why) = run_home::remove(&home, &meta.id.to_string()) {
             self.audit.write(
                 "home-left",
-                json!({ "id": meta.id.to_string(), "error": why }),
+                json!({ "id": meta.id.to_string(), "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
             );
         }
     }
@@ -1566,7 +1704,7 @@ impl Shared {
                     "id": id.to_string(),
                     "slot": slot.to_string_lossy(),
                     "lock_line": line,
-                    "error": e,
+                    "error": cut_to(e, AUDIT_DETAIL_MAX),
                 }),
             );
         })
@@ -1603,11 +1741,11 @@ impl Shared {
             },
             // An uncertain error may come after the runner did something, so the slot stays held.
             Err(StartError::Uncertain(reason)) => {
-                self.end_locked(
-                    inner,
-                    id,
-                    End::unconfirmed(format!("start failed: {reason}")),
+                self.audit.write(
+                    "start-failed",
+                    json!({ "id": id.to_string(), "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
                 );
+                self.end_locked(inner, id, End::unconfirmed(START_FAILED.into()));
             }
             Err(StartError::SpawnNotAttempted(reason)) => {
                 self.spawn_not_attempted(inner, seen, reason);
@@ -1622,13 +1760,15 @@ impl Shared {
     /// its completion stays ended.
     fn spawn_not_attempted(&self, inner: &mut Inner, seen: Starting, reason: String) {
         let id = seen.id;
+        // A store error names the service's own paths, so only the audit line keeps it.
+        let mut read_error = None;
         let doubt = match inner.store.meta(id) {
             Ok(Some(meta)) if meta.state != State::Spawning => {
                 self.audit.write(
                     "start-spawn-not-attempted",
                     json!({
                         "id": id.to_string(),
-                        "reason": reason,
+                        "reason": cut_to(&reason, AUDIT_DETAIL_MAX),
                         "ignored": format!("the run already ended {}", meta.state),
                     }),
                 );
@@ -1657,19 +1797,29 @@ impl Shared {
             ),
             Ok(Some(_)) => None,
             Ok(None) => Some(format!("run {id} has no meta")),
-            Err(e) => Some(format!(
-                "reading the run whose spawn was not attempted failed: {e:#}"
-            )),
+            Err(e) => {
+                read_error = Some(cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX));
+                Some(
+                    "reading the run whose spawn was not attempted failed, so its start is \
+                     uncertain"
+                        .to_string(),
+                )
+            }
         };
         self.audit.write(
             "start-spawn-not-attempted",
-            json!({ "id": id.to_string(), "reason": reason, "uncertain": doubt }),
+            json!({
+                "id": id.to_string(),
+                "reason": cut_to(&reason, AUDIT_DETAIL_MAX),
+                "uncertain": doubt,
+                "error": read_error,
+            }),
         );
         let end = match doubt {
-            Some(doubt) => End::unconfirmed(format!("start failed: {reason}; {doubt}")),
+            Some(doubt) => End::unconfirmed(format!("{START_FAILED}; {doubt}")),
             None => End {
-                outcome: Outcome::Failed(format!("spawn not attempted: {reason}")),
-                slot: SlotEnd::SpawnNotAttempted(reason),
+                outcome: Outcome::Failed(SPAWN_NOT_ATTEMPTED.into()),
+                slot: SlotEnd::SpawnNotAttempted(SPAWN_NOT_ATTEMPTED.into()),
             },
         };
         self.end_locked(inner, id, end);
@@ -1787,8 +1937,9 @@ impl Shared {
                     // The end's recorded proof lets an operator's reconcile record it free.
                     Err(e) => self.error(&format!("recording the release of run {id}"), &e),
                 },
-                Err(e) => {
-                    let why = format!("releasing the slot failed: {e}");
+                // `release_slot` audits the error; the run keeps only the fixed text.
+                Err(_) => {
+                    let why = RELEASE_FAILED.to_string();
                     match inner.store.hold_lock(id, why.clone()) {
                         Ok(held) => meta = held,
                         Err(e) => {
@@ -1813,7 +1964,11 @@ impl Shared {
                 "state": meta.state.as_str(),
                 "code": meta.code,
                 "reason": meta.reason,
-                "held": meta.held.as_ref().filter(|_| meta.lock_open()),
+                "held": meta
+                    .held
+                    .as_deref()
+                    .filter(|_| meta.lock_open())
+                    .map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
                 "duration_secs": meta.started_at.map(|s| now.saturating_sub(s)),
             }),
         );
@@ -1823,7 +1978,11 @@ impl Shared {
         {
             self.audit.write(
                 "notice-error",
-                json!({ "id": id.to_string(), "kind": "ended", "error": format!("{e:#}") }),
+                json!({
+                    "id": id.to_string(),
+                    "kind": "ended",
+                    "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+                }),
             );
         }
         self.sweep(inner, now);
@@ -1886,7 +2045,7 @@ impl Shared {
                         reason: NO_SUCH_RUN.into(),
                     });
                 }
-                Err(e) => break Some(error_reply(&e)),
+                Err(e) => break Some(self.error_reply("wait", &e)),
             };
             if meta.state.is_finished() {
                 break Some(end_reply(&meta));
@@ -1949,7 +2108,8 @@ impl Shared {
         conn.send(&reply)
     }
 
-    /// The run's record once it has finished, for the session that submitted it.
+    /// The run's row once it has finished, for the session that submitted it. The record's slot,
+    /// lock line, evidence and held reason stay with the operator's console.
     fn result(&self, principal: &Principal, id: RunId) -> Reply {
         let meta = match self.run_of(&self.lock(), "result", id, principal) {
             Ok(meta) => meta,
@@ -1957,7 +2117,7 @@ impl Shared {
         };
         if meta.state.is_finished() {
             Reply::RunResult {
-                meta: Box::new(meta),
+                run: Box::new(RunRow::of(&meta, unix_now())),
             }
         } else {
             Reply::NotFinished {
@@ -2026,7 +2186,9 @@ impl Shared {
         let hold = if scheduler.is_some() {
             scheduler.clone()
         } else if inner.queue.is_empty() {
-            self.slots_hold().unwrap_or_else(Some)
+            self.slots_hold()
+                .map(|hold| hold.map(|hold| hold.reason))
+                .unwrap_or_else(Some)
         } else {
             inner.hold.clone()
         };
@@ -2034,7 +2196,6 @@ impl Shared {
         let broken_notices = inner.outbox.broken().map_or(1, |broken| broken.len());
         Ok(Reply::List {
             view: Box::new(ListView {
-                serving_pid: std::process::id(),
                 hold,
                 waiters: inner.waiters,
                 running,
@@ -2118,7 +2279,7 @@ impl Shared {
                         "holder": principal.holder,
                         "session": principal.session_id,
                         "events": events.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                        "error": e.to_string(),
+                        "error": cut_to(&e.to_string(), AUDIT_DETAIL_MAX),
                     }),
                 ),
                 Err(err) => self.error("recording a claim whose reply failed to send", &err),
@@ -2130,7 +2291,10 @@ impl Shared {
     fn report(&self, event: EventId, principal: &Principal, report: ClientReport) -> Reply {
         let (name, detail) = match &report {
             ClientReport::Delivered { item_id } => ("notice-acked", json!({ "item": item_id })),
-            ClientReport::Uncertain { reason } => ("notice-uncertain", json!({ "reason": reason })),
+            ClientReport::Uncertain { reason } => (
+                "notice-uncertain",
+                json!({ "reason": cut_to(reason, AUDIT_DETAIL_MAX) }),
+            ),
         };
         // "event" names the audit line itself, so the notice goes under its own key.
         let fields = json!({
@@ -2153,20 +2317,30 @@ impl Shared {
                 self.audit.write(name, with(&fields, detail));
                 Reply::NoticeSettled { event, delivery }
             }
-            Err(e) => {
-                let reason = format!("{e:#}");
-                self.audit.write(
-                    "notice-report-denied",
-                    with(&fields, json!({ "reason": reason })),
-                );
-                Reply::Denied { reason }
-            }
+            // A refusal names only what the client sent; any other error is the store's own,
+            // which names the service's files.
+            Err(e) => match e.downcast_ref::<ReportRefused>() {
+                Some(refused) => {
+                    let reason = refused.0.clone();
+                    self.audit.write(
+                        "notice-report-denied",
+                        with(
+                            &fields,
+                            json!({ "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
+                        ),
+                    );
+                    Reply::Denied { reason }
+                }
+                None => self.error_reply("notice-report", &e),
+            },
         }
     }
 
     fn error(&self, what: &str, e: &anyhow::Error) {
-        self.audit
-            .write("error", json!({ "what": what, "error": format!("{e:#}") }));
+        self.audit.write(
+            "error",
+            json!({ "what": what, "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX) }),
+        );
     }
 }
 
@@ -2418,7 +2592,7 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             };
             shared
                 .submit(&credential, &request, conn)
-                .unwrap_or_else(|e| error_reply(&e))
+                .unwrap_or_else(|e| shared.error_reply("submit", &e))
         }
         Op::Wait {
             credential,
@@ -2438,14 +2612,16 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             }
         }
         Op::List { credential } => match shared.authorize("list", &credential, None, conn) {
-            Ok(principal) => shared.list(&principal).unwrap_or_else(|e| error_reply(&e)),
+            Ok(principal) => shared
+                .list(&principal)
+                .unwrap_or_else(|e| shared.error_reply("list", &e)),
             Err(reply) => reply,
         },
         Op::Notices { credential, holder } => {
             match shared.authorize("notices", &credential, Some(holder.as_str()), conn) {
                 Ok(principal) => shared
                     .notices(&principal)
-                    .unwrap_or_else(|e| error_reply(&e)),
+                    .unwrap_or_else(|e| shared.error_reply("notices", &e)),
                 Err(reply) => reply,
             }
         }
@@ -2453,7 +2629,7 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             match shared.authorize("notices-claim", &credential, Some(holder.as_str()), conn) {
                 Ok(principal) => match shared.claim_notices(&principal) {
                     Ok(records) => return shared.hand_over(conn, &principal, records),
-                    Err(e) => error_reply(&e),
+                    Err(e) => shared.error_reply("notices-claim", &e),
                 },
                 Err(reply) => reply,
             }
@@ -2533,14 +2709,20 @@ fn report_broken(audit: &Audit, outbox: &Outbox, seen: &mut HashSet<PathBuf>) {
                 if seen.insert(file.path.clone()) {
                     audit.write(
                         "notice-file-broken",
-                        json!({ "path": file.path.to_string_lossy(), "error": file.error }),
+                        json!({
+                            "path": file.path.to_string_lossy(),
+                            "error": cut_to(&file.error, AUDIT_DETAIL_MAX),
+                        }),
                     );
                 }
             }
         }
         Err(e) => audit.write(
             "error",
-            json!({ "what": "listing the notices files", "error": format!("{e:#}") }),
+            json!({
+                "what": "listing the notices files",
+                "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+            }),
         ),
     }
 }
@@ -2551,12 +2733,7 @@ fn end_reply(meta: &Meta) -> Reply {
         state: meta.state,
         code: meta.code,
         reason: meta.reason.clone(),
-    }
-}
-
-fn error_reply(e: &anyhow::Error) -> Reply {
-    Reply::Error {
-        message: format!("{e:#}"),
+        held: capacity_held(meta),
     }
 }
 
@@ -2578,9 +2755,13 @@ fn request_hash(request: &Request) -> String {
 }
 
 /// `fields` with a denial's operator-only detail, when it has one.
+/// The detail is cut to [`AUDIT_DETAIL_MAX`].
 fn with_detail(fields: Value, detail: Option<String>) -> Value {
     match detail {
-        Some(detail) => with(&fields, json!({ "detail": detail })),
+        Some(detail) => with(
+            &fields,
+            json!({ "detail": cut_to(&detail, AUDIT_DETAIL_MAX) }),
+        ),
         None => fields,
     }
 }

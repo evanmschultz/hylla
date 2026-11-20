@@ -398,13 +398,20 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
                     print_json(&reply);
                 }
                 let Reply::End {
-                    id, state, reason, ..
+                    id,
+                    state,
+                    reason,
+                    held,
+                    ..
                 } = &reply
                 else {
                     return exit::ERROR;
                 };
                 if let Some(reason) = reason {
                     eprintln!("heavy: {id} {reason}");
+                }
+                if let Some(held) = held {
+                    eprintln!("heavy: {id} {held}");
                 }
                 let code = protocol::exit_code(&reply);
                 eprintln!("{}", protocol::end_line(*id, *state, code));
@@ -421,15 +428,18 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
 
     fn print_result(reply: &Reply, json: bool) -> i32 {
         match reply {
-            Reply::RunResult { meta } => {
+            Reply::RunResult { run } => {
                 if json {
-                    print_json(meta);
+                    print_json(run);
                 }
-                if let Some(reason) = &meta.reason {
-                    eprintln!("heavy: {} {reason}", meta.id);
+                if let Some(reason) = &run.reason {
+                    eprintln!("heavy: {} {reason}", run.id);
+                }
+                if let Some(held) = &run.held {
+                    eprintln!("heavy: {} {held}", run.id);
                 }
                 let code = protocol::exit_code(reply);
-                eprintln!("{}", protocol::end_line(meta.id, meta.state, code));
+                eprintln!("{}", protocol::end_line(run.id, run.state, code));
                 code
             }
             Reply::NotFinished { id, state } => {
@@ -461,10 +471,7 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
     }
 
     fn print_list(view: &ListView) {
-        println!(
-            "serving pid {}, {} waiting clients",
-            view.serving_pid, view.waiters
-        );
+        println!("{} waiting clients", view.waiters);
         match &view.scheduler {
             Some(down) => println!("scheduler: {down}"),
             None => println!("scheduler: running"),
@@ -500,20 +507,9 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
 
     fn row_line(row: &RunRow) -> String {
         let mut line = format!(
-            "{} {} {} age {}s {} {}",
-            row.id,
-            row.holder,
-            row.state,
-            row.age_secs,
-            row.checkout.display(),
-            row.argv.join(" ")
+            "{} {} key {} {} age {}s",
+            row.id, row.holder, row.key, row.state, row.age_secs
         );
-        if let Some(slot) = &row.slot {
-            line.push_str(&format!(" slot {}", slot.display()));
-        }
-        if let (Some(pid), Some(pgid)) = (row.child_pid, row.pgid) {
-            line.push_str(&format!(" pid {pid} pgid {pgid}"));
-        }
         if let Some(code) = row.code {
             line.push_str(&format!(" exit {code}"));
         }
@@ -521,7 +517,7 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
             line.push_str(&format!(" ({reason})"));
         }
         if let Some(held) = &row.held {
-            line.push_str(&format!(" slot held: {held}"));
+            line.push_str(&format!(" ({held})"));
         }
         line
     }

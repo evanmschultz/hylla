@@ -57,7 +57,9 @@ use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
 use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
 use xtask::heavy_queue::request::{Facts, JobEnv, JobsCap, Request};
-use xtask::heavy_queue::service::{self, FactsReader, Parts, Runner, Service, Slots, TakeError};
+use xtask::heavy_queue::service::{
+    self, FactsReader, Hold, Parts, Runner, Service, Slots, TakeError,
+};
 use xtask::heavy_queue::store::{RunId, State};
 use xtask::heavy_run::{self, HOLDER_FILE};
 
@@ -74,6 +76,9 @@ const READ_LIMIT: Duration = Duration::from_secs(150);
 const JOIN_LIMIT: Duration = Duration::from_secs(30);
 /// The fixture source's message when a planted config was read.
 const PLANTED: &str = "hq-fixture: a planted cargo config was read";
+/// The fixed end reason of a run whose runner attempted no spawn; the
+/// `start-spawn-not-attempted` audit line keeps the runner's own.
+const SPAWN_NOT_ATTEMPTED: &str = "spawn not attempted: the operator's audit log has the detail";
 
 /// The variable that names the pinned rustc.
 const RUSTC_VAR: &str = "HQ_FIXTURE_RUSTC";
@@ -393,7 +398,7 @@ impl RecordedSlots {
 }
 
 impl Slots for RecordedSlots {
-    fn hold(&self) -> Option<String> {
+    fn hold(&self) -> Option<Hold> {
         self.slots.hold()
     }
 
@@ -447,7 +452,7 @@ impl FactsReader for LaneFacts {
             build_folder_is_dir,
             config_jobs: Ok(JobsCap {
                 jobs: 6,
-                from: request.checkout.join(".hylla/cargo-build.toml"),
+                from: PathBuf::from(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
             service_env,
@@ -593,12 +598,17 @@ impl Fixture {
 
     /// How many `event` lines the service audited for run `id`.
     fn audit_events(&self, event: &str, id: RunId) -> usize {
+        self.audit_lines(event, id).len()
+    }
+
+    /// The `event` lines the service audited for run `id`.
+    fn audit_lines(&self, event: &str, id: RunId) -> Vec<Value> {
         let text =
             fs::read_to_string(self.config.state_dir.join(service::AUDIT_FILE)).unwrap_or_default();
         text.lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|line| line["event"] == event && line["id"] == id.to_string())
-            .count()
+            .collect()
     }
 
     fn output(&self, id: RunId) -> String {
@@ -869,22 +879,26 @@ fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
     let target_before = tree(&layout.pkg_target());
     let a = fx.submit("ada", "k1");
     let planted_path = plant.display().to_string();
+    // The requester hears the fixed reason; the runner's own, which names the planted file, stays
+    // in the operator's audit line.
     match fx.wait("ada", a) {
         Reply::End {
             state: State::Failed,
             code: None,
             reason: Some(reason),
             ..
-        } if reason.contains(CHECK_CARGO_CONFIG) && reason.contains(&planted_path) => {}
+        } if reason == SPAWN_NOT_ATTEMPTED => {}
         other => panic!("{a} did not fail the dispatch check: {other:?}"),
     }
-    let meta = fx.meta(a);
+    let audited = fx.audit_lines("start-spawn-not-attempted", a);
     assert!(
-        meta["reason"]
+        audited.iter().any(|line| line["reason"]
             .as_str()
-            .is_some_and(|reason| reason.starts_with("spawn not attempted: ")),
-        "{meta}"
+            .is_some_and(|why| why.contains(CHECK_CARGO_CONFIG) && why.contains(&planted_path))),
+        "{audited:?}"
     );
+    let meta = fx.meta(a);
+    assert_eq!(meta["reason"], SPAWN_NOT_ATTEMPTED, "{meta}");
     assert!(meta["child_pid"].is_null(), "a child was recorded: {meta}");
     assert!(meta["started_at"].is_null(), "{meta}");
     assert!(meta["held"].is_null(), "{meta}");
@@ -892,7 +906,7 @@ fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
     assert!(
         meta["evidence"]["why"]
             .as_str()
-            .is_some_and(|why| why.contains(CHECK_CARGO_CONFIG)),
+            .is_some_and(|why| why == SPAWN_NOT_ATTEMPTED),
         "{meta}"
     );
     assert_eq!(meta["evidence"]["lock_line"], meta["lock_line"], "{meta}");

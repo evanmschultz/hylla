@@ -15,8 +15,9 @@
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, held_ids};
+use super::admission_tests::{Harness, audit_lines, held_ids};
 use super::*;
+use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// A claim of another run in the second slot, so the next job can only take the first one.
@@ -24,7 +25,18 @@ const OTHER: &str = "other run=r99 pid=1";
 const WHY: &str = "dispatch check cargo-config: a planted config";
 
 fn not_attempted_reason() -> String {
-    format!("spawn not attempted: {WHY}")
+    SPAWN_NOT_ATTEMPTED.to_string()
+}
+
+/// The runner's reason reached the run's `start-spawn-not-attempted` audit line, and only it.
+fn assert_reason_audited(h: &Harness, id: RunId) {
+    let lines = audit_lines(h, "start-spawn-not-attempted");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["id"] == id.to_string() && line["reason"] == WHY),
+        "{lines:?}"
+    );
 }
 
 /// A reconcile of `id`, confirmed by typing the id again, as a terminal would drive the console.
@@ -58,7 +70,7 @@ fn assert_spawn_not_attempted(meta: &Meta, line: &str) {
     match &meta.evidence {
         Some(SlotEvidence::SpawnNotAttempted { lock_line, why, .. }) => {
             assert_eq!(lock_line, line, "{meta:?}");
-            assert_eq!(why, WHY, "{meta:?}");
+            assert_eq!(why, SPAWN_NOT_ATTEMPTED, "{meta:?}");
         }
         other => panic!("no proof that spawn was not attempted: {other:?}"),
     }
@@ -88,13 +100,11 @@ fn assert_not_attempted_held_uncertain(h: &Harness, a: RunId, doubt: &str) {
             state: State::Failed,
             code: None,
             reason: Some(reason),
-        } if id == a => reason,
+            held: Some(held),
+        } if id == a && held == CAPACITY_HELD => reason,
         other => panic!("the run did not end failed: {other:?}"),
     };
-    assert!(
-        reason.starts_with(&format!("start failed: {WHY}; ")),
-        "{reason}"
-    );
+    assert!(reason.starts_with(&format!("{START_FAILED}; ")), "{reason}");
     assert!(reason.contains(doubt), "{reason}");
     let a_line = take_line(h, 0);
     let a_meta = meta(h, a);
@@ -139,6 +149,7 @@ fn a_start_whose_spawn_was_not_attempted_frees_its_exact_slot_once_and_admits_th
             state: State::Failed,
             code: None,
             reason: Some(not_attempted_reason()),
+            held: None,
         }
     );
     let a_line = take_line(&h, 0);
@@ -152,6 +163,7 @@ fn a_start_whose_spawn_was_not_attempted_frees_its_exact_slot_once_and_admits_th
     assert!(!a_meta.lock_open(), "{a_meta:?}");
     assert_eq!(releases_of(&h, &a_line), 1);
     assert_eq!(h.audit_events("start-spawn-not-attempted", a), 1);
+    assert_reason_audited(&h, a);
     assert_eq!(h.audit_events("ended", a), 1);
     assert_eq!(h.audit_events("release-failed", a), 0);
     assert!(held_ids(&h.list()).is_empty());
@@ -179,7 +191,7 @@ fn an_uncertain_start_ends_failed_and_keeps_its_slot_held_with_no_proof() {
     h.runner
         .fail_next_start(StartError::Uncertain("the spawn may have run".into()));
     let a = h.submit("ada", "k1");
-    let failed = "start failed: the spawn may have run";
+    let failed = START_FAILED;
     assert_eq!(
         h.wait("ada", a),
         Reply::End {
@@ -187,6 +199,7 @@ fn an_uncertain_start_ends_failed_and_keeps_its_slot_held_with_no_proof() {
             state: State::Failed,
             code: None,
             reason: Some(failed.into()),
+            held: Some(CAPACITY_HELD.into()),
         }
     );
     let a_line = take_line(&h, 0);
@@ -195,6 +208,13 @@ fn an_uncertain_start_ends_failed_and_keeps_its_slot_held_with_no_proof() {
     assert!(a_meta.evidence.is_none(), "{a_meta:?}");
     assert!(a_meta.lock_released_at.is_none(), "{a_meta:?}");
     assert_eq!(h.audit_events("start-spawn-not-attempted", a), 0);
+    let started = audit_lines(&h, "start-failed");
+    assert!(
+        started.iter().any(|line| {
+            line["id"] == a.to_string() && line["reason"] == "the spawn may have run"
+        }),
+        "{started:?}"
+    );
     assert_eq!(held_ids(&h.list()), vec![a]);
 
     let b = h.submit("bo", "k1");
@@ -225,6 +245,7 @@ fn a_spawn_not_attempted_whose_release_fails_keeps_its_claim_with_proof_until_a_
             state: State::Failed,
             code: None,
             reason: Some(not_attempted_reason()),
+            held: Some(CAPACITY_HELD.into()),
         }
     );
     let a_line = take_line(&h, 0);
@@ -235,7 +256,7 @@ fn a_spawn_not_attempted_whose_release_fails_keeps_its_claim_with_proof_until_a_
         a_meta
             .held
             .as_deref()
-            .is_some_and(|held| held.starts_with("releasing the slot failed")),
+            .is_some_and(|held| held == RELEASE_FAILED),
         "{a_meta:?}"
     );
     assert_eq!(h.audit_events("release-failed", a), 1);
@@ -279,13 +300,11 @@ fn spawn_not_attempted_after_a_recorded_spawn_is_an_uncertain_start() {
             state: State::Failed,
             code: None,
             reason: Some(reason),
-        } if id == a => reason,
+            held: Some(held),
+        } if id == a && held == CAPACITY_HELD => reason,
         other => panic!("the run did not end failed: {other:?}"),
     };
-    assert!(
-        reason.starts_with(&format!("start failed: {WHY}; ")),
-        "{reason}"
-    );
+    assert!(reason.starts_with(&format!("{START_FAILED}; ")), "{reason}");
     assert!(reason.contains("after a child was recorded"), "{reason}");
     assert_eq!(*h.runner.spawn_results.lock().unwrap(), vec![Ok(())]);
     let a_line = take_line(&h, 0);
@@ -323,9 +342,10 @@ fn spawn_not_attempted_whose_proof_cannot_be_recorded_keeps_the_claim_across_a_r
             state: State::Failed,
             code: None,
             reason: Some(reason),
+            held: None,
         } if id == a => {
-            assert!(reason.starts_with(&not_attempted_reason()), "{reason}");
-            assert!(reason.contains("could not record"), "{reason}");
+            assert_eq!(reason, format!("{SPAWN_NOT_ATTEMPTED}; {END_UNRECORDED}"));
+            assert!(!reason.contains("test write failure"), "{reason}");
         }
         other => panic!("the unrecorded end did not end the wait: {other:?}"),
     }
@@ -336,6 +356,13 @@ fn spawn_not_attempted_whose_proof_cannot_be_recorded_keeps_the_claim_across_a_r
     assert_eq!(a_meta.lock_line.as_deref(), Some(a_line.as_str()));
     assert!(a_meta.lock_open(), "{a_meta:?}");
     assert_eq!(h.audit_events("end-unrecorded", a), 1);
+    let unrecorded = audit_lines(&h, "end-unrecorded");
+    assert!(
+        unrecorded.iter().any(|line| line["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("test write failure"))),
+        "{unrecorded:?}"
+    );
     assert_eq!(held_ids(&h.list()), vec![a]);
 
     // Recovery finds the run still spawning and ends it lost, its claim kept.
@@ -463,6 +490,7 @@ fn an_interrupted_release_of_a_spawn_not_attempted_run_never_frees_the_replaceme
             state: State::Failed,
             code: None,
             reason: Some(not_attempted_reason()),
+            held: None,
         }
     );
     let a_line = take_line(&h, 0);

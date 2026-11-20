@@ -49,7 +49,7 @@
 //! main checkout's byte for byte, either present in both or absent in both.
 //!
 //! Any other shape, or a file that cannot be read or parsed, proves no cap, and the reason says
-//! which. A parse error is reported by its file, line and column only: a parser's own message
+//! which, naming the file by its path inside the checkout. A parse error is reported by its file, line and column only: a parser's own message
 //! quotes the source line, and the reason reaches the requester and the audit log.
 //!
 //! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's
@@ -107,6 +107,48 @@ const CHECKOUT_KEYS: [&str; 3] = ["include", "alias", "build"];
 const REVIEWED_ALIAS: (&str, &str) = ("xtask", "run --quiet --package xtask --");
 /// The subcommands the allow-list admits that are no cargo built-ins, so an alias can replace them.
 const ALIASABLE: [&str; 3] = ["clippy", "nextest", "xtask"];
+/// The top-level keys cargo defines for a config file. A reason names a key only when it is one
+/// of these, so no word a config file holds reaches a reply, a notice or the audit log.
+const CARGO_TOP_KEYS: [&str; 21] = [
+    "alias",
+    "build",
+    "cache",
+    "cargo-new",
+    "credential-alias",
+    "doc",
+    "env",
+    "future-incompat-report",
+    "http",
+    "include",
+    "install",
+    "net",
+    "patch",
+    "paths",
+    "profile",
+    "registries",
+    "registry",
+    "resolver",
+    "source",
+    "target",
+    "term",
+];
+/// The `[build]` keys cargo defines, named in a reason as [`CARGO_TOP_KEYS`] are.
+const CARGO_BUILD_KEYS: [&str; 14] = [
+    "build-dir",
+    "dep-info-basedir",
+    "incremental",
+    "jobs",
+    "pipelining",
+    "rustc",
+    "rustc-wrapper",
+    "rustc-workspace-wrapper",
+    "rustdoc",
+    "rustdocflags",
+    "rustflags",
+    "target",
+    "target-dir",
+    "warnings",
+];
 /// The files rustup reads to pick a toolchain, relative to a checkout.
 const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 /// The most bytes the reader reads from one file: far above any real cargo config, toolchain file
@@ -221,7 +263,7 @@ impl FactsReader for GitFactsReader {
                 false,
                 Err(match &checkout {
                     None => "the checkout does not resolve".to_string(),
-                    Some(root) => format!("{} is no worktree git names", root.display()),
+                    Some(_) => "the checkout is no worktree git names".to_string(),
                 }),
             ),
             Some(root) => {
@@ -460,48 +502,47 @@ fn gate_mark(root: &Path) -> Result<bool, String> {
     }
 }
 
-/// The `[build]` table of the checkout's `.hylla/cargo-build.toml`, with that file's path, once
-/// the chain that brings it to cargo is proven.
+/// The `[build]` table of the checkout's `.hylla/cargo-build.toml`, with that file's path
+/// relative to the checkout, once the chain that brings it to cargo is proven. Every reason names
+/// a file by its path inside the checkout.
 fn build_table(root: &Path) -> Result<(PathBuf, toml::Table), String> {
     let legacy = root.join(CARGO_CONFIG_LEGACY);
     match fs::symlink_metadata(&legacy) {
         Ok(_) => {
             return Err(format!(
-                "{} exists, and cargo reads it in place of {CARGO_CONFIG}",
-                legacy.display()
+                "{CARGO_CONFIG_LEGACY} exists, and cargo reads it in place of {CARGO_CONFIG}"
             ));
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{} cannot be read ({e})", legacy.display())),
+        Err(e) => return Err(format!("{CARGO_CONFIG_LEGACY} cannot be read ({e})")),
     }
     let checkout = Root::checkout(root);
-    let config_path = root.join(CARGO_CONFIG);
-    let config = read_table(&config_path, checkout)?;
-    check_include(&config_path, &config)?;
-    check_checkout_keys(&config_path, &config)?;
+    let config = read_table(&root.join(CARGO_CONFIG), checkout)?;
+    check_include(Path::new(CARGO_CONFIG), &config)?;
+    check_checkout_keys(Path::new(CARGO_CONFIG), &config)?;
     if let Some(build) = config.get("build") {
         let Some(build) = build.as_table() else {
-            return Err(format!(
-                "{} has a build that is not a table",
-                config_path.display()
-            ));
+            return Err(format!("{CARGO_CONFIG} has a build that is not a table"));
         };
         for key in ["jobs", "target-dir"] {
             if build.contains_key(key) {
                 return Err(format!(
-                    "{} sets build.{key} itself, which cargo ranks over {CARGO_BUILD}",
-                    config_path.display()
+                    "{CARGO_CONFIG} sets build.{key} itself, which cargo ranks over {CARGO_BUILD}"
                 ));
             }
         }
     }
-    let path = root.join(CARGO_BUILD);
-    let included = read_table(&path, checkout)?;
+    let path = PathBuf::from(CARGO_BUILD);
+    let included = read_table(&root.join(CARGO_BUILD), checkout)?;
     let mut build = toml::Table::new();
     for (key, value) in included {
         let Some(table) = value.as_table().filter(|_| key == "build") else {
+            let shown = match named(&key, &CARGO_TOP_KEYS) {
+                Some(key) => format!("`{key}`"),
+                None => "a top-level key cargo does not define".to_string(),
+            };
             return Err(format!(
-                "{} has `{key}`; only [build] target-dir and jobs are read there",
+                "{} has {shown}; only [build] target-dir and jobs are read there",
                 path.display()
             ));
         };
@@ -509,8 +550,12 @@ fn build_table(root: &Path) -> Result<(PathBuf, toml::Table), String> {
             .keys()
             .find(|k| !matches!(k.as_str(), "target-dir" | "jobs"))
         {
+            let shown = match named(other, &CARGO_BUILD_KEYS) {
+                Some(key) => format!("build.{key}"),
+                None => "a [build] key cargo does not define".to_string(),
+            };
             return Err(format!(
-                "{} has build.{other}; only target-dir and jobs are read there",
+                "{} has {shown}; only target-dir and jobs are read there",
                 path.display()
             ));
         }
@@ -548,7 +593,7 @@ fn check_include(config_path: &Path, config: &toml::Table) -> Result<(), String>
     };
     if path != Some(BUILD_INCLUDE) {
         return Err(format!(
-            "{shown} includes {entry}, not {BUILD_INCLUDE} alone"
+            "{shown} has an include entry that is not {BUILD_INCLUDE} alone"
         ));
     }
     Ok(())
@@ -559,8 +604,12 @@ fn check_include(config_path: &Path, config: &toml::Table) -> Result<(), String>
 fn check_checkout_keys(config_path: &Path, config: &toml::Table) -> Result<(), String> {
     let shown = config_path.display();
     if let Some(key) = config.keys().find(|k| !CHECKOUT_KEYS.contains(&k.as_str())) {
+        let key = match named(key, &CARGO_TOP_KEYS) {
+            Some(key) => format!("`{key}`"),
+            None => "a top-level key cargo does not define".to_string(),
+        };
         return Err(format!(
-            "{shown} has `{key}`; only include, [build] and the reviewed alias are read there"
+            "{shown} has {key}; only include, [build] and the reviewed alias are read there"
         ));
     }
     let Some(alias) = config.get("alias") else {
@@ -571,12 +620,29 @@ fn check_checkout_keys(config_path: &Path, config: &toml::Table) -> Result<(), S
         table.len() == 1 && table.get(name).and_then(toml::Value::as_str) == Some(value)
     });
     if !reviewed {
+        let which = match alias.as_table() {
+            None => "an [alias] that is not a table".to_string(),
+            Some(table) if table.is_empty() => "an empty [alias] table".to_string(),
+            Some(table) => match table.keys().find(|k| k.as_str() != name) {
+                Some(other) => match named(other, &ALIASABLE) {
+                    Some(other) => format!("[alias] entry `{other}`"),
+                    None => "an [alias] entry other than the reviewed one".to_string(),
+                },
+                None => format!("[alias] entry `{name}` set to another value"),
+            },
+        };
         return Err(format!(
-            "{shown} has [alias] {alias}; only {name} = {value:?} is reviewed, and an alias can \
+            "{shown} has {which}; only {name} = {value:?} is reviewed, and an alias can \
              replace an admitted subcommand with one that sets its own jobs"
         ));
     }
     Ok(())
+}
+
+/// `key` as the reader's own constant when `known` holds it, so a reason that names a key never
+/// copies a word from a config file.
+fn named(key: &str, known: &[&'static str]) -> Option<&'static str> {
+    known.iter().copied().find(|k| *k == key)
 }
 
 /// Every cargo config file from the run's working directory `cwd` up to, not including, the
@@ -585,17 +651,15 @@ fn check_checkout_keys(config_path: &Path, config: &toml::Table) -> Result<(), S
 /// folder there may be the operator's home.
 fn check_outer_configs(root: &Path, cwd: &Path) -> Result<(), String> {
     if !cwd.starts_with(root) {
-        return Err(format!(
-            "the run would start in {}, outside the checkout {}",
-            cwd.display(),
-            root.display()
-        ));
+        return Err("the run would start outside the checkout".to_string());
     }
+    let checkout = Root::checkout(root);
     for folder in cwd.ancestors().take_while(|dir| *dir != root) {
         for name in ["config", "config.toml"] {
             let path = folder.join(".cargo").join(name);
-            if exists(&path)? {
-                check_outer(&path, &read_table(&path, Root::checkout(root))?)?;
+            let shown = checkout.shown(&path);
+            if exists(&path).map_err(|e| format!("{shown} cannot be read ({e})"))? {
+                check_outer(Path::new(&shown), &read_table(&path, checkout)?)?;
             }
         }
     }
@@ -606,7 +670,7 @@ fn check_outer_configs(root: &Path, cwd: &Path) -> Result<(), String> {
 fn check_owned_cargo_home(home: &RunHome) -> Result<(), String> {
     for name in ["config", "config.toml"] {
         let path = home.cargo_home().join(name);
-        if exists(&path)? {
+        if exists(&path).map_err(|e| format!("{} cannot be read ({e})", path.display()))? {
             return Err(format!(
                 "{} exists; the run's owned CARGO_HOME holds no config",
                 path.display()
@@ -616,12 +680,12 @@ fn check_owned_cargo_home(home: &RunHome) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether anything stands at `path`; a dangling link counts.
-fn exists(path: &Path) -> Result<bool, String> {
+/// Whether anything stands at `path`; a dangling link counts. The caller names the path.
+fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
-        Err(e) => Err(format!("{} cannot be read ({e})", path.display())),
+        Err(e) => Err(e),
     }
 }
 
@@ -664,8 +728,8 @@ fn check_toolchain(main: &Path, root: &Path, unreadable: &mut Vec<String>) -> Re
         let found = read_optional(&root.join(name), Root::checkout(root))?;
         if reviewed != found {
             return Err(format!(
-                "{} is not the main checkout's {name}, so rustup may pick another cargo",
-                root.join(name).display()
+                "the checkout's {name} is not the main checkout's {name}, so rustup may pick \
+                 another cargo"
             ));
         }
     }
@@ -676,25 +740,26 @@ fn read_optional(path: &Path, root: Root<'_>) -> Result<Option<Vec<u8>>, String>
     match read_bounded(path, root) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{} cannot be read ({e})", path.display())),
+        Err(e) => Err(format!("{} cannot be read ({e})", root.shown(path))),
     }
 }
 
 fn read_table(path: &Path, root: Root<'_>) -> Result<toml::Table, String> {
+    let shown = root.shown(path);
     let text = read_bounded_string(path, root).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => format!("{} is missing", path.display()),
-        _ => format!("{} cannot be read ({e})", path.display()),
+        ErrorKind::NotFound => format!("{shown} is missing"),
+        _ => format!("{shown} cannot be read ({e})"),
     })?;
     text.parse::<toml::Table>()
-        .map_err(|e| unparsed(path, &text, e.span().map(|span| span.start)))
+        .map_err(|e| unparsed(&shown, &text, e.span().map(|span| span.start)))
 }
 
-/// Why the file at `path`, whose text is `text`, does not parse: its path, and the line and
-/// column where the parser stopped when it says. Never the parser's own message, which quotes the
-/// source line.
-fn unparsed(path: &Path, text: &str, at: Option<usize>) -> String {
+/// Why the file shown as `shown`, whose text is `text`, does not parse: its name, and the line
+/// and column where the parser stopped when it says. Never the parser's own message, which quotes
+/// the source line.
+fn unparsed(shown: &str, text: &str, at: Option<usize>) -> String {
     let Some(at) = at else {
-        return format!("{} cannot be parsed: it is not valid TOML", path.display());
+        return format!("{shown} cannot be parsed: it is not valid TOML");
     };
     let before = &text.as_bytes()[..at.min(text.len())];
     let line = before.iter().filter(|b| **b == b'\n').count() + 1;
@@ -703,10 +768,7 @@ fn unparsed(path: &Path, text: &str, at: Option<usize>) -> String {
         .rposition(|b| *b == b'\n')
         .map_or(0, |i| i + 1);
     let column = before.len() - line_start + 1;
-    format!(
-        "{} cannot be parsed: it is not valid TOML at line {line}, column {column}",
-        path.display()
-    )
+    format!("{shown} cannot be parsed: it is not valid TOML at line {line}, column {column}")
 }
 
 /// The folder a file is read from, and the words a refusal names it by.
@@ -714,6 +776,9 @@ fn unparsed(path: &Path, text: &str, at: Option<usize>) -> String {
 struct Root<'a> {
     dir: &'a Path,
     name: &'static str,
+    /// A reason names a file under this folder by its path inside it: the checkout's reasons
+    /// reach the requester. Every other folder's reach only the operator's audit log, whole.
+    relative: bool,
 }
 
 impl<'a> Root<'a> {
@@ -721,6 +786,7 @@ impl<'a> Root<'a> {
         Self {
             dir,
             name: "the checkout",
+            relative: true,
         }
     }
 
@@ -728,6 +794,7 @@ impl<'a> Root<'a> {
         Self {
             dir,
             name: "the main checkout",
+            relative: false,
         }
     }
 
@@ -735,6 +802,7 @@ impl<'a> Root<'a> {
         Self {
             dir,
             name: "the repository's common git folder",
+            relative: false,
         }
     }
 
@@ -742,6 +810,15 @@ impl<'a> Root<'a> {
         Self {
             dir,
             name: "the worktree",
+            relative: false,
+        }
+    }
+
+    /// `path` as a reason names it: inside the checkout, its path there.
+    fn shown(&self, path: &Path) -> String {
+        match path.strip_prefix(self.dir) {
+            Ok(inside) if self.relative => inside.display().to_string(),
+            _ => path.display().to_string(),
         }
     }
 }
@@ -835,27 +912,32 @@ fn target_dir(root: &Path, from: &Path, build: &toml::Table) -> Result<PathBuf, 
     match build.get("target-dir") {
         None => Err(format!("{} has no [build] target-dir", from.display())),
         Some(toml::Value::String(dir)) if !dir.is_empty() => Ok(root.join(dir)),
-        Some(other) => Err(format!(
-            "{} has a build.target-dir that is no folder path: {other}",
+        Some(_) => Err(format!(
+            "{} has a build.target-dir that is no folder path",
             from.display()
         )),
     }
 }
 
-/// The folder, canonical when it exists, and whether it is a folder.
+/// The folder, canonical when it exists, and whether it is a folder. An entry names the config
+/// key, never the folder: that is a value the config file sets.
 fn folder_state(folder: PathBuf, unreadable: &mut Vec<String>) -> (PathBuf, bool) {
     match fs::metadata(&folder) {
         Ok(meta) if meta.is_dir() => match folder.canonicalize() {
             Ok(canonical) => (canonical, true),
             Err(e) => {
-                unreadable.push(format!("{} cannot be resolved ({e})", folder.display()));
+                unreadable.push(format!(
+                    "the folder {CARGO_BUILD} [build] target-dir names cannot be resolved ({e})"
+                ));
                 (folder, false)
             }
         },
         Ok(_) => (folder, false),
         Err(e) if e.kind() == ErrorKind::NotFound => (folder, false),
         Err(e) => {
-            unreadable.push(format!("{} cannot be read ({e})", folder.display()));
+            unreadable.push(format!(
+                "the folder {CARGO_BUILD} [build] target-dir names cannot be read ({e})"
+            ));
             (folder, false)
         }
     }
@@ -1113,7 +1195,7 @@ mod tests {
         assert!(facts.build_folder_is_dir);
         let cap = JobsCap {
             jobs: 6,
-            from: ada.join(CARGO_BUILD),
+            from: PathBuf::from(CARGO_BUILD),
         };
         assert_eq!(facts.config_jobs, Ok(cap.clone()));
         assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
@@ -1357,11 +1439,11 @@ mod tests {
         );
         assert!(!denied.reason.contains(&shown), "{denied:?}");
         assert!(denied.detail.is_some_and(|d| d.contains(&shown)));
-        // A link at the folder's place leads to another lane's folder.
+        // A link at the folder's place leads to another lane's folder, the one a leak would name.
         let bo_folder = t.folder("bo");
         fs::create_dir_all(&bo_folder).unwrap();
         std::os::unix::fs::symlink(&bo_folder, t.folder("ada")).unwrap();
-        assert_eq!(t.read("ada", &ada).build_folder, Some(bo_folder));
+        assert_eq!(t.read("ada", &ada).build_folder, Some(bo_folder.clone()));
         let denied = t.check("ada", &ada).unwrap_err();
         assert!(
             denied
@@ -1369,7 +1451,16 @@ mod tests {
                 .contains("not this worktree's own build folder"),
             "{denied:?}"
         );
-        assert!(!denied.reason.contains(&shown), "{denied:?}");
+        let target = bo_folder.display().to_string();
+        assert!(!denied.reason.contains(&target), "{denied:?}");
+        assert!(!denied.reason.contains("wt-bo"), "{denied:?}");
+        assert!(
+            denied
+                .detail
+                .as_deref()
+                .is_some_and(|d| !d.contains(&target)),
+            "the detail names the expected folder, not the link's target: {denied:?}"
+        );
     }
 
     #[test]
@@ -1427,6 +1518,61 @@ mod tests {
     }
 
     #[test]
+    fn a_config_value_never_reaches_a_denial_or_its_detail() {
+        const MARK: &str = "CFGMARK-91c2";
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let include = "include = [{ path = \"../.hylla/cargo-build.toml\", optional = true }]\n";
+        let folder = t.folder("ada");
+        let build = format!("[build]\ntarget-dir = \"{}\"\njobs = 6\n", folder.display());
+        let checkout_cases = [
+            format!("include = [{{ path = \"../{MARK}.toml\", optional = true }}]\n"),
+            format!("include = \"{MARK}\"\n"),
+            format!("{include}[alias]\n{MARK} = \"build\"\n"),
+            format!("{include}[alias]\nxtask = \"run {MARK}\"\n"),
+            format!("{include}{MARK} = 1\n"),
+            format!("{include}[build]\n{MARK} = 1\n"),
+            format!("{include}x = \"{MARK}\n"),
+        ];
+        let build_cases = [
+            format!("{MARK} = 1\n{build}"),
+            format!("{build}{MARK} = 1\n"),
+            format!("[build]\ntarget-dir = \"{MARK}\"\njobs = 6\n"),
+            format!("[build]\ntarget-dir = [\"{MARK}\"]\njobs = 6\n"),
+            format!(
+                "[build]\ntarget-dir = \"{}\"\njobs = \"{MARK}\"\n",
+                folder.display()
+            ),
+        ];
+        let cases = checkout_cases
+            .iter()
+            .map(|text| (text, true))
+            .chain(build_cases.iter().map(|text| (text, false)));
+        for (text, in_checkout) in cases {
+            let (config, cargo_build) = if in_checkout {
+                (text.as_str(), build.as_str())
+            } else {
+                (TRACKED, text.as_str())
+            };
+            fs::write(ada.join(CARGO_CONFIG), config).unwrap();
+            t.cargo_build(&ada, cargo_build);
+            if let Err(why) = t.read("ada", &ada).config_jobs {
+                assert!(!why.contains(MARK), "{text}: {why}");
+            }
+            let denied = t.check("ada", &ada).unwrap_err();
+            assert!(!denied.reason.contains(MARK), "{text}: {denied:?}");
+            assert!(
+                denied.detail.as_deref().is_none_or(|d| !d.contains(MARK)),
+                "{text}: {denied:?}"
+            );
+        }
+        // The control: the tracked files pass every check but the unqualified job.
+        fs::write(ada.join(CARGO_CONFIG), TRACKED).unwrap();
+        t.cargo_build(&ada, &build);
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
     fn a_config_inside_the_checkout_above_the_working_directory_proves_no_cap() {
         let mut t = tree();
         let ada = t.lane("ada");
@@ -1457,7 +1603,7 @@ mod tests {
                     fs::write(&path, text).unwrap();
                     let err = check_outer_configs(&ada, &cwd).unwrap_err();
                     assert!(err.contains(why), "{}: {text}: {err}", path.display());
-                    assert!(err.contains(&path.display().to_string()), "{err}");
+                    assert_named_inside(&err, &ada, &path);
                 }
                 // Keys that cannot change the run's jobs or subcommand pass.
                 fs::write(
@@ -1617,7 +1763,7 @@ mod tests {
         fs::write(&path, "[alias]\nnextest = \"build -j 64\"\n").unwrap();
         let why = check_outer_configs(&ada, &inner).unwrap_err();
         assert!(why.contains("sets alias.nextest"), "{why}");
-        assert!(why.contains(&path.display().to_string()), "{why}");
+        assert_named_inside(&why, &ada, &path);
         // The checkout's own config is proven apart, never as an outer one.
         assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
         fs::create_dir_all(ada.join("app").join(".cargo")).unwrap();
@@ -1625,7 +1771,7 @@ mod tests {
         fs::write(&between, "[env]\nCARGO_BUILD_JOBS = \"9\"\n").unwrap();
         fs::remove_file(&path).unwrap();
         let why = check_outer_configs(&ada, &inner).unwrap_err();
-        assert!(why.contains(&between.display().to_string()), "{why}");
+        assert_named_inside(&why, &ada, &between);
         fs::remove_file(&between).unwrap();
         // The walk stops at the checkout: a file above it is never looked at.
         let above = t.root.join("lanes").join(".cargo");
@@ -1765,11 +1911,18 @@ mod tests {
         assert!(t.read("ada", &ada).config_jobs.is_ok());
     }
 
+    /// `reason` names `path` by its path inside the checkout `lane`, and names no folder above it.
+    fn assert_named_inside(reason: &str, lane: &Path, path: &Path) {
+        let inside = path.strip_prefix(lane).unwrap().display().to_string();
+        assert!(reason.contains(&inside), "{reason}");
+        assert!(!reason.contains(&lane.display().to_string()), "{reason}");
+    }
+
     /// The checkout's cargo config, read through the reader, refused with `why` and denied.
     fn assert_config_refused(t: &Tree, lane: &Path, facts: &Facts, why: &str) {
         let err = facts.config_jobs.clone().unwrap_err();
-        let path = lane.join(CARGO_CONFIG).display().to_string();
-        assert!(err.contains(why) && err.contains(&path), "{err}");
+        assert!(err.contains(why), "{err}");
+        assert_named_inside(&err, lane, &lane.join(CARGO_CONFIG));
         let denied = t.denied("ada", lane);
         assert!(denied.contains(why), "{denied}");
     }
@@ -1923,11 +2076,11 @@ mod tests {
             fs::write(path, &text).unwrap();
             let err = t.read("ada", &ada).config_jobs.unwrap_err();
             assert!(err.contains("cannot be parsed"), "{err}");
-            assert!(err.contains(&path.display().to_string()), "{err}");
+            assert_named_inside(&err, &ada, path);
             assert!(err.contains(line), "{err}");
             assert!(!err.contains(MARKER), "{err}");
             let denied = t.denied("ada", &ada);
-            assert!(denied.contains(&path.display().to_string()), "{denied}");
+            assert_named_inside(&denied, &ada, path);
             assert!(!denied.contains(MARKER), "{denied}");
             fs::write(&config, TRACKED).unwrap();
             t.cargo_build(
@@ -1943,7 +2096,7 @@ mod tests {
 
     #[test]
     fn a_parse_position_is_counted_in_lines_and_byte_columns() {
-        let path = Path::new("/c/x.toml");
+        let path = "/c/x.toml";
         assert_eq!(
             unparsed(path, "a\nbc", Some(3)),
             "/c/x.toml cannot be parsed: it is not valid TOML at line 2, column 2"

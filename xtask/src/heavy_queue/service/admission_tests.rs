@@ -10,8 +10,10 @@
 //! submit and its turn is refused at dispatch with no slot taken, with one ended notice. A dispatch
 //! read that blocks lets other sessions list and read results, and a head that leaves the queue
 //! or a stop that comes while its read blocks starts nothing. A fact the reader cannot read, at
-//! submit or at dispatch, reaches the requester as a fixed reason and the audit log in full. The
-//! reconcile and spawn-not-attempted tests share this harness.
+//! submit or at dispatch, reaches the requester as a fixed reason and the audit log in full. On
+//! real facts, nothing a requester receives (its submit reply, wait lines, end, result, list rows
+//! and notices) names a marker, a path or a slot, and a held slot shows only the fixed capacity
+//! text. The reconcile and spawn-not-attempted tests share this harness.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
@@ -20,9 +22,13 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use super::*;
+use crate::heavy_queue::facts::GitFactsReader;
 use crate::heavy_queue::identity::testing::TestIssuer;
-use crate::heavy_queue::protocol::Client;
-use crate::heavy_queue::request::{JobEnv, JobsCap, UNREADABLE_FACTS};
+use crate::heavy_queue::outbox::NOTICES_DIR;
+use crate::heavy_queue::protocol::{CAPACITY_HELD, Client};
+use crate::heavy_queue::request::{
+    CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS,
+};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
@@ -30,6 +36,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// The longest a client read may block, past the waits' own [`PATIENCE`], so a stuck service
 /// fails a test in seconds.
 const READ_LIMIT: Duration = Duration::from_secs(15);
+/// How often a wait hears a progress line on the real-facts harness, so a bounded wait of one
+/// second hears many.
+const STATUS_SHORT: Duration = Duration::from_millis(50);
 
 /// Starts nothing: records each start and keeps its completion until the test ends the run.
 #[derive(Default)]
@@ -160,16 +169,16 @@ pub(super) fn slot_path(i: usize) -> PathBuf {
 }
 
 impl Slots for TwoSlots {
-    fn hold(&self) -> Option<String> {
+    fn hold(&self) -> Option<Hold> {
         let state = self.state.lock().unwrap();
         if let Some(reason) = &state.hold {
-            return Some(reason.clone());
+            return Some(Hold::new(reason.clone()));
         }
         state
             .held
             .iter()
             .all(Option::is_some)
-            .then(|| "all 2 slots busy".to_string())
+            .then(|| Hold::new("all 2 slots busy"))
     }
 
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
@@ -193,7 +202,12 @@ impl Slots for TwoSlots {
     fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String> {
         let mut state = self.state.lock().unwrap();
         if std::mem::take(&mut state.fail_release_once) {
-            return Err("the lock folder is not writable".into());
+            // As the production slots word it: the slot's path and every line found in a lock.
+            return Err(format!(
+                "left {} in place: its holder file reads {:?}, not the run's line",
+                slot.display(),
+                state.held
+            ));
         }
         let i = state
             .held
@@ -315,7 +329,7 @@ impl FactsReader for LaneFacts {
             build_folder_is_dir,
             config_jobs: Ok(JobsCap {
                 jobs: *self.jobs.lock().unwrap(),
-                from: request.checkout.join(".hylla/cargo-build.toml"),
+                from: PathBuf::from(".hylla/cargo-build.toml"),
             }),
             unreadable: self.unreadable.lock().unwrap().clone(),
             service_env,
@@ -336,6 +350,8 @@ pub(super) struct Harness {
     pub(super) slots: Arc<TwoSlots>,
     /// The slots the service uses in place of [`TwoSlots`], when a test gives its own.
     other_slots: Option<Arc<dyn Slots>>,
+    /// The facts reader the service uses in place of [`LaneFacts`], when a test gives its own.
+    other_facts: Option<Arc<dyn FactsReader>>,
     issuer: Arc<TestIssuer>,
     pub(super) creds: BTreeMap<String, Credential>,
     /// The jobs cap every lane's facts read, 6 until a test changes it.
@@ -346,6 +362,8 @@ pub(super) struct Harness {
     pub(super) unreadable: Arc<Mutex<Vec<String>>>,
     /// Blocks a facts read once a test arms it.
     pub(super) gate: Arc<ReadGate>,
+    /// How often a waiting client hears a progress line.
+    status_every: Duration,
     _tmp: TempDir,
 }
 
@@ -364,6 +382,19 @@ impl Harness {
     ) -> Self {
         let mut h = Self::unstarted(holders);
         h.other_slots = Some(slots(&h.root, &h.config));
+        h.serve();
+        h
+    }
+
+    /// Starts the service on the facts reader `facts` makes from the harness's own folder and
+    /// config, in place of [`LaneFacts`], with a progress line every [`STATUS_SHORT`].
+    pub(super) fn start_with_facts(
+        holders: &[&str],
+        facts: impl FnOnce(&Path, &Config) -> Arc<dyn FactsReader>,
+    ) -> Self {
+        let mut h = Self::unstarted(holders);
+        h.other_facts = Some(facts(&h.root, &h.config));
+        h.status_every = STATUS_SHORT;
         h.serve();
         h
     }
@@ -412,12 +443,14 @@ impl Harness {
             runner: Arc::new(KeepRunner::default()),
             slots: Arc::new(TwoSlots::default()),
             other_slots: None,
+            other_facts: None,
             issuer,
             creds,
             jobs: Arc::new(Mutex::new(6)),
             lang: Arc::new(Mutex::new("C".into())),
             unreadable: Arc::new(Mutex::new(Vec::new())),
             gate: Arc::new(ReadGate::default()),
+            status_every: protocol::STATUS_EVERY,
             _tmp: tmp,
         }
     }
@@ -433,17 +466,19 @@ impl Harness {
                 .other_slots
                 .clone()
                 .unwrap_or_else(|| Arc::clone(&self.slots) as Arc<dyn Slots>),
-            facts: Arc::new(LaneFacts {
-                main,
-                worktrees,
-                jobs: Arc::clone(&self.jobs),
-                lang: Arc::clone(&self.lang),
-                unreadable: Arc::clone(&self.unreadable),
-                gate: Arc::clone(&self.gate),
+            facts: self.other_facts.clone().unwrap_or_else(|| {
+                Arc::new(LaneFacts {
+                    main,
+                    worktrees,
+                    jobs: Arc::clone(&self.jobs),
+                    lang: Arc::clone(&self.lang),
+                    unreadable: Arc::clone(&self.unreadable),
+                    gate: Arc::clone(&self.gate),
+                }) as Arc<dyn FactsReader>
             }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
             peer_uid: None,
-            status_every: protocol::STATUS_EVERY,
+            status_every: self.status_every,
         }
     }
 
@@ -596,14 +631,16 @@ fn a_partial_write_keeps_one_claim(at: FailWrite) {
     h.fail_next_write(at);
     let a = h.submit("ada", "k1");
     match h.wait("ada", a) {
+        // Whether the claim is kept depends on the failure point; the restart below shows it.
         Reply::End {
             id,
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
+            held: _,
         } if id == a => {
-            assert!(reason.starts_with("admission failed: "), "{at:?}: {reason}");
-            assert!(reason.contains("test write failure"), "{at:?}: {reason}");
+            assert_eq!(reason, ADMISSION_FAILED, "{at:?}");
+            assert_failure_audited(&h, at);
         }
         other => panic!("{at:?}: the failed admission did not end its wait: {other:?}"),
     }
@@ -618,13 +655,27 @@ fn a_partial_write_keeps_one_claim(at: FailWrite) {
     assert_eq!(h.audit_events("admission-failed", a), 1, "{at:?}");
     let view = h.list();
     assert_eq!(held_ids(&view), vec![a], "{at:?}: {view:?}");
-    assert_eq!(view.held[0].slot, Some(slot_path(0)));
+    assert_eq!(view.held[0].held.as_deref(), Some(CAPACITY_HELD), "{at:?}");
     assert!(
-        view.held[0]
+        !serde_json::to_string(&view).unwrap().contains(&a_line),
+        "{at:?}: the requester's list names no lock line: {view:?}"
+    );
+    let a_meta = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .meta(a)
+        .unwrap()
+        .unwrap();
+    assert!(
+        a_meta
             .held
             .as_deref()
             .is_some_and(|why| why.contains("kept")),
-        "{at:?}: {view:?}"
+        "{at:?}: the operator's record keeps why: {a_meta:?}"
     );
     assert!(
         view.queued.is_empty() && view.running.is_empty(),
@@ -735,9 +786,10 @@ fn a_failed_write_before_a_take_ends_the_run_with_no_claim(at: FailWrite, none_f
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
+            held: None,
         } if id == a => {
-            assert!(reason.starts_with("admission failed: "), "{at:?}: {reason}");
-            assert!(reason.contains("test write failure"), "{at:?}: {reason}");
+            assert_eq!(reason, ADMISSION_FAILED, "{at:?}");
+            assert_failure_audited(&h, at);
         }
         other => panic!("{at:?}: the failed admission did not end its wait: {other:?}"),
     }
@@ -858,6 +910,7 @@ fn an_admission_whose_failure_cannot_be_recorded_still_ends_and_frees_its_holder
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
+            held: None,
         } if id == a => assert!(reason.starts_with("admission failed: "), "{reason}"),
         other => panic!("the unrecorded end did not end the wait: {other:?}"),
     }
@@ -972,6 +1025,7 @@ fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_cla
                 state: State::Cancelled,
                 code: None,
                 reason: Some(reason),
+                held: _,
             } if ended == id => assert!(reason.starts_with(&why), "{holder}: {reason}"),
             other => panic!("{holder}'s waiter got no terminal outcome: {other:?}"),
         }
@@ -1094,6 +1148,7 @@ fn a_fact_changed_after_submit(change: impl FnOnce(&Harness)) -> (Harness, Strin
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
+            held: None,
         } if id == a => reason,
         other => panic!("the changed run was not refused: {other:?}"),
     };
@@ -1141,7 +1196,15 @@ fn a_fact_changed_after_submit(change: impl FnOnce(&Harness)) -> (Harness, Strin
 #[test]
 fn a_cap_raised_past_six_after_submit_is_refused_at_dispatch_with_no_slot_taken() {
     let (h, reason) = a_cap_changed_after_submit(7);
-    assert!(reason.contains("jobs = 7, not 1 to 6"), "{reason}");
+    assert!(
+        reason.contains("the jobs value in .hylla/cargo-build.toml is not allowed"),
+        "{reason}"
+    );
+    // The fixed text names only the allowed bounds, 1 and 6.
+    assert!(
+        !reason.contains('7'),
+        "the value is the checkout's config: {reason}"
+    );
 
     // Nothing stalls, and both slots are still there to take.
     *h.jobs.lock().unwrap() = 6;
@@ -1167,9 +1230,19 @@ fn a_cap_raised_past_six_after_submit_is_refused_at_dispatch_with_no_slot_taken(
 #[test]
 fn a_cap_lowered_after_submit_is_refused_at_dispatch_as_a_change() {
     let (h, reason) = a_cap_changed_after_submit(4);
+    assert_eq!(
+        reason,
+        format!(
+            "{DISPATCH_REFUSED}: the jobs value in .hylla/cargo-build.toml changed since its \
+             submit was checked"
+        )
+    );
+    let refused = audit_lines(&h, "dispatch-refused");
     assert!(
-        reason.contains("the jobs cap is 4") && reason.contains("not the 6"),
-        "{reason}"
+        refused[0]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("the jobs cap is 4") && d.contains("not the 6")),
+        "the operator's detail keeps both caps: {refused:?}"
     );
 
     // A new submit is checked against the cap as it is now, and starts.
@@ -1211,12 +1284,644 @@ fn an_environment_changed_after_submit_is_refused_at_dispatch_as_a_change() {
 const OUTSIDE: &str = "/elsewhere/main/.git/worktrees";
 
 /// Every audit line of `event`.
-fn audit_lines(h: &Harness, event: &str) -> Vec<Value> {
+pub(super) fn audit_lines(h: &Harness, event: &str) -> Vec<Value> {
     let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
     text.lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|line| line["event"] == event)
         .collect()
+}
+
+/// The failed write's own error reached the `admission-failed` audit line, not the run's end.
+fn assert_failure_audited(h: &Harness, at: FailWrite) {
+    let failed = audit_lines(h, "admission-failed");
+    assert!(
+        failed.iter().any(|line| line["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("test write failure"))),
+        "{at:?}: {failed:?}"
+    );
+}
+
+/// A folder name on the path of the main checkout, which lies outside every lane.
+const PATH_MARK: &str = "PATHMARK-7f3a";
+/// A word a lane's cargo config holds, as an alias name and in its value.
+const CONFIG_MARK: &str = "CFGMARK-91c2";
+/// The include the tracked checkout config makes.
+const INCLUDE: &str = "include = [{ path = \"../.hylla/cargo-build.toml\", optional = true }]\n";
+
+/// The tracked checkout config: the one include, the reviewed alias and an empty `[build]`.
+fn tracked_config() -> String {
+    format!("{INCLUDE}\n[alias]\nxtask = \"run --quiet --package xtask --\"\n\n[build]\n")
+}
+
+/// The tracked checkout config with one more alias, named and valued with [`CONFIG_MARK`].
+fn marked_config() -> String {
+    format!(
+        "{INCLUDE}\n[alias]\nxtask = \"run --quiet --package xtask --\"\n\
+         {CONFIG_MARK} = \"build {CONFIG_MARK}\"\n\n[build]\n"
+    )
+}
+
+/// The main checkout the git-facts harness makes, below a folder named [`PATH_MARK`].
+fn marked_main(root: &Path) -> PathBuf {
+    root.join(PATH_MARK).join("main")
+}
+
+/// Makes `holder`'s lane a linked worktree of a main checkout at [`marked_main`], as git and
+/// the worktree hook leave it, and gives the production reader of that main checkout, qualified
+/// for the fixture job so a request that passes every other check queues.
+fn git_facts(root: &Path, config: &Config, holder: &str) -> Arc<dyn FactsReader> {
+    let main = marked_main(root);
+    let admin = main
+        .join(".git")
+        .join("worktrees")
+        .join(format!("wt-{holder}"));
+    fs::create_dir_all(&admin).unwrap();
+    let lane = config.holders[holder].clone();
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}\n", lane.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(lane.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    fs::create_dir_all(lane.join(".cargo")).unwrap();
+    fs::create_dir_all(lane.join(".hylla")).unwrap();
+    fs::write(lane.join(".cargo/config.toml"), tracked_config()).unwrap();
+    let folder = config.disk.join(format!("hylla-build-wt-{holder}"));
+    fs::write(
+        lane.join(".hylla/cargo-build.toml"),
+        format!("[build]\ntarget-dir = \"{}\"\njobs = 6\n", folder.display()),
+    )
+    .unwrap();
+    let reader = GitFactsReader::new(main)
+        .fixture_job_only()
+        .with_env(vec![("LANG".into(), "C".into())]);
+    Arc::new(reader)
+}
+
+/// Makes the main checkout's `rust-toolchain` a folder, which the reader cannot read: an input
+/// outside the lane, whose path holds [`PATH_MARK`].
+fn break_main_toolchain(h: &Harness) {
+    fs::create_dir(marked_main(&h.root).join("rust-toolchain")).unwrap();
+}
+
+/// Gives `ada`'s lane a cargo config whose extra alias holds [`CONFIG_MARK`].
+fn mark_lane_config(h: &Harness) {
+    fs::write(h.lanes["ada"].join(".cargo/config.toml"), marked_config()).unwrap();
+}
+
+/// What `ada` hears for a submit of `key`.
+fn submit_reply(h: &Harness, key: &str) -> Reply {
+    submit_reply_as(h, "ada", key)
+}
+
+/// What `holder` hears for a submit of `key` in its own lane.
+fn submit_reply_as(h: &Harness, holder: &str, key: &str) -> Reply {
+    let op = Op::Submit {
+        credential: h.creds[holder].clone(),
+        holder: holder.into(),
+        key: key.into(),
+        checkout: h.lanes[holder].clone(),
+        argv: CHECK.iter().map(|a| a.to_string()).collect(),
+        env: BTreeMap::new(),
+    };
+    h.client().call(&op).unwrap()
+}
+
+/// `shown`, a reply or view as JSON, holds neither marker.
+fn assert_unmarked(what: &str, shown: &str) {
+    assert!(!shown.contains(PATH_MARK), "{what}: {shown}");
+    assert!(!shown.contains(CONFIG_MARK), "{what}: {shown}");
+}
+
+/// `value` as the JSON line a requester receives.
+fn json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+/// What the requester received, `shown`, holds neither marker, no path of the harness's own
+/// folder (no lane, store, run home or main checkout) and no slot path.
+fn assert_told_nothing(h: &Harness, what: &str, shown: &str) {
+    assert_unmarked(what, shown);
+    assert!(
+        !shown.contains(&h.root.display().to_string()),
+        "{what}: {shown}"
+    );
+    assert!(!shown.contains("/fake-slot-"), "{what}: {shown}");
+}
+
+/// Every progress line and the last reply a wait on `id` as `holder` hears within `secs`.
+fn wait_heard(h: &Harness, holder: &str, id: RunId, secs: u64) -> (Vec<Reply>, Reply) {
+    let mut lines = Vec::new();
+    let end = h
+        .client()
+        .wait(&h.creds[holder], id, Some(secs), |line| {
+            lines.push(line.clone())
+        })
+        .unwrap();
+    (lines, end)
+}
+
+/// `lines` are progress lines of run `id`, at least one of them, and each says only that the
+/// slots are busy, or nothing yet before the scheduler's first look.
+fn assert_busy_lines(lines: &[Reply], id: RunId) {
+    assert!(!lines.is_empty(), "no wait line came within a second");
+    for line in lines {
+        assert!(
+            matches!(line, Reply::Waiting { id: got, hold, .. }
+                if *got == id && hold.as_deref().is_none_or(|h| h == "all 2 slots busy")),
+            "{line:?}"
+        );
+    }
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, Reply::Waiting { hold: Some(_), .. })),
+        "{lines:?}"
+    );
+}
+
+/// `holder`'s owed notices, as its own session looks at them.
+fn notices_of(h: &Harness, holder: &str) -> Reply {
+    let op = Op::Notices {
+        credential: h.creds[holder].clone(),
+        holder: holder.into(),
+    };
+    h.client().call(&op).unwrap()
+}
+
+/// `holder`'s result of run `id`.
+fn result_of(h: &Harness, holder: &str, id: RunId) -> Reply {
+    let op = Op::RunResult {
+        credential: h.creds[holder].clone(),
+        id,
+    };
+    h.client().call(&op).unwrap()
+}
+
+/// The notices reply holds an ended notice of run `id`.
+fn assert_ended_notice(notices: &Reply, id: RunId) {
+    let Reply::Notices { records } = notices else {
+        panic!("not a notices reply: {notices:?}");
+    };
+    assert!(
+        records
+            .iter()
+            .any(|r| r.event.run == id && r.event.kind == EventKind::Ended),
+        "no ended notice of {id}: {records:?}"
+    );
+}
+
+/// Every string field of every audit line is within [`AUDIT_DETAIL_MAX`].
+fn assert_audit_bounded(h: &Harness) {
+    let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
+    for line in text.lines() {
+        let line: Value = serde_json::from_str(line).unwrap();
+        for (key, value) in line.as_object().unwrap() {
+            if let Some(text) = value.as_str() {
+                assert!(text.len() <= AUDIT_DETAIL_MAX, "{key}: {}", text.len());
+            }
+        }
+    }
+}
+
+/// The whole audit log holds no [`CONFIG_MARK`], and [`PATH_MARK`] only in a `detail` field.
+/// Returns every `detail` that holds the path marker.
+fn audit_marks(h: &Harness) -> Vec<String> {
+    let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
+    assert!(!text.contains(CONFIG_MARK), "{text}");
+    let mut details = Vec::new();
+    for line in text.lines() {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        if let Some(detail) = line.as_object_mut().and_then(|l| l.remove("detail")) {
+            let detail = detail.as_str().unwrap_or_default().to_string();
+            if detail.contains(PATH_MARK) {
+                details.push(detail);
+            }
+        }
+        let rest = line.to_string();
+        assert!(!rest.contains(PATH_MARK), "outside a detail: {rest}");
+    }
+    details
+}
+
+#[test]
+fn a_submit_on_real_facts_tells_the_requester_no_outside_path_and_no_config_value() {
+    let h = Harness::start_with_facts(&["ada"], |root, config| git_facts(root, config, "ada"));
+    mark_lane_config(&h);
+    let reason = match submit_reply(&h, "k1") {
+        Reply::Denied { reason } => reason,
+        other => panic!("the marked config was not denied: {other:?}"),
+    };
+    assert_told_nothing(&h, "the denial", &reason);
+    assert!(reason.contains(".cargo/config.toml"), "{reason}");
+    assert!(reason.contains("[alias]"), "{reason}");
+    let denied = audit_lines(&h, "denied");
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0]["reason"], reason.as_str());
+    assert!(audit_marks(&h).is_empty());
+
+    fs::write(h.lanes["ada"].join(".cargo/config.toml"), tracked_config()).unwrap();
+    break_main_toolchain(&h);
+    match submit_reply(&h, "k2") {
+        Reply::Denied { reason } => assert_eq!(reason, UNREADABLE_FACTS),
+        other => panic!("the unreadable input was not denied: {other:?}"),
+    }
+    let denied = audit_lines(&h, "denied");
+    assert_eq!(denied.len(), 2, "{denied:?}");
+    assert_eq!(denied[1]["reason"], UNREADABLE_FACTS);
+    let details = audit_marks(&h);
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert!(details[0].contains("rust-toolchain"), "{details:?}");
+    assert!(h.runner.starts().is_empty());
+}
+
+/// Queues `ada`'s run on real facts while both slots are busy, lets `change` change its lane
+/// or the main checkout, frees the slots, and shows that nothing `ada` hears of the run holds
+/// either marker or a path of the harness's folder: its submit reply, every wait line, its wait's
+/// end, its result, its list and its notices, which hold its ended notice. Returns the harness and
+/// the run's end reason.
+fn refused_at_dispatch_on_real_facts(change: impl FnOnce(&Harness)) -> (Harness, String) {
+    let h = Harness::start_with_facts(&["ada"], |root, config| git_facts(root, config, "ada"));
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let submitted = submit_reply(&h, "k1");
+    assert_told_nothing(&h, "the submit reply", &json(&submitted));
+    let Reply::Submitted { id: a, .. } = submitted else {
+        panic!("not submitted: {submitted:?}");
+    };
+    change(&h);
+    // While both slots stay busy, the wait hears why its run has not started.
+    let (lines, timed_out) = wait_heard(&h, "ada", a, 1);
+    assert!(
+        matches!(timed_out, Reply::Timeout { id, .. } if id == a),
+        "{timed_out:?}"
+    );
+    assert_busy_lines(&lines, a);
+    for line in &lines {
+        assert_told_nothing(&h, "a wait line", &json(line));
+    }
+    h.slots.state.lock().unwrap().held = [None, None];
+    let (lines, end) = wait_heard(&h, "ada", a, PATIENCE.as_secs());
+    for line in &lines {
+        assert_told_nothing(&h, "a wait line", &json(line));
+    }
+    assert_told_nothing(&h, "the wait's end", &json(&end));
+    let reason = match end {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } if id == a => reason,
+        other => panic!("the changed run was not refused: {other:?}"),
+    };
+    assert!(reason.starts_with(DISPATCH_REFUSED), "{reason}");
+    assert!(h.runner.starts().is_empty());
+    assert!(h.slots.state.lock().unwrap().takes.is_empty());
+    let result = result_of(&h, "ada", a);
+    match &result {
+        Reply::RunResult { run } => {
+            assert_eq!((run.id, run.state), (a, State::Cancelled), "{result:?}");
+            assert_eq!(run.reason.as_deref(), Some(reason.as_str()));
+            assert_eq!(run.held, None, "no slot was taken: {result:?}");
+        }
+        other => panic!("not a result: {other:?}"),
+    }
+    assert_told_nothing(&h, "the result", &json(&result));
+    let view = h.list_as("ada");
+    assert_eq!(
+        view.finished.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![a],
+        "{view:?}"
+    );
+    assert_told_nothing(&h, "the list", &json(&view));
+    assert_eq!(h.ended_notices("ada", a), 1);
+    let notices = notices_of(&h, "ada");
+    assert_ended_notice(&notices, a);
+    assert_told_nothing(&h, "the notices", &json(&notices));
+    let refused = audit_lines(&h, "dispatch-refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], reason.as_str());
+    assert_audit_bounded(&h);
+    (h, reason)
+}
+
+/// Another holder's text, which only a slot's lock may hold.
+const LINE_MARK: &str = "LINEMARK-c40d";
+
+#[test]
+fn a_held_slot_on_real_facts_tells_each_requester_only_that_capacity_is_held() {
+    let h = Harness::start_with_facts(&["ada", "bo"], |root, config| {
+        git_facts(root, config, "bo");
+        git_facts(root, config, "ada")
+    });
+    h.slots.state.lock().unwrap().fail_release_once = true;
+    let submitted = submit_reply(&h, "k1");
+    assert_told_nothing(&h, "ada's submit reply", &json(&submitted));
+    let Reply::Submitted { id: a, .. } = submitted else {
+        panic!("not submitted: {submitted:?}");
+    };
+    assert_eq!(h.wait_starts(1), vec![a]);
+    // The other slot carries another holder's lock, its line longer than one audit field keeps.
+    let other_line = format!("{LINE_MARK} pid=2 {}", "x".repeat(AUDIT_DETAIL_MAX));
+    h.slots.state.lock().unwrap().held[1] = Some(other_line);
+    h.runner.finish(a);
+    let a_line = h.slots.state.lock().unwrap().takes[0].1.clone();
+    let (lines, end) = wait_heard(&h, "ada", a, PATIENCE.as_secs());
+    assert!(
+        matches!(end, Reply::End { id, state: State::Ok, code: Some(0), .. } if id == a),
+        "{end:?}"
+    );
+    let Reply::End { held, .. } = &end else {
+        unreachable!()
+    };
+    assert_eq!(held.as_deref(), Some(CAPACITY_HELD), "{end:?}");
+    // Ada hears her own run, never its slot, its lock line or another holder's text.
+    let ada_heard = |what: &str, shown: &str| {
+        assert_told_nothing(&h, what, shown);
+        assert!(!shown.contains(&a_line), "{what}: {shown}");
+        assert!(!shown.contains(LINE_MARK), "{what}: {shown}");
+        assert!(!shown.contains(RELEASE_FAILED), "{what}: {shown}");
+    };
+    for line in &lines {
+        ada_heard("ada's wait line", &json(line));
+    }
+    ada_heard("ada's wait end", &json(&end));
+    let result = result_of(&h, "ada", a);
+    match &result {
+        Reply::RunResult { run } => {
+            assert_eq!(run.held.as_deref(), Some(CAPACITY_HELD), "{result:?}")
+        }
+        other => panic!("not a result: {other:?}"),
+    }
+    ada_heard("ada's result", &json(&result));
+    let view = h.list_as("ada");
+    assert_eq!(held_ids(&view), vec![a], "{view:?}");
+    assert_eq!(view.held[0].held.as_deref(), Some(CAPACITY_HELD));
+    ada_heard("ada's list", &json(&view));
+    let notices = notices_of(&h, "ada");
+    assert_ended_notice(&notices, a);
+    ada_heard("ada's notices", &json(&notices));
+
+    // Bo's run waits behind the held slot and the other holder's: its wait lines and list say
+    // only that capacity is busy, and count ada's held run without naming it.
+    let submitted = submit_reply_as(&h, "bo", "k1");
+    assert_told_nothing(&h, "bo's submit reply", &json(&submitted));
+    let Reply::Submitted { id: b, .. } = submitted else {
+        panic!("not submitted: {submitted:?}");
+    };
+    let (lines, timed_out) = wait_heard(&h, "bo", b, 1);
+    assert!(matches!(timed_out, Reply::Timeout { .. }), "{timed_out:?}");
+    assert_busy_lines(&lines, b);
+    let bo_heard = |what: &str, shown: &str| {
+        ada_heard(what, shown);
+        assert!(!shown.contains("ada"), "{what}: {shown}");
+        assert!(!shown.contains(&a.to_string()), "{what}: {shown}");
+    };
+    for line in &lines {
+        bo_heard("bo's wait line", &json(line));
+    }
+    let view = h.list_as("bo");
+    assert_eq!(view.others.held, 1, "{view:?}");
+    bo_heard("bo's list", &json(&view));
+
+    // The operator's audit keeps the slot, the line and the error, each bounded: the error names
+    // the slot and the other holder's text, cut to the bound.
+    let failed = audit_lines(&h, "release-failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["lock_line"].as_str(), Some(a_line.as_str()));
+    assert_eq!(failed[0]["slot"].as_str(), slot_path(0).to_str());
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("/fake-slot-0") && error.contains(LINE_MARK),
+        "{error}"
+    );
+    assert!(error.ends_with(CUT_MARK), "{error}");
+    assert!(error.len() <= AUDIT_DETAIL_MAX, "{}", error.len());
+    assert_audit_bounded(&h);
+
+    // The other holder's lock goes, so bo's run starts in that slot and ends.
+    h.slots.state.lock().unwrap().held[1] = None;
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.runner.finish(b);
+    let (_, end) = wait_heard(&h, "bo", b, PATIENCE.as_secs());
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+}
+
+/// A store failure while settling a notice is the service's own: the requester hears the fixed
+/// error, and only the audit names the notices folder. A refusal of what the client sent still
+/// names only that. Assumes a non-root run: root may list any folder.
+#[test]
+fn a_notice_report_the_store_cannot_settle_tells_the_requester_no_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start(&["ada"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let claimed = h
+        .client()
+        .call(&Op::NoticesClaim {
+            credential: h.creds["ada"].clone(),
+            holder: "ada".into(),
+        })
+        .unwrap();
+    let Reply::Notices { records } = &claimed else {
+        panic!("not a notices reply: {claimed:?}");
+    };
+    assert!(!records.is_empty(), "{claimed:?}");
+    let event = records[0].event.id.clone();
+    let ack = |item: &str| Op::NoticeAck {
+        credential: h.creds["ada"].clone(),
+        event: event.clone(),
+        holder: "ada".into(),
+        item: item.into(),
+    };
+
+    let notices = h.config.state_dir.join(NOTICES_DIR);
+    fs::set_permissions(&notices, fs::Permissions::from_mode(0o000)).unwrap();
+    let reply = h.client().call(&ack("entry-1"));
+    fs::set_permissions(&notices, fs::Permissions::from_mode(0o700)).unwrap();
+    let reply = reply.unwrap();
+    assert_eq!(
+        reply,
+        Reply::Error {
+            message: SERVICE_ERROR.into()
+        }
+    );
+    assert_told_nothing(&h, "the failed ack", &json(&reply));
+    let errors = audit_lines(&h, "service-error");
+    assert!(
+        errors.iter().any(|line| line["op"] == "notice-report"
+            && line["error"]
+                .as_str()
+                .is_some_and(|e| e.contains(&notices.display().to_string()))),
+        "{errors:?}"
+    );
+    assert!(audit_lines(&h, "notice-report-denied").is_empty());
+
+    let unknown = Op::NoticeAck {
+        credential: h.creds["ada"].clone(),
+        event: EventId("made-up".into()),
+        holder: "ada".into(),
+        item: "entry-1".into(),
+    };
+    match h.client().call(&unknown).unwrap() {
+        Reply::Denied { reason } => {
+            assert_eq!(reason, "there is no notice made-up for this session");
+            assert_told_nothing(&h, "the refused ack", &reason);
+        }
+        other => panic!("an unknown notice was not refused: {other:?}"),
+    }
+    assert_eq!(audit_lines(&h, "notice-report-denied").len(), 1);
+    assert_audit_bounded(&h);
+}
+
+#[test]
+fn a_dispatch_refusal_on_an_unreadable_outside_input_names_its_path_only_in_the_audit_detail() {
+    let (h, reason) = refused_at_dispatch_on_real_facts(break_main_toolchain);
+    assert_eq!(reason, format!("{DISPATCH_REFUSED}: {UNREADABLE_FACTS}"));
+    let details = audit_marks(&h);
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert!(details[0].contains("rust-toolchain"), "{details:?}");
+    let refused = audit_lines(&h, "dispatch-refused");
+    assert!(
+        refused[0]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains(PATH_MARK)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_dispatch_refusal_on_a_changed_lane_config_names_the_file_and_key_not_the_value() {
+    let (h, reason) = refused_at_dispatch_on_real_facts(mark_lane_config);
+    assert!(reason.contains(".cargo/config.toml"), "{reason}");
+    assert!(reason.contains("[alias]"), "{reason}");
+    assert!(audit_marks(&h).is_empty());
+}
+
+#[test]
+fn an_audit_detail_is_cut_to_its_bound_on_a_char_boundary() {
+    let h = Harness::start(&["ada"]);
+    // Each entry alone is cut to its own bound; enough of them pass the whole detail's.
+    let entry = format!("{OUTSIDE}/{} cannot be read", "é".repeat(800));
+    *h.unreadable.lock().unwrap() = vec![entry; 8];
+    match submit_reply(&h, "k1") {
+        Reply::Denied { reason } => assert_eq!(reason, UNREADABLE_FACTS),
+        other => panic!("the submit was not denied: {other:?}"),
+    }
+    let denied = audit_lines(&h, "denied");
+    let detail = denied[0]["detail"].as_str().unwrap();
+    assert!(detail.len() <= AUDIT_DETAIL_MAX, "{}", detail.len());
+    assert!(detail.ends_with(CUT_MARK), "{detail}");
+}
+
+#[test]
+fn each_unreadable_entry_is_cut_to_its_own_bound_inside_the_detail() {
+    let h = Harness::start(&["ada"]);
+    // Two cut entries stay under the whole detail's bound, so only the per-entry cut acts.
+    let entry = format!("{OUTSIDE}/{} cannot be read", "é".repeat(800));
+    *h.unreadable.lock().unwrap() = vec![entry; 2];
+    match submit_reply(&h, "k1") {
+        Reply::Denied { reason } => assert_eq!(reason, UNREADABLE_FACTS),
+        other => panic!("the submit was not denied: {other:?}"),
+    }
+    let denied = audit_lines(&h, "denied");
+    let detail = denied[0]["detail"].as_str().unwrap();
+    assert!(detail.len() < AUDIT_DETAIL_MAX, "{}", detail.len());
+    let parts: Vec<&str> = detail.split("; ").collect();
+    assert_eq!(parts.len(), 2, "{detail}");
+    for part in parts {
+        assert!(part.len() <= UNREADABLE_ENTRY_MAX, "{}", part.len());
+        assert!(part.ends_with(CUT_MARK), "{part}");
+    }
+}
+
+#[test]
+fn a_store_that_cannot_number_a_run_tells_the_requester_no_state_path() {
+    let h = Harness::start(&["ada", "bo"]);
+    let a = h.submit("ada", "k1");
+    let run = h.service.as_ref().unwrap().shared.lock().store.run_dir(a);
+    // The store keeps its run counter at `<root>/state/next_id`, beside `<root>/runs`.
+    let counter = run
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("state")
+        .join("next_id");
+    fs::remove_file(&counter).unwrap();
+    let op = Op::Submit {
+        credential: h.creds["bo"].clone(),
+        holder: "bo".into(),
+        key: "k1".into(),
+        checkout: h.lanes["bo"].clone(),
+        argv: CHECK.iter().map(|a| a.to_string()).collect(),
+        env: BTreeMap::new(),
+    };
+    let reply = h.client().call(&op).unwrap();
+    let shown = serde_json::to_string(&reply).unwrap();
+    assert!(!shown.contains("next_id"), "{shown}");
+    match reply {
+        Reply::Denied { reason } => assert_eq!(reason, NUMBERING_DENIED),
+        other => panic!("the submit was not denied: {other:?}"),
+    }
+    let denied = audit_lines(&h, "denied");
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0]["reason"], NUMBERING_DENIED);
+    assert!(
+        denied[0]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("next_id") && d.contains("is missing")),
+        "{denied:?}"
+    );
+}
+
+#[test]
+fn a_store_read_that_fails_tells_the_requester_no_state_path() {
+    let h = Harness::start(&["ada"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+    let run = h.service.as_ref().unwrap().shared.lock().store.run_dir(a);
+    fs::write(run.join("meta.json"), "not json").unwrap();
+    let op = Op::RunResult {
+        credential: h.creds["ada"].clone(),
+        id: a,
+    };
+    assert_eq!(
+        h.client().call(&op).unwrap(),
+        Reply::Error {
+            message: SERVICE_ERROR.into(),
+        }
+    );
+    let errors = audit_lines(&h, "service-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["op"], "result");
+    assert!(
+        errors[0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("meta.json") && e.contains("is not valid")),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -1268,7 +1973,7 @@ fn a_dispatch_read_that_cannot_be_read_ends_the_run_telling_no_path() {
 
 #[test]
 fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
-    let reason = "free space on the build volume is 24 GiB, below the floor of 25 GiB";
+    let reason = "free space on the build volume is below the service's floor";
     let h = Harness::start(&["ada"]);
     h.slots.state.lock().unwrap().hold_at_take = Some(reason.into());
     let a = h.submit("ada", "k1");
@@ -1337,9 +2042,9 @@ fn a_blocked_dispatch_read_lets_another_session_list_and_read_its_result() {
         id: b,
     };
     match h.client().call(&op).unwrap() {
-        Reply::RunResult { meta } => {
-            assert_eq!(meta.id, b);
-            assert_eq!(meta.state, State::Ok);
+        Reply::RunResult { run } => {
+            assert_eq!(run.id, b);
+            assert_eq!(run.state, State::Ok);
         }
         other => panic!("bo's result gave {other:?}"),
     }
@@ -1482,6 +2187,7 @@ fn a_head_cancelled_while_its_read_blocks_starts_nothing_and_the_next_run_starts
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
+            held: None,
         } if id == a => assert_eq!(reason, "cancelled"),
         other => panic!("the cancelled head did not end cancelled: {other:?}"),
     }

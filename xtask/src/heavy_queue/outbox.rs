@@ -50,6 +50,20 @@ const CLAIM_CUT_OFF: &str =
 const CLAIM_TIMED_OUT: &str =
     "it was handed to the client, which did not report in time; the write may have landed";
 
+/// A report [`Outbox::report`] refuses for what the client sent. Its text names only the event
+/// or item the client itself sent, so the requester may hear it; any other error of a report is
+/// the store's own and names the service's files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportRefused(pub String);
+
+impl fmt::Display for ReportRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReportRefused {}
+
 /// Which notice of a run this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -635,7 +649,9 @@ impl Outbox {
         if let ClientReport::Delivered { item_id } = &report
             && item_id.trim().is_empty()
         {
-            bail!("a delivery of notice {event} needs the board entry's id");
+            return Err(refused(format!(
+                "a delivery of notice {event} needs the board entry's id"
+            )));
         }
         for mut notices in self.all()? {
             if !notices.belongs_to(holder, session) {
@@ -646,17 +662,23 @@ impl Outbox {
             };
             let record = &mut notices.events[i];
             if !record.claimed && !matches!(record.delivery, Delivery::Claimed { .. }) {
-                bail!("there is no notice {event} for this session");
+                return Err(refused(format!(
+                    "there is no notice {event} for this session"
+                )));
             }
             let next = match (&record.delivery, report) {
                 (Delivery::Delivered { item_id }, ClientReport::Delivered { item_id: new }) => {
                     if *item_id != new {
-                        bail!("notice {event} is already delivered as item {item_id}, not {new}");
+                        return Err(refused(format!(
+                            "notice {event} is already delivered as item {item_id}, not {new}"
+                        )));
                     }
                     return Ok(record.delivery.clone());
                 }
                 (Delivery::Delivered { item_id }, ClientReport::Uncertain { .. }) => {
-                    bail!("notice {event} is already delivered as item {item_id}");
+                    return Err(refused(format!(
+                        "notice {event} is already delivered as item {item_id}"
+                    )));
                 }
                 (_, ClientReport::Delivered { item_id }) => {
                     record.last_reason = None;
@@ -674,7 +696,9 @@ impl Outbox {
             self.save(&notices)?;
             return Ok(next);
         }
-        bail!("there is no notice {event} for this session")
+        Err(refused(format!(
+            "there is no notice {event} for this session"
+        )))
     }
 
     /// Makes uncertain each notice in `handed` (an event and the time of the claim that handed it
@@ -937,14 +961,13 @@ fn settle(record: &mut Record, outcome: Outcome, idempotent: bool, backoff: &Bac
     record.delivery = delivery;
 }
 
+fn refused(text: String) -> anyhow::Error {
+    ReportRefused(text).into()
+}
+
 fn body(meta: &Meta, kind: EventKind) -> String {
     match kind {
-        EventKind::Submitted => format!(
-            "{} submitted by {}: {}",
-            meta.id,
-            meta.holder,
-            meta.argv.join(" ")
-        ),
+        EventKind::Submitted => format!("{} submitted by {}", meta.id, meta.holder),
         EventKind::Ended => match (meta.code, &meta.reason) {
             (Some(code), _) => format!("{} ended {} (exit {code})", meta.id, meta.state),
             (None, Some(reason)) => format!("{} ended {}: {reason}", meta.id, meta.state),

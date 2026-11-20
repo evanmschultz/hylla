@@ -23,8 +23,9 @@
 //! the floor holds at the take itself: exactly the floor admits. A check that cannot answer (a
 //! missing or unreadable volume, lock root, marker or lock folder, or a failed device or
 //! free-space read) holds admission too: doubt never admits a run. There is no load or CPU check.
-//! A hold reason is shown to every session, so it names the check and the error, never a path,
-//! holder or line.
+//! A hold reason is shown to every session, so it is fixed words naming the check, never a path,
+//! holder, line, measured value or system error; the operator's audit keeps those as the hold's
+//! detail.
 //!
 //! A take's result comes from its own folder creation and writes, never from a listing of the
 //! folders, which another tool may change at any moment. A folder that exists is busy and means
@@ -44,7 +45,7 @@ use std::path::{Path, PathBuf};
 use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps, Release, TakeOutcome};
 
 use super::config::Config;
-use super::service::{Slots, TakeError};
+use super::service::{Hold, Slots, TakeError};
 
 const GIB: u64 = 1 << 30;
 
@@ -77,30 +78,39 @@ pub struct LockSlots {
     ops: LockOps,
 }
 
-/// A check that could not answer or failed: what was checked, where, and why.
+/// Why a place fails its check: fixed words that follow its name, and the system error, if any.
+type Why = (&'static str, Option<String>);
+
+/// A check that could not answer or failed: what was checked, where, why, and the system error.
 struct Doubt {
     what: &'static str,
     path: PathBuf,
-    why: String,
+    why: &'static str,
+    error: Option<String>,
 }
 
 impl Doubt {
-    fn new(what: &'static str, path: &Path, why: impl Into<String>) -> Self {
+    fn new(what: &'static str, path: &Path, (why, error): Why) -> Self {
         Self {
             what,
             path: path.to_path_buf(),
-            why: why.into(),
+            why,
+            error,
         }
     }
 
-    /// The text every session sees: no path.
-    fn hold(&self) -> String {
-        held(self.what, &self.why)
+    /// Fixed words for every session; the path and the error go to the operator's audit.
+    fn hold(&self) -> Hold {
+        Hold::with_detail(held(self.what, self.why), self.named())
     }
 
-    /// The text a console reader sees, naming the path.
+    /// The text a console reader sees, naming the path and the error.
     fn named(&self) -> String {
-        format!("{} {} {}", self.what, self.path.display(), self.why)
+        let named = format!("{} {} {}", self.what, self.path.display(), self.why);
+        match &self.error {
+            Some(error) => format!("{named} ({error})"),
+            None => named,
+        }
     }
 }
 
@@ -161,37 +171,41 @@ impl LockSlots {
     }
 
     /// Why the gate's marker holds admission, if it does: it exists, or it cannot be read.
-    fn gate_hold(&self) -> Option<String> {
+    fn gate_hold(&self) -> Option<Hold> {
         match fs::symlink_metadata(&self.gate_marker) {
-            Ok(_) => Some("the gate's end-to-end run is on".to_string()),
+            Ok(_) => Some(Hold::new("the gate's end-to-end run is on")),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => Some(held("the gate's marker", &unreadable(&e))),
+            Err(e) => Some(failed_check("the gate's marker", UNREADABLE, &e)),
         }
     }
 
     /// Why free space on the volume holds admission, if it does: it is below the floor, or it
     /// cannot be read.
-    fn floor_hold(&self) -> Option<String> {
+    fn floor_hold(&self) -> Option<Hold> {
         let floor = self.floor_gib.saturating_mul(GIB);
         match (self.probe.free_bytes)(&self.disk) {
-            Ok(free) if free < floor => Some(below_floor(free, self.floor_gib)),
+            Ok(free) if free < floor => Some(below_floor(free)),
             Ok(_) => None,
-            Err(e) => Some(held("free space on the build volume", &unreadable(&e))),
+            Err(e) => Some(failed_check(
+                "free space on the build volume",
+                UNREADABLE,
+                &e,
+            )),
         }
     }
 
     /// Why the lock root holds admission, if it does: this process may not make a folder in it.
     /// It asks the system and makes nothing, so a read-only volume or a root without write
     /// access is named here, not met as a failed take.
-    fn root_hold(&self) -> Option<String> {
+    fn root_hold(&self) -> Option<Hold> {
         writable(&self.lock_root)
             .err()
-            .map(|e| held("the lock root", &format!("cannot be written ({e})")))
+            .map(|e| failed_check("the lock root", "cannot be written", &e))
     }
 
     /// Why admission is held, if it is, before the slots are counted: the gate, the volume, the
     /// lock root and the floor, the floor last so a take reads it just before its first creation.
-    fn admission_hold(&self) -> Option<String> {
+    fn admission_hold(&self) -> Option<Hold> {
         if let Some(reason) = self.gate_hold() {
             return Some(reason);
         }
@@ -206,37 +220,39 @@ impl LockSlots {
 
     /// The volume is a mounted folder and the lock root is a folder on it.
     fn volume_ready(&self) -> Result<(), Doubt> {
-        let volume = |why: String| Doubt::new("the build volume", &self.disk, why);
+        let volume = |why: Why| Doubt::new("the build volume", &self.disk, why);
         folder(&self.disk).map_err(volume)?;
         let device = (self.probe.device)(&self.disk).map_err(|e| volume(unreadable(&e)))?;
         let Some(parent) = self.disk.parent() else {
-            return Err(volume(
-                "has no parent folder, so its mount cannot be told".to_string(),
-            ));
+            return Err(volume((
+                "has no parent folder, so its mount cannot be told",
+                None,
+            )));
         };
         let parent_device = (self.probe.device)(parent).map_err(|e| {
-            volume(format!(
-                "cannot be told mounted: its parent folder {}",
-                unreadable(&e)
+            volume((
+                "cannot be told mounted: its parent folder cannot be read",
+                Some(e.to_string()),
             ))
         })?;
         if device == parent_device {
-            return Err(volume(
-                "is not mounted: it lies on its parent folder's device".to_string(),
-            ));
+            return Err(volume((
+                "is not mounted: it lies on its parent folder's device",
+                None,
+            )));
         }
-        let root = |why: String| Doubt::new("the lock root", &self.lock_root, why);
+        let root = |why: Why| Doubt::new("the lock root", &self.lock_root, why);
         folder(&self.lock_root).map_err(root)?;
         let root_device = (self.probe.device)(&self.lock_root).map_err(|e| root(unreadable(&e)))?;
         if root_device != device {
-            return Err(root("is not on the build volume".to_string()));
+            return Err(root(("is not on the build volume", None)));
         }
         Ok(())
     }
 }
 
 impl Slots for LockSlots {
-    fn hold(&self) -> Option<String> {
+    fn hold(&self) -> Option<Hold> {
         if let Some(reason) = self.admission_hold() {
             return Some(reason);
         }
@@ -247,13 +263,13 @@ impl Slots for LockSlots {
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 // A denial on the root is named by the root check above; this names any other
                 // failure to read a slot.
-                Err(e) => return Some(held("a slot's lock", &unreadable(&e))),
+                Err(e) => return Some(failed_check("a slot's lock", UNREADABLE, &e)),
             }
         }
         if taken < LOCK_DIRS.len() {
             return None;
         }
-        Some(format!("all {} slots busy", LOCK_DIRS.len()))
+        Some(Hold::new(format!("all {} slots busy", LOCK_DIRS.len())))
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
@@ -346,14 +362,17 @@ fn writable(dir: &Path) -> io::Result<()> {
 }
 
 /// `path` is an existing folder; otherwise why not, as words that follow its name.
-fn folder(path: &Path) -> Result<(), String> {
+fn folder(path: &Path) -> Result<(), Why> {
     match fs::metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err("is not a folder".to_string()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Err("is missing".to_string()),
+        Ok(_) => Err(("is not a folder", None)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(("is missing", None)),
         Err(e) => Err(unreadable(&e)),
     }
 }
+
+/// The words for a check that could not read its place.
+const UNREADABLE: &str = "cannot be read";
 
 /// Why a check that could not answer, or a missing place, holds admission: `what` and `why`,
 /// never a path.
@@ -361,13 +380,23 @@ fn held(what: &str, why: &str) -> String {
     format!("{what} {why}, so nothing is admitted")
 }
 
-fn unreadable(e: &io::Error) -> String {
-    format!("cannot be read ({e})")
+/// A hold for a check that failed with `e`: fixed words for every session, the system error for
+/// the operator's audit.
+fn failed_check(what: &str, why: &str, e: &io::Error) -> Hold {
+    Hold::with_detail(held(what, why), e.to_string())
 }
 
-fn below_floor(free: u64, floor_gib: u64) -> String {
-    let free_gib = free / GIB;
-    format!("free space on the build volume is {free_gib} GiB, below the floor of {floor_gib} GiB")
+fn unreadable(e: &io::Error) -> Why {
+    (UNREADABLE, Some(e.to_string()))
+}
+
+/// Every session's list and wait lines show this fixed text: the measured free space would be a
+/// bound on the floor, which is the service's setting, so only the operator's audit keeps it.
+fn below_floor(free: u64) -> Hold {
+    Hold::with_detail(
+        "free space on the build volume is below the service's floor",
+        format!("{} GiB free", free / GIB),
+    )
 }
 
 /// The id of the device that holds `path`, following a symbolic link.
@@ -499,14 +528,15 @@ mod tests {
         fs::read_to_string(dir.join(HOLDER_FILE)).unwrap()
     }
 
-    /// A hold reason, checked to name no path of the owned folder.
+    /// A hold reason, checked to name no path of the owned folder and no system error.
     fn hold_of(p: &Place, s: &LockSlots) -> Option<String> {
-        let reason = s.hold();
+        let reason = s.hold().map(|hold| hold.reason);
         if let Some(reason) = &reason {
             assert!(
                 !reason.contains(p.root.to_str().unwrap()),
                 "the reason names a path: {reason}"
             );
+            assert!(!reason.contains('('), "the reason holds an error: {reason}");
         }
         reason
     }
@@ -950,7 +980,11 @@ mod tests {
             "nothing was made"
         );
         let reason = hold_of(&p, &s).unwrap();
-        assert!(reason.contains("below the floor of 25 GiB"), "{reason}");
+        assert!(reason.contains("below the service's floor"), "{reason}");
+        assert!(
+            !reason.contains("25"),
+            "the floor is the service's setting: {reason}"
+        );
         FREE.store(25 * GIB, Ordering::SeqCst);
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         assert_eq!(holder_of(&slot), line, "exactly the floor admits");
@@ -1012,14 +1046,26 @@ mod tests {
     fn free_space_below_the_floor_or_unreadable_holds_admission() {
         let p = place();
         let reason = hold_of(&p, &slots(&p).with_probe(probe(scarce))).unwrap();
-        assert!(
-            reason.contains("24 GiB") && reason.contains("below the floor of 25 GiB"),
-            "{reason}"
+        assert_eq!(
+            reason,
+            "free space on the build volume is below the service's floor"
         );
+        // The measured space would bound the floor, so only the operator's detail holds it.
+        let detail = slots(&p).with_probe(probe(scarce)).hold().unwrap().detail;
+        assert_eq!(detail.as_deref(), Some("24 GiB free"));
         let reason = hold_of(&p, &slots(&p).with_probe(probe(unreadable))).unwrap();
+        assert!(reason.contains("cannot be read"), "{reason}");
+        assert!(!reason.contains("statvfs failed"), "{reason}");
+        let detail = slots(&p)
+            .with_probe(probe(unreadable))
+            .hold()
+            .unwrap()
+            .detail;
         assert!(
-            reason.contains("cannot be read") && reason.contains("statvfs failed"),
-            "{reason}"
+            detail
+                .as_deref()
+                .is_some_and(|d| d.contains("statvfs failed")),
+            "{detail:?}"
         );
     }
 

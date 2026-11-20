@@ -20,11 +20,13 @@ use tempfile::TempDir;
 use xtask::heavy_queue::Config;
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
-use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, OtherRuns, Reply};
+use xtask::heavy_queue::protocol::{
+    self, CAPACITY_HELD, Client, ClientError, ListView, Op, OtherRuns, Reply,
+};
 use xtask::heavy_queue::request::{Facts, JobEnv, JobsCap, Request};
 use xtask::heavy_queue::service::{
-    self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartError, StartRun,
-    TakeError,
+    self, AUDIT_FILE, Completion, FactsReader, Hold, Parts, Runner, Service, Slots, StartError,
+    StartRun, TakeError,
 };
 use xtask::heavy_queue::store::{self, RunId, State};
 
@@ -38,6 +40,10 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// fails a test in seconds.
 const READ_LIMIT: Duration = Duration::from_secs(15);
 const DROPPED: &str = "the runner dropped the run without reporting its end";
+/// The fixed end reason of a failed admission; the `admission-failed` audit line keeps why.
+const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
+/// The fixed end reason of an uncertain start; the `start-failed` audit line keeps the runner's.
+const START_FAILED: &str = "start failed: the operator's audit log has the detail";
 
 /// What the fixture runner does with the next start, instead of keeping its completion.
 enum Misbehave {
@@ -185,7 +191,7 @@ impl FakeSlots {
 }
 
 impl Slots for FakeSlots {
-    fn hold(&self) -> Option<String> {
+    fn hold(&self) -> Option<Hold> {
         let state = self.state.lock().unwrap();
         if state.panic_hold {
             // Unlocked first, so the panic poisons nothing the test reads.
@@ -196,7 +202,7 @@ impl Slots for FakeSlots {
             .slots
             .iter()
             .all(Option::is_some)
-            .then(|| format!("all {} slots busy", state.slots.len()))
+            .then(|| Hold::new(format!("all {} slots busy", state.slots.len())))
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
@@ -282,7 +288,7 @@ impl FactsReader for FakeFacts {
             build_folder_is_dir,
             config_jobs: Ok(JobsCap {
                 jobs: 6,
-                from: request.checkout.join(".hylla/cargo-build.toml"),
+                from: PathBuf::from(".hylla/cargo-build.toml"),
             }),
             unreadable: Vec::new(),
             service_env,
@@ -859,6 +865,7 @@ fn a_waiting_client_is_woken_by_the_run_ending() {
             state: State::Failed,
             code: Some(3),
             reason: None,
+            held: None,
         }
     );
     let sent = proxy.sent();
@@ -933,6 +940,7 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
             state: State::Ok,
             code: Some(0),
             reason: None,
+            held: None,
         }
     );
     let result = Op::RunResult {
@@ -940,8 +948,8 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
         id: a,
     };
     match h.client().call(&result).unwrap() {
-        Reply::RunResult { meta } => {
-            assert_eq!((meta.state, meta.code), (State::Ok, Some(0)));
+        Reply::RunResult { run } => {
+            assert_eq!((run.state, run.code), (State::Ok, Some(0)));
         }
         other => panic!("result gave {other:?}"),
     }
@@ -1394,18 +1402,33 @@ fn a_failed_slot_take_ends_the_run_and_keeps_its_claim_until_a_reconcile_on_proo
             state: State::Cancelled,
             code: None,
             reason: Some(reason),
-        } if id == a => assert!(reason.contains("taking a slot failed"), "{reason}"),
+            held: Some(held),
+        } if id == a => {
+            assert_eq!(reason, ADMISSION_FAILED);
+            assert_eq!(held, CAPACITY_HELD);
+        }
         other => panic!("the failed take did not end the wait: {other:?}"),
     }
-    // A failed take may have left its lock in place: nothing affirms the slot is free.
+    // A failed take may have left its lock in place: nothing affirms the slot is free. The
+    // requester hears only that capacity is held; the audit line keeps the take's error and why.
     let view = h.list();
     assert_eq!(ids(&view.held), vec![a], "{view:?}");
-    assert!(
-        view.held[0]
-            .held
-            .as_deref()
-            .is_some_and(|why| why.contains("may be left in place")),
+    assert_eq!(
+        view.held[0].held.as_deref(),
+        Some(CAPACITY_HELD),
         "{view:?}"
+    );
+    let failed = h.audit_events("admission-failed");
+    assert!(
+        failed.iter().any(|line| {
+            line["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("taking a slot failed"))
+                && line["held"]
+                    .as_str()
+                    .is_some_and(|held| held.contains("may be left in place"))
+        }),
+        "{failed:?}"
     );
     assert!(
         view.queued.is_empty() && view.running.is_empty(),
@@ -1492,9 +1515,16 @@ fn a_slot_take_that_panics_ends_its_run_keeps_its_claim_and_stops_the_scheduler(
             state: State::Cancelled,
             reason: Some(reason),
             ..
-        } if id == a => assert!(reason.contains("taking a slot panicked"), "{reason}"),
+        } if id == a => assert_eq!(reason, ADMISSION_FAILED),
         other => panic!("the panicking take did not end the wait: {other:?}"),
     }
+    let failed = h.audit_events("admission-failed");
+    assert!(
+        failed.iter().any(|line| line["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("taking a slot panicked"))),
+        "{failed:?}"
+    );
     eventually("the list shows the scheduler stopped", || {
         h.list().scheduler.is_some()
     });
@@ -1527,6 +1557,7 @@ fn a_run_whose_runner_lets_go_of_it_ends_its_wait_and_keeps_its_slot_held() {
         state: State::Failed,
         code: None,
         reason: Some(DROPPED.into()),
+        held: Some(CAPACITY_HELD.into()),
     };
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     h.runner.wait_starts(1);
@@ -1550,7 +1581,7 @@ fn a_run_whose_runner_lets_go_of_it_ends_its_wait_and_keeps_its_slot_held() {
         view.held
             .iter()
             .chain(&bo_view.held)
-            .all(|r| r.held.as_deref() == Some(DROPPED)),
+            .all(|r| r.held.as_deref() == Some(CAPACITY_HELD)),
         "{view:?} {bo_view:?}"
     );
     let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
@@ -1566,21 +1597,22 @@ fn a_runner_that_panics_ends_its_wait_keeps_its_slot_and_the_queue_goes_on() {
     let h = Harness::new(&["ada", "bo"], 2).start(None);
     h.runner.misbehave(Misbehave::Panic);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
-    let panicked = "start failed: the runner panicked";
     assert_eq!(
         h.wait("ada", a, None),
         Reply::End {
             id: a,
             state: State::Failed,
             code: None,
-            reason: Some(panicked.into()),
+            reason: Some(START_FAILED.into()),
+            held: Some(CAPACITY_HELD.into()),
         }
     );
+    assert_start_failure_audited(&h, a, "the runner panicked");
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
     assert_eq!(h.runner.wait_starts(2), vec![a, b]);
     let view = h.list();
     assert_eq!(ids(&view.held), vec![a], "{view:?}");
-    assert_eq!(view.held[0].held.as_deref(), Some(panicked));
+    assert_eq!(view.held[0].held.as_deref(), Some(CAPACITY_HELD));
     let takes = h.slots.state.lock().unwrap().takes.clone();
     assert_eq!(
         takes.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
@@ -1603,21 +1635,33 @@ fn a_start_error_ends_the_wait_and_keeps_the_slot_held() {
     let h = Harness::new(&["ada"], 1).start(None);
     h.runner.misbehave(Misbehave::Uncertain);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
-    let refused = "start failed: the spawn was refused";
     assert_eq!(
         h.wait("ada", a, None),
         Reply::End {
             id: a,
             state: State::Failed,
             code: None,
-            reason: Some(refused.into()),
+            reason: Some(START_FAILED.into()),
+            held: Some(CAPACITY_HELD.into()),
         }
     );
+    assert_start_failure_audited(&h, a, "the spawn was refused");
     let view = h.list();
     assert_eq!(ids(&view.held), vec![a], "{view:?}");
-    assert_eq!(view.held[0].held.as_deref(), Some(refused));
+    assert_eq!(view.held[0].held.as_deref(), Some(CAPACITY_HELD));
     assert!(h.slots.hold().is_some(), "the one slot stays held");
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+/// The `start-failed` audit line of `id` keeps the runner's own reason `why`.
+fn assert_start_failure_audited(h: &Harness, id: RunId, why: &str) {
+    let failed = h.audit_events("start-failed");
+    assert!(
+        failed
+            .iter()
+            .any(|line| line["id"] == id.to_string() && line["reason"] == why),
+        "{failed:?}"
+    );
 }
 
 const MAY_LIVE: &str = "the process group may still have members";
@@ -1636,6 +1680,7 @@ fn an_exit_the_runner_cannot_confirm_reports_its_code_and_keeps_the_slot_held() 
             state: State::Ok,
             code: Some(0),
             reason: None,
+            held: Some(CAPACITY_HELD.into()),
         }
     );
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
@@ -1646,7 +1691,11 @@ fn an_exit_the_runner_cannot_confirm_reports_its_code_and_keeps_the_slot_held() 
     assert_eq!(view.others.queued, 1, "{view:?}");
     assert_eq!(ids(&h.list_as(&h.cred("bo")).queued), vec![b]);
     assert_eq!(ids(&view.held), vec![a]);
-    assert_eq!(view.held[0].held.as_deref(), Some(MAY_LIVE));
+    assert_eq!(view.held[0].held.as_deref(), Some(CAPACITY_HELD));
+    assert!(
+        !serde_json::to_string(&view).unwrap().contains(MAY_LIVE),
+        "the runner's reason stays with the operator: {view:?}"
+    );
     assert_eq!(h.runner.starts(), 1);
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
 }
@@ -1931,8 +1980,15 @@ fn a_wait_whose_credential_is_revoked_meanwhile_gets_a_denial_not_the_end() {
         waiter.join("the revoked wait"),
         "a wait whose credential was revoked",
     );
-    assert!(reason.contains("revoked"), "{reason}");
-    assert_eq!(h.audit_events("identity-refused").len(), 1);
+    assert_eq!(reason, "credential refused");
+    let refused = h.audit_events("identity-refused");
+    assert_eq!(refused.len(), 1);
+    assert!(
+        refused[0]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("revoked")),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -1977,17 +2033,25 @@ fn a_revoked_or_unknown_credential_is_refused_for_every_request() {
             h.client().call(op).unwrap(),
             "a revoked credential's request",
         );
-        assert!(reason.contains("revoked"), "{op:?}: {reason}");
+        assert_eq!(reason, "credential refused", "{op:?}");
     }
     let reply = h.client().wait(&cred, a, Some(1), |_| {}).unwrap();
-    assert!(denied(reply, "a revoked wait").contains("revoked"));
+    assert_eq!(denied(reply, "a revoked wait"), "credential refused");
     let forged = Op::RunResult {
         credential: Credential::new("forged"),
         id: a,
     };
     let reason = denied(h.client().call(&forged).unwrap(), "a forged credential");
-    assert!(reason.contains("never issued"), "{reason}");
-    assert_eq!(h.audit_events("identity-refused").len(), ops.len() + 2);
+    assert_eq!(reason, "credential refused");
+    // The issuer's own words reach only the operator's audit.
+    let refused = h.audit_events("identity-refused");
+    assert_eq!(refused.len(), ops.len() + 2);
+    let detail = |text: &str| {
+        refused
+            .iter()
+            .any(|line| line["detail"].as_str().is_some_and(|d| d.contains(text)))
+    };
+    assert!(detail("revoked") && detail("never issued"), "{refused:?}");
     assert_eq!(h.runner.starts(), 1);
     h.runner.finish(a, 0);
 }
@@ -2048,10 +2112,8 @@ fn a_list_shows_another_sessions_live_and_queued_runs_only_as_counts() {
 
     let own = h.list();
     assert_eq!(ids(&own.running), vec![a]);
-    assert_eq!(
-        own.running[0].slot.as_deref(),
-        Some(Path::new("/fake-slot-0"))
-    );
+    let shown = serde_json::to_string(&own).unwrap();
+    assert!(!shown.contains("fake-slot"), "a row names no slot: {shown}");
     assert!(own.queued.is_empty(), "{own:?}");
 
     let bo = h.list_as(&h.cred("bo"));
@@ -2170,11 +2232,21 @@ fn a_submit_the_run_counter_cannot_number_safely_is_denied_and_audited_once() {
 
     fs::remove_file(&counter).unwrap();
     let reason = denied(h.submit("bo", "k1", CHECK, &[]), "a submit with no counter");
-    assert!(reason.contains("is missing"), "{reason}");
-    assert!(reason.contains("restarts"), "{reason}");
+    // The requester hears a fixed text; why goes only to the operator's audit detail.
+    assert!(
+        reason.starts_with("the store cannot give out a run number now"),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains(&*h.config.state_dir.to_string_lossy()),
+        "{reason}"
+    );
     let denials = h.audit_events("denied");
     assert_eq!(denials.len(), 1, "{denials:?}");
     assert_eq!(denials[0]["reason"], reason.as_str());
+    let detail = denials[0]["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("is missing"), "{detail}");
+    assert!(detail.contains("restarts"), "{detail}");
     assert!(!counter.exists(), "a refused submit writes no counter");
 
     // A counter set back to a number already given out gets the same refusal.
@@ -2183,8 +2255,14 @@ fn a_submit_the_run_counter_cannot_number_safely_is_denied_and_audited_once() {
         h.submit("bo", "k2", CHECK, &[]),
         "a submit with a counter set back",
     );
-    assert!(reason.contains("went back"), "{reason}");
-    assert_eq!(h.audit_events("denied").len(), 2);
+    assert!(
+        reason.starts_with("the store cannot give out a run number now"),
+        "{reason}"
+    );
+    let denials = h.audit_events("denied");
+    assert_eq!(denials.len(), 2);
+    let detail = denials[1]["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("went back"), "{detail}");
     assert_eq!(h.audit_events("submitted").len(), 1);
     assert_eq!(store::read_epoch(&h.config.state_dir).unwrap(), epoch);
     assert_eq!(h.runner.starts(), 1);
@@ -2375,7 +2453,7 @@ fn a_credential_revoked_while_the_wait_sends_status_lines_is_denied_before_the_e
         waiter.join("the wait revoked mid-stream"),
         "a wait whose credential was revoked between status lines",
     );
-    assert!(reason.contains("revoked"), "{reason}");
+    assert_eq!(reason, "credential refused");
     // The run has not ended: the denial came from a status line's own check.
     let same_session = h.intruder("ada-requester", "ada");
     let view = h.list_as(&same_session);

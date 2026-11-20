@@ -104,7 +104,11 @@ fn an_accepted_cancel_ends_cancelled_even_on_exit_0_and_keeps_the_slot() {
     assert!(slots.held[0].is_some());
     assert_eq!(slots.takes[0].0, 0);
     drop(slots);
-    assert_eq!(h.list().held[0].slot, Some(slot_path(0)));
+    assert_eq!(m.slot, Some(slot_path(0)));
+    assert_eq!(
+        h.list().held[0].held.as_deref(),
+        Some(protocol::CAPACITY_HELD)
+    );
 }
 
 #[test]
