@@ -149,6 +149,22 @@ pub trait Runner: Send + Sync {
     }
 }
 
+/// Why a slot take failed, split by whether a lock of the run's may stand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakeError {
+    /// The run itself cannot take a slot (its holder text cannot name a lock), so nothing was
+    /// made: the run holds no claim and ends. The text says why; it is that run's own end reason.
+    Refused(String),
+    /// The take failed for a cause outside the run, such as a lock root that refuses a folder or a
+    /// holder file that could not be written, and made nothing or removed what it made: the run
+    /// holds no claim and stays queued, held with this text. Every session sees it, so it names
+    /// no holder, line or path.
+    Failed(String),
+    /// A lock the take made may still stand, at `slot` when the take knows which, so the run's
+    /// claim is kept and never freed without proof.
+    Uncertain { slot: Option<PathBuf>, why: String },
+}
+
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
@@ -156,9 +172,12 @@ pub trait Slots: Send + Sync {
     /// or path.
     fn hold(&self) -> Option<String>;
     /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
-    /// slot and the exact line written into its lock, or `None` when none is free and nothing was
-    /// taken. An error may have left a lock in place, so the run's claim is then kept.
-    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, String>;
+    /// slot and the exact line written into its lock, or `None` when every slot is busy or a hold
+    /// set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing and
+    /// ends the admission with no claim; a [`TakeError::Failed`] took nothing and holds the run
+    /// with its reason; a [`TakeError::Uncertain`] may have left a lock in place, so the run's
+    /// claim is kept.
+    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError>;
     /// Frees `slot` only if its lock still carries `line`.
     fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String>;
     /// Whether the lock of `slot` still carries exactly `line`. False when the lock is free or
@@ -619,8 +638,9 @@ struct Queued {
 enum Claim {
     /// No lock of the run's was taken.
     Nothing,
-    /// A slot take failed, so a lock of the run's may be left in place; with the take's error.
-    Unknown(String),
+    /// A slot take failed, so a lock of the run's may be left in place: at `slot` when the take
+    /// knows which, with the take's error.
+    Unknown { slot: Option<PathBuf>, why: String },
     /// The slot and the lock line the take returned.
     Taken(PathBuf, String),
 }
@@ -1007,8 +1027,10 @@ impl Shared {
     }
 
     /// One try at the head: admitting is recorded before the slot is taken, the slot and its lock
-    /// line after, then spawning. A failed write or a failed take ends the head's admission
-    /// at once, so a failure is audited once and never blocks the runs behind it. A claim the run
+    /// line after, then spawning. A failed write, a refused take or a take that may have left a
+    /// lock ends the head's admission at once, so a failure is audited once and never blocks the
+    /// runs behind it. A take that failed for a cause outside the run and left nothing holds the
+    /// head with that reason instead, so one lasting cause ends no run. A claim the run
     /// may hold is kept: never freed here, so no lock is released twice or left unaccounted for.
     fn try_admit(self: &Arc<Self>, inner: &mut Inner) -> Admission {
         let Some(&id) = inner.queue.front() else {
@@ -1060,36 +1082,40 @@ impl Shared {
             // panics is not trusted with the next run.
             let why = "taking a slot panicked";
             let e = anyhow!("{why}");
-            self.fail_admission(inner, id, Claim::Unknown(why.into()), &e, now);
+            let claim = Claim::Unknown {
+                slot: None,
+                why: why.into(),
+            };
+            self.fail_admission(inner, id, claim, &e, now);
             self.scheduler_stopped(inner, why.into());
             return Admission::Idle;
         };
         let (slot, line) = match taken {
             Ok(Some(taken)) => taken,
             Ok(None) => {
-                // The take says nothing was taken, so no lock of this run is open.
-                let undone = inner.store.mark_released(id, now).and_then(|()| {
-                    inner
-                        .store
-                        .set_state(id, State::Queued, Change::default(), now)
-                });
-                if let Err(e) = undone {
-                    self.fail_admission(inner, id, Claim::Nothing, &e, now);
-                    return Admission::Next;
-                }
                 // A take rechecks what the hold check read, so a hold that set in between (the
                 // floor, the gate marker, the volume) is the true reason.
-                let reason = match self.slots_hold() {
-                    Ok(Some(reason)) => reason,
-                    _ => "no free slot".to_string(),
-                };
-                self.set_hold(inner, id, reason);
-                return Admission::Idle;
+                return self.hold_head(inner, id, None, now);
+            }
+            // Nothing of the run's stands, and the cause lies outside it, so the run waits held
+            // with the reason, audited, rather than every queued run ending on one lasting cause.
+            Err(TakeError::Failed(why)) => {
+                let reason = format!("taking a slot failed and left no lock: {why}");
+                return self.hold_head(inner, id, Some(reason), now);
+            }
+            // The run itself can never take a slot, so it ends with no claim, its reason audited.
+            Err(TakeError::Refused(why)) => {
+                let e = anyhow!("taking a slot was refused and left no lock: {why}");
+                self.fail_admission(inner, id, Claim::Nothing, &e, now);
+                return Admission::Next;
             }
             // A failed take may have left its lock in place, so the claim is kept.
-            Err(e) => {
-                let e = anyhow!("taking a slot failed: {e}");
-                let claim = Claim::Unknown(format!("{e:#}"));
+            Err(TakeError::Uncertain { slot, why }) => {
+                let e = anyhow!("taking a slot failed: {why}");
+                let claim = Claim::Unknown {
+                    slot,
+                    why: format!("{e:#}"),
+                };
                 self.fail_admission(inner, id, claim, &e, now);
                 return Admission::Next;
             }
@@ -1201,12 +1227,12 @@ impl Shared {
                 at: now,
                 why: error.clone(),
             }),
-            Claim::Nothing | Claim::Unknown(_) => None,
+            Claim::Nothing | Claim::Unknown { .. } => None,
         };
         let (slot, line, held) = match claim {
             Claim::Nothing => (None, None, None),
-            Claim::Unknown(why) => (
-                None,
+            Claim::Unknown { slot, why } => (
+                slot,
                 None,
                 Some(format!(
                     "{why}; a lock of {id} may be left in place, so the claim is held; no proof \
@@ -1329,6 +1355,32 @@ impl Shared {
                 reason,
             },
         );
+    }
+
+    /// Puts the head `id`, whose take left no lock, back in the queue and holds it with `reason`,
+    /// or with the slots' own hold when none is given.
+    fn hold_head(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        reason: Option<String>,
+        now: u64,
+    ) -> Admission {
+        let undone = inner.store.mark_released(id, now).and_then(|()| {
+            inner
+                .store
+                .set_state(id, State::Queued, Change::default(), now)
+        });
+        if let Err(e) = undone {
+            self.fail_admission(inner, id, Claim::Nothing, &e, now);
+            return Admission::Next;
+        }
+        let reason = reason.unwrap_or_else(|| match self.slots_hold() {
+            Ok(Some(reason)) => reason,
+            _ => "no free slot".to_string(),
+        });
+        self.set_hold(inner, id, reason);
+        Admission::Idle
     }
 
     fn set_hold(&self, inner: &mut Inner, id: RunId, reason: String) {

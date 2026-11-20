@@ -8,7 +8,8 @@
 //! that file is missing, unreadable or unparsable, has any other key, or its value is not an
 //! absolute path to an existing folder with no `..` part. Every run prints the lock paths it uses.
 //! A hand-made lock with those names excludes this tool and the other way round. Creating the
-//! folder is the atomic step: it fails when the folder exists.
+//! folder is the atomic step: it fails when the folder exists. The holder line is written to a
+//! temporary file in the new folder and renamed into place, so a holder file is never a part line.
 //!
 //! Two checkouts whose files name different folders do not exclude each other. That is a wrong
 //! machine setting, which the printed lock path shows; the tool cannot detect it alone.
@@ -21,7 +22,7 @@
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::BuildHasher;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +45,9 @@ const ROOT_EXAMPLE: &str = r#"lock_root = "/Volumes/HyllaBuild""#;
 
 /// The file inside the lock folder that names its holder.
 pub const HOLDER_FILE: &str = "holder";
+
+/// The file a take writes the holder line to before renaming it to [`HOLDER_FILE`].
+pub const HOLDER_TEMP: &str = "holder.part";
 
 /// How long `--wait` sleeps between two tries.
 const POLL: Duration = Duration::from_secs(1);
@@ -93,8 +97,8 @@ remove the lock by hand once that process is gone.
 Ownership is cooperative. Among participants that never remove or replace a lock they do not
 hold, this tool removes only its own lock. It is no guarantee against a process that rewrites
 a held lock. A stale lock, left when its holder died by a signal it could not catch (Ctrl-C,
-kill, a closed terminal), is removed by a person or by its owner: remove <lock>/holder, then
-the folder.";
+kill, a closed terminal), is removed by a person or by its owner: remove <lock>/holder, and
+<lock>/holder.part if a take stopped between writing its line and renaming it, then the folder.";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -313,6 +317,7 @@ impl Release {
 /// The held lock. Dropping it releases it, so a panic while the program runs still frees the
 /// turn; [`Lock::release`] does the same and says what happened; [`Lock::keep`] disarms it.
 #[must_use = "the lock is released when the guard drops"]
+#[derive(Debug)]
 pub struct Lock {
     dir: PathBuf,
     line: String,
@@ -375,31 +380,158 @@ fn token() -> u64 {
     RandomState::new().hash_one(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Takes the lock at `dir` for `name`, or `None` when the folder already exists.
-pub fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
-    match fs::create_dir(dir) {
+/// The file operations a take and its cleanup use. A test gives its own, so a failed write, a
+/// failed rename or a failed cleanup needs no broken disk.
+#[derive(Debug, Clone, Copy)]
+pub struct LockOps {
+    pub create_dir: fn(&Path) -> io::Result<()>,
+    /// Writes the whole text to a new file and makes it durable.
+    pub write: fn(&Path, &[u8]) -> io::Result<()>,
+    pub rename: fn(&Path, &Path) -> io::Result<()>,
+    pub remove_file: fn(&Path) -> io::Result<()>,
+    pub remove_dir: fn(&Path) -> io::Result<()>,
+}
+
+impl LockOps {
+    /// The real file system.
+    pub const SYSTEM: Self = Self {
+        create_dir,
+        write: write_synced,
+        rename,
+        remove_file,
+        remove_dir,
+    };
+}
+
+fn create_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir(dir)
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    fs::remove_dir(dir)
+}
+
+/// Writes `text` to a new file at `path` and syncs it, so a rename of it never shows a short file.
+fn write_synced(path: &Path, text: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(text)?;
+    file.sync_all()
+}
+
+/// What one try at one slot came to, judged from that try's own folder creation and writes. Its
+/// texts name files by their names in the lock folder, never by path, so the queue may show them.
+#[derive(Debug)]
+pub enum TakeOutcome {
+    /// The folder was made and its holder file reads this take's full line.
+    Taken(Lock),
+    /// The folder exists: another holder has the slot. Nothing was touched.
+    Busy,
+    /// Creating the folder failed for another reason than that it exists, so nothing was made.
+    FailedBeforeCreate(io::Error),
+    /// The folder was made, putting the holder file in place failed, and the cleanup removed the
+    /// folder again: nothing of this take stands. The text names the failure.
+    Undone(String),
+    /// The folder was made, putting the holder file in place failed, and the cleanup failed too,
+    /// so a folder of this take may still stand at `slot`, with a partial temporary file or even
+    /// a holder file in it. Only a person or a recorded proof may free it.
+    Uncertain { slot: PathBuf, why: String },
+}
+
+/// Tries to take the lock at `dir` for `name`. The holder line goes to [`HOLDER_TEMP`] inside
+/// the new folder and is renamed to [`HOLDER_FILE`], so the holder file is the full line or
+/// absent, never part of it. A failed write is cleaned up by removing only what this take made:
+/// its temporary file, then the folder, which a remove refuses while anything else is inside, so
+/// a holder file there is never removed.
+pub fn try_take(dir: &Path, name: &str, ops: &LockOps) -> TakeOutcome {
+    match (ops.create_dir)(dir) {
         Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("creating the lock {}", dir.display())),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return TakeOutcome::Busy,
+        Err(e) => return TakeOutcome::FailedBeforeCreate(e),
     }
     let line = format!("{name} pid={} token={:016x}\n", std::process::id(), token());
+    let temp = dir.join(HOLDER_TEMP);
     let holder = dir.join(HOLDER_FILE);
-    if let Err(e) = fs::write(&holder, &line) {
-        // This process made the folder one step earlier and holds nothing of ours in it yet.
-        // Under the cooperative assumption no one else writes into a lock they do not hold, so
-        // an empty folder is still ours to remove. `remove_dir` fails on a non-empty folder:
-        // a part-written holder file or anything else inside leaves the folder in place.
-        let left = match fs::remove_dir(dir) {
-            Ok(()) => String::new(),
-            Err(r) => format!("; the lock {} was left in place: {r}", dir.display()),
-        };
-        return Err(e).with_context(|| format!("writing {}{left}", holder.display()));
+    let put = (ops.write)(&temp, line.as_bytes())
+        .map_err(|e| format!("writing the holder line to {HOLDER_TEMP}: {e}"))
+        .and_then(|()| {
+            (ops.rename)(&temp, &holder)
+                .map_err(|e| format!("renaming {HOLDER_TEMP} to {HOLDER_FILE}: {e}"))
+        });
+    let why = match put {
+        Ok(()) => {
+            return TakeOutcome::Taken(Lock {
+                dir: dir.to_path_buf(),
+                line,
+                done: false,
+            });
+        }
+        Err(why) => why,
+    };
+    let cleanup = match (ops.remove_file)(&temp) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("removing {HOLDER_TEMP}: {e}")),
     }
-    Ok(Some(Lock {
-        dir: dir.to_path_buf(),
-        line,
-        done: false,
-    }))
+    .and_then(|()| (ops.remove_dir)(dir).map_err(|e| format!("removing the lock folder: {e}")));
+    match cleanup {
+        Ok(()) => TakeOutcome::Undone(why),
+        Err(left) => TakeOutcome::Uncertain {
+            slot: dir.to_path_buf(),
+            why: format!("{why}; the cleanup failed ({left}), so the lock may still stand"),
+        },
+    }
+}
+
+/// The outcome of the first slot of `dirs`, in order, that is not [`TakeOutcome::Busy`], or
+/// `Busy` when every slot is. A try that failed stops the take, so one take never claims two
+/// slots. Each try is [`try_take`]'s atomic folder creation, so two runs never take one slot.
+pub fn take_first(dirs: &[PathBuf], name: &str, ops: &LockOps) -> TakeOutcome {
+    first_try(dirs, name, ops).map_or(TakeOutcome::Busy, |(_, outcome)| outcome)
+}
+
+/// The first slot of `dirs` whose try is not [`TakeOutcome::Busy`], with that outcome; `None`
+/// when every slot is busy.
+fn first_try<'a>(
+    dirs: &'a [PathBuf],
+    name: &str,
+    ops: &LockOps,
+) -> Option<(&'a Path, TakeOutcome)> {
+    dirs.iter().find_map(|dir| match try_take(dir, name, ops) {
+        TakeOutcome::Busy => None,
+        other => Some((dir.as_path(), other)),
+    })
+}
+
+/// [`TakeOutcome`] as heavy-run's command line reports it: the lock, `None` when held, or an
+/// error that names what failed and whether a lock was left in place.
+fn lock_of(dir: &Path, outcome: TakeOutcome) -> Result<Option<Lock>> {
+    match outcome {
+        TakeOutcome::Taken(lock) => Ok(Some(lock)),
+        TakeOutcome::Busy => Ok(None),
+        TakeOutcome::FailedBeforeCreate(e) => {
+            Err(e).with_context(|| format!("creating the lock {}", dir.display()))
+        }
+        TakeOutcome::Undone(why) => bail!("{why}; the lock {} was removed again", dir.display()),
+        TakeOutcome::Uncertain { slot, why } => {
+            bail!("{why}; the lock {} was left in place", slot.display())
+        }
+    }
+}
+
+/// Takes the lock at `dir` for `name`, or `None` when the folder already exists.
+pub fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
+    lock_of(dir, try_take(dir, name, &LockOps::SYSTEM))
 }
 
 /// Who holds the lock at `dir`, as its holder file says.
@@ -430,14 +562,32 @@ pub fn statuses(dirs: &[PathBuf]) -> String {
 }
 
 /// Takes the first free slot of `dirs`, in order, for `name`, or `None` when every slot is held.
-/// Each try is [`take`]'s atomic folder creation, so two runs never take the same slot.
 pub fn take_any(dirs: &[PathBuf], name: &str) -> Result<Option<Lock>> {
-    for dir in dirs {
-        if let Some(lock) = take(dir, name)? {
-            return Ok(Some(lock));
-        }
+    match first_try(dirs, name, &LockOps::SYSTEM) {
+        Some((dir, outcome)) => lock_of(dir, outcome),
+        None => Ok(None),
     }
-    Ok(None)
+}
+
+/// Whether `line` is a whole holder line [`try_take`] writes for `name`: the name, ` pid=` and
+/// digits, ` token=` and sixteen lowercase hex digits, and the closing newline. A line cut short
+/// anywhere, its newline included, is not one.
+pub fn is_holder_line_of(line: &str, name: &str) -> bool {
+    let Some(body) = line.strip_suffix('\n') else {
+        return false;
+    };
+    let Some((rest, token)) = body.rsplit_once(" token=") else {
+        return false;
+    };
+    let Some((found, pid)) = rest.rsplit_once(" pid=") else {
+        return false;
+    };
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    found == name
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && token.len() == 16
+        && token.bytes().all(hex)
 }
 
 /// Runs `command` (a program and its arguments) while holding one slot of `dirs` for `name`.
@@ -982,5 +1132,316 @@ mod tests {
         assert!(parse_args(&args(&["--holder", "--wait", "--", "cargo"])).is_err());
         assert!(parse_args(&args(&["--status", "--holder", "me"])).is_err());
         assert!(parse_args(&args(&["--status", "--", "cargo"])).is_err());
+    }
+
+    /// Writes half of the line, then fails, as a full disk mid-write does.
+    fn write_half_then_fail(path: &Path, text: &[u8]) -> io::Result<()> {
+        fs::write(path, &text[..text.len() / 2])?;
+        Err(io::Error::other("made-up short write"))
+    }
+
+    fn refuse_rename(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::other("made-up rename failure"))
+    }
+
+    fn refuse_remove_dir(_: &Path) -> io::Result<()> {
+        Err(io::Error::other("made-up remove failure"))
+    }
+
+    fn refuse_remove_file(_: &Path) -> io::Result<()> {
+        Err(io::Error::other("made-up remove failure"))
+    }
+
+    fn denied(_: &Path) -> io::Result<()> {
+        Err(io::Error::from(ErrorKind::PermissionDenied))
+    }
+
+    /// A folder creation that reports success and makes nothing.
+    fn lying_create_dir(_: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_take_renames_its_full_line_into_place_and_leaves_no_temporary_file() {
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        let lock = take(dir, "me").unwrap().expect("the lock was free");
+        assert_eq!(
+            names_in(dir),
+            vec![HOLDER_FILE.to_string()],
+            "only the holder file"
+        );
+        let line = fs::read_to_string(dir.join(HOLDER_FILE)).unwrap();
+        assert_eq!(line, lock.line());
+        assert!(is_holder_line_of(&line, "me"), "{line:?}");
+        assert_eq!(
+            status(dir),
+            format!("held: {} by {}", dir.display(), line.trim_end())
+        );
+        assert_eq!(lock.release(), Release::Released);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_take_writes_its_line_to_the_temporary_file_and_renames_it_into_place() {
+        use std::sync::Mutex;
+        static WRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        static RENAMED: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+        fn recording_write(path: &Path, text: &[u8]) -> io::Result<()> {
+            WRITTEN.lock().unwrap().push(path.to_path_buf());
+            write_synced(path, text)
+        }
+        fn recording_rename(from: &Path, to: &Path) -> io::Result<()> {
+            RENAMED
+                .lock()
+                .unwrap()
+                .push((from.to_path_buf(), to.to_path_buf()));
+            fs::rename(from, to)
+        }
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        let ops = LockOps {
+            write: recording_write,
+            rename: recording_rename,
+            ..LockOps::SYSTEM
+        };
+        let TakeOutcome::Taken(lock) = try_take(dir, "me", &ops) else {
+            panic!("the lock was free");
+        };
+        assert_eq!(*WRITTEN.lock().unwrap(), vec![dir.join(HOLDER_TEMP)]);
+        assert_eq!(
+            *RENAMED.lock().unwrap(),
+            vec![(dir.join(HOLDER_TEMP), dir.join(HOLDER_FILE))]
+        );
+        assert_eq!(
+            names_in(dir),
+            vec![HOLDER_FILE.to_string()],
+            "no temporary file"
+        );
+        assert_eq!(lock.release(), Release::Released);
+    }
+
+    #[test]
+    fn a_failed_take_names_its_files_and_no_path() {
+        let (d, dirs) = volume();
+        let shown = d.path().display().to_string();
+        let ops = LockOps {
+            write: write_half_then_fail,
+            ..LockOps::SYSTEM
+        };
+        match try_take(&dirs[0], "me", &ops) {
+            TakeOutcome::Undone(why) => {
+                assert!(why.contains(HOLDER_TEMP), "{why}");
+                assert!(!why.contains(&shown), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let ops = LockOps {
+            write: write_half_then_fail,
+            remove_dir: refuse_remove_dir,
+            ..LockOps::SYSTEM
+        };
+        match try_take(&dirs[0], "me", &ops) {
+            TakeOutcome::Uncertain { why, .. } => assert!(!why.contains(&shown), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let err = lock_of(
+            &dirs[1],
+            try_take(
+                &dirs[1],
+                "me",
+                &LockOps {
+                    write: write_half_then_fail,
+                    ..LockOps::SYSTEM
+                },
+            ),
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("was removed again"), "{text}");
+        assert!(
+            text.contains(&dirs[1].display().to_string()),
+            "the command line names the lock: {text}"
+        );
+    }
+
+    #[test]
+    fn a_held_folder_is_busy_and_untouched() {
+        let (_d, dirs) = volume();
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        assert!(matches!(
+            try_take(&dirs[0], "me", &LockOps::SYSTEM),
+            TakeOutcome::Busy
+        ));
+        held_by(&dirs[1], "other pid=2 token=y\n");
+        assert!(matches!(
+            take_first(&dirs, "me", &LockOps::SYSTEM),
+            TakeOutcome::Busy
+        ));
+        for dir in &dirs {
+            assert_eq!(names_in(dir), vec![HOLDER_FILE.to_string()]);
+        }
+    }
+
+    #[test]
+    fn a_failed_folder_creation_made_nothing() {
+        let (d, dirs) = volume();
+        let ops = LockOps {
+            create_dir: denied,
+            ..LockOps::SYSTEM
+        };
+        match try_take(&dirs[0], "me", &ops) {
+            TakeOutcome::FailedBeforeCreate(e) => {
+                assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{e}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            matches!(
+                take_first(&dirs, "me", &ops),
+                TakeOutcome::FailedBeforeCreate(_)
+            ),
+            "a failed try stops the take"
+        );
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            0,
+            "nothing was made"
+        );
+    }
+
+    #[test]
+    fn a_short_holder_write_with_a_good_cleanup_leaves_nothing() {
+        let (d, dirs) = volume();
+        for ops in [
+            LockOps {
+                write: write_half_then_fail,
+                ..LockOps::SYSTEM
+            },
+            LockOps {
+                rename: refuse_rename,
+                ..LockOps::SYSTEM
+            },
+        ] {
+            match try_take(&dirs[0], "me", &ops) {
+                TakeOutcome::Undone(why) => assert!(why.contains("made-up"), "{why}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "nothing stands");
+        }
+    }
+
+    #[test]
+    fn a_short_holder_write_whose_cleanup_fails_is_uncertain_and_left_in_place() {
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        let ops = LockOps {
+            write: write_half_then_fail,
+            remove_dir: refuse_remove_dir,
+            ..LockOps::SYSTEM
+        };
+        match try_take(dir, "me", &ops) {
+            TakeOutcome::Uncertain { slot, why } => {
+                assert_eq!(&slot, dir);
+                assert!(why.contains("made-up short write"), "{why}");
+                assert!(why.contains("may still stand"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(dir.is_dir(), "the folder stays");
+        assert!(
+            !dir.join(HOLDER_FILE).exists(),
+            "no part line is a holder file"
+        );
+        assert_eq!(
+            status(dir),
+            format!("held: {} by no holder file", dir.display())
+        );
+        let ops = LockOps {
+            write: write_half_then_fail,
+            remove_file: refuse_remove_file,
+            ..LockOps::SYSTEM
+        };
+        assert!(matches!(
+            try_take(&dirs[1], "me", &ops),
+            TakeOutcome::Uncertain { .. }
+        ));
+        assert!(
+            dirs[1].join(HOLDER_TEMP).is_file(),
+            "the part file stays with its folder"
+        );
+        assert!(!dirs[1].join(HOLDER_FILE).exists());
+    }
+
+    #[test]
+    fn a_failed_cleanup_never_removes_another_holders_file() {
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        held_by(dir, "other pid=1 token=x\n");
+        let ops = LockOps {
+            create_dir: lying_create_dir,
+            write: write_half_then_fail,
+            ..LockOps::SYSTEM
+        };
+        assert!(matches!(
+            try_take(dir, "me", &ops),
+            TakeOutcome::Uncertain { .. }
+        ));
+        assert_eq!(names_in(dir), vec![HOLDER_FILE.to_string()]);
+        assert_eq!(
+            fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+            "other pid=1 token=x\n"
+        );
+    }
+
+    #[test]
+    fn the_command_line_names_a_lock_a_failed_take_left_in_place() {
+        let (_d, dirs) = volume();
+        let ops = LockOps {
+            write: write_half_then_fail,
+            remove_dir: refuse_remove_dir,
+            ..LockOps::SYSTEM
+        };
+        let err = lock_of(&dirs[0], try_take(&dirs[0], "me", &ops)).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("was left in place"), "{text}");
+        assert!(text.contains(&dirs[0].display().to_string()), "{text}");
+        let ops = LockOps {
+            create_dir: denied,
+            ..LockOps::SYSTEM
+        };
+        let err = lock_of(&dirs[1], try_take(&dirs[1], "me", &ops)).unwrap_err();
+        assert!(format!("{err:#}").contains("creating the lock"), "{err:#}");
+    }
+
+    #[test]
+    fn only_a_whole_holder_line_of_the_name_counts() {
+        let line = "ada run=r1 pid=7 token=00000000000000ff\n";
+        assert!(is_holder_line_of(line, "ada run=r1"));
+        for cut in 0..line.len() {
+            assert!(
+                !is_holder_line_of(&line[..cut], "ada run=r1"),
+                "{:?}",
+                &line[..cut]
+            );
+        }
+        for other in [
+            "ada run=r12 pid=7 token=00000000000000ff\n",
+            "ada run=r1 pid= token=00000000000000ff\n",
+            "ada run=r1 pid=7 token=00000000000000FF\n",
+            "ada run=r1 pid=7 token=00000000000000ffa\n",
+            "ada run=r1 pid=7x token=00000000000000ff\n",
+        ] {
+            assert!(!is_holder_line_of(other, "ada run=r1"), "{other:?}");
+        }
     }
 }

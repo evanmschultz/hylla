@@ -501,10 +501,10 @@ impl Leftover {
     }
 
     /// Whether a lock's holder line was written for this run, for a lock whose line meta missed.
-    /// The holder text must be followed by a space, so `r1` never matches a line of `r12`.
+    /// Only a whole line in heavy-run's form for this run's holder text counts, so `r1` never
+    /// matches a line of `r12` and a line cut short is never taken as this run's.
     pub fn owns_lock_line(&self, line: &str) -> bool {
-        line.strip_prefix(&self.lock_holder)
-            .is_some_and(|rest| rest.starts_with(' '))
+        crate::heavy_run::is_holder_line_of(line, &self.lock_holder)
     }
 }
 
@@ -2637,15 +2637,26 @@ mod tests {
     fn a_leftover_owns_only_its_own_runs_lock_line() {
         let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
         let leftover = Leftover::of(&meta);
-        assert!(leftover.owns_lock_line("ada run=r1 pid=7 token=00000000000000ff"));
+        assert!(leftover.owns_lock_line("ada run=r1 pid=7 token=00000000000000ff\n"));
         for line in [
-            "ada run=r12 pid=7 token=00000000000000ff",
+            "ada run=r12 pid=7 token=00000000000000ff\n",
             "ada run=r1",
-            "bo run=r1 pid=7 token=00000000000000ff",
-            "ada run=r2 pid=7 token=00000000000000ff",
+            "bo run=r1 pid=7 token=00000000000000ff\n",
+            "ada run=r2 pid=7 token=00000000000000ff\n",
         ] {
             assert!(!leftover.owns_lock_line(line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_leftover_refuses_a_lock_line_cut_short() {
+        let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
+        let leftover = Leftover::of(&meta);
+        let line = "ada run=r1 pid=7 token=00000000000000ff\n";
+        for cut in 0..line.len() {
+            assert!(!leftover.owns_lock_line(&line[..cut]), "{:?}", &line[..cut]);
+        }
+        assert!(leftover.owns_lock_line(line));
     }
 
     #[test]

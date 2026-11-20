@@ -166,7 +166,7 @@ impl Slots for TwoSlots {
             .then(|| "all 2 slots busy".to_string())
     }
 
-    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, String> {
+    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
         let mut state = self.state.lock().unwrap();
         if std::mem::take(&mut state.none_once) {
             return Ok(None);

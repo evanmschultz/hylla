@@ -52,7 +52,7 @@ use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
 use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
 use xtask::heavy_queue::request::{Facts, JobsCap, Request};
-use xtask::heavy_queue::service::{self, FactsReader, Parts, Runner, Service, Slots};
+use xtask::heavy_queue::service::{self, FactsReader, Parts, Runner, Service, Slots, TakeError};
 use xtask::heavy_queue::store::{RunId, State};
 use xtask::heavy_run::{self, HOLDER_FILE};
 
@@ -356,7 +356,7 @@ impl Slots for RecordedSlots {
         self.slots.hold()
     }
 
-    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
+    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
         let taken = self.slots.take(holder)?;
         if let Some((slot, line)) = &taken {
             let event = ("take", slot.clone(), line.clone());

@@ -16,14 +16,22 @@
 //! path while the volume is away would otherwise read the boot disk's free space and hold locks
 //! that the mounted volume then hides.
 //!
-//! Admission is held while the gate's marker exists, while the volume is not mounted, while free
-//! space on it is below the config's floor, and while every slot is taken. A take checks the
-//! marker, the mount and the floor again, since each can change between a hold check and the
-//! take, so the floor holds at the take itself and not only at the hold. A
-//! check that cannot answer (a missing or unreadable volume, lock root, marker or lock folder, or
-//! a failed device or free-space read) holds admission too: doubt never admits a run. There is no
-//! load or CPU check. A hold reason is shown to every session, so it names the check and the
-//! error, never a path, holder or line.
+//! Admission is held while the gate's marker exists, while the volume is not mounted, while the
+//! lock root cannot be written, while free space on it is below the config's floor, and while
+//! every slot is taken. A take checks the marker, the mount, the root and the floor again just
+//! before its first folder creation, since each can change between a hold check and the take, so
+//! the floor holds at the take itself: exactly the floor admits. A check that cannot answer (a
+//! missing or unreadable volume, lock root, marker or lock folder, or a failed device or
+//! free-space read) holds admission too: doubt never admits a run. There is no load or CPU check.
+//! A hold reason is shown to every session, so it names the check and the error, never a path,
+//! holder or line.
+//!
+//! A take's result comes from its own folder creation and writes, never from a listing of the
+//! folders, which another tool may change at any moment. A folder that exists is busy and means
+//! no free slot. A creation that failed otherwise made nothing, and a folder whose holder write
+//! failed and whose cleanup removed it again leaves nothing: either way the run holds no claim
+//! and waits, held with that error. A folder this take made whose holder file could not be put in place, and
+//! whose cleanup failed too, may still stand, so it is a kept claim on that slot.
 
 use std::ffi::CString;
 use std::fs;
@@ -33,10 +41,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, Release};
+use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps, Release, TakeOutcome};
 
 use super::config::Config;
-use super::service::Slots;
+use super::service::{Slots, TakeError};
 
 const GIB: u64 = 1 << 30;
 
@@ -66,6 +74,7 @@ pub struct LockSlots {
     floor_gib: u64,
     gate_marker: PathBuf,
     probe: Probe,
+    ops: LockOps,
 }
 
 /// A check that could not answer or failed: what was checked, where, and why.
@@ -111,12 +120,19 @@ impl LockSlots {
             floor_gib: config.floor_gib,
             gate_marker: config.gate_marker.clone(),
             probe: Probe::SYSTEM,
+            ops: LockOps::SYSTEM,
         }
     }
 
     /// Reads the volumes through `probe`, so a test needs no full disk and no mounted volume.
     pub fn with_probe(mut self, probe: Probe) -> Self {
         self.probe = probe;
+        self
+    }
+
+    /// Takes locks through `ops`, so a test can make a creation, a write or a cleanup fail.
+    pub fn with_lock_ops(mut self, ops: LockOps) -> Self {
+        self.ops = ops;
         self
     }
 
@@ -164,6 +180,30 @@ impl LockSlots {
         }
     }
 
+    /// Why the lock root holds admission, if it does: this process may not make a folder in it.
+    /// It asks the system and makes nothing, so a read-only volume or a root without write
+    /// access is named here, not met as a failed take.
+    fn root_hold(&self) -> Option<String> {
+        writable(&self.lock_root)
+            .err()
+            .map(|e| held("the lock root", &format!("cannot be written ({e})")))
+    }
+
+    /// Why admission is held, if it is, before the slots are counted: the gate, the volume, the
+    /// lock root and the floor, the floor last so a take reads it just before its first creation.
+    fn admission_hold(&self) -> Option<String> {
+        if let Some(reason) = self.gate_hold() {
+            return Some(reason);
+        }
+        if let Err(doubt) = self.volume_ready() {
+            return Some(doubt.hold());
+        }
+        if let Some(reason) = self.root_hold() {
+            return Some(reason);
+        }
+        self.floor_hold()
+    }
+
     /// The volume is a mounted folder and the lock root is a folder on it.
     fn volume_ready(&self) -> Result<(), Doubt> {
         let volume = |why: String| Doubt::new("the build volume", &self.disk, why);
@@ -197,13 +237,7 @@ impl LockSlots {
 
 impl Slots for LockSlots {
     fn hold(&self) -> Option<String> {
-        if let Some(reason) = self.gate_hold() {
-            return Some(reason);
-        }
-        if let Err(doubt) = self.volume_ready() {
-            return Some(doubt.hold());
-        }
-        if let Some(reason) = self.floor_hold() {
+        if let Some(reason) = self.admission_hold() {
             return Some(reason);
         }
         let mut taken = 0;
@@ -211,6 +245,8 @@ impl Slots for LockSlots {
             match fs::symlink_metadata(&dir) {
                 Ok(_) => taken += 1,
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
+                // A denial on the root is named by the root check above; this names any other
+                // failure to read a slot.
                 Err(e) => return Some(held("a slot's lock", &unreadable(&e))),
             }
         }
@@ -220,29 +256,35 @@ impl Slots for LockSlots {
         Some(format!("all {} slots busy", LOCK_DIRS.len()))
     }
 
-    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
-        // Every refusal before `take_any` comes before any folder is made, so nothing was taken.
+    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
         if !heavy_run::valid_name(holder) {
-            return Err(format!("{holder:?} cannot name a lock's holder"));
+            return Err(TakeError::Refused(format!(
+                "{holder:?} cannot name a lock's holder"
+            )));
         }
-        if self.gate_hold().is_some() || self.volume_ready().is_err() || self.floor_hold().is_some()
-        {
+        // The service reads the hold again and shows it, so a hold that set since its check
+        // takes nothing here.
+        if self.admission_hold().is_some() {
             return Ok(None);
         }
-        let dirs = self.dirs();
-        let free_before: Vec<&PathBuf> = dirs.iter().filter(|dir| absent(dir)).collect();
-        match heavy_run::take_any(&dirs, holder) {
-            Ok(lock) => Ok(lock.map(|lock| {
+        match heavy_run::take_first(&self.dirs(), holder, &self.ops) {
+            TakeOutcome::Taken(lock) => {
                 let line = lock.line().to_owned();
                 // From here the service owns the claim, and frees it only by this line.
-                (lock.keep(), line)
-            })),
-            // A take makes only a folder that was free before it. When every one of those is
-            // still absent (a lock root that went away reads so too), no lock of this run
-            // stands, so the run waits for a slot rather than keeping a claim nothing can free.
-            Err(_) if free_before.iter().all(|dir| absent(dir)) => Ok(None),
-            // Otherwise the failed take may have left its lock in place, so the claim is kept.
-            Err(e) => Err(format!("{e:#}")),
+                Ok(Some((lock.keep(), line)))
+            }
+            TakeOutcome::Busy => Ok(None),
+            TakeOutcome::FailedBeforeCreate(e) => Err(TakeError::Failed(format!(
+                "a lock folder could not be made in the lock root ({e})"
+            ))),
+            TakeOutcome::Undone(why) => Err(TakeError::Failed(format!(
+                "the lock's holder file could not be put in place, and the lock was removed \
+                 again: {why}"
+            ))),
+            TakeOutcome::Uncertain { slot, why } => Err(TakeError::Uncertain {
+                slot: Some(slot),
+                why,
+            }),
         }
     }
 
@@ -291,9 +333,16 @@ impl Slots for LockSlots {
     }
 }
 
-/// `path` does not exist; any doubt reads as present.
-fn absent(path: &Path) -> bool {
-    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
+/// This process may make a folder in `dir`: access(2) with write and search, which also names a
+/// read-only volume.
+fn writable(dir: &Path) -> io::Result<()> {
+    let c_path = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "the path holds a NUL byte"))?;
+    // SAFETY: `c_path` is a NUL-terminated path; access(2) only reads it.
+    if unsafe { libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `path` is an existing folder; otherwise why not, as words that follow its name.
@@ -672,24 +721,256 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_take_that_left_nothing_takes_nothing() {
+    fn a_lock_root_that_cannot_be_written_is_a_named_hold_not_a_busy_slot() {
         let p = place();
         let s = slots(&p);
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&p.locks, fs::Permissions::from_mode(0o500)).unwrap();
         }
+        let reason = hold_of(&p, &s);
         let taken = s.take("ada run=r1");
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&p.locks, fs::Permissions::from_mode(0o700)).unwrap();
         }
+        let reason = reason.expect("an unwritable root holds admission");
+        assert!(reason.contains("lock root cannot be written"), "{reason}");
+        assert!(!reason.contains("busy"), "{reason}");
         assert_eq!(
             taken,
             Ok(None),
-            "no folder could be made, so no claim is kept"
+            "the take reads the same hold and makes nothing"
         );
         assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 0);
+        assert_eq!(hold_of(&p, &s), None, "a writable root admits again");
+    }
+
+    /// Writes half of the line, then fails, as a full disk mid-write does.
+    fn write_half_then_fail(path: &Path, text: &[u8]) -> io::Result<()> {
+        fs::write(path, &text[..text.len() / 2])?;
+        Err(io::Error::other("made-up short write"))
+    }
+
+    fn refuse_remove_dir(_: &Path) -> io::Result<()> {
+        Err(io::Error::other("made-up remove failure"))
+    }
+
+    fn denied(_: &Path) -> io::Result<()> {
+        Err(io::Error::from(ErrorKind::PermissionDenied))
+    }
+
+    fn read_only(_: &Path) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EROFS))
+    }
+
+    fn with_ops(p: &Place, ops: LockOps) -> LockSlots {
+        slots(p).with_lock_ops(ops)
+    }
+
+    #[test]
+    fn a_creation_that_fails_before_any_folder_is_an_error_with_no_claim() {
+        let p = place();
+        for create_dir in [denied, read_only] {
+            let s = with_ops(
+                &p,
+                LockOps {
+                    create_dir,
+                    ..LockOps::SYSTEM
+                },
+            );
+            match s.take("ada run=r1") {
+                Err(TakeError::Failed(why)) => {
+                    assert!(why.contains("could not be made"), "{why}");
+                    assert!(!why.contains(p.root.to_str().unwrap()), "{why}");
+                }
+                other => panic!("not a refusal: {other:?}"),
+            }
+            assert_eq!(
+                fs::read_dir(&p.locks).unwrap().count(),
+                0,
+                "nothing was made"
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_holder_write_whose_cleanup_worked_is_an_error_with_nothing_left() {
+        let p = place();
+        let s = with_ops(
+            &p,
+            LockOps {
+                write: write_half_then_fail,
+                ..LockOps::SYSTEM
+            },
+        );
+        match s.take("ada run=r1") {
+            Err(TakeError::Failed(why)) => {
+                assert!(why.contains("made-up short write"), "{why}");
+                assert!(why.contains("removed again"), "{why}");
+                assert!(!why.contains(p.root.to_str().unwrap()), "{why}");
+            }
+            other => panic!("not a refusal: {other:?}"),
+        }
+        assert_eq!(fs::read_dir(&p.locks).unwrap().count(), 0, "nothing stands");
+        assert_eq!(hold_of(&p, &s), None, "both slots are free");
+    }
+
+    #[test]
+    fn a_short_holder_write_whose_cleanup_failed_is_an_uncertain_claim_on_that_slot() {
+        let p = place();
+        let s = with_ops(
+            &p,
+            LockOps {
+                write: write_half_then_fail,
+                remove_dir: refuse_remove_dir,
+                ..LockOps::SYSTEM
+            },
+        );
+        let dirs = s.dirs();
+        match s.take("ada run=r1") {
+            Err(TakeError::Uncertain { slot, why }) => {
+                assert_eq!(slot.as_ref(), Some(&dirs[0]));
+                assert!(why.contains("made-up remove failure"), "{why}");
+            }
+            other => panic!("not an uncertain claim: {other:?}"),
+        }
+        assert!(dirs[0].is_dir(), "the folder stays");
+        assert!(!dirs[1].exists(), "one take never claims a second slot");
+        let err = s
+            .release(&dirs[0], "ada run=r1 pid=7 token=00000000000000ff\n")
+            .unwrap_err();
+        assert!(err.contains("no holder file"), "{err}");
+        assert!(dirs[0].is_dir(), "nothing was released");
+        assert!(
+            s.holds(&dirs[0], "ada run=r1 pid=7 token=00000000000000ff\n")
+                .is_err(),
+            "a folder with no holder file is never read as free"
+        );
+    }
+
+    /// The race a listing could not see: heavy-run holds both slots at the hold check and frees
+    /// slot 2 during this take, once its try at slot 1 found that slot busy. The take makes slot
+    /// 2's folder, its write fails and its cleanup fails. The outcome comes from that folder's own
+    /// creation, so the claim is kept, and heavy-run's lock on slot 1 stays.
+    #[test]
+    fn a_slot_freed_mid_take_whose_write_and_cleanup_fail_is_kept_not_no_free_slot() {
+        use std::sync::Mutex;
+        /// The lock heavy-run frees after the take's first folder creation; only this test sets it.
+        static FREED_DURING_TAKE: Mutex<Option<PathBuf>> = Mutex::new(None);
+        fn create_then_free(dir: &Path) -> io::Result<()> {
+            let made = fs::create_dir(dir);
+            if let Some(freed) = FREED_DURING_TAKE.lock().unwrap().take() {
+                fs::remove_file(freed.join(HOLDER_FILE))?;
+                fs::remove_dir(&freed)?;
+            }
+            made
+        }
+        let p = place();
+        let s = with_ops(
+            &p,
+            LockOps {
+                create_dir: create_then_free,
+                write: write_half_then_fail,
+                remove_dir: refuse_remove_dir,
+                ..LockOps::SYSTEM
+            },
+        );
+        let dirs = s.dirs();
+        let theirs = heavy_run::take(&dirs[0], "me").unwrap().unwrap();
+        let their_line = holder_of(&dirs[0]);
+        let freed = heavy_run::take(&dirs[1], "other").unwrap().unwrap().keep();
+        assert_eq!(hold_of(&p, &s).as_deref(), Some("all 2 slots busy"));
+        *FREED_DURING_TAKE.lock().unwrap() = Some(freed);
+        match s.take("ada run=r1") {
+            Err(TakeError::Uncertain { slot, .. }) => assert_eq!(slot.as_ref(), Some(&dirs[1])),
+            other => panic!("not an uncertain claim: {other:?}"),
+        }
+        assert!(
+            FREED_DURING_TAKE.lock().unwrap().is_none(),
+            "slot 2 was freed during the take"
+        );
+        assert!(dirs[1].is_dir(), "the folder this take made stays");
+        assert_eq!(
+            holder_of(&dirs[0]),
+            their_line,
+            "another holder's lock is untouched"
+        );
+        assert_eq!(theirs.release(), Release::Released);
+    }
+
+    #[test]
+    fn a_failed_cleanup_never_removes_another_holders_folder() {
+        let p = place();
+        let dirs = slots(&p).dirs();
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        fn lying_create_dir(_: &Path) -> io::Result<()> {
+            Ok(())
+        }
+        let s = with_ops(
+            &p,
+            LockOps {
+                create_dir: lying_create_dir,
+                write: write_half_then_fail,
+                ..LockOps::SYSTEM
+            },
+        );
+        assert!(matches!(
+            s.take("ada run=r1"),
+            Err(TakeError::Uncertain { .. })
+        ));
+        assert_eq!(holder_of(&dirs[0]), "other pid=1 token=x\n");
+        assert_eq!(
+            fs::read_dir(&dirs[0]).unwrap().count(),
+            1,
+            "only its holder file"
+        );
+    }
+
+    #[test]
+    fn free_space_that_falls_between_the_hold_and_the_take_takes_nothing() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static FREE: AtomicU64 = AtomicU64::new(u64::MAX);
+        fn falling(_: &Path) -> io::Result<u64> {
+            Ok(FREE.load(Ordering::SeqCst))
+        }
+        let p = place();
+        let s = slots(&p).with_probe(probe(falling));
+        assert_eq!(hold_of(&p, &s), None);
+        FREE.store(25 * GIB - 1, Ordering::SeqCst);
+        assert_eq!(
+            s.take("ada run=r1"),
+            Ok(None),
+            "the take reads the floor again"
+        );
+        assert_eq!(
+            fs::read_dir(&p.locks).unwrap().count(),
+            0,
+            "nothing was made"
+        );
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("below the floor of 25 GiB"), "{reason}");
+        FREE.store(25 * GIB, Ordering::SeqCst);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(holder_of(&slot), line, "exactly the floor admits");
+        s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn a_take_leaves_only_the_holder_file_in_its_folder() {
+        let p = place();
+        let s = slots(&p);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        let names: Vec<_> = fs::read_dir(&slot)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(HOLDER_FILE)]);
+        assert!(
+            heavy_run::is_holder_line_of(&line, "ada run=r1"),
+            "{line:?}"
+        );
+        s.release(&slot, &line).unwrap();
     }
 
     #[test]
@@ -714,13 +995,16 @@ mod tests {
         s.release(&slot, &line).unwrap();
     }
 
+    /// A root this process may not search is named by the root check before any slot is read. The
+    /// slot-read hold stays for an error a permission check does not see, which the fake probe
+    /// cannot make.
     #[test]
-    fn an_unreadable_slot_holds_admission() {
+    fn an_unreadable_lock_root_holds_admission_as_one_that_cannot_be_written() {
         let p = place();
         let s = slots(&p);
         let _guard = Unreadable::new(&p.locks);
         let reason = hold_of(&p, &s).unwrap();
-        assert!(reason.contains("a slot's lock cannot be read"), "{reason}");
+        assert!(reason.contains("lock root cannot be written"), "{reason}");
     }
 
     #[test]

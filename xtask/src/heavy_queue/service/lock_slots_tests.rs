@@ -2,14 +2,17 @@
 //! take the two real lock folders, each with its own line in heavy-run's format; a third waits
 //! while both are taken; each end frees its lock only by its exact line, and the freed slot admits
 //! the next run. A lock whose line changed under a run is never removed: the run's claim is kept
-//! until its line is back and a console reconcile frees it by that line.
+//! until its line is back and a console reconcile frees it by that line. A lock root that cannot
+//! be written is a named hold, never "no free slot"; a take that made nothing holds its run with
+//! the audited reason and no claim, and ends no queued run; a take that may have left its folder
+//! keeps a claim on that slot, frees nothing and leaves the folder.
 
 use std::io::Cursor;
 
 use super::admission_tests::{Harness, held_ids};
 use super::*;
 use crate::heavy_queue::lock_slots::{LockSlots, Probe};
-use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS};
+use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps};
 
 /// A line another process wrote over a run's lock.
 const FOREIGN: &str = "someone-else pid=2 token=00000000000000aa\n";
@@ -31,17 +34,50 @@ fn mounted(path: &Path) -> io::Result<u64> {
 
 /// A service on the production slots, with the lock root it made in the harness's folder.
 fn start(holders: &[&str]) -> (Harness, PathBuf) {
+    start_with_ops(holders, LockOps::SYSTEM)
+}
+
+/// Like [`start`], with the slots taking locks through `ops`.
+fn start_with_ops(holders: &[&str], ops: LockOps) -> (Harness, PathBuf) {
     let mut locks = PathBuf::new();
     let h = Harness::start_with_slots(holders, |root, config| {
         locks = root.join("locks");
         fs::create_dir(&locks).unwrap();
-        let slots = LockSlots::new(config, locks.clone()).with_probe(Probe {
-            free_bytes: plenty,
-            device: mounted,
-        });
+        let slots = LockSlots::new(config, locks.clone())
+            .with_probe(Probe {
+                free_bytes: plenty,
+                device: mounted,
+            })
+            .with_lock_ops(ops);
         Arc::new(slots) as Arc<dyn Slots>
     });
     (h, locks)
+}
+
+/// Writes half of the line, then fails, as a full disk mid-write does.
+fn write_half_then_fail(path: &Path, text: &[u8]) -> io::Result<()> {
+    fs::write(path, &text[..text.len() / 2])?;
+    Err(io::Error::other("made-up short write"))
+}
+
+fn refuse_remove_dir(_: &Path) -> io::Result<()> {
+    Err(io::Error::other("made-up remove failure"))
+}
+
+fn denied(_: &Path) -> io::Result<()> {
+    Err(io::Error::from(ErrorKind::PermissionDenied))
+}
+
+/// The run's end, which must be a cancel; its reason.
+fn cancelled_reason(h: &Harness, holder: &str, id: RunId) -> String {
+    match h.wait(holder, id) {
+        Reply::End {
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } => reason,
+        other => panic!("{id} was not cancelled: {other:?}"),
+    }
 }
 
 fn meta(h: &Harness, id: RunId) -> Meta {
@@ -193,4 +229,124 @@ fn a_lock_whose_line_changed_is_kept_until_a_reconcile_frees_it_by_its_line() {
     h.runner.finish(c);
     assert_ok(&h, "cy", c);
     assert_eq!(fs::read_dir(&locks).unwrap().count(), 0, "no lock is left");
+}
+
+#[test]
+fn a_lock_root_that_cannot_be_written_holds_with_its_reason_not_no_free_slot() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, locks) = start(&["ada"]);
+    fs::set_permissions(&locks, fs::Permissions::from_mode(0o500)).unwrap();
+    let a = h.submit("ada", "k1");
+    let deadline = Instant::now() + PATIENCE;
+    let reason = loop {
+        if let Some(reason) = h.list().hold {
+            break reason;
+        }
+        if Instant::now() >= deadline {
+            fs::set_permissions(&locks, fs::Permissions::from_mode(0o700)).unwrap();
+            panic!("no hold was shown");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let made = fs::read_dir(&locks).unwrap().count();
+    fs::set_permissions(&locks, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(reason.contains("lock root cannot be written"), "{reason}");
+    assert_ne!(reason, "no free slot");
+    assert_eq!(h.audit_events("held", a), 1, "the hold is audited once");
+    assert_eq!(made, 0, "nothing was made");
+    assert!(h.runner.starts().is_empty());
+    assert!(held_ids(&h.list()).is_empty(), "no claim is kept");
+    assert_eq!(h.wait_starts(1), vec![a], "a writable root admits again");
+    h.runner.finish(a);
+    assert_ok(&h, "ada", a);
+}
+
+/// A lock root that the access check passes but that refuses every folder: the head waits held
+/// with the audited reason, and the scheduler's later rechecks end no queued run.
+#[test]
+fn a_take_that_made_nothing_holds_its_run_with_the_audited_reason_and_ends_no_run() {
+    let (h, locks) = start_with_ops(
+        &["ada", "bo"],
+        LockOps {
+            create_dir: denied,
+            ..LockOps::SYSTEM
+        },
+    );
+    let a = h.submit("ada", "k1");
+    let b = h.submit("bo", "k2");
+    let deadline = Instant::now() + PATIENCE;
+    let reason = loop {
+        if let Some(reason) = h.list().hold {
+            break reason;
+        }
+        assert!(Instant::now() < deadline, "no hold was shown");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        reason.starts_with("taking a slot failed and left no lock: "),
+        "{reason}"
+    );
+    assert!(reason.contains("could not be made"), "{reason}");
+    assert!(!reason.contains(locks.to_str().unwrap()), "{reason}");
+    thread::sleep(TICK + TICK / 2);
+    assert_eq!(
+        h.list().hold.as_deref(),
+        Some(reason.as_str()),
+        "a recheck holds again"
+    );
+    assert_eq!(h.audit_events("held", a), 1, "one audit for one reason");
+    for id in [a, b] {
+        assert_eq!(
+            h.audit_events("admission-failed", id),
+            0,
+            "{id} did not end"
+        );
+        let m = meta(&h, id);
+        assert_eq!(m.state, State::Queued, "{m:?}");
+        assert_eq!((m.slot, m.lock_line, m.held), (None, None, None));
+    }
+    assert!(held_ids(&h.list()).is_empty(), "no claim is kept");
+    assert!(h.runner.starts().is_empty());
+    assert_eq!(fs::read_dir(&locks).unwrap().count(), 0, "nothing was made");
+}
+
+#[test]
+fn a_take_that_may_have_left_its_folder_keeps_a_claim_on_that_slot() {
+    let (h, locks) = start_with_ops(
+        &["ada"],
+        LockOps {
+            write: write_half_then_fail,
+            remove_dir: refuse_remove_dir,
+            ..LockOps::SYSTEM
+        },
+    );
+    let slot = locks.join(LOCK_DIRS[0]);
+    let a = h.submit("ada", "k1");
+    let reason = cancelled_reason(&h, "ada", a);
+    assert!(reason.contains("made-up remove failure"), "{reason}");
+    assert_eq!(h.audit_events("admission-failed", a), 1);
+    let a_meta = meta(&h, a);
+    assert_eq!(
+        a_meta.lock_released_at, None,
+        "nothing was released: {a_meta:?}"
+    );
+    assert_eq!(
+        a_meta.slot.as_ref(),
+        Some(&slot),
+        "the claim names its slot"
+    );
+    assert_eq!(a_meta.lock_line, None, "no line was proved in place");
+    assert!(
+        a_meta
+            .held
+            .as_deref()
+            .is_some_and(|why| why.contains("may be left in place")),
+        "{a_meta:?}"
+    );
+    assert_eq!(held_ids(&h.list()), vec![a]);
+    assert!(h.runner.starts().is_empty());
+    assert!(slot.is_dir(), "the folder stays");
+    let out = reconcile(&h, a);
+    assert!(meta(&h, a).lock_released_at.is_none(), "{out}");
+    assert!(slot.is_dir(), "no reconcile frees it without proof: {out}");
 }

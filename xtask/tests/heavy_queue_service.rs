@@ -24,6 +24,7 @@ use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, Othe
 use xtask::heavy_queue::request::{Facts, JobsCap, Request};
 use xtask::heavy_queue::service::{
     self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartError, StartRun,
+    TakeError,
 };
 use xtask::heavy_queue::store::{self, RunId, State};
 
@@ -198,7 +199,7 @@ impl Slots for FakeSlots {
             .then(|| format!("all {} slots busy", state.slots.len()))
     }
 
-    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
+    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
         let mut state = self.state.lock().unwrap();
         if state.panic_take {
             drop(state);
@@ -207,7 +208,11 @@ impl Slots for FakeSlots {
         let seen = self.recorded_state(holder);
         state.seen.push(seen);
         if state.fail_takes {
-            return Err("the lock folder is not writable".into());
+            // A take that may have left its lock: the claim is kept.
+            return Err(TakeError::Uncertain {
+                slot: None,
+                why: "the lock folder is not writable".into(),
+            });
         }
         let Some(i) = state.slots.iter().position(Option::is_none) else {
             return Ok(None);
