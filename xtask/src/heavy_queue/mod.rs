@@ -3,6 +3,28 @@
 //! and the service that queues runs and hands each admitted one to a runner. Nothing here talks to
 //! the board: a holder's client writes its own notices. A runner starts runs; the one runner here,
 //! the fixture runner, starts only its reviewed fixture job, as fixture proof.
+//!
+//! # Verification
+//!
+//! The service's own checks, in this order. Each heavy step goes through `cargo xtask heavy-run`.
+//!
+//! 1. `cargo test --locked -p xtask --lib heavy_queue` and
+//!    `cargo test --locked -p xtask --test heavy_queue_service`.
+//! 2. Preflight for the live fixture, before anything runs:
+//!    - `HQ_FIXTURE_RUSTC` is set to the exact installed 1.99.0 toolchain's own `bin/rustc`, a
+//!      regular file inside `.rustup/toolchains/<name>/`, never a rustup proxy and never searched
+//!      for; `"$HQ_FIXTURE_RUSTC" -vV` shows `release: 1.99.0`.
+//!    - `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` carry reviewed launcher digests when
+//!      a run is to count as reviewed; without them the test derives its own, which is fixture
+//!      evidence only.
+//!    - The gate's `gate-e2e-running` marker is absent and the build volume has 25 GiB free.
+//! 3. `cargo test --locked -p xtask --test heavy_queue_fixture -- --nocapture`, by name: the target
+//!    sets `test = false` in `xtask/Cargo.toml`, so no default test run or product gate selects
+//!    it. All six cases are required: the result must read 6 passed, 0 ignored. With
+//!    `HQ_FIXTURE_RUSTC` unset each case fails and says why; none passes without it.
+//!
+//! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
+//! driver library, same-user immutability or Ghostty timing.
 
 pub mod config;
 // The production facts reader implements the macOS-only service's trait.

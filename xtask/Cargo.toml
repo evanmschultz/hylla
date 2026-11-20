@@ -8,6 +8,14 @@ publish = false
 # binaries beside it, cargo needs the default named.
 default-run = "xtask"
 
+# The heavy queue's live fixture: it needs `HQ_FIXTURE_RUSTC`, so no default test run or product
+# gate selects it; its own verification runs it by name and requires all six cases (see
+# `src/heavy_queue/mod.rs`, "Verification").
+[[test]]
+name = "heavy_queue_fixture"
+path = "tests/heavy_queue_fixture.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 # The constitution document's typed, exact parse (`deny_unknown_fields`); already in the workspace graph.

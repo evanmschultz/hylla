@@ -13,6 +13,8 @@
 //! never a rustup proxy, never searched for. It may lie inside one installed toolchain,
 //! `.rustup/toolchains/<name>`, a read-only compiler distribution, but in no other part of a rustup
 //! home and in no Cargo home. These tests are required: with it unset each one fails and says why.
+//! No default test run selects this target (`test = false`); the heavy queue's verification steps
+//! in `xtask/src/heavy_queue/mod.rs` run it by name after their preflight.
 //! It reaches the fixture only through the parsed service config's `fixture_rustc`
 //! key, the route the service takes; the fixture refuses any toolchain that is not 1.99.0. The
 //! reviewed digests come from `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set,
