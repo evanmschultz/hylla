@@ -27,7 +27,7 @@ import {
 
 /**
  * A settings change an agent asks for, decided on the board against the LIVE
- * devserver (DL-631 item 2). The request is made the way an orchestrator
+ * devserver. The request is made the way an orchestrator
  * makes it, through the product's own `hylla serve`, and changes nothing.
  * The person reads the setting by the Settings window's own name, from and
  * to; Deny with a reason applies nothing, Approve applies it; both are
@@ -152,6 +152,76 @@ async function holdSetting(): Promise<void> {
       { timeout: 150_000, intervals: [250] },
     )
     .toBe(true);
+}
+
+async function checkDeliveryNames(detail: Locator): Promise<void> {
+  const rows = detail.getByTestId("delivery").locator("[data-delivery-state]");
+  const measure = async (row: Locator) => {
+    const parent = await row.evaluate((el) => {
+      const folds: string[] = [];
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (p.hidden) folds.unshift(p.id);
+      }
+      return {
+        summary: el.parentElement?.id,
+        state: el.getAttribute("data-delivery-state"),
+        entry: el.closest("[data-entry-id]")?.getAttribute("data-entry-id"),
+        folds,
+      };
+    });
+    const names = await Promise.all(
+      (await row.locator("[data-delivery-first]").all()).map(async (name) => ({
+        name: await name.textContent(),
+        box: await name.boundingBox(),
+      })),
+    );
+    return { parent, names };
+  };
+  await expect(rows.first()).toBeAttached();
+  const original = await Promise.all((await rows.all()).map(measure));
+  const evidence = JSON.stringify(original);
+  for (const match of original) {
+    if (match.names.some(({ box }) => box === null || box.width <= 8)) {
+      console.log("delivery name before expansion:", JSON.stringify(match));
+    }
+  }
+  expect(
+    original.some(({ parent }) => parent.folds.length === 0),
+    evidence,
+  ).toBe(true);
+  for (const match of original) {
+    const opened: Locator[] = [];
+    try {
+      for (const id of match.parent.folds) {
+        const toggle = detail.locator(
+          `button[aria-controls=${JSON.stringify(id)}]`,
+        );
+        await expect(toggle, evidence).toHaveAttribute("aria-expanded", "false");
+        await toggle.click();
+        opened.push(toggle);
+        await expect(toggle, evidence).toHaveAttribute("aria-expanded", "true");
+      }
+      const { summary, state } = match.parent;
+      const shown = opened.length
+        ? await measure(
+            detail.locator(
+              `[id=${JSON.stringify(summary)}] > [data-delivery-state=${JSON.stringify(state)}]`,
+            ),
+          )
+        : match;
+      const said = `${evidence}; displayed: ${JSON.stringify(shown)}`;
+      expect.soft(shown.names, said).toHaveLength(1);
+      for (const { name, box } of shown.names) {
+        expect.soft(name?.trim(), said).toBeTruthy();
+        expect.soft(box !== null && box.width > 8, said).toBe(true);
+      }
+    } finally {
+      for (const toggle of opened.reverse()) {
+        await toggle.click();
+        await expect(toggle, evidence).toHaveAttribute("aria-expanded", "false");
+      }
+    }
+  }
 }
 
 test.describe("a settings request on the board (live devserver)", () => {
@@ -290,20 +360,12 @@ test.describe("a settings request on the board (live devserver)", () => {
     await expect(request).not.toContainText("would change");
     // Every delivery line names someone at this width, never "Not delivered
     // to" and nothing after it.
-    const firsts = detail.locator("[data-delivery-first]");
-    await expect(firsts.first()).toBeVisible();
-    for (const first of await firsts.all()) {
-      await expect(first).not.toHaveText("");
-      const box = await first.boundingBox();
-      expect(box?.width ?? 0, "a delivery line shows its name").toBeGreaterThan(
-        8,
-      );
-    }
+    await checkDeliveryNames(detail);
     // The denial went to the asker, by the same name.
     await expect(
       detail.locator(`[data-delivery-names*='"${ASKER}"']`).first(),
     ).toBeAttached();
-    // Decided, it waits on the person no more (DL-561).
+    // Decided, it waits on the person no more.
     await expect.poll(() => columnOf(page, denied.cardNode)).not.toBe(waiting);
     // The card says what was decided, not the ask.
     expect(await bodyOf(page, denied.cardNode)).toBe(
