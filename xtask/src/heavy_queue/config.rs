@@ -4,7 +4,9 @@
 //! absolute with no `..` part: a relative path would mean a different place to each reader, so it
 //! is refused, never resolved. No path lies in a `.cargo` or `.rustup` folder: those are a Cargo
 //! or rustup home, most often the operator's, whose binaries, proxies and config neither the
-//! service nor its jobs may use.
+//! service nor its jobs may use. The one exception is `fixture_rustc`, which may name a binary
+//! inside one installed toolchain, `.rustup/toolchains/<name>/`: that compiler distribution is a
+//! read-only tool input, not personal state, and only its exact configured path is used.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -93,7 +95,7 @@ impl Config {
                     rustc.display()
                 ));
             }
-            check_path("fixture_rustc", rustc)?;
+            check_tool_path("fixture_rustc", rustc)?;
         }
         for (key, digest) in [
             ("fixture_rustc_sha256", &self.fixture_rustc_sha256),
@@ -192,8 +194,47 @@ pub fn tool_home_in(path: &Path) -> Option<&'static str> {
         .find_map(|c| TOOL_HOMES.into_iter().find(|h| c.as_os_str() == *h))
 }
 
+/// As [`tool_home_in`], except that a path inside one installed toolchain,
+/// `.rustup/toolchains/<name>` or below it, passes: that compiler distribution is a read-only
+/// tool input. Every other part of a rustup home (its proxies, settings, downloads) and every
+/// Cargo home is still refused.
+pub fn personal_tool_state_in(path: &Path) -> Option<&'static str> {
+    let parts: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        if *part == ".cargo" {
+            return Some(".cargo");
+        }
+        if *part == ".rustup" {
+            let in_toolchain = parts.get(i + 1).is_some_and(|p| *p == "toolchains")
+                && parts.get(i + 2).is_some_and(|name| !name.is_empty());
+            if !in_toolchain {
+                return Some(".rustup");
+            }
+            // Inside one toolchain: a later home folder name still counts.
+            return parts[i + 3..]
+                .iter()
+                .find_map(|p| TOOL_HOMES.into_iter().find(|h| p == h));
+        }
+    }
+    None
+}
+
 /// A path value is non-empty, absolute, has no `..` part and lies in no Cargo or rustup home.
 fn check_path(key: &str, path: &Path) -> Result<(), String> {
+    check_path_with(key, path, tool_home_in)
+}
+
+/// As [`check_path`], but a path inside one installed toolchain passes
+/// ([`personal_tool_state_in`]).
+fn check_tool_path(key: &str, path: &Path) -> Result<(), String> {
+    check_path_with(key, path, personal_tool_state_in)
+}
+
+fn check_path_with(
+    key: &str,
+    path: &Path,
+    home_in: fn(&Path) -> Option<&'static str>,
+) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err(format!("has an empty `{key}`"));
     }
@@ -209,7 +250,7 @@ fn check_path(key: &str, path: &Path) -> Result<(), String> {
             path.display()
         ));
     }
-    if let Some(home) = tool_home_in(path) {
+    if let Some(home) = home_in(path) {
         return Err(format!(
             "has `{key}` {:?}, which lies in a {home} folder; neither the service nor its jobs \
              use a Cargo or rustup home",
@@ -552,14 +593,31 @@ card = "lane-bo"
             assert!(err.contains(&format!("`{key}`")), "{to}: {err}");
             assert!(err.contains("Cargo or rustup home"), "{to}: {err}");
         }
+        // A proxy or any other part of a Cargo or rustup home is refused for the fixture rustc.
         for rustc in [
             "/Users/u/.cargo/bin/rustc",
-            "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc",
+            "/Users/u/.rustup/bin/rustc",
+            "/Users/u/.rustup/toolchains",
+            "/Users/u/.rustup/settings.toml",
+            "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/.cargo/bin/rustc",
         ] {
             let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
             let err = Config::parse(&text).unwrap_err();
             assert!(err.contains("`fixture_rustc`"), "{rustc}: {err}");
         }
+        // One installed toolchain is a read-only tool input, for the fixture rustc only.
+        let rustc = "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc";
+        let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.fixture_rustc.as_deref(), Some(Path::new(rustc)));
+        let text = with(
+            r#"cargo = "/opt/cargo/bin/cargo""#,
+            r#"cargo = "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo""#,
+        );
+        assert!(
+            Config::parse(&text).is_err(),
+            "only the fixture rustc may lie in a toolchain"
+        );
         // A folder only named like one is no Cargo home.
         let text = with(
             r#"cargo = "/opt/cargo/bin/cargo""#,

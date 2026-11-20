@@ -14,9 +14,11 @@
 //! process group, stdin null, and stdout and stderr on one pipe whose write end the runner drops
 //! at once. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc` and `bin/cargo` must
 //! be regular files at exactly those canonical paths, give the SHA-256 digests a person reviewed,
-//! and report release 1.99.0. Neither the pinned rustc nor `TC` may lie in a `.cargo` or
-//! `.rustup` folder, so a toolchain is provisioned apart from any Cargo or rustup home, and the
-//! operator's is never run.
+//! and report release 1.99.0. Neither the pinned rustc nor `TC` may lie in a Cargo home or in any
+//! part of a rustup home but one installed toolchain, `.rustup/toolchains/<name>`: that compiler
+//! distribution is a read-only tool input, used only at its exact configured path, while rustup's
+//! proxies, settings and every Cargo home are personal state the fixture never runs or reads. The
+//! digests cover the two launchers only, not the driver library or std they load.
 //!
 //! The job is the runner's own: it does not take the admitted request's environment, working
 //! directory or owned folders, only its jobs cap, and runs with the environment above in `RUN`.
@@ -149,7 +151,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::config::{Config, tool_home_in, valid_sha256};
+use super::config::{Config, personal_tool_state_in, valid_sha256};
 use super::request::{JOBS_ENV, JOBS_MAX, argv_jobs};
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
@@ -363,10 +365,10 @@ impl Layout {
     }
 }
 
-/// Refuses `path`, named `what`, when it lies in a Cargo or rustup home: most often the
-/// operator's, whose binaries and proxies the fixture never runs.
+/// Refuses `path`, named `what`, when it lies in a Cargo home or in a rustup home outside one
+/// installed toolchain: personal state whose binaries and proxies the fixture never runs.
 fn refuse_tool_home(what: &str, path: &Path) -> Result<(), String> {
-    match tool_home_in(path) {
+    match personal_tool_state_in(path) {
         Some(home) => Err(format!(
             "{what} {} lies in a {home} folder; the fixture uses no Cargo or rustup home",
             path.display()

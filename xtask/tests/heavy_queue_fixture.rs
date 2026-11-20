@@ -9,10 +9,11 @@
 //! runs, and nothing here shows
 //! same-user immutability, production identity or a Ghostty speedup.
 //!
-//! The pinned rustc is `HQ_FIXTURE_RUSTC`, a 1.99.0 toolchain provisioned outside any Cargo or
-//! rustup home; with it unset every test here says so on stderr and passes without running, since
-//! the only other rustc at hand is the operator's own, which neither the service nor this test may
-//! read or run. It reaches the fixture only through the parsed service config's `fixture_rustc`
+//! The pinned rustc is `HQ_FIXTURE_RUSTC`: the exact installed 1.99.0 toolchain's `bin/rustc`,
+//! never a rustup proxy, never searched for. It may lie inside one installed toolchain,
+//! `.rustup/toolchains/<name>`, a read-only compiler distribution, but in no other part of a rustup
+//! home and in no Cargo home. These tests are required: with it unset each one fails and says why.
+//! It reaches the fixture only through the parsed service config's `fixture_rustc`
 //! key, the route the service takes; the fixture refuses any toolchain that is not 1.99.0. The
 //! reviewed digests come from `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set,
 //! else the test computes them from the binaries it chose (the pinned rustc, and `bin/cargo` in
@@ -46,7 +47,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tempfile::TempDir;
 use xtask::heavy_queue::Config;
-use xtask::heavy_queue::config::{tool_home_in, valid_sha256};
+use xtask::heavy_queue::config::{personal_tool_state_in, valid_sha256};
 use xtask::heavy_queue::fixture_runner::{
     CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, sha256_file,
 };
@@ -75,15 +76,19 @@ const PLANTED: &str = "hq-fixture: a planted cargo config was read";
 /// The variable that names the pinned rustc.
 const RUSTC_VAR: &str = "HQ_FIXTURE_RUSTC";
 
-/// The pinned rustc `HQ_FIXTURE_RUSTC` names, which lies in no Cargo or rustup home.
+/// The pinned rustc `HQ_FIXTURE_RUSTC` names: required, never searched for. It lies in no Cargo
+/// home and in no part of a rustup home but one installed toolchain.
 fn pinned_rustc() -> PathBuf {
-    let rustc = PathBuf::from(
-        std::env::var_os(RUSTC_VAR).unwrap_or_else(|| panic!("{RUSTC_VAR} is not set")),
-    );
-    if let Some(home) = tool_home_in(&rustc) {
+    let rustc = PathBuf::from(std::env::var_os(RUSTC_VAR).unwrap_or_else(|| {
         panic!(
-            "{RUSTC_VAR} {} lies in a {home} folder; provision the toolchain apart from any Cargo \
-             or rustup home",
+            "{RUSTC_VAR} is not set: name the exact installed 1.99.0 toolchain's bin/rustc \
+             (no rustup proxy); these fixture tests are required and never pass without it"
+        )
+    }));
+    if let Some(home) = personal_tool_state_in(&rustc) {
+        panic!(
+            "{RUSTC_VAR} {} lies in a {home} folder outside one installed toolchain; name the \
+             toolchain's own bin/rustc, never a proxy",
             rustc.display()
         );
     }
@@ -119,7 +124,7 @@ fn pinned_cargo() -> &'static Path {
         let tc = Path::new(sysroot.trim())
             .canonicalize()
             .unwrap_or_else(|e| panic!("cannot resolve the sysroot {}: {e}", sysroot.trim()));
-        if let Some(home) = tool_home_in(&tc) {
+        if let Some(home) = personal_tool_state_in(&tc) {
             panic!("the sysroot {} lies in a {home} folder", tc.display());
         }
         tc.join("bin").join("cargo")
@@ -641,7 +646,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn two_fixture_jobs_reuse_one_slot() {
     let fx = Fixture::new();
     let before = tree(&fx.prepared.layout().root);
@@ -674,7 +678,6 @@ fn two_fixture_jobs_reuse_one_slot() {
 }
 
 #[test]
-#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_failed_fixture_build_still_releases() {
     let fx = Fixture::with_body(BAD_BODY);
     let before = tree(&fx.prepared.layout().root);
@@ -712,7 +715,6 @@ enum Planted {
 /// `after_job` and, for a refusal, the planted file it names. The unsandboxed twins then show
 /// that cargo reads each plant without the profile.
 #[test]
-#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_planted_cargo_config_is_not_read_under_the_profile() {
     let (prepared, _state) = Prepared::alone();
     let job = &prepared.job;
@@ -808,7 +810,6 @@ fn a_planted_cargo_config_is_not_read_under_the_profile() {
 }
 
 #[test]
-#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
     let (rustc_sha256, cargo_sha256) = reviewed_digests();
     let wrong = "0".repeat(64);
@@ -845,7 +846,6 @@ fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
 }
 
 #[test]
-#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
     let fx = Fixture::new();
     let layout = fx.prepared.layout().clone();
@@ -982,7 +982,6 @@ impl Drop for Loopback {
 }
 
 #[test]
-#[ignore = "needs HQ_FIXTURE_RUSTC: a pinned 1.99.0 rustc outside any home folder; card 27fc5b81-c427-414d-9f94-4222848dff96"]
 fn benign_controls_under_the_profile() {
     let (prepared, _state) = Prepared::alone();
     let job = &prepared.job;
