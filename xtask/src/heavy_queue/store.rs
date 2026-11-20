@@ -958,7 +958,7 @@ fn file_len(path: &Path) -> Result<u64> {
 }
 
 /// Makes `dir` and its missing parents, and leaves it owner-only even when it already existed.
-fn private_dir(dir: &Path) -> Result<()> {
+pub(super) fn private_dir(dir: &Path) -> Result<()> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -969,7 +969,7 @@ fn private_dir(dir: &Path) -> Result<()> {
 }
 
 /// Writes a temp file beside `path`, fsyncs it, renames it over `path` and fsyncs the folder.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| anyhow!("{} has no folder", path.display()))?;
@@ -1013,14 +1013,14 @@ fn take_serve_lock(root: &Path) -> Result<File> {
     }
 }
 
-fn sync_dir(dir: &Path) -> Result<()> {
+pub(super) fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)
         .and_then(|f| f.sync_all())
         .with_context(|| format!("cannot sync {}", dir.display()))
 }
 
 /// Temp files a crash left mid-write; the real file beside each holds the last whole write.
-fn remove_temps(dir: &Path) -> Result<()> {
+pub(super) fn remove_temps(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("cannot list {}", dir.display()))? {
         let entry = entry?;
         let is_temp = entry
@@ -1035,7 +1035,7 @@ fn remove_temps(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
+pub(super) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)

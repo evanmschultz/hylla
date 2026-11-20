@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::request::valid_holder;
+use super::request::{valid_holder, valid_key};
 
 /// The config file, relative to the main checkout.
 pub const CONFIG_FILE: &str = ".hylla/heavy-queue.toml";
@@ -38,6 +38,17 @@ pub struct Config {
     pub ci_jobs: Vec<String>,
     /// Each holder's one worktree.
     pub holders: BTreeMap<String, PathBuf>,
+    /// Each holder's notice destination. A request never names one, so a submit cannot send a
+    /// notice anywhere its holder is not assigned.
+    pub notices: BTreeMap<String, Assignment>,
+}
+
+/// Where a holder's run notices go: the session addressed and the card they are written on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    pub session: String,
+    pub card: String,
 }
 
 impl Config {
@@ -104,6 +115,32 @@ impl Config {
                 ));
             }
         }
+        for (holder, assignment) in &self.notices {
+            if !self.holders.contains_key(holder) {
+                return Err(format!(
+                    "has a notice assignment for {holder:?}, which is not a holder"
+                ));
+            }
+            if !valid_holder(&assignment.session) {
+                return Err(format!(
+                    "has `notices.{holder}.session` {:?}, which is not 1 to 64 of [A-Za-z0-9._-] \
+                     starting with no '-'",
+                    assignment.session
+                ));
+            }
+            if !valid_key(&assignment.card) || assignment.card.starts_with('-') {
+                return Err(format!(
+                    "has `notices.{holder}.card` {:?}, which is not 1 to 128 of [A-Za-z0-9._-] \
+                     starting with no '-'",
+                    assignment.card
+                ));
+            }
+        }
+        if let Some(holder) = self.holders.keys().find(|h| !self.notices.contains_key(*h)) {
+            return Err(format!(
+                "has no notice assignment for the holder {holder:?}"
+            ));
+        }
         Ok(())
     }
 }
@@ -153,6 +190,14 @@ ci_jobs = ["lint", "frontend-static"]
 [holders]
 ada = "/repo/lanes/wt-ada"
 bo = "/repo/lanes/wt-bo"
+
+[notices.ada]
+session = "ada-session"
+card = "lane-ada"
+
+[notices.bo]
+session = "bo-session"
+card = "lane-bo"
 "#;
 
     fn with(from: &str, to: &str) -> String {
@@ -167,6 +212,72 @@ bo = "/repo/lanes/wt-bo"
         assert_eq!(config.floor_gib, 25);
         assert_eq!(config.ci_jobs, ["lint", "frontend-static"]);
         assert_eq!(config.holders["ada"], PathBuf::from("/repo/lanes/wt-ada"));
+        assert_eq!(
+            config.notices["ada"],
+            Assignment {
+                session: "ada-session".into(),
+                card: "lane-ada".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_notices_table_is_required() {
+        let without = GOOD.split("\n[notices.ada]").next().unwrap();
+        let err = Config::parse(without).unwrap_err();
+        assert!(err.contains("notices"), "{err}");
+    }
+
+    #[test]
+    fn an_assignment_needs_both_keys_and_no_other() {
+        let err = Config::parse(&with("card = \"lane-ada\"\n", "")).unwrap_err();
+        assert!(err.contains("missing field `card`"), "{err}");
+        let err = Config::parse(&with(
+            "card = \"lane-ada\"\n",
+            "card = \"lane-ada\"\nto = \"orch\"\n",
+        ))
+        .unwrap_err();
+        assert!(err.contains("unknown field `to`"), "{err}");
+    }
+
+    #[test]
+    fn an_assignment_for_a_name_that_is_not_a_holder_is_refused() {
+        let text = format!("{GOOD}\n[notices.cy]\nsession = \"cy\"\ncard = \"lane-cy\"\n");
+        let err = Config::parse(&text).unwrap_err();
+        assert!(err.contains("not a holder"), "{err}");
+    }
+
+    #[test]
+    fn a_holder_without_an_assignment_is_refused() {
+        let text = GOOD.split("\n[notices.bo]").next().unwrap();
+        let err = Config::parse(text).unwrap_err();
+        assert!(
+            err.contains("no notice assignment for the holder \"bo\""),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_session_or_card_outside_its_charset_is_refused() {
+        let long_session = format!("session = \"{}\"", "s".repeat(65));
+        let long_card = format!("card = \"{}\"", "c".repeat(129));
+        for (from, to, field) in [
+            (
+                "session = \"ada-session\"",
+                long_session.as_str(),
+                "session",
+            ),
+            ("card = \"lane-ada\"", long_card.as_str(), "card"),
+            ("session = \"ada-session\"", "session = \"a da\"", "session"),
+            ("session = \"ada-session\"", "session = \"-ada\"", "session"),
+            ("session = \"ada-session\"", "session = \"\"", "session"),
+            ("card = \"lane-ada\"", "card = \"lane/ada\"", "card"),
+            ("card = \"lane-ada\"", "card = \"-lane\"", "card"),
+            ("card = \"lane-ada\"", "card = \"\"", "card"),
+        ] {
+            let err = Config::parse(&with(from, to)).unwrap_err();
+            assert!(err.contains(&format!("notices.ada.{field}")), "{to}: {err}");
+        }
     }
 
     #[test]
