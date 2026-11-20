@@ -24,6 +24,15 @@
 //! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
 //! then denied and every list shows why, so a dead scheduler never accepts a run it will not start.
 //!
+//! A runner's start that fails is uncertain unless the runner affirms that it attempted no spawn
+//! ([`StartError::SpawnNotAttempted`]), as when its dispatch check fails. An uncertain start, a
+//! runner that panics and an ambiguous spawn error all end the run failed with its slot held. A
+//! start whose spawn was not attempted, with no spawn called and its completion let go of, ends the
+//! run failed with that outcome recorded as proof ([`SlotEvidence::SpawnNotAttempted`]) against the
+//! run's exact lock line, before its slot is released once by that line; the next run is then
+//! admitted. That proof is distinct from a runner never invoked (a failed admission) and from an
+//! uncertain spawn. An outcome that cannot be recorded, or a release that fails, keeps the claim.
+//!
 //! An operator frees a held slot only through the service's own console
 //! ([`Service::console_on_stdin`]), never over the socket.
 //!
@@ -95,12 +104,34 @@ pub struct StartRun {
     pub slot: PathBuf,
 }
 
+/// Why a runner's start failed, as the runner affirms it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartError {
+    /// The runner was invoked but affirms it attempted no spawn for the run, such as when its
+    /// dispatch check failed: no process, no file outside its own scratch, nothing to clean, and
+    /// it lets go of the run's [`Completion`] before `start` returns. The service records that as
+    /// proof and frees the run's slot. A start that called [`Completion::spawned`], or kept its
+    /// completion, never stands as this: the service treats it as uncertain.
+    SpawnNotAttempted(String),
+    /// The runner may have done something before it failed, so the run's slot stays held.
+    Uncertain(String),
+}
+
+/// A plain error says nothing about what the runner did, so it is uncertain.
+impl From<String> for StartError {
+    fn from(reason: String) -> Self {
+        StartError::Uncertain(reason)
+    }
+}
+
 /// Starts admitted runs. `start` returns once the run is under way, and the run reports its end
-/// through `done`, from any thread. An error, like a panic, ends the run for its client, but its
-/// slot stays held: the service cannot tell what the runner did before it failed. A runner that
-/// spawns a process records it through [`Completion::spawned`] before `start` returns.
+/// through `done`, from any thread. An uncertain error, like a panic, ends the run for its client,
+/// but its slot stays held: the service cannot tell what the runner did before it failed. A
+/// spawn-not-attempted error frees the slot, since the runner affirms no spawn was attempted. A
+/// runner that spawns a process records it through [`Completion::spawned`] before `start`
+/// returns.
 pub trait Runner: Send + Sync {
-    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), String>;
+    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), StartError>;
 
     /// Asks the runner to cancel run `id`. It only posts a message to whatever owns the run, and
     /// never signals from the calling thread; the run still reports its own end. A runner with
@@ -159,6 +190,9 @@ enum Outcome {
 /// evidence that no work of the run remains frees the slot.
 enum SlotEnd {
     Released,
+    /// The runner affirmed it attempted no spawn, with why: the slot is freed on that proof,
+    /// recorded first.
+    SpawnNotAttempted(String),
     /// Kept, with why.
     Held(String),
 }
@@ -198,6 +232,18 @@ impl Completion {
     /// The runner calls it before `start` returns. An error means nothing was recorded: the
     /// runner still owns the child, and must end the run with its claim held.
     pub fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> std::result::Result<(), String> {
+        // Marked before the record, so a spawn whose record fails still makes a spawn-not-attempted
+        // error uncertain.
+        if let Some(start) = self
+            .shared
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .filter(|start| start.id == self.id)
+        {
+            start.spawn_called = true;
+        }
         let mut inner = self.shared.lock();
         let id = self.id;
         match inner.store.meta(id) {
@@ -230,7 +276,7 @@ impl Completion {
     }
 
     /// The run's program exited with `code`, but the runner cannot affirm that no work of the run
-    /// remains: the slot stays held, with `reason` as why, until it is freed by hand.
+    /// remains: the slot stays held, with `reason` as why, until a console reconcile frees it on proof.
     pub fn exited_held(self, code: i32, reason: impl Into<String>) {
         self.report(Outcome::Exit(code), SlotEnd::Held(reason.into()));
     }
@@ -277,8 +323,8 @@ impl Drop for Completion {
                 .unwrap_or_else(|e| e.into_inner());
             // Inside the runner's start, the scheduler ends the run once start returns, with the
             // start's own error when it has one.
-            if let Some(start) = starting.as_mut().filter(|start| start.0 == self.id) {
-                start.1 = true;
+            if let Some(start) = starting.as_mut().filter(|start| start.id == self.id) {
+                start.dropped = true;
                 return;
             }
         }
@@ -471,6 +517,27 @@ pub fn start(parts: Parts) -> Result<Service> {
     })
 }
 
+/// What a run's completion did while the runner's start was under way, which decides whether a
+/// refusal stands.
+#[derive(Debug, Clone, Copy)]
+struct Starting {
+    id: RunId,
+    /// The completion was dropped inside the start, so the runner kept no way to act for the run.
+    dropped: bool,
+    /// [`Completion::spawned`] was entered, whether or not its record was written.
+    spawn_called: bool,
+}
+
+impl Starting {
+    fn new(id: RunId) -> Self {
+        Self {
+            id,
+            dropped: false,
+            spawn_called: false,
+        }
+    }
+}
+
 /// Only the service's own user may connect: whoever connects chooses what runs.
 pub fn peer_allowed(peer_uid: u32, served_uid: u32) -> bool {
     peer_uid == served_uid
@@ -484,9 +551,8 @@ struct Shared {
     issuer: Arc<dyn Issuer>,
     peer_uid: u32,
     status_every: Duration,
-    /// The run the scheduler is handing to the runner, and whether its completion was dropped
-    /// meanwhile.
-    starting: Mutex<Option<(RunId, bool)>>,
+    /// The run the scheduler is handing to the runner, and what its completion saw meanwhile.
+    starting: Mutex<Option<Starting>>,
     inner: Mutex<Inner>,
     /// Signalled on every submit and every run state change.
     changed: Condvar,
@@ -593,11 +659,11 @@ impl Shared {
         while let Some(id) = inner.queue.pop_front() {
             inner.admitted.remove(&id);
             // A head stopped mid-admission may have taken its slot's lock before meta recorded
-            // the line, so its end keeps the claim, with why, for a hand release.
+            // the line, so its end keeps the claim, with why, for a reconcile on proof.
             let held = match inner.store.meta(id) {
                 Ok(Some(meta)) if meta.state == State::Admitting => Some(format!(
                     "the scheduler stopped while {id} was admitting; a lock of {id} may be left \
-                     in place, so the claim is kept until it is freed by hand"
+                     in place, so the claim is kept until a console reconcile frees it on proof"
                 )),
                 _ => None,
             };
@@ -1070,8 +1136,8 @@ impl Shared {
                 None,
                 None,
                 Some(format!(
-                    "{why}; a lock of {id} may be left in place, so the claim is kept until it \
-                     is freed by hand"
+                    "{why}; a lock of {id} may be left in place, so the claim is kept until a \
+                     console reconcile frees it on proof"
                 )),
             ),
             Claim::Taken(slot, line) => (
@@ -1079,7 +1145,7 @@ impl Shared {
                 Some(line),
                 Some(format!(
                     "the admission of {id} failed after its slot was taken; the slot is kept \
-                     until it is freed by hand"
+                     until a console reconcile frees it on proof"
                 )),
             ),
         };
@@ -1216,7 +1282,13 @@ impl Shared {
     }
 
     /// Records what the runner's start did.
-    fn after_start(&self, inner: &mut Inner, id: RunId, started: std::result::Result<(), String>) {
+    fn after_start(
+        &self,
+        inner: &mut Inner,
+        seen: Starting,
+        started: std::result::Result<(), StartError>,
+    ) {
+        let id = seen.id;
         match started {
             Ok(()) => match inner.store.meta(id) {
                 // A run that already ended through its completion stays ended.
@@ -1238,15 +1310,78 @@ impl Shared {
                 Ok(_) => {}
                 Err(e) => self.error("reading a started run", &e),
             },
-            // An error may come after the runner did something, so the slot stays held.
-            Err(reason) => {
+            // An uncertain error may come after the runner did something, so the slot stays held.
+            Err(StartError::Uncertain(reason)) => {
                 self.end_locked(
                     inner,
                     id,
                     End::unconfirmed(format!("start failed: {reason}")),
                 );
             }
+            Err(StartError::SpawnNotAttempted(reason)) => {
+                self.spawn_not_attempted(inner, seen, reason);
+            }
         }
+    }
+
+    /// Ends a run whose runner affirmed it attempted no spawn. That stands only for a run still
+    /// spawning, with its lock line recorded, no spawn called or recorded, and a completion the
+    /// runner let go of inside the start: a spawn wins, a kept completion could still act, and any
+    /// doubt ends the run as an uncertain start, its slot held. A run that already ended through
+    /// its completion stays ended.
+    fn spawn_not_attempted(&self, inner: &mut Inner, seen: Starting, reason: String) {
+        let id = seen.id;
+        let doubt = match inner.store.meta(id) {
+            Ok(Some(meta)) if meta.state != State::Spawning => {
+                self.audit.write(
+                    "start-spawn-not-attempted",
+                    json!({
+                        "id": id.to_string(),
+                        "reason": reason,
+                        "ignored": format!("the run already ended {}", meta.state),
+                    }),
+                );
+                self.changed.notify_all();
+                return;
+            }
+            Ok(Some(meta)) if meta.child_pid.is_some() => Some(
+                "the runner said spawn not attempted after a child was recorded, so its start is \
+                 uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(_)) if seen.spawn_called => Some(
+                "the runner said spawn not attempted after it reported a spawn, so its start is \
+                 uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(_)) if !seen.dropped => Some(
+                "the runner said spawn not attempted but kept its completion, so its start is \
+                 uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(meta)) if meta.lock_line.is_none() => Some(
+                "the runner said spawn not attempted, but the run's lock line is not recorded, so \
+                 its start is uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(_)) => None,
+            Ok(None) => Some(format!("run {id} has no meta")),
+            Err(e) => Some(format!(
+                "reading the run whose spawn was not attempted failed: {e:#}"
+            )),
+        };
+        self.audit.write(
+            "start-spawn-not-attempted",
+            json!({ "id": id.to_string(), "reason": reason, "uncertain": doubt }),
+        );
+        let end = match doubt {
+            Some(doubt) => End::unconfirmed(format!("start failed: {reason}; {doubt}")),
+            None => End {
+                outcome: Outcome::Failed(format!("spawn not attempted: {reason}")),
+                slot: SlotEnd::SpawnNotAttempted(reason),
+            },
+        };
+        self.end_locked(inner, id, end);
     }
 
     fn end(&self, id: RunId, end: End) {
@@ -1275,7 +1410,7 @@ impl Shared {
             Outcome::Cancelled(code) => (State::Cancelled, code, Some("cancelled".to_string())),
         };
         let held = match &slot_end {
-            SlotEnd::Released => None,
+            SlotEnd::Released | SlotEnd::SpawnNotAttempted(_) => None,
             SlotEnd::Held(reason) => Some(reason.clone()),
         };
         let outcome_text = match (code, &reason) {
@@ -1309,13 +1444,21 @@ impl Shared {
             Ok(())
         };
         // The runner's affirmation is recorded with the end, before any release is tried, so a
-        // release or its record that fails leaves proof an operator may reconcile on.
+        // release or its record that fails, or a restart between them, leaves proof an operator
+        // may reconcile on, and the claim stays open until the release is recorded.
         let evidence = match (&slot_end, &meta.lock_line) {
             (SlotEnd::Released, Some(line)) => Some(SlotEvidence::RunnerCompleted {
                 lock_line: line.clone(),
                 at: now,
                 outcome: outcome_text,
             }),
+            (SlotEnd::SpawnNotAttempted(why), Some(line)) => {
+                Some(SlotEvidence::SpawnNotAttempted {
+                    lock_line: line.clone(),
+                    at: now,
+                    why: why.clone(),
+                })
+            }
             _ => None,
         };
         let change = Change {
@@ -1340,7 +1483,7 @@ impl Shared {
                 }
             },
         };
-        if let SlotEnd::Released = slot_end
+        if matches!(slot_end, SlotEnd::Released | SlotEnd::SpawnNotAttempted(_))
             && let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone())
         {
             match self.release_slot(id, &slot, &line) {
@@ -1768,22 +1911,22 @@ fn schedule(shared: &Arc<Shared>) {
         if let Some((run, done)) = shared.admit_head(&mut inner) {
             drop(inner);
             let id = run.id;
-            *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, false));
+            *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some(Starting::new(id));
             // Outside the lock: the runner may report the end before it returns. A runner that
             // panics fails its run, keeps its slot held and leaves the scheduler running.
             let started = panic::catch_unwind(AssertUnwindSafe(|| shared.runner.start(run, done)))
-                .unwrap_or_else(|_| Err("the runner panicked".into()));
-            let dropped = shared
+                .unwrap_or_else(|_| Err(StartError::Uncertain("the runner panicked".into())));
+            let seen = shared
                 .starting
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
-                .is_some_and(|(_, dropped)| dropped);
+                .unwrap_or_else(|| Starting::new(id));
             inner = shared.lock();
-            if dropped && started.is_ok() {
+            if seen.dropped && started.is_ok() {
                 shared.end_locked(&mut inner, id, End::unconfirmed(DROPPED.into()));
             } else {
-                shared.after_start(&mut inner, id, started);
+                shared.after_start(&mut inner, seen, started);
             }
             continue;
         }
@@ -2240,6 +2383,11 @@ mod claim_reply_tests;
 // A runner's spawn record and a cancelled end, over the admission tests' harness.
 #[cfg(test)]
 mod spawned_tests;
+
+// A start whose spawn the runner did not attempt, or could not vouch for, over the admission
+// tests' harness.
+#[cfg(test)]
+mod refused_tests;
 
 #[cfg(test)]
 mod tests {

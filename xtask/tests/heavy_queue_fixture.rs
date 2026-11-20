@@ -21,7 +21,8 @@
 //!
 //! The runner rechecks the job's inputs (Cargo config files, the pinned binaries' reviewed
 //! digests, the package's digests) at every dispatch, before any spawn, so a planted config fails
-//! the run with nothing spawned; the profile's own config denies are shown by running the build
+//! the run with spawn not attempted: the run starts no child, and its slot is freed once for the
+//! next job, which starts once. The profile's own config denies are shown by running the build
 //! under it directly, and that test says on stderr which branch it saw.
 #![cfg(target_os = "macos")]
 
@@ -537,6 +538,16 @@ impl Fixture {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    /// How many `event` lines the service audited for run `id`.
+    fn audit_events(&self, event: &str, id: RunId) -> usize {
+        let text =
+            fs::read_to_string(self.config.state_dir.join(service::AUDIT_FILE)).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["event"] == event && line["id"] == id.to_string())
+            .count()
+    }
+
     fn output(&self, id: RunId) -> String {
         self.runner
             .output_of(id)
@@ -815,45 +826,65 @@ fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
         other => panic!("{a} did not fail the dispatch check: {other:?}"),
     }
     let meta = fx.meta(a);
-    assert!(meta["child_pid"].is_null(), "a child was recorded: {meta}");
     assert!(
-        meta["held"]
+        meta["reason"]
             .as_str()
-            .is_some_and(|held| held.contains(CHECK_CARGO_CONFIG)),
+            .is_some_and(|reason| reason.starts_with("spawn not attempted: ")),
         "{meta}"
     );
-    assert!(meta["lock_released_at"].is_null(), "{meta}");
+    assert!(meta["child_pid"].is_null(), "a child was recorded: {meta}");
+    assert!(meta["started_at"].is_null(), "{meta}");
+    assert!(meta["held"].is_null(), "{meta}");
+    assert_eq!(meta["evidence"]["kind"], "spawn-not-attempted", "{meta}");
+    assert!(
+        meta["evidence"]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains(CHECK_CARGO_CONFIG)),
+        "{meta}"
+    );
+    assert_eq!(meta["evidence"]["lock_line"], meta["lock_line"], "{meta}");
+    assert!(meta["lock_released_at"].is_u64(), "{meta}");
     assert_eq!(fx.runner.output_of(a), None, "the run was launched");
     assert_eq!(
         tree(&layout.pkg_target()),
         target_before,
         "build output appeared"
     );
+    assert!(
+        !fx.slots.dir.exists(),
+        "the slot of the run whose spawn was not attempted is free"
+    );
 
-    // A start error keeps its slot held, since the service cannot tell what the runner did, so
-    // removing the plant does not let the next job run: it stays queued behind the held slot.
+    // Spawn not attempted freed the slot, so once the plant is gone the next job takes it and
+    // builds, started once.
     fs::remove_file(&plant).unwrap();
     fs::remove_dir(plant.parent().unwrap()).unwrap();
     let b = fx.submit("bo", "k1");
-    match fx
-        .client()
-        .wait(&fx.creds["bo"], b, Some(2), |_| {})
-        .unwrap()
-    {
-        Reply::Timeout {
-            state: State::Queued,
-            ..
-        } => {}
-        other => panic!("{b} did not stay queued behind the held slot: {other:?}"),
-    }
+    fx.assert_released_ok(b, fx.wait("bo", b));
     let events = fx.slots.events();
     let kinds: Vec<&str> = events.iter().map(|e| e.0).collect();
-    assert_eq!(kinds, ["take"], "{events:?}");
+    assert_eq!(kinds, ["take", "release", "take", "release"], "{events:?}");
+    assert!(events.iter().all(|e| e.1 == fx.slots.dir), "{events:?}");
+    let a_line = &events[0].2;
+    assert!(a_line.starts_with(&format!("ada run={a} ")), "{events:?}");
+    assert_eq!(meta["lock_line"], a_line.as_str(), "{meta}");
+    let a_releases = events
+        .iter()
+        .filter(|e| e.0 == "release" && &e.2 == a_line)
+        .count();
+    assert_eq!(a_releases, 1, "{a}'s slot was released once: {events:?}");
     assert!(
-        events[0].2.starts_with(&format!("ada run={a} ")),
+        events[2].2.starts_with(&format!("bo run={b} ")),
         "{events:?}"
     );
-    assert!(fx.slots.dir.exists(), "the slot stays held");
+    assert_eq!(events[2].2, events[3].2);
+    assert!(!fx.slots.dir.exists(), "the slot is free at the end");
+    assert_eq!(fx.audit_events("start-spawn-not-attempted", a), 1);
+    // A failed start never writes a started line; the null child and the missing output above
+    // are what show no child ran.
+    assert_eq!(fx.audit_events("started", a), 0, "{a} has a started line");
+    // The one take and release of b in `events` shows it started once.
+    assert!(fx.meta(b)["started_at"].is_u64(), "{b} has no start time");
     assert_eq!(fx.runner.signals_sent(), 0);
     fx.finish();
 }

@@ -23,7 +23,7 @@ use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
 use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, OtherRuns, Reply};
 use xtask::heavy_queue::request::{Facts, Request};
 use xtask::heavy_queue::service::{
-    self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartRun,
+    self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartError, StartRun,
 };
 use xtask::heavy_queue::store::{self, RunId, State};
 
@@ -43,8 +43,8 @@ enum Misbehave {
     /// Returns ok and lets go of the completion.
     Drop,
     Panic,
-    /// Returns an error.
-    Refuse,
+    /// Returns an uncertain start error.
+    Uncertain,
 }
 
 /// Starts nothing: records each start and keeps its completion until a test finishes the run.
@@ -62,7 +62,7 @@ struct RunnerState {
 }
 
 impl Runner for FixtureRunner {
-    fn start(&self, run: StartRun, done: Completion) -> Result<(), String> {
+    fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
         let mut state = self.state.lock().unwrap();
         state.starts.push(run.id);
         self.started.notify_all();
@@ -73,7 +73,9 @@ impl Runner for FixtureRunner {
                 panic!("the fixture runner panics on {}", run.id);
             }
             Some(Misbehave::Drop) => Ok(()),
-            Some(Misbehave::Refuse) => Err("the spawn was refused".into()),
+            Some(Misbehave::Uncertain) => {
+                Err(StartError::Uncertain("the spawn was refused".into()))
+            }
             None => {
                 state.live.insert(run.id, done);
                 Ok(())
@@ -1365,7 +1367,7 @@ fn a_queued_client_hears_why_its_run_waits() {
 }
 
 #[test]
-fn a_failed_slot_take_ends_the_run_and_keeps_its_claim_until_freed_by_hand() {
+fn a_failed_slot_take_ends_the_run_and_keeps_its_claim_until_a_reconcile_on_proof() {
     let mut h = Harness::new(&["ada", "bo"], 1).start(None);
     h.slots.state.lock().unwrap().fail_takes = true;
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
@@ -1582,7 +1584,7 @@ fn a_runner_that_panics_ends_its_wait_keeps_its_slot_and_the_queue_goes_on() {
 #[test]
 fn a_start_error_ends_the_wait_and_keeps_the_slot_held() {
     let h = Harness::new(&["ada"], 1).start(None);
-    h.runner.misbehave(Misbehave::Refuse);
+    h.runner.misbehave(Misbehave::Uncertain);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     let refused = "start failed: the spawn was refused";
     assert_eq!(

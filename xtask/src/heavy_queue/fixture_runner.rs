@@ -33,8 +33,11 @@
 //! `RUN/cargo-home` (a dangling link counts as one); `TC/bin/rustc` and `TC/bin/cargo` are still
 //! regular files at their canonical paths inside `TC`, with their reviewed digests; and
 //! `PKG/Cargo.toml`, `PKG/Cargo.lock`, any `PKG/build.rs` and the files under a real `PKG/src`
-//! folder are still the same set with the digests recorded once the package was written. A
-//! failure is the start's error, which fails the run with its slot held and nothing spawned. A
+//! folder are still the same set with the digests recorded once the package was written. The
+//! check only reads, and runs before the kqueue, the output file, the reader thread and the spawn,
+//! so its failure is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]):
+//! the service ends the run failed and frees its slot on that proof. Any failure after the check
+//! is an uncertain start, which keeps the slot held, and so is a spawn error from the OS. A
 //! same-user writer can still change an input between the check and the spawn.
 //!
 //! # The profile
@@ -138,7 +141,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use super::config::{Config, valid_sha256};
-use super::service::{Completion, Runner, StartRun};
+use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
 
 /// The only toolchain release the fixture runs.
@@ -236,11 +239,6 @@ const SCAN_START: usize = 64;
 const SCAN_RETRIES: usize = 3;
 /// Rescans of a group whose listed pid was gone by the time it was read.
 const ESRCH_RESCANS: usize = 3;
-/// `SZOMB` from `<sys/proc.h>`.
-const SZOMB: u32 = 5;
-/// `EVFILT_USER` and `NOTE_TRIGGER` from `<sys/event.h>`.
-const EVFILT_USER: i16 = -10;
-const NOTE_TRIGGER: u32 = 0x0100_0000;
 /// The two user events on a run's kqueue.
 const CANCEL_IDENT: usize = 1;
 const EOF_IDENT: usize = 2;
@@ -1259,7 +1257,7 @@ fn group_clean(sys: &mut dyn Sys, pgid: i32) -> bool {
         };
         for pid in pids {
             match sys.proc_info(pid) {
-                Ok(info) if info.status == SZOMB => {}
+                Ok(info) if info.status == libc::SZOMB => {}
                 Ok(_) => return false,
                 Err(libc::ESRCH) if rescan < ESRCH_RESCANS => continue 'scan,
                 Err(_) => return false,
@@ -1455,8 +1453,8 @@ impl Kqueue {
         };
         let flags = libc::EV_ADD | libc::EV_CLEAR;
         let changes = [
-            kev(CANCEL_IDENT, EVFILT_USER, flags, 0),
-            kev(EOF_IDENT, EVFILT_USER, flags, 0),
+            kev(CANCEL_IDENT, libc::EVFILT_USER, flags, 0),
+            kev(EOF_IDENT, libc::EVFILT_USER, flags, 0),
         ];
         // SAFETY: two live changes, no result slots.
         let n = unsafe {
@@ -1476,7 +1474,7 @@ impl Kqueue {
     }
 
     fn trigger(&self, ident: usize) -> io::Result<()> {
-        let change = kev(ident, EVFILT_USER, 0, NOTE_TRIGGER);
+        let change = kev(ident, libc::EVFILT_USER, 0, libc::NOTE_TRIGGER);
         // SAFETY: one live change, no result slots.
         let n = unsafe {
             libc::kevent(
@@ -1592,7 +1590,7 @@ impl Sys for RealSys {
             if out.filter == libc::EVFILT_PROC && out.fflags & libc::NOTE_EXIT != 0 {
                 return Ok(Some(Event::Exit));
             }
-            if out.filter == EVFILT_USER {
+            if out.filter == libc::EVFILT_USER {
                 match out.ident {
                     CANCEL_IDENT => return Ok(Some(Event::Cancel)),
                     EOF_IDENT => return Ok(Some(Event::Eof)),
@@ -1655,13 +1653,6 @@ impl Sys for RealSys {
     }
 
     fn group_pids(&mut self, pgid: i32, capacity: usize) -> Result<Vec<i32>, i32> {
-        unsafe extern "C" {
-            fn proc_listpgrppids(
-                pgrpid: libc::pid_t,
-                buffer: *mut libc::c_void,
-                buffersize: libc::c_int,
-            ) -> libc::c_int;
-        }
         let mut buf: Vec<libc::pid_t> = vec![0; capacity];
         // The call takes its buffer size in bytes and returns a count of pids.
         let bytes = capacity
@@ -1671,7 +1662,7 @@ impl Sys for RealSys {
         // SAFETY: errno is this thread's own; cleared, it lets a 0 return tell a failed read.
         unsafe { *libc::__error() = 0 };
         // SAFETY: the buffer is live, writable and exactly `bytes` long.
-        let wrote = unsafe { proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes) };
+        let wrote = unsafe { libc::proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes) };
         if wrote < 0 {
             return Err(errno());
         }
@@ -1899,9 +1890,13 @@ impl FixtureRunner {
         }
     }
 
-    fn launch(&self, id: RunId, output: &Path, report: Box<dyn Report>) -> Result<(), String> {
-        // First, so a refused input leaves no kqueue, output file, reader or child behind.
-        self.job.check_dispatch()?;
+    /// Every error after the dispatch check is uncertain: a kqueue, a file or a thread may exist.
+    fn launch(&self, id: RunId, output: &Path, report: Box<dyn Report>) -> Result<(), StartError> {
+        // First, so a failed check leaves no kqueue, output file, reader or child behind, and
+        // its error can affirm that no spawn was attempted.
+        self.job
+            .check_dispatch()
+            .map_err(StartError::SpawnNotAttempted)?;
         let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue: {e}"))?);
         let decision = Arc::new(Decision::default());
         let mut sys = RealSys::new(Arc::clone(&kq), Arc::clone(&decision));
@@ -1934,7 +1929,7 @@ impl FixtureRunner {
             Err(e) => {
                 // No write end is left, so the reader reaches end of file and ends.
                 let _ = reader.join();
-                return Err(format!("spawn-error: {e}"));
+                return Err(StartError::Uncertain(format!("spawn-error: {e}")));
             }
         };
         // A macOS pid fits a pid_t.
@@ -2012,7 +2007,7 @@ impl FixtureRunner {
 }
 
 impl Runner for FixtureRunner {
-    fn start(&self, run: StartRun, done: Completion) -> Result<(), String> {
+    fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
         self.launch(run.id, &run.output, Box::new(done))
     }
 

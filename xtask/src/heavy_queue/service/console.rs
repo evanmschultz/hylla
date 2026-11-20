@@ -7,13 +7,14 @@
 //! `held` lists every ended run whose slot lock is still held: why, its recorded proof, and
 //! whether a reconcile may free it. `reconcile <run id>` asks for the run id again. Typing it
 //! confirms the operator's intent; it proves nothing about the run. A reconcile frees a lock only
-//! on proof the service recorded when it learned it: the runner was never invoked, or the runner
-//! affirmed the run's end with no work remaining but the release or its record failed. The run's
-//! recorded lock line names the exact lock. Only a lock that still carries that line is freed; a
-//! lock whose line is already gone is recorded free; a replacement lock is never touched, and no
-//! process is ever signalled. Every other held claim (an unknown claim, an uncertain end, a run a
-//! restart found live, proof that contradicts the record) is refused with its exact reason and
-//! changes nothing. There is no force. A reconcile cut off between freeing the lock and recording
+//! on proof the service recorded when it learned it: the runner was never invoked (the admission
+//! failed first), the runner was invoked but its spawn was not attempted (its dispatch check
+//! failed), or the runner affirmed the run's end with no work remaining but the release or its
+//! record failed. The run's recorded lock line names the exact lock. Only a lock that still
+//! carries that line is freed; a lock whose line is already gone is recorded free; a replacement
+//! lock is never touched, and no process is ever signalled. Every other held claim (an unknown
+//! claim, an uncertain end, a run a restart found live, proof that contradicts the record) is
+//! refused with its exact reason and changes nothing. There is no force. A reconcile cut off between freeing the lock and recording
 //! it is finished by the next one, which finds the line gone. Every attempt audits its intent, its
 //! evidence and its outcome.
 //!
@@ -368,8 +369,8 @@ fn assess(inner: &Inner, meta: &Meta) -> std::result::Result<Plan, String> {
     }
     let Some(evidence) = meta.evidence.clone() else {
         return Err(format!(
-            "no proof is recorded that the runner was never invoked or that it completed; the \
-             slot is held because: {}",
+            "no proof is recorded that the runner was never invoked, that its spawn was not \
+             attempted or that it completed; the slot is held because: {}",
             meta.held.as_deref().unwrap_or(NOT_RECORDED_FREE)
         ));
     };
@@ -387,6 +388,7 @@ fn assess(inner: &Inner, meta: &Meta) -> std::result::Result<Plan, String> {
         ));
     }
     match &evidence {
+        // A failed admission ends cancelled, with no start or child.
         SlotEvidence::RunnerNotInvoked { .. } => {
             if meta.state != State::Cancelled
                 || meta.child_pid.is_some()
@@ -395,6 +397,20 @@ fn assess(inner: &Inner, meta: &Meta) -> std::result::Result<Plan, String> {
                 return Err(format!(
                     "contradictory evidence: the proof says the runner was never invoked, but \
                      the run is {} with a start or a child recorded",
+                    meta.state
+                ));
+            }
+        }
+        // A start whose spawn was not attempted ends failed, with no start, child or exit code.
+        SlotEvidence::SpawnNotAttempted { .. } => {
+            if meta.state != State::Failed
+                || meta.child_pid.is_some()
+                || meta.started_at.is_some()
+                || meta.code.is_some()
+            {
+                return Err(format!(
+                    "contradictory evidence: the proof says spawn not attempted, but the run is \
+                     {} with a start, a child or an exit code recorded",
                     meta.state
                 ));
             }

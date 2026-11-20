@@ -303,11 +303,19 @@ impl Meta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SlotEvidence {
-    /// The admission failed before the service called the runner, so nothing of the run started.
+    /// The service never called the runner: the admission failed first.
     RunnerNotInvoked {
         lock_line: String,
         at: u64,
         /// The admission's failure.
+        why: String,
+    },
+    /// The runner was called, and affirmed that its dispatch check failed before it attempted any
+    /// spawn: no process, no file outside its own scratch, and its completion let go of.
+    SpawnNotAttempted {
+        lock_line: String,
+        at: u64,
+        /// The runner's reason, such as the dispatch check that failed.
         why: String,
     },
     /// The runner affirmed that the run ended and that none of its work remains.
@@ -324,6 +332,7 @@ impl SlotEvidence {
     pub fn lock_line(&self) -> &str {
         match self {
             SlotEvidence::RunnerNotInvoked { lock_line, .. }
+            | SlotEvidence::SpawnNotAttempted { lock_line, .. }
             | SlotEvidence::RunnerCompleted { lock_line, .. } => lock_line,
         }
     }
@@ -333,6 +342,9 @@ impl SlotEvidence {
         match self {
             SlotEvidence::RunnerNotInvoked { why, .. } => {
                 format!("the runner was never invoked ({why})")
+            }
+            SlotEvidence::SpawnNotAttempted { why, .. } => {
+                format!("the runner was invoked but spawn not attempted ({why})")
             }
             SlotEvidence::RunnerCompleted { outcome, .. } => {
                 format!("the runner affirmed the run's end and that no work remains ({outcome})")
@@ -1047,6 +1059,13 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn fail_next_mark_released(&mut self) {
         self.fail_mark_released += 1;
+    }
+
+    /// Writes `meta` as given, past every state rule, so a test can plant a record that
+    /// contradicts its proof.
+    #[cfg(test)]
+    pub(crate) fn plant_meta(&self, meta: &Meta) -> Result<()> {
+        self.write_meta(meta)
     }
 
     /// The submitting holder has its output. An ok run's output goes now, or at a sweep once its
@@ -3214,5 +3233,30 @@ mod tests {
         assert!(meta.lock_open());
         store.mark_released(id, T0).unwrap();
         assert!(!store.meta(id).unwrap().unwrap().lock_open());
+    }
+
+    #[test]
+    fn each_evidence_kind_parses_by_its_own_tag_and_an_older_record_still_parses() {
+        let older = concat!(
+            r#"{"kind":"runner-not-invoked","#,
+            r#""lock_line":"ada run=r1 pid=1","at":5,"why":"w"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<SlotEvidence>(older).unwrap(),
+            SlotEvidence::RunnerNotInvoked {
+                lock_line: "ada run=r1 pid=1".into(),
+                at: 5,
+                why: "w".into(),
+            }
+        );
+        let spawn = SlotEvidence::SpawnNotAttempted {
+            lock_line: "ada run=r2 pid=1".into(),
+            at: 6,
+            why: "dispatch check".into(),
+        };
+        let text = serde_json::to_string(&spawn).unwrap();
+        assert!(text.contains(r#""kind":"spawn-not-attempted""#), "{text}");
+        assert_eq!(serde_json::from_str::<SlotEvidence>(&text).unwrap(), spawn);
+        assert!(spawn.describe().contains("spawn not attempted"));
     }
 }

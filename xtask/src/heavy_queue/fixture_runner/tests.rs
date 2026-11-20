@@ -308,7 +308,7 @@ fn a_child_that_is_not_ours_keeps_the_claim() {
 fn a_zombie_group_is_released() {
     let mut sys = Fake::new(&[EXIT, EOF])
         .groups(vec![Group::Pids(vec![77])])
-        .infos(77, &[Ok(info(SZOMB))]);
+        .infos(77, &[Ok(info(libc::SZOMB))]);
     assert_eq!(own(&mut sys, &watch(true), BOUND).end, Final::Released(0));
 }
 

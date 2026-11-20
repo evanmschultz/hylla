@@ -6,9 +6,10 @@
 //! the store cannot record still reaches its client and frees its holder. A run whose admitted
 //! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
 //! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
-//! head's claim and denies later submits. The reconcile tests share this harness.
+//! head's claim and denies later submits. The reconcile and spawn-not-attempted tests share this
+//! harness.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,15 +35,38 @@ pub(super) struct KeepRunner {
     pub(super) spawn: Mutex<Option<(i32, i32, u64)>>,
     /// What each start's spawn record returned, in start order.
     pub(super) spawn_results: Mutex<Vec<std::result::Result<(), String>>>,
+    /// When set, the next spawn record's meta write fails, armed from inside the start so the
+    /// admission's own spawning write is not the one that fails.
+    pub(super) fail_spawn_write: Mutex<bool>,
+    /// Errors the coming starts return, in order, after any spawn record, each with whether the
+    /// start keeps its completion live instead of letting go of it.
+    failures: Mutex<VecDeque<(StartError, bool)>>,
 }
 
 impl Runner for KeepRunner {
-    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), String> {
+    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), StartError> {
         let id = run.id;
         let spawn = *self.spawn.lock().unwrap();
         if let Some((pid, pgid, start_time)) = spawn {
+            if std::mem::take(&mut *self.fail_spawn_write.lock().unwrap()) {
+                done.shared.lock().store.fail_next_write(FailWrite {
+                    into: State::Spawning,
+                    lock_line: false,
+                    step: WriteStep::Meta,
+                });
+            }
             let recorded = done.spawned(pid, pgid, start_time);
             self.spawn_results.lock().unwrap().push(recorded);
+        }
+        let failure = self.failures.lock().unwrap().pop_front();
+        if let Some((failure, keep)) = failure {
+            if keep {
+                self.live.lock().unwrap().insert(id, done);
+            } else {
+                drop(done);
+            }
+            self.starts.lock().unwrap().push(id);
+            return Err(failure);
         }
         self.live.lock().unwrap().insert(id, done);
         // Last, so a test that sees the start also sees its spawn record and its live run.
@@ -54,6 +78,21 @@ impl Runner for KeepRunner {
 impl KeepRunner {
     pub(super) fn starts(&self) -> Vec<RunId> {
         self.starts.lock().unwrap().clone()
+    }
+
+    /// Queues `failure` for a coming start: each start returns the oldest one still queued.
+    pub(super) fn fail_next_start(&self, failure: StartError) {
+        self.failures.lock().unwrap().push_back((failure, false));
+    }
+
+    /// Like [`KeepRunner::fail_next_start`], but the start keeps its completion live.
+    pub(super) fn fail_next_start_keeping(&self, failure: StartError) {
+        self.failures.lock().unwrap().push_back((failure, true));
+    }
+
+    /// Whether run `id` still has a completion the runner kept.
+    pub(super) fn is_live(&self, id: RunId) -> bool {
+        self.live.lock().unwrap().contains_key(&id)
     }
 
     fn take(&self, id: RunId) -> Completion {
@@ -782,7 +821,7 @@ fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_cla
     assert_eq!(stopped[0]["reason"], "the scheduler thread panicked");
 
     // The head was mid-admission with its lock taken: its end is recorded with a held reason, so
-    // its claim stays open for a hand release.
+    // its claim stays open for a reconcile on proof.
     assert_eq!(h.audit_events("end-unrecorded", a), 0);
     let head = h
         .service
