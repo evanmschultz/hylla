@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use super::*;
-use crate::heavy_queue::identity::TestIssuer;
+use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::protocol::Client;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 

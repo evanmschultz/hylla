@@ -9,9 +9,10 @@
 //! holder the request names must be that holder. A wait asks the issuer again before each line it
 //! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by holder and key
 //! first, then checked, stored with the submitting session, its submitted notice recorded, and
-//! queued. Only that session may wait on the run, read its result, see its exit code and reason in
-//! a list, or look at, claim or settle its notices. Another session's run gets the same denial as a
-//! run that does not exist. A client in a wait blocks on a condition variable the run's end signals, so it is
+//! queued. Only that session may wait on the run, read its result, see it in a list, or look at,
+//! claim or settle its notices; a list counts other sessions' runs and names none of them. Another
+//! session's run gets the same denial as a run that does not exist. A submit the run counter cannot
+//! number safely is denied, and no number is given out until a restart renews the store epoch. A client in a wait blocks on a condition variable the run's end signals, so it is
 //! woken without polling. The service makes no board call: the submitting session's client claims
 //! its notices and reports what became of each. Every event goes to `audit.jsonl` with env key
 //! names only, never their values, and never a credential.
@@ -38,9 +39,9 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, Issuer, Principal};
-use super::outbox::{Broken, ClientReport, EventId, EventKind, Outbox};
+use super::outbox::{ClientReport, EventId, EventKind, Outbox};
 use super::owned::{self, Owned};
-use super::protocol::{self, Hello, ListView, Op, Reply, RunRow};
+use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow};
 use super::request::{self, Admitted, Facts, Request, valid_holder, valid_key};
 use super::store::{Change, Limits, Meta, RunId, RunSpec, State, Store, SubmitError, Submitted};
 
@@ -86,6 +87,8 @@ pub trait Runner: Send + Sync {
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
+    /// Every session's list and wait lines show this text, so it names no holder, run, lock line
+    /// or path.
     fn hold(&self) -> Option<String>;
     /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
     /// slot and the exact line written into its lock, or `None` when none is free and nothing was
@@ -677,7 +680,9 @@ impl Shared {
             Err(SubmitError::KeyReused) => {
                 return Ok(self.deny(&fields, "key reused with a different request".into()));
             }
-            Err(SubmitError::Invalid(why)) => return Ok(self.deny(&fields, why)),
+            Err(SubmitError::Invalid(why) | SubmitError::Numbering(why)) => {
+                return Ok(self.deny(&fields, why));
+            }
             Err(SubmitError::Store(e)) => return Err(e),
         };
         self.audit
@@ -1340,60 +1345,68 @@ impl Shared {
         }
     }
 
-    /// The queue as it stands. Every live run, and every ended run whose slot is still held, shows,
-    /// so the queue's order and the slots in use are plain; a run's exit code and reason show only
-    /// to the session that submitted it, and the finished runs listed are that session's own.
+    /// The queue as the asking session may see it. Its own live runs, its ended runs whose slot is
+    /// still held and its latest finished runs show as rows; every other session's run in each of
+    /// those rows is only counted, with no id, holder, checkout, argv, slot or pid, so a session
+    /// learns how busy the queue is and nothing of what others run.
     fn list(&self, principal: &Principal) -> Result<Reply> {
         let inner = self.lock();
         let now = unix_now();
         let runs = inner.store.runs()?;
+        let session = principal.session_id.as_str();
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
-        let row = |meta: &Meta| RunRow::of(meta, now, meta.owned_by(&principal.session_id));
         let unrecorded = |m: &Meta| inner.unrecorded.contains_key(&m.id);
-        let running = runs
-            .iter()
-            .filter(|m| {
+        let (running, running_others) = own_rows(
+            runs.iter().filter(|m| {
                 matches!(m.state, State::Admitting | State::Spawning | State::Running)
                     && !unrecorded(m)
-            })
-            .map(row)
-            .collect();
-        let lost = runs
-            .iter()
-            .filter(|m| m.state == State::Lost && m.lock_released_at.is_none())
-            .map(row)
-            .collect();
-        let held = runs
-            .iter()
-            .filter(|m| {
+            }),
+            session,
+            now,
+        );
+        let (lost, lost_others) = own_rows(
+            runs.iter()
+                .filter(|m| m.state == State::Lost && m.lock_released_at.is_none()),
+            session,
+            now,
+        );
+        let (held, held_others) = own_rows(
+            runs.iter().filter(|m| {
                 let kept = m.state.is_finished() && m.state != State::Lost && m.lock_open();
                 kept || unrecorded(m)
-            })
-            .map(row)
-            .collect();
-        let queued = inner
-            .queue
+            }),
+            session,
+            now,
+        );
+        let (queued, queued_others) = own_rows(
+            inner.queue.iter().filter_map(|id| by_id.get(id).copied()),
+            session,
+            now,
+        );
+        let (mut finished, finished_others): (Vec<&Meta>, Vec<&Meta>) = runs
             .iter()
-            .filter_map(|id| by_id.get(id).copied())
-            .map(row)
-            .collect();
-        let mut finished: Vec<&Meta> = runs
-            .iter()
-            .filter(|m| m.state.is_finished() && m.owned_by(&principal.session_id))
-            .collect();
+            .filter(|m| m.state.is_finished())
+            .partition(|m| m.owned_by(session));
         finished.sort_by_key(|m| std::cmp::Reverse((m.ended_at.unwrap_or(0), m.id)));
-        let finished = finished.into_iter().take(FINISHED_SHOWN).map(row).collect();
+        let finished = finished
+            .into_iter()
+            .take(FINISHED_SHOWN)
+            .map(|m| RunRow::of(m, now))
+            .collect();
+        let others = OtherRuns {
+            running: running_others,
+            queued: queued_others,
+            lost: lost_others,
+            held: held_others,
+            finished: finished_others.len(),
+        };
         let hold = if inner.queue.is_empty() {
             self.slots.hold()
         } else {
             inner.hold.clone()
         };
-        let broken_notices = inner.outbox.broken().unwrap_or_else(|e| {
-            vec![Broken {
-                path: inner.outbox.dir().to_path_buf(),
-                error: format!("{e:#}"),
-            }]
-        });
+        // A folder that cannot be listed counts as one broken file; the audit log says why.
+        let broken_notices = inner.outbox.broken().map_or(1, |broken| broken.len());
         Ok(Reply::List {
             view: Box::new(ListView {
                 serving_pid: std::process::id(),
@@ -1404,6 +1417,7 @@ impl Shared {
                 lost,
                 held,
                 finished,
+                others,
                 broken_notices,
             }),
         })
@@ -1411,15 +1425,15 @@ impl Shared {
 
     /// The owed notices of the principal's own runs, as they stand; a look marks nothing.
     fn notices(&self, principal: &Principal) -> Result<Reply> {
-        let records = self
-            .lock()
-            .outbox
-            .owed(&principal.holder, &principal.session_id)?;
+        let records =
+            self.lock()
+                .outbox
+                .owed(&principal.holder, &principal.session_id, unix_now())?;
         Ok(Reply::Notices { records })
     }
 
-    /// Hands the owed notices of the principal's own runs to its client to write; each pending one
-    /// is marked maybe sent.
+    /// Hands the pending notices of the principal's own runs to its client to write; each is
+    /// claimed first and never handed out again.
     fn claim_notices(&self, principal: &Principal) -> Result<Reply> {
         let mut guard = self.lock();
         let inner = &mut *guard;
@@ -1790,6 +1804,24 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
         }
     };
     conn.send(&reply)
+}
+
+/// The rows of the runs `session` submitted, and how many runs of other sessions there are.
+fn own_rows<'a>(
+    runs: impl Iterator<Item = &'a Meta>,
+    session: &str,
+    now: u64,
+) -> (Vec<RunRow>, usize) {
+    let mut rows = Vec::new();
+    let mut others = 0;
+    for meta in runs {
+        if meta.owned_by(session) {
+            rows.push(RunRow::of(meta, now));
+        } else {
+            others += 1;
+        }
+    }
+    (rows, others)
 }
 
 /// Writes each notices file the outbox has set apart to the audit log once, with its path.

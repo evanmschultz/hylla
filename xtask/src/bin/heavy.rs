@@ -481,11 +481,16 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
                 println!("  {}", row_line(row));
             }
         }
-        if !view.broken_notices.is_empty() {
-            println!("broken notices files: {}", view.broken_notices.len());
-            for file in &view.broken_notices {
-                println!("  {}: {}", file.path.display(), file.error);
-            }
+        let others = &view.others;
+        println!(
+            "other sessions' runs: {} running, {} queued, {} lost, {} held, {} finished",
+            others.running, others.queued, others.lost, others.held, others.finished
+        );
+        if view.broken_notices > 0 {
+            println!(
+                "broken notices files: {} (the service's audit log names each)",
+                view.broken_notices
+            );
         }
     }
 

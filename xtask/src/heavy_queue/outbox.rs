@@ -17,6 +17,12 @@
 //! A notices file that cannot be read or parsed, or whose last write or removal failed, is set
 //! apart: it is listed by [`Outbox::broken`] with its path, left on disk as it is, and every other
 //! run's notices go on.
+//!
+//! A notice handed to the submitting session's client is claimed: it is never handed out again,
+//! and only that client's report settles it, as delivered with a confirmed entry id or as
+//! uncertain. A claim whose client never reports, cut off by a restart or left past
+//! [`CLAIM_TIMEOUT_SECS`], becomes uncertain, since the write may have landed; nothing claims or
+//! sends it again blindly.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -33,8 +39,16 @@ use super::store::{
     Held, Meta, RunId, private_dir, read_json, remove_temps, sync_dir, write_atomic,
 };
 
-const NOTICES_DIR: &str = "notices";
+/// The notices folder under the state folder; the store reads its file names at open.
+pub(super) const NOTICES_DIR: &str = "notices";
 const OUTBOX_LOCK_FILE: &str = "outbox.lock";
+/// How long a claimed notice waits for its client's report before it shows as uncertain. A
+/// client writes one board entry and reports at once, so a claim this old was cut off.
+pub const CLAIM_TIMEOUT_SECS: u64 = 600;
+const CLAIM_CUT_OFF: &str =
+    "it was handed to the client, which never reported; the write may have landed";
+const CLAIM_TIMED_OUT: &str =
+    "it was handed to the client, which did not report in time; the write may have landed";
 
 /// Which notice of a run this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -97,11 +111,16 @@ pub enum Delivery {
         attempts: u32,
         next_at: u64,
     },
+    /// Handed at `at` to the submitting session's client, which writes it to the board and
+    /// reports what became of it. It is never handed out or sent again.
+    Claimed {
+        at: u64,
+    },
     Delivered {
         item_id: String,
     },
     /// A send may have landed. Tried again only through an adapter that is idempotent by event
-    /// id; otherwise it stays, and shows as uncertain.
+    /// id, and never once a client was handed it; otherwise it stays, and shows as uncertain.
     Uncertain {
         reason: String,
     },
@@ -127,6 +146,10 @@ pub struct Record {
     pub maybe_sent: bool,
     /// The reason of the last send that did not deliver.
     pub last_reason: Option<String>,
+    /// Handed to the submitting session's client. Only that client's report settles it from then
+    /// on: the outbox never sends it, since the client may have written it to the board.
+    #[serde(default)]
+    pub claimed: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -281,11 +304,6 @@ impl Outbox {
         &self.epoch
     }
 
-    /// The folder the notices files are in.
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     fn path(&self, epoch: &str, run: RunId) -> PathBuf {
         self.dir.join(format!("{epoch}-{run}.json"))
     }
@@ -388,10 +406,12 @@ impl Outbox {
         Ok(broken)
     }
 
-    /// A file whose write fails is listed as failing, and the other files go on.
+    /// A file whose write fails is listed as failing, and the other files go on. A claim a
+    /// stopped service left unreported becomes uncertain: its client may have written it.
     fn recover(&mut self, now: u64) -> Result<()> {
         for mut notices in self.all()? {
-            if settle_cut_off(&mut notices, now) {
+            let claims = settle_claims(&mut notices, CLAIM_CUT_OFF, now, |_| true);
+            if settle_cut_off(&mut notices, now) | claims {
                 let _ = self.save(&notices);
             }
         }
@@ -520,6 +540,7 @@ impl Outbox {
             in_flight: false,
             maybe_sent: false,
             last_reason: None,
+            claimed: false,
             created_at: now,
             updated_at: now,
         });
@@ -540,48 +561,51 @@ impl Outbox {
             .and_then(|n| n.events.into_iter().find(|r| r.event.kind == kind)))
     }
 
-    /// The notices still owed (pending or uncertain) of the holder's runs that `session`
-    /// submitted, oldest run first, as they stand. A look changes nothing.
-    pub fn owed(&self, holder: &str, session: &str) -> Result<Vec<Record>> {
-        Ok(self
-            .all()?
-            .into_iter()
-            .filter(|notices| notices.belongs_to(holder, session))
-            .flat_map(|notices| notices.events)
-            .filter(|record| {
+    /// The notices still owed (pending, claimed or uncertain) of the holder's runs that `session`
+    /// submitted, oldest run first. A look writes nothing; a claim past [`CLAIM_TIMEOUT_SECS`]
+    /// shows as the uncertain notice it is.
+    pub fn owed(&self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
+        let mut out = Vec::new();
+        for mut notices in self.all()? {
+            if !notices.belongs_to(holder, session) {
+                continue;
+            }
+            settle_claims(&mut notices, CLAIM_TIMED_OUT, now, timed_out(now));
+            out.extend(notices.events.into_iter().filter(|record| {
                 matches!(
                     record.delivery,
-                    Delivery::Pending { .. } | Delivery::Uncertain { .. }
+                    Delivery::Pending { .. }
+                        | Delivery::Claimed { .. }
+                        | Delivery::Uncertain { .. }
                 )
-            })
-            .collect())
+            }));
+        }
+        Ok(out)
     }
 
-    /// The notices still owed (pending or uncertain) of the holder's runs that `session`
-    /// submitted, oldest run first, handed to that session's client, which writes them to the
-    /// board. The client may write a notice before it reports back, so each pending notice handed
-    /// out is marked as maybe sent: the record returned shows the mark as it stood before this
-    /// hand-out, and a pump never resends it through an adapter that is not idempotent. A file
-    /// whose mark cannot be written hands out nothing and is listed as failing.
+    /// Hands the pending notices of the holder's runs that `session` submitted, oldest run first,
+    /// to that session's client, which writes them to the board. Each is claimed, durably, before
+    /// it is handed out: the records returned show the claim. A claimed or uncertain notice is
+    /// never handed out again, since its write may have landed; only the client's report settles
+    /// it. A file whose claim cannot be written hands out nothing and is listed as failing.
     pub fn hand_out(&mut self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
         let mut out = Vec::new();
         for mut notices in self.all()? {
             if !notices.belongs_to(holder, session) {
                 continue;
             }
-            let mut changed = settle_cut_off(&mut notices, now);
+            let claims = settle_claims(&mut notices, CLAIM_TIMED_OUT, now, timed_out(now));
+            let mut changed = settle_cut_off(&mut notices, now) | claims;
             let mut handed = Vec::new();
             for record in &mut notices.events {
-                match record.delivery {
-                    Delivery::Pending { .. } => {
-                        handed.push(record.clone());
-                        record.maybe_sent = true;
-                        record.sends = record.sends.saturating_add(1);
-                        record.updated_at = now;
-                        changed = true;
-                    }
-                    Delivery::Uncertain { .. } => handed.push(record.clone()),
-                    Delivery::Delivered { .. } | Delivery::Failed { .. } => {}
+                if let Delivery::Pending { .. } = record.delivery {
+                    record.delivery = Delivery::Claimed { at: now };
+                    record.claimed = true;
+                    record.maybe_sent = true;
+                    record.sends = record.sends.saturating_add(1);
+                    record.updated_at = now;
+                    handed.push(record.clone());
+                    changed = true;
                 }
             }
             if changed && self.save(&notices).is_err() {
@@ -593,10 +617,13 @@ impl Outbox {
     }
 
     /// Records what the client of the session that submitted the run says became of one of its
-    /// notices. Refused for a delivered notice reported with another item, and for a delivered
-    /// notice reported uncertain. Another holder's or another session's notice gets the same
-    /// refusal as one that does not exist, so a refusal tells no one what others hold. Returns the
-    /// notice's delivery.
+    /// notices. Only a notice handed to that client is settled this way: a pending or failed
+    /// notice it was never handed gets the same refusal as one that does not exist. A delivery
+    /// needs the board entry's id: one with an empty id is refused, so a claimed notice becomes
+    /// delivered only on a confirmed write. Refused too for a delivered notice reported with
+    /// another item, and for a delivered notice reported uncertain. Another holder's or another
+    /// session's notice gets the same refusal as one that does not exist, so a refusal tells no one
+    /// what others hold. Returns the notice's delivery.
     pub fn report(
         &mut self,
         event: &EventId,
@@ -605,6 +632,11 @@ impl Outbox {
         report: ClientReport,
         now: u64,
     ) -> Result<Delivery> {
+        if let ClientReport::Delivered { item_id } = &report
+            && item_id.trim().is_empty()
+        {
+            bail!("a delivery of notice {event} needs the board entry's id");
+        }
         for mut notices in self.all()? {
             if !notices.belongs_to(holder, session) {
                 continue;
@@ -613,6 +645,9 @@ impl Outbox {
                 continue;
             };
             let record = &mut notices.events[i];
+            if !record.claimed && !matches!(record.delivery, Delivery::Claimed { .. }) {
+                bail!("there is no notice {event} for this session");
+            }
             let next = match (&record.delivery, report) {
                 (Delivery::Delivered { item_id }, ClientReport::Delivered { item_id: new }) => {
                     if *item_id != new {
@@ -656,7 +691,8 @@ impl Outbox {
         let idempotent = adapter.idempotent_by_event_id();
         let mut sent = Vec::new();
         'files: for mut notices in self.all()? {
-            if settle_cut_off(&mut notices, now) && self.save(&notices).is_err() {
+            let claims = settle_claims(&mut notices, CLAIM_TIMED_OUT, now, timed_out(now));
+            if (settle_cut_off(&mut notices, now) | claims) && self.save(&notices).is_err() {
                 continue;
             }
             let due: Vec<usize> = notices
@@ -727,6 +763,37 @@ impl Outbox {
     }
 }
 
+/// Makes each claimed notice `stale` picks uncertain with `reason`, since its client may have
+/// written it. Returns whether any changed.
+fn settle_claims(
+    notices: &mut RunNotices,
+    reason: &str,
+    now: u64,
+    stale: impl Fn(u64) -> bool,
+) -> bool {
+    let mut changed = false;
+    for record in &mut notices.events {
+        if let Delivery::Claimed { at } = record.delivery
+            && stale(at)
+        {
+            record.claimed = true;
+            record.maybe_sent = true;
+            record.last_reason = Some(reason.to_string());
+            record.delivery = Delivery::Uncertain {
+                reason: reason.to_string(),
+            };
+            record.updated_at = now;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Whether a claim made at a given time has waited past [`CLAIM_TIMEOUT_SECS`] by `now`.
+fn timed_out(now: u64) -> impl Fn(u64) -> bool {
+    move |at| now.saturating_sub(at) >= CLAIM_TIMEOUT_SECS
+}
+
 /// Makes each notice left in flight uncertain, since its send may have landed. Returns whether any
 /// changed.
 fn settle_cut_off(notices: &mut RunNotices, now: u64) -> bool {
@@ -745,8 +812,12 @@ fn settle_cut_off(notices: &mut RunNotices, now: u64) -> bool {
 
 /// Whether `record` is sent now. A notice an earlier send may have written goes again only
 /// through an adapter where a repeat makes no second write, and an uncertain one keeps the send
-/// limit and the backoff.
+/// limit and the backoff. A notice handed to a client is never sent: that client wrote it outside
+/// the adapter's own repeat check, so a send could write it twice.
 fn is_due(record: &Record, idempotent: bool, backoff: &Backoff, now: u64) -> bool {
+    if record.claimed {
+        return false;
+    }
     match record.delivery {
         Delivery::Pending { next_at, .. } => next_at <= now && (idempotent || !record.maybe_sent),
         Delivery::Uncertain { .. } => {
@@ -757,7 +828,7 @@ fn is_due(record: &Record, idempotent: bool, backoff: &Backoff, now: u64) -> boo
                     .saturating_add(backoff.delay(record.sends))
                     <= now
         }
-        Delivery::Delivered { .. } | Delivery::Failed { .. } => false,
+        Delivery::Claimed { .. } | Delivery::Delivered { .. } | Delivery::Failed { .. } => false,
     }
 }
 
@@ -1812,14 +1883,19 @@ mod tests {
         );
         assert_eq!(outbox.records().unwrap().len(), 1);
 
-        assert_eq!(outbox.owed("ada", "ada-requester").unwrap().len(), 1);
         assert_eq!(
-            outbox
-                .hand_out("ada", "ada-requester", T0 + 1)
-                .unwrap()
-                .len(),
+            outbox.owed("ada", "ada-requester", T0 + 1).unwrap().len(),
             1
         );
+        let handed = outbox.hand_out("ada", "ada-requester", T0 + 1).unwrap();
+        assert_eq!(handed.len(), 1);
+        // Its client writes it and reports the entry; a claimed notice is never pumped.
+        let entry = ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        outbox
+            .report(&handed[0].event.id, "ada", "ada-requester", entry, T0 + 2)
+            .unwrap();
 
         store
             .set_state(ada.id, State::Cancelled, Change::default(), T0 + 2)
@@ -1838,7 +1914,7 @@ mod tests {
         let mut adapter = FixtureAdapter::new(true, []);
         assert_eq!(
             outbox.pump(&mut adapter, &backoff(), T0 + 2).unwrap().len(),
-            2
+            1
         );
         assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
         assert_eq!(outbox.prune(T0 + 2 + HOUR, 3600, &[]).unwrap(), [ada.id]);
@@ -1884,7 +1960,7 @@ mod tests {
         let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         let id = submitted(&mut outbox, &meta);
-        assert!(outbox.owed("ada", "intruder").unwrap().is_empty());
+        assert!(outbox.owed("ada", "intruder", T0).unwrap().is_empty());
         assert!(outbox.hand_out("ada", "intruder", T0).unwrap().is_empty());
         let record = outbox
             .record(meta.id, EventKind::Submitted)
@@ -1911,7 +1987,13 @@ mod tests {
         assert_eq!(err.to_string(), refusal(&made_up));
         assert!(matches!(delivery(&outbox, &meta), Delivery::Pending { .. }));
 
-        assert_eq!(outbox.owed("ada", "ada-requester").unwrap().len(), 1);
+        assert_eq!(outbox.owed("ada", "ada-requester", T0).unwrap().len(), 1);
+        // Its own session settles only a notice it was handed.
+        let err = outbox
+            .report(&id, "ada", "ada-requester", item(), T0)
+            .unwrap_err();
+        assert_eq!(err.to_string(), refusal(&id));
+        claim_one(&mut outbox, &meta, T0);
         let settled = outbox
             .report(&id, "ada", "ada-requester", item(), T0)
             .unwrap();
@@ -1940,7 +2022,12 @@ mod tests {
         assert_eq!(broken.len(), 1, "{broken:?}");
         assert_eq!(broken[0].path, unreadable);
         assert!(broken[0].error.contains("cannot read"), "{broken:?}");
-        assert!(outbox.owed("bo", "bo-requester").unwrap().is_empty());
+        assert!(
+            outbox
+                .owed("bo", "bo-requester", T0 + 1)
+                .unwrap()
+                .is_empty()
+        );
         let mut adapter = FixtureAdapter::new(false, []);
         assert_eq!(
             outbox.pump(&mut adapter, &backoff(), T0 + 1).unwrap().len(),
@@ -2022,7 +2109,7 @@ mod tests {
         let again_id = EventId::of(store.epoch(), again.id, EventKind::Submitted);
         assert_eq!(done.added, std::slice::from_ref(&again_id));
         let owed: Vec<EventId> = outbox
-            .owed("ada", "ada-requester")
+            .owed("ada", "ada-requester", T0 + HOUR)
             .unwrap()
             .into_iter()
             .map(|r| r.event.id)
@@ -2053,6 +2140,280 @@ mod tests {
             .enqueue(&config(), &no_session, EventKind::Submitted, T0)
             .unwrap_err();
         assert!(err.to_string().contains("no submitting session"), "{err}");
+    }
+
+    /// The one notice of `meta`'s run, claimed once by its own session.
+    fn claim_one(outbox: &mut Outbox, meta: &Meta, now: u64) -> Record {
+        let mut handed = outbox.hand_out(&meta.holder, "ada-requester", now).unwrap();
+        assert_eq!(handed.len(), 1, "{handed:?}");
+        handed.remove(0)
+    }
+
+    #[test]
+    fn a_claimed_notice_shows_as_claimed_and_is_never_handed_out_again() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        submitted(&mut outbox, &meta);
+        let claimed = claim_one(&mut outbox, &meta, T0);
+        assert_eq!(claimed.delivery, Delivery::Claimed { at: T0 });
+        assert!(claimed.maybe_sent);
+        assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 });
+        let owed = outbox.owed("ada", "ada-requester", T0 + 1).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].delivery, Delivery::Claimed { at: T0 });
+
+        // A second claim, at once or later within the timeout, hands out nothing.
+        for later in [T0, T0 + 1, T0 + CLAIM_TIMEOUT_SECS - 1] {
+            assert!(
+                outbox
+                    .hand_out("ada", "ada-requester", later)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        // Nor does a pump send it, even through an idempotent adapter.
+        let mut adapter = FixtureAdapter::new(true, []);
+        assert!(
+            outbox
+                .pump(&mut adapter, &backoff(), T0 + 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(adapter.sends, 0);
+        assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 });
+    }
+
+    #[test]
+    fn a_claimed_notice_becomes_delivered_only_with_an_entry_id() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        let id = submitted(&mut outbox, &meta);
+        claim_one(&mut outbox, &meta, T0);
+        for empty in ["", "   "] {
+            let report = ClientReport::Delivered {
+                item_id: empty.into(),
+            };
+            let err = outbox
+                .report(&id, "ada", "ada-requester", report, T0 + 1)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("needs the board entry's id"),
+                "{err}"
+            );
+        }
+        assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 });
+        let report = ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        let settled = outbox
+            .report(&id, "ada", "ada-requester", report, T0 + 1)
+            .unwrap();
+        let delivered = Delivery::Delivered {
+            item_id: "entry-1".into(),
+        };
+        assert_eq!(settled, delivered);
+        assert_eq!(delivery(&outbox, &meta), delivered);
+        assert!(
+            outbox
+                .owed("ada", "ada-requester", T0 + 1)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_lost_reply_leaves_a_claimed_notice_uncertain_and_never_handed_out_again() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        let id = submitted(&mut outbox, &meta);
+        claim_one(&mut outbox, &meta, T0);
+        let lost = ClientReport::Uncertain {
+            reason: "the board's reply was lost".into(),
+        };
+        let settled = outbox
+            .report(&id, "ada", "ada-requester", lost, T0 + 1)
+            .unwrap();
+        let uncertain = Delivery::Uncertain {
+            reason: "the board's reply was lost".into(),
+        };
+        assert_eq!(settled, uncertain);
+        assert!(
+            outbox
+                .hand_out("ada", "ada-requester", T0 + HOUR)
+                .unwrap()
+                .is_empty()
+        );
+        let owed = outbox.owed("ada", "ada-requester", T0 + HOUR).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].delivery, uncertain);
+        let mut blind = FixtureAdapter::new(false, []);
+        assert!(
+            outbox
+                .pump(&mut blind, &backoff(), T0 + HOUR)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(blind.sends, 0);
+    }
+
+    #[test]
+    fn a_claim_whose_client_never_reports_is_uncertain_after_a_restart() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        submitted(&mut outbox, &meta);
+        claim_one(&mut outbox, &meta, T0);
+        drop(outbox);
+        let mut outbox = reopen(&store, T0 + 5);
+        let Delivery::Uncertain { reason } = delivery(&outbox, &meta) else {
+            panic!("expected uncertain, got {:?}", delivery(&outbox, &meta));
+        };
+        assert!(reason.contains("never reported"), "{reason}");
+        let record = outbox
+            .record(meta.id, EventKind::Submitted)
+            .unwrap()
+            .unwrap();
+        assert!(record.maybe_sent);
+        assert_eq!(record.sends, 1);
+        assert!(
+            outbox
+                .hand_out("ada", "ada-requester", T0 + 6)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_claim_whose_client_never_reports_is_uncertain_after_the_timeout() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        submitted(&mut outbox, &meta);
+        claim_one(&mut outbox, &meta, T0);
+        let due = T0 + CLAIM_TIMEOUT_SECS;
+        let before = outbox.owed("ada", "ada-requester", due - 1).unwrap();
+        assert_eq!(before[0].delivery, Delivery::Claimed { at: T0 });
+        // A look shows it uncertain and writes nothing.
+        let shown = outbox.owed("ada", "ada-requester", due).unwrap();
+        let Delivery::Uncertain { reason } = &shown[0].delivery else {
+            panic!("a claim past its timeout shows {shown:?}");
+        };
+        assert!(reason.contains("in time"), "{reason}");
+        assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 });
+        // A claim records it uncertain and hands out nothing.
+        assert!(
+            outbox
+                .hand_out("ada", "ada-requester", due)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            delivery(&outbox, &meta),
+            Delivery::Uncertain { .. }
+        ));
+    }
+
+    #[test]
+    fn a_notice_never_handed_out_cannot_be_settled_by_a_report() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        let id = submitted(&mut outbox, &meta);
+        let refusal = format!("there is no notice {id} for this session");
+        let delivered = || ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        let lost = || ClientReport::Uncertain {
+            reason: "the board's reply was lost".into(),
+        };
+        for report in [delivered(), lost()] {
+            let err = outbox
+                .report(&id, "ada", "ada-requester", report, T0)
+                .unwrap_err();
+            assert_eq!(err.to_string(), refusal);
+        }
+        assert!(matches!(delivery(&outbox, &meta), Delivery::Pending { .. }));
+
+        // A notice the outbox failed to send stays failed.
+        let refuse = Step::Refuse {
+            reason: "no such card".into(),
+            retryable: false,
+        };
+        outbox
+            .pump(&mut FixtureAdapter::new(false, [refuse]), &backoff(), T0)
+            .unwrap();
+        let err = outbox
+            .report(&id, "ada", "ada-requester", delivered(), T0 + 1)
+            .unwrap_err();
+        assert_eq!(err.to_string(), refusal);
+        assert!(matches!(delivery(&outbox, &meta), Delivery::Failed { .. }));
+    }
+
+    #[test]
+    fn a_claimed_notice_made_uncertain_is_never_pumped_even_through_an_idempotent_adapter() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let ada = run(&mut store, "ada", "k1");
+        let id = submitted(&mut outbox, &ada);
+        claim_one(&mut outbox, &ada, T0);
+        // The client reports a lost reply.
+        let lost = ClientReport::Uncertain {
+            reason: "the board's reply was lost".into(),
+        };
+        outbox
+            .report(&id, "ada", "ada-requester", lost, T0 + 1)
+            .unwrap();
+        let mut adapter = FixtureAdapter::new(true, []);
+        for later in [T0 + HOUR, T0 + 100 * HOUR] {
+            assert!(
+                outbox
+                    .pump(&mut adapter, &backoff(), later)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+
+        // A claim past its timeout, and a claim a restart cut off, are not sent either.
+        let timed = run(&mut store, "ada", "k2");
+        submitted(&mut outbox, &timed);
+        let late = T0 + 200 * HOUR;
+        claim_one(&mut outbox, &timed, late);
+        let after = late + CLAIM_TIMEOUT_SECS;
+        assert!(
+            outbox
+                .pump(&mut adapter, &backoff(), after)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            delivery(&outbox, &timed),
+            Delivery::Uncertain { .. }
+        ));
+        let cut = run(&mut store, "ada", "k3");
+        submitted(&mut outbox, &cut);
+        claim_one(&mut outbox, &cut, after);
+        drop(outbox);
+        let mut outbox = reopen(&store, after + 1);
+        assert!(matches!(
+            delivery(&outbox, &cut),
+            Delivery::Uncertain { .. }
+        ));
+        assert!(
+            outbox
+                .pump(&mut adapter, &backoff(), after + 100 * HOUR)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(adapter.sends, 0);
+        assert!(adapter.writes.is_empty());
+
+        // The client that finds its entry still settles it with the entry's id.
+        let found = ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        outbox
+            .report(&id, "ada", "ada-requester", found, after + 2)
+            .unwrap();
+        assert!(matches!(
+            delivery(&outbox, &ada),
+            Delivery::Delivered { .. }
+        ));
     }
 
     #[test]

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::outbox::NOTICES_DIR;
 use super::owned::OpenKey;
 use super::request::{Request, valid_holder, valid_key};
 
@@ -32,8 +33,9 @@ pub const OUTPUT_FILE: &str = "output.log";
 const META_FILE: &str = "meta.json";
 const NEXT_ID_FILE: &str = "next_id";
 /// The store's epoch: a random value, and the run counter's value when it was last written. A
-/// counter found below that value, or missing, has started over, so the epoch is renewed and a run
-/// number used again never repeats a notice's event id.
+/// counter found at open below that value, or missing, has started over, so the epoch is renewed
+/// and a run number used again never repeats a notice's event id. Found so while the store is
+/// open, it stops every new run until the next open renews the epoch.
 const EPOCH_FILE: &str = "epoch";
 const EPOCH_BYTES: usize = 16;
 const TEMP_SUFFIX: &str = ".tmp";
@@ -317,6 +319,9 @@ pub enum SubmitError {
     /// The holder or key cannot name a store folder.
     Invalid(String),
     KeyReused,
+    /// The run counter is missing, unreadable or below the mark the epoch holds while the store is
+    /// open, so a new run number could repeat one already given out in this epoch.
+    Numbering(String),
     Store(anyhow::Error),
 }
 
@@ -325,6 +330,7 @@ impl fmt::Display for SubmitError {
         match self {
             SubmitError::Invalid(why) => f.write_str(why),
             SubmitError::KeyReused => f.write_str("key reused with a different request"),
+            SubmitError::Numbering(why) => f.write_str(why),
             SubmitError::Store(e) => write!(f, "{e:#}"),
         }
     }
@@ -471,6 +477,9 @@ pub struct Swept {
 pub struct Store {
     root: PathBuf,
     epoch: String,
+    /// The lowest counter value this store may give out: every number below it was given out in
+    /// this epoch, or was passed over when the epoch began.
+    floor: u64,
     /// The exclusive lock on `serve.lock`. The kernel frees it when the store drops or the
     /// process dies, so a crash never leaves the store locked.
     _serve_lock: File,
@@ -568,11 +577,16 @@ impl Store {
         for dir in [state.clone(), state.join("keys"), state_dir.join("runs")] {
             private_dir(&dir)?;
         }
-        let settled = settle_epoch(&state)?;
+        let settled = settle_epoch(
+            &state,
+            &state_dir.join("runs"),
+            &state_dir.join(NOTICES_DIR),
+        )?;
         Ok(Locked {
             store: Self {
                 root: state_dir.to_path_buf(),
                 epoch: settled.epoch,
+                floor: settled.floor,
                 _serve_lock: serve_lock,
                 #[cfg(test)]
                 crash_after: None,
@@ -694,22 +708,53 @@ impl Store {
 
     /// Step 1: the next id, made durable before anything uses it, so no id is ever given twice.
     /// The epoch file records the new value first: a crash between the two writes leaves the
-    /// counter below it, which only renews the epoch at the next open.
-    fn take_id(&self) -> Result<RunId> {
+    /// counter below it, which renews the epoch at the next open. While the store is open, a
+    /// counter that is missing, unreadable or below the epoch's mark (or below what this store
+    /// already gave out) gives out nothing: only an open may renew the epoch, so numbering never
+    /// starts over inside one epoch.
+    fn take_id(&mut self) -> Result<RunId, SubmitError> {
         let path = self.state_dir().join(NEXT_ID_FILE);
+        let refuse = |why: String| {
+            SubmitError::Numbering(format!(
+                "{why}; the store gives out no run number until the service restarts and renews \
+                 its epoch"
+            ))
+        };
         let next = match fs::read_to_string(&path) {
             Ok(text) => text
                 .trim()
                 .parse::<u64>()
-                .with_context(|| format!("{} does not hold a number", path.display()))?,
-            Err(e) if e.kind() == ErrorKind::NotFound => 1,
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+                .map_err(|_| refuse(format!("{} does not hold a number", path.display())))?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(refuse(format!("{} is missing", path.display())));
+            }
+            Err(e) => return Err(refuse(format!("cannot read {}: {e}", path.display()))),
         };
+        let epoch_path = self.state_dir().join(EPOCH_FILE);
+        let mark = match read_epoch_file(&epoch_path) {
+            Ok(Some(record)) if record.epoch == self.epoch => record.counter,
+            Ok(Some(_)) => {
+                return Err(refuse(format!(
+                    "{} names another epoch than this store's",
+                    epoch_path.display()
+                )));
+            }
+            Ok(None) => return Err(refuse(format!("{} is missing", epoch_path.display()))),
+            Err(e) => return Err(refuse(format!("{e:#}"))),
+        };
+        let floor = mark.max(self.floor);
+        if next < floor {
+            return Err(refuse(format!(
+                "{} went back to {next}, below {floor}",
+                path.display()
+            )));
+        }
         let after = next
             .checked_add(1)
-            .ok_or_else(|| anyhow!("{} is at its limit", path.display()))?;
-        write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, after)?;
+            .ok_or_else(|| refuse(format!("{} is at its limit", path.display())))?;
+        write_epoch(&epoch_path, &self.epoch, after)?;
         write_atomic(&path, format!("{after}\n").as_bytes())?;
+        self.floor = after;
         Ok(RunId(next))
     }
 
@@ -1137,6 +1182,8 @@ struct Settled {
     epoch: String,
     /// Why the epoch file was replaced, when it could not be read.
     replaced: Option<String>,
+    /// The counter's value the epoch begins from or goes on from.
+    floor: u64,
 }
 
 /// What the epoch file holds: the epoch, and the counter's value when the file was written.
@@ -1145,11 +1192,15 @@ struct EpochRecord {
     counter: u64,
 }
 
-/// Keeps the epoch while the run counter goes on from where the epoch file saw it, and writes a
-/// new one otherwise: in a new state folder, or one whose counter was lost, set back or holds no
-/// number, where run numbers may begin again. A damaged epoch file is replaced, not fatal: a new
-/// epoch is always safe, because each run keeps the epoch it was submitted under.
-fn settle_epoch(state: &Path) -> Result<Settled> {
+/// Keeps the epoch while the run counter goes on from where the epoch file and the run folders
+/// saw it, and writes a new one otherwise: in a new state folder, or one whose counter was lost,
+/// set back or holds no number. A new epoch's counter starts past every run folder still on disk, so no run number in
+/// use is given out again; the counter is written after the epoch file, so a crash between the
+/// two only renews the epoch once more. A damaged epoch file is replaced, not fatal: a new epoch
+/// is always safe, because each run keeps the epoch it was submitted under. A notices file of the
+/// kept epoch names a run number given out under it, so a counter at or below one, even with the
+/// epoch file set back to match, renews the epoch too.
+fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
     let counter_path = state.join(NEXT_ID_FILE);
     let counter = match fs::read_to_string(&counter_path) {
         Ok(text) => text.trim().parse::<u64>().ok(),
@@ -1163,17 +1214,74 @@ fn settle_epoch(state: &Path) -> Result<Settled> {
         Ok(record) => (record, None),
         Err(e) => (None, Some(format!("{e:#}"))),
     };
+    // The counter is written before a run's folder, so one at or below a folder's number was
+    // set back too, even when the epoch file was set back with it.
+    let past_runs = highest_run_folder(runs)?.map_or(1, |id| id.0.saturating_add(1));
+    let past_notices = match &record {
+        Some(record) => {
+            highest_notices_run(notices, &record.epoch)?.map_or(1, |id| id.0.saturating_add(1))
+        }
+        None => 1,
+    };
     if let (Some(counter), Some(record)) = (counter, record)
         && counter >= record.counter
+        && counter >= past_runs
+        && counter >= past_notices
     {
         return Ok(Settled {
             epoch: record.epoch,
             replaced,
+            floor: counter,
         });
     }
+    let floor = counter.unwrap_or(1).max(past_runs);
     let epoch = random_hex(EPOCH_BYTES).context("cannot make a store epoch")?;
-    write_epoch(&path, &epoch, counter.unwrap_or(1))?;
-    Ok(Settled { epoch, replaced })
+    write_epoch(&path, &epoch, floor)?;
+    write_atomic(&counter_path, format!("{floor}\n").as_bytes())?;
+    Ok(Settled {
+        epoch,
+        replaced,
+        floor,
+    })
+}
+
+/// The highest run number a folder under `runs` carries, if any.
+fn highest_run_folder(runs: &Path) -> Result<Option<RunId>> {
+    let entries = match fs::read_dir(runs) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot list {}", runs.display())),
+    };
+    let mut highest = None;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("cannot list {}", runs.display()))?;
+        if let Some(id) = entry.file_name().to_str().and_then(RunId::from_folder_name) {
+            highest = highest.max(Some(id));
+        }
+    }
+    Ok(highest)
+}
+
+/// The highest run number a notices file of `epoch` under `notices` carries
+/// (`<epoch>-r<N>.json`), if any.
+fn highest_notices_run(notices: &Path, epoch: &str) -> Result<Option<RunId>> {
+    let entries = match fs::read_dir(notices) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot list {}", notices.display())),
+    };
+    let mut highest = None;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("cannot list {}", notices.display()))?;
+        let run = entry.file_name().to_str().and_then(|name| {
+            name.strip_prefix(epoch)?
+                .strip_prefix('-')?
+                .strip_suffix(".json")
+                .and_then(RunId::from_folder_name)
+        });
+        highest = highest.max(run);
+    }
+    Ok(highest)
 }
 
 fn write_epoch(path: &Path, epoch: &str, counter: u64) -> Result<()> {
@@ -1554,7 +1662,7 @@ mod tests {
                 "{holder:?} {key:?}: {err}"
             );
         }
-        assert_eq!(counter(&dir), None);
+        assert_eq!(counter(&dir).as_deref(), Some("1\n"));
         assert!(store.runs().unwrap().is_empty());
     }
 
@@ -2641,9 +2749,96 @@ mod tests {
         let (dir, mut store) = fresh();
         fs::write(root(&dir).join("state").join(NEXT_ID_FILE), b"x\n").unwrap();
         let err = store.submit(&spec("ada", "k1", "h1"), T0).unwrap_err();
-        assert!(matches!(err, SubmitError::Store(_)), "{err:?}");
+        assert!(matches!(err, SubmitError::Numbering(_)), "{err:?}");
         assert!(err.to_string().contains("does not hold a number"), "{err}");
         assert!(store.runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_counter_deleted_while_the_store_is_open_gives_out_no_number() {
+        let (dir, mut store) = fresh();
+        assert_eq!(new_run(&mut store, "ada", "k1"), RunId(1));
+        let epoch = store.epoch().to_string();
+        fs::remove_file(root(&dir).join("state").join(NEXT_ID_FILE)).unwrap();
+        for key in ["k2", "k3"] {
+            let err = store.submit(&spec("ada", key, "h1"), T0).unwrap_err();
+            assert!(matches!(err, SubmitError::Numbering(_)), "{err:?}");
+            assert!(err.to_string().contains("is missing"), "{err}");
+            assert!(err.to_string().contains("restarts"), "{err}");
+        }
+        assert_eq!(counter(&dir), None, "a refused submit writes no counter");
+        assert_eq!(store.epoch(), epoch, "only an open renews the epoch");
+        assert_eq!(store.runs().unwrap().len(), 1);
+        assert_eq!(store.key_record("ada", "k2").unwrap(), None);
+
+        drop(store);
+        let (mut store, _) = reopen(&dir, T0);
+        assert_ne!(store.epoch(), epoch);
+        assert_eq!(
+            new_run(&mut store, "ada", "k2"),
+            RunId(2),
+            "past the run on disk"
+        );
+    }
+
+    #[test]
+    fn a_counter_moved_back_while_the_store_is_open_gives_out_no_number() {
+        let (dir, mut store) = fresh();
+        new_run(&mut store, "ada", "k1");
+        new_run(&mut store, "ada", "k2");
+        let epoch = store.epoch().to_string();
+        let counter_path = root(&dir).join("state").join(NEXT_ID_FILE);
+        fs::write(&counter_path, b"1\n").unwrap();
+        let err = store.submit(&spec("ada", "k3", "h1"), T0).unwrap_err();
+        assert!(matches!(err, SubmitError::Numbering(_)), "{err:?}");
+        assert!(err.to_string().contains("went back to 1"), "{err}");
+
+        // The epoch file moved back with it: the store still knows what it gave out.
+        let epoch_path = root(&dir).join("state").join(EPOCH_FILE);
+        fs::write(&epoch_path, format!("{epoch} 1\n")).unwrap();
+        let err = store.submit(&spec("ada", "k3", "h1"), T0).unwrap_err();
+        assert!(matches!(err, SubmitError::Numbering(_)), "{err:?}");
+        assert!(err.to_string().contains("below 3"), "{err}");
+        assert_eq!(store.epoch(), epoch);
+        assert_eq!(store.runs().unwrap().len(), 2);
+        assert_eq!(counter(&dir).as_deref(), Some("1\n"));
+
+        drop(store);
+        let (mut store, _) = reopen(&dir, T0);
+        assert_ne!(store.epoch(), epoch);
+        assert_eq!(
+            new_run(&mut store, "ada", "k3"),
+            RunId(3),
+            "no number in use again"
+        );
+    }
+
+    #[test]
+    fn a_state_folder_deleted_before_an_open_gets_a_new_epoch_and_numbers_past_every_run() {
+        let (dir, mut store) = fresh();
+        let first = new_run(&mut store, "ada", "k1");
+        let second = new_run(&mut store, "bo", "k1");
+        let epoch = store.epoch().to_string();
+        drop(store);
+        fs::remove_dir_all(root(&dir).join("state")).unwrap();
+
+        let (mut store, _) = reopen(&dir, T0 + 1);
+        assert_ne!(store.epoch(), epoch);
+        assert_eq!(read_epoch(&root(&dir)).unwrap(), store.epoch());
+        assert_eq!(counter(&dir).as_deref(), Some("3\n"));
+        for id in [first, second] {
+            assert_eq!(
+                store.meta(id).unwrap().unwrap().epoch.as_deref(),
+                Some(epoch.as_str()),
+                "{id} keeps the epoch it was submitted under"
+            );
+        }
+        let third = new_run(&mut store, "cy", "k1");
+        assert_eq!(third, RunId(3));
+        assert_eq!(
+            store.meta(third).unwrap().unwrap().epoch.as_deref(),
+            Some(store.epoch())
+        );
     }
 
     #[test]
@@ -2744,6 +2939,39 @@ mod tests {
             store.epoch(),
             "the new epoch stays"
         );
+    }
+
+    #[test]
+    fn a_counter_and_epoch_set_back_together_below_a_notices_file_get_a_new_epoch() {
+        let (dir, mut store) = fresh();
+        let first = new_run(&mut store, "ada", "k1");
+        let second = new_run(&mut store, "ada", "k2");
+        let epoch = store.epoch().to_string();
+        drop(store);
+        // The runs were swept, but the second run's notices are still on disk.
+        let notices = root(&dir).join(NOTICES_DIR);
+        fs::create_dir_all(&notices).unwrap();
+        fs::write(notices.join(format!("{epoch}-{second}.json")), b"{}").unwrap();
+        for id in [first, second] {
+            fs::remove_dir_all(root(&dir).join("runs").join(id.to_string())).unwrap();
+        }
+        let state = root(&dir).join("state");
+        fs::write(state.join(NEXT_ID_FILE), b"1\n").unwrap();
+        fs::write(state.join(EPOCH_FILE), format!("{epoch} 1\n")).unwrap();
+
+        let (store, _) = reopen(&dir, T0);
+        assert_ne!(
+            store.epoch(),
+            epoch,
+            "run numbers given out under it would come back"
+        );
+
+        // Another epoch's notices file names no run of the kept epoch.
+        let kept = store.epoch().to_string();
+        drop(store);
+        fs::write(notices.join(format!("{epoch}-r9.json")), b"{}").unwrap();
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.epoch(), kept);
     }
 
     #[test]

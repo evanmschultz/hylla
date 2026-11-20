@@ -4,7 +4,8 @@
 //! a holder's client writes its own notices.
 
 pub mod config;
-// Test credentials come from /dev/urandom.
+// Only the Unix socket protocol and service use it, and its test-only issuer draws credentials
+// from /dev/urandom through the store.
 #[cfg(unix)]
 pub mod identity;
 // The outbox shares the store's owner-only, fsynced file writes.

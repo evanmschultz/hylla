@@ -3,17 +3,13 @@
 //! [`Issuer`] binds a credential to the session it was issued to and the holder that session is
 //! assigned, and the service asks it about every request that touches a run or its notices.
 //!
-//! This build has no production issuer. [`TestIssuer`] issues credentials from an in-memory table
-//! for tests only, so `heavy serve` refuses to start and no live service exists to ask.
+//! This build has no production issuer, so `heavy serve` refuses to start and no live service
+//! exists to ask. Nothing public here mints a credential an issuer accepts: tests bring their own
+//! issuer, outside the shipping library.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::io;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-
-use super::store::random_hex;
 
 /// An opaque credential a requester presents with each request. It never goes to the audit log,
 /// the store or a debug line.
@@ -22,6 +18,8 @@ use super::store::random_hex;
 pub struct Credential(String);
 
 impl Credential {
+    /// Wraps text a client was handed, to present it. It grants nothing: only an issuer decides
+    /// whom a credential names.
     pub fn new(text: impl Into<String>) -> Self {
         Self(text.into())
     }
@@ -62,67 +60,77 @@ pub trait Issuer: Send + Sync {
     fn verify(&self, credential: &Credential) -> Result<Principal, Refused>;
 }
 
-/// An issuer for tests: it issues random opaque credentials, keeps them in memory, and refuses
-/// one it never issued or has revoked. It is no production issuer: nothing outside tests may
-/// trust it.
-#[derive(Default)]
-pub struct TestIssuer {
-    table: Mutex<HashMap<String, Issued>>,
-}
+/// An issuer for this crate's own tests: random opaque credentials kept in memory; one it never
+/// issued or has revoked is refused. It exists only in test builds.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::Mutex;
 
-struct Issued {
-    principal: Principal,
-    revoked: bool,
-}
+    use super::{Credential, Issuer, Principal, Refused};
+    use crate::heavy_queue::store::random_hex;
 
-impl TestIssuer {
-    pub fn new() -> Self {
-        Self::default()
+    #[derive(Default)]
+    pub(crate) struct TestIssuer {
+        table: Mutex<HashMap<String, Issued>>,
     }
 
-    /// A new credential for `session_id`, assigned `holder`.
-    pub fn issue(&self, session_id: &str, holder: &str) -> io::Result<Credential> {
-        let token = random_hex(32)?;
-        let principal = Principal {
-            session_id: session_id.to_string(),
-            holder: holder.to_string(),
-        };
-        self.table.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            token.clone(),
-            Issued {
-                principal,
-                revoked: false,
-            },
-        );
-        Ok(Credential(token))
+    struct Issued {
+        principal: Principal,
+        revoked: bool,
     }
 
-    /// Refuses `credential` from now on.
-    pub fn revoke(&self, credential: &Credential) {
-        if let Some(issued) = self
-            .table
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(&credential.0)
-        {
-            issued.revoked = true;
+    impl TestIssuer {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        /// A new credential for `session_id`, assigned `holder`.
+        pub(crate) fn issue(&self, session_id: &str, holder: &str) -> io::Result<Credential> {
+            let token = random_hex(32)?;
+            let principal = Principal {
+                session_id: session_id.to_string(),
+                holder: holder.to_string(),
+            };
+            self.table.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                token.clone(),
+                Issued {
+                    principal,
+                    revoked: false,
+                },
+            );
+            Ok(Credential(token))
+        }
+
+        /// Refuses `credential` from now on.
+        pub(crate) fn revoke(&self, credential: &Credential) {
+            if let Some(issued) = self
+                .table
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&credential.0)
+            {
+                issued.revoked = true;
+            }
         }
     }
-}
 
-impl Issuer for TestIssuer {
-    fn verify(&self, credential: &Credential) -> Result<Principal, Refused> {
-        let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
-        match table.get(&credential.0) {
-            None => Err(Refused("the issuer never issued it".into())),
-            Some(issued) if issued.revoked => Err(Refused("it is revoked".into())),
-            Some(issued) => Ok(issued.principal.clone()),
+    impl Issuer for TestIssuer {
+        fn verify(&self, credential: &Credential) -> Result<Principal, Refused> {
+            let table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+            match table.get(&credential.0) {
+                None => Err(Refused("the issuer never issued it".into())),
+                Some(issued) if issued.revoked => Err(Refused("it is revoked".into())),
+                Some(issued) => Ok(issued.principal.clone()),
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::testing::TestIssuer;
     use super::*;
 
     #[test]

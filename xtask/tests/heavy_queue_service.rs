@@ -18,14 +18,18 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::TempDir;
 use xtask::heavy_queue::Config;
-use xtask::heavy_queue::identity::{Credential, Issuer, TestIssuer};
+use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
-use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, Reply};
+use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, OtherRuns, Reply};
 use xtask::heavy_queue::request::{Facts, Request};
 use xtask::heavy_queue::service::{
     self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartRun,
 };
 use xtask::heavy_queue::store::{self, RunId, State};
+
+#[path = "support/heavy_issuer.rs"]
+mod heavy_issuer;
+use heavy_issuer::TestIssuer;
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -542,20 +546,81 @@ fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Bounded
 }
 
 /// The output of a child that must exit within [`PATIENCE`]; one that does not is killed.
-fn output_within(mut child: Child) -> Output {
-    let deadline = Instant::now() + PATIENCE;
-    while child.try_wait().unwrap().is_none() {
+fn output_within(mut child: Child, spawned: Instant) -> Output {
+    // One timeline from the spawn request: when each stream first shows a byte, and the exit.
+    // A first byte is "first output", not proof of entering main; for a client that talks to the
+    // service first, it can follow socket I/O.
+    let deadline = spawned + PATIENCE;
+    let first_output: Arc<Mutex<Option<Duration>>> = Arc::default();
+    let drain = |stream: Option<Box<dyn io::Read + Send>>| {
+        let first = Arc::clone(&first_output);
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let Some(mut stream) = stream else {
+                return bytes;
+            };
+            let mut buf = [0u8; 4096];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => return bytes,
+                    Ok(n) => {
+                        first
+                            .lock()
+                            .unwrap()
+                            .get_or_insert_with(|| spawned.elapsed());
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                }
+            }
+        })
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn io::Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn io::Read + Send>),
+    );
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the heavy client did not exit within {PATIENCE:?}");
+            let seen = *first_output.lock().unwrap();
+            match seen {
+                None => panic!(
+                    "startup not observed: the heavy client wrote nothing within {PATIENCE:?} of its spawn request"
+                ),
+                Some(at) => panic!(
+                    "client did not finish: first output at {at:?} after its spawn request, no exit within {PATIENCE:?}"
+                ),
+            }
         }
         thread::sleep(Duration::from_millis(10));
+    };
+    let exited = spawned.elapsed();
+    let stdout = out.join().unwrap();
+    let stderr = err.join().unwrap();
+    eprintln!(
+        "heavy client timeline: first output {:?}, exit {exited:?}, both from its spawn request",
+        *first_output.lock().unwrap()
+    );
+    Output {
+        status,
+        stdout,
+        stderr,
     }
-    child.wait_with_output().unwrap()
 }
 
 fn run_within(command: &mut Command) -> Output {
+    let spawned = Instant::now();
     output_within(
         command
             .stdin(Stdio::null())
@@ -563,6 +628,7 @@ fn run_within(command: &mut Command) -> Output {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
+        spawned,
     )
 }
 
@@ -625,7 +691,9 @@ fn two_submits_with_one_slot_run_in_order_and_the_second_reuses_the_slot() {
     });
     let view = h.list();
     assert_eq!(ids(&view.running), vec![a]);
-    assert_eq!(ids(&view.queued), vec![b]);
+    assert!(view.queued.is_empty(), "{view:?}");
+    assert_eq!(view.others.queued, 1, "{view:?}");
+    assert_eq!(ids(&h.list_as(&h.cred("bo")).queued), vec![b]);
     assert_eq!(h.runner.starts(), 1, "the second run waits for the slot");
 
     h.runner.finish(a, 0);
@@ -884,6 +952,26 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
     assert!(ada.iter().all(|r| r.event.holder == "ada"));
 
     let mut client = h.client();
+    // A notice is settled only once it was handed out: a pending one gets the no-notice refusal.
+    let early = client
+        .call(&Op::NoticeAck {
+            credential: h.cred("ada"),
+            event: ada_submitted.clone(),
+            holder: "ada".into(),
+            item: "entry-1".into(),
+        })
+        .unwrap();
+    assert!(
+        denied(early, "an ack of a notice never handed out").contains("no notice"),
+        "an unclaimed notice was settled"
+    );
+    assert!(matches!(
+        h.notices("ada")[0].delivery,
+        Delivery::Pending { .. }
+    ));
+    assert_eq!(event_ids(&h.claim("ada")), vec![ada_submitted.clone()]);
+    assert_eq!(event_ids(&h.claim("bo")), vec![bo_submitted.clone()]);
+
     let stolen = client
         .call(&Op::NoticeAck {
             credential: h.cred("bo"),
@@ -932,6 +1020,7 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
     assert_eq!(bo[0].event.id, bo_submitted);
     assert!(matches!(bo[0].delivery, Delivery::Uncertain { .. }));
     assert_eq!(h.audit_events("notice-acked").len(), 1);
+    assert_eq!(h.audit_events("notice-report-denied").len(), 2);
     assert_eq!(h.audit_events("notice-uncertain").len(), 1);
 
     h.runner.finish(a, 0);
@@ -957,22 +1046,31 @@ fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
     );
 
     let ended = h.event(a, EventKind::Ended);
-    let maybe_sent = |records: &[Record]| {
-        let record = records
+    let ended_of = |records: &[Record]| {
+        records
             .iter()
             .find(|r| r.event.id == ended)
-            .expect("the ended notice is owed");
-        assert!(matches!(record.delivery, Delivery::Pending { .. }));
-        record.maybe_sent
+            .expect("the ended notice is owed")
+            .clone()
     };
-    // A look, by anyone, marks nothing.
-    assert!(!maybe_sent(&h.notices("ada")));
-    assert!(!maybe_sent(&h.notices("ada")));
-    assert!(!maybe_sent(&h.claim("ada")));
+    // A look marks nothing.
+    for _ in 0..2 {
+        let record = ended_of(&h.notices("ada"));
+        assert!(matches!(record.delivery, Delivery::Pending { .. }));
+        assert!(!record.maybe_sent);
+    }
 
-    // Claimed once, it stays owed and says it may already be written.
-    assert!(maybe_sent(&h.claim("ada")));
-    assert!(maybe_sent(&h.notices("ada")));
+    // Claimed once, it shows as claimed, says it may already be written, and is owed still.
+    let claimed = ended_of(&h.claim("ada"));
+    assert!(
+        matches!(claimed.delivery, Delivery::Claimed { .. }),
+        "{claimed:?}"
+    );
+    assert!(claimed.maybe_sent);
+    let shown = ended_of(&h.notices("ada"));
+    assert_eq!(shown.delivery, claimed.delivery);
+    // A second claim hands out nothing.
+    assert!(h.claim("ada").is_empty());
 
     let acked = h
         .client()
@@ -999,13 +1097,14 @@ fn queued_runs_start_in_submit_order() {
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
     let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
     assert_eq!(h.runner.wait_starts(1), vec![a]);
-    eventually("the other two queue", || {
-        ids(&h.list().queued) == vec![b, c]
-    });
+    eventually("the other two queue", || h.list().others.queued == 2);
+    assert_eq!(ids(&h.list_as(&h.cred("bo")).queued), vec![b]);
+    assert_eq!(ids(&h.list_as(&h.cred("cy")).queued), vec![c]);
 
     h.runner.finish(a, 0);
     assert_eq!(h.runner.wait_starts(2), vec![a, b]);
-    assert_eq!(ids(&h.list().queued), vec![c]);
+    assert!(h.list_as(&h.cred("bo")).queued.is_empty());
+    assert_eq!(ids(&h.list_as(&h.cred("cy")).queued), vec![c]);
     h.runner.finish(b, 0);
     assert_eq!(h.runner.wait_starts(3), vec![a, b, c]);
     h.runner.finish(c, 0);
@@ -1264,16 +1363,22 @@ fn a_run_whose_runner_lets_go_of_it_ends_its_wait_and_keeps_its_slot_held() {
     // Nothing affirmed that either run's work is gone, so neither slot is freed.
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
     let view = h.list();
-    assert_eq!(ids(&view.held), vec![a, b], "{view:?}");
+    assert_eq!(ids(&view.held), vec![a], "{view:?}");
+    assert_eq!(view.others.held, 1, "{view:?}");
+    let bo_view = h.list_as(&h.cred("bo"));
+    assert_eq!(ids(&bo_view.held), vec![b], "{bo_view:?}");
     assert!(
-        view.held.iter().all(|r| r.held.as_deref() == Some(DROPPED)),
-        "{view:?}"
+        view.held
+            .iter()
+            .chain(&bo_view.held)
+            .all(|r| r.held.as_deref() == Some(DROPPED)),
+        "{view:?} {bo_view:?}"
     );
     let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
     eventually("the third run is held for the busy slots", || {
         h.list().hold.is_some_and(|hold| hold.contains("busy"))
     });
-    assert_eq!(ids(&h.list().queued), vec![c]);
+    assert_eq!(ids(&h.list_as(&h.cred("cy")).queued), vec![c]);
     assert_eq!(h.runner.starts(), 2);
 }
 
@@ -1359,7 +1464,8 @@ fn an_exit_the_runner_cannot_confirm_reports_its_code_and_keeps_the_slot_held() 
         h.list().hold.is_some_and(|hold| hold.contains("busy"))
     });
     let view = h.list();
-    assert_eq!(ids(&view.queued), vec![b]);
+    assert_eq!(view.others.queued, 1, "{view:?}");
+    assert_eq!(ids(&h.list_as(&h.cred("bo")).queued), vec![b]);
     assert_eq!(ids(&view.held), vec![a]);
     assert_eq!(view.held[0].held.as_deref(), Some(MAY_LIVE));
     assert_eq!(h.runner.starts(), 1);
@@ -1387,6 +1493,7 @@ fn a_restart_audits_the_run_the_last_service_left_live() {
 #[test]
 fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
     let h = Harness::new(&["ada"], 1).start(None);
+    let spawned = Instant::now();
     let child = Command::new(env!("CARGO_BIN_EXE_heavy"))
         .env("HEAVY_CREDENTIAL", h.cred("ada").expose())
         .arg("--socket")
@@ -1402,7 +1509,7 @@ fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
         .unwrap();
     let a = h.runner.wait_starts(1)[0];
     h.runner.finish(a, 3);
-    let out = output_within(child);
+    let out = output_within(child, spawned);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert_eq!(
@@ -1609,17 +1716,17 @@ fn a_second_session_claiming_the_same_holder_cannot_reach_the_first_sessions_run
 
     h.runner.finish(a, 3);
     assert_eq!(protocol::exit_code(&h.wait("ada", a, None)), 3);
-    // A list shows the twin and bo the queue, but not ada's result.
+    // A list shows the twin and bo only a count of ada's run, never the run or its result.
     for cred in [&bo, &twin] {
         let view = h.list_as(cred);
-        assert!(view.finished.is_empty(), "{view:?}");
         assert!(
-            view.running
-                .iter()
-                .chain(&view.lost)
-                .all(|r| r.code.is_none() && r.reason.is_none()),
+            view.finished.is_empty()
+                && view.running.is_empty()
+                && view.lost.is_empty()
+                && view.held.is_empty(),
             "{view:?}"
         );
+        assert_eq!(view.others.finished, 1, "{view:?}");
     }
     let own = h.list_as(&h.cred("ada"));
     assert_eq!(ids(&own.finished), vec![a]);
@@ -1679,6 +1786,15 @@ fn a_revoked_or_unknown_credential_is_refused_for_every_request() {
             holder: "ada".into(),
             item: "entry-1".into(),
         },
+        Op::NoticeUncertain {
+            credential: cred.clone(),
+            event: h.event(a, EventKind::Submitted),
+            holder: "ada".into(),
+            reason: "the board's reply was lost".into(),
+        },
+        Op::List {
+            credential: cred.clone(),
+        },
     ];
     for op in &ops {
         let reason = denied(
@@ -1713,14 +1829,14 @@ fn a_broken_notices_file_is_listed_and_audited_and_other_runs_go_on() {
     fs::write(&bad, &garbage).unwrap();
 
     let h = h.start(None);
-    let view = h.list();
-    assert_eq!(
-        view.broken_notices
-            .iter()
-            .map(|b| b.path.clone())
-            .collect::<Vec<_>>(),
-        vec![bad.clone()]
-    );
+    // Every session sees only how many files are broken: a file's name carries its run's number.
+    for cred in [h.cred("ada"), h.cred("bo")] {
+        let view = h.list_as(&cred);
+        assert_eq!(view.broken_notices, 1, "{view:?}");
+        let shown = serde_json::to_string(&view).unwrap();
+        let name = bad.file_name().unwrap().to_str().unwrap();
+        assert!(!shown.contains(name), "{name} shows in {shown}");
+    }
     let audited = h.audit_events("notice-file-broken");
     assert_eq!(audited.len(), 1, "{audited:?}");
     assert_eq!(audited[0]["path"], bad.to_str().unwrap());
@@ -1742,4 +1858,368 @@ fn a_broken_notices_file_is_listed_and_audited_and_other_runs_go_on() {
     // Its pending work waits on disk as it was, and it is reported once.
     assert_eq!(fs::read(&bad).unwrap(), garbage);
     assert_eq!(h.audit_events("notice-file-broken").len(), 1);
+}
+
+#[test]
+fn a_list_shows_another_sessions_live_and_queued_runs_only_as_counts() {
+    let h = Harness::new(&["ada", "bo", "cy"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    h.wait_running(a);
+    eventually("the other two queue", || h.list().others.queued == 2);
+
+    let own = h.list();
+    assert_eq!(ids(&own.running), vec![a]);
+    assert_eq!(
+        own.running[0].slot.as_deref(),
+        Some(Path::new("/fake-slot-0"))
+    );
+    assert!(own.queued.is_empty(), "{own:?}");
+
+    let bo = h.list_as(&h.cred("bo"));
+    assert!(bo.running.is_empty(), "{bo:?}");
+    assert_eq!(ids(&bo.queued), vec![b]);
+    assert_eq!(
+        bo.others,
+        OtherRuns {
+            running: 1,
+            queued: 1,
+            ..OtherRuns::default()
+        }
+    );
+    // A second session assigned the same holder sees no row of the first's either.
+    let twin = h.list_as(&h.intruder("ada-twin", "ada"));
+    assert!(
+        twin.running.is_empty() && twin.queued.is_empty() && twin.held.is_empty(),
+        "{twin:?}"
+    );
+    assert_eq!(
+        twin.others,
+        OtherRuns {
+            running: 1,
+            queued: 2,
+            ..OtherRuns::default()
+        }
+    );
+    // Nothing of another session's run is in the reply: no id, holder, checkout, slot or pid.
+    let shown = serde_json::to_string(&bo).unwrap();
+    for leak in [
+        h.lanes["ada"].display().to_string(),
+        h.lanes["cy"].display().to_string(),
+        "fake-slot".to_string(),
+        "\"ada\"".to_string(),
+        "\"cy\"".to_string(),
+    ] {
+        assert!(!shown.contains(&leak), "{leak} shows in {shown}");
+    }
+    let rows: Vec<RunId> = bo
+        .running
+        .iter()
+        .chain(&bo.queued)
+        .chain(&bo.lost)
+        .chain(&bo.held)
+        .chain(&bo.finished)
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(rows, vec![b], "{bo:?}");
+    assert!(!rows.contains(&a) && !rows.contains(&c));
+
+    h.runner.finish(a, 0);
+    h.runner.wait_starts(2);
+    h.runner.finish(b, 0);
+    h.runner.wait_starts(3);
+    h.runner.finish(c, 0);
+}
+
+#[test]
+fn a_list_shows_another_sessions_held_and_lost_runs_only_as_counts() {
+    let mut h = Harness::new(&["ada", "bo", "cy"], 2).start(None);
+    // One run per holder at a time, so the live run and the held run belong to two holders.
+    let bo = h.cred("bo");
+    let cy = h.cred("cy");
+    let (live, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    let (kept, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(2), vec![live, kept]);
+    h.runner.finish_held(kept, 0, MAY_LIVE);
+    assert_eq!(protocol::exit_code(&h.wait("cy", kept, None)), 0);
+    eventually("bo's first run is recorded as running", || {
+        h.list_as(&bo)
+            .running
+            .iter()
+            .any(|r| r.id == live && r.state == State::Running)
+    });
+    // The service stops while the first run is live, so the next start finds it lost.
+    h.service.take().unwrap().stop();
+    drop(h.runner.let_go(live));
+    let h = h.start(None);
+
+    let own = h.list_as(&bo);
+    assert_eq!(ids(&own.lost), vec![live], "{own:?}");
+    let own = h.list_as(&cy);
+    assert_eq!(ids(&own.held), vec![kept], "{own:?}");
+    let ada = h.list_as(&h.cred("ada"));
+    let rows: Vec<RunId> = ada
+        .running
+        .iter()
+        .chain(&ada.queued)
+        .chain(&ada.lost)
+        .chain(&ada.held)
+        .chain(&ada.finished)
+        .map(|r| r.id)
+        .collect();
+    assert!(rows.is_empty(), "{ada:?}");
+    assert_eq!((ada.others.lost, ada.others.held), (1, 1), "{ada:?}");
+    let shown = serde_json::to_string(&ada).unwrap();
+    for leak in [
+        h.lanes["bo"].display().to_string(),
+        h.lanes["cy"].display().to_string(),
+        "fake-slot".to_string(),
+        "\"bo\"".to_string(),
+        "\"cy\"".to_string(),
+        MAY_LIVE.to_string(),
+    ] {
+        assert!(!shown.contains(&leak), "{leak} shows in {shown}");
+    }
+}
+
+#[test]
+fn a_submit_the_run_counter_cannot_number_safely_is_denied_and_audited_once() {
+    let mut h = Harness::new(&["ada", "bo"], 2).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    let counter = h.config.state_dir.join("state").join("next_id");
+    let epoch = store::read_epoch(&h.config.state_dir).unwrap();
+
+    fs::remove_file(&counter).unwrap();
+    let reason = denied(h.submit("bo", "k1", CHECK, &[]), "a submit with no counter");
+    assert!(reason.contains("is missing"), "{reason}");
+    assert!(reason.contains("restarts"), "{reason}");
+    let denials = h.audit_events("denied");
+    assert_eq!(denials.len(), 1, "{denials:?}");
+    assert_eq!(denials[0]["reason"], reason.as_str());
+    assert!(!counter.exists(), "a refused submit writes no counter");
+
+    // A counter set back to a number already given out gets the same refusal.
+    fs::write(&counter, format!("{}\n", a.0)).unwrap();
+    let reason = denied(
+        h.submit("bo", "k2", CHECK, &[]),
+        "a submit with a counter set back",
+    );
+    assert!(reason.contains("went back"), "{reason}");
+    assert_eq!(h.audit_events("denied").len(), 2);
+    assert_eq!(h.audit_events("submitted").len(), 1);
+    assert_eq!(store::read_epoch(&h.config.state_dir).unwrap(), epoch);
+    assert_eq!(h.runner.starts(), 1);
+
+    // Only a restart renews the epoch, and its numbering starts past every run on disk.
+    h.runner.finish(a, 0);
+    assert_eq!(protocol::exit_code(&h.wait("ada", a, None)), 0);
+    h.service.take().unwrap().stop();
+    let h = h.start(None);
+    assert_ne!(store::read_epoch(&h.config.state_dir).unwrap(), epoch);
+    let (b, _, _) = submitted(h.submit("bo", "k3", CHECK, &[]));
+    assert!(b.0 > a.0, "{b} gives out a number at or below {a}");
+    assert_eq!(h.runner.wait_starts(2), vec![a, b]);
+    h.runner.finish(b, 0);
+}
+
+/// The event ids of `records`, in order.
+fn event_ids(records: &[Record]) -> Vec<EventId> {
+    records.iter().map(|r| r.event.id.clone()).collect()
+}
+
+#[test]
+fn a_lost_reply_leaves_a_claimed_notice_uncertain_and_it_is_never_claimed_again() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    let event = h.event(a, EventKind::Submitted);
+
+    let claimed = h.claim("ada");
+    assert_eq!(event_ids(&claimed), vec![event.clone()]);
+    assert!(
+        matches!(claimed[0].delivery, Delivery::Claimed { .. }),
+        "{claimed:?}"
+    );
+    // A second claim, on another connection, gets nothing to write again.
+    assert!(h.claim("ada").is_empty());
+    assert!(matches!(
+        h.notices("ada")[0].delivery,
+        Delivery::Claimed { .. }
+    ));
+
+    let lost = Op::NoticeUncertain {
+        credential: h.cred("ada"),
+        event: event.clone(),
+        holder: "ada".into(),
+        reason: "the board's reply was lost".into(),
+    };
+    let uncertain = Delivery::Uncertain {
+        reason: "the board's reply was lost".into(),
+    };
+    assert_eq!(
+        h.client().call(&lost).unwrap(),
+        Reply::NoticeSettled {
+            event: event.clone(),
+            delivery: uncertain.clone(),
+        }
+    );
+    assert!(
+        h.claim("ada").is_empty(),
+        "an uncertain notice is not handed out again"
+    );
+    let owed = h.notices("ada");
+    assert_eq!(event_ids(&owed), vec![event]);
+    assert_eq!(owed[0].delivery, uncertain);
+    assert_eq!(h.audit_events("notices-handed-out").len(), 1);
+    assert_eq!(h.audit_events("notice-uncertain").len(), 1);
+    h.runner.finish(a, 0);
+}
+
+#[test]
+fn a_claim_cut_off_before_its_report_is_uncertain_after_a_restart_and_never_claimed_again() {
+    let mut h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.runner.finish(a, 0);
+    assert_eq!(protocol::exit_code(&h.wait("ada", a, None)), 0);
+    let claimed = h.claim("ada");
+    assert_eq!(
+        event_ids(&claimed),
+        vec![
+            h.event(a, EventKind::Submitted),
+            h.event(a, EventKind::Ended)
+        ]
+    );
+    assert!(
+        claimed
+            .iter()
+            .all(|r| matches!(r.delivery, Delivery::Claimed { .. })),
+        "{claimed:?}"
+    );
+
+    // The client stops before it reports, and the service restarts.
+    h.service.take().unwrap().stop();
+    let h = h.start(None);
+    let owed = h.notices("ada");
+    assert_eq!(event_ids(&owed), event_ids(&claimed));
+    for record in &owed {
+        match &record.delivery {
+            Delivery::Uncertain { reason } => {
+                assert!(reason.contains("never reported"), "{reason}")
+            }
+            other => panic!("a cut-off claim shows {other:?}"),
+        }
+        assert!(record.maybe_sent);
+    }
+    assert!(h.claim("ada").is_empty(), "nothing is claimed again");
+
+    // A client that finds its entry on the board still settles the notice with the entry's id.
+    let found = Op::NoticeAck {
+        credential: h.cred("ada"),
+        event: owed[0].event.id.clone(),
+        holder: "ada".into(),
+        item: "entry-7".into(),
+    };
+    assert!(matches!(
+        h.client().call(&found).unwrap(),
+        Reply::NoticeSettled {
+            delivery: Delivery::Delivered { .. },
+            ..
+        }
+    ));
+    assert_eq!(event_ids(&h.notices("ada")), vec![owed[1].event.id.clone()]);
+}
+
+#[test]
+fn an_ack_with_an_empty_entry_id_is_refused_and_the_notice_stays_claimed() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    let event = h.event(a, EventKind::Submitted);
+    assert_eq!(event_ids(&h.claim("ada")), vec![event.clone()]);
+    let ack = |item: &str| Op::NoticeAck {
+        credential: h.cred("ada"),
+        event: event.clone(),
+        holder: "ada".into(),
+        item: item.into(),
+    };
+    let reason = denied(h.client().call(&ack("")).unwrap(), "an empty entry id");
+    assert!(reason.contains("1 to"), "{reason}");
+    assert!(matches!(
+        h.notices("ada")[0].delivery,
+        Delivery::Claimed { .. }
+    ));
+    assert!(h.audit_events("notice-acked").is_empty());
+    assert_eq!(
+        h.client().call(&ack("entry-1")).unwrap(),
+        Reply::NoticeSettled {
+            event,
+            delivery: Delivery::Delivered {
+                item_id: "entry-1".into()
+            },
+        }
+    );
+    assert!(h.notices("ada").is_empty());
+    h.runner.finish(a, 0);
+}
+
+#[test]
+fn a_credential_revoked_while_the_wait_sends_status_lines_is_denied_before_the_end() {
+    let h = Harness::new(&["ada"], 1)
+        .status_every(Duration::from_millis(50))
+        .start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.wait_running(a);
+    let cred = h.cred("ada");
+    let (lines, heard) = mpsc::channel();
+    let mut client = h.client();
+    let waiter = {
+        let cred = cred.clone();
+        bounded(move || {
+            client
+                // No timeout of its own: only a status line's check can end this wait early.
+                .wait(&cred, a, None, |line| {
+                    let _ = lines.send(line.clone());
+                })
+                .unwrap()
+        })
+    };
+    // The wait is sending status lines on a live run.
+    let first = heard.recv_timeout(PATIENCE).expect("a status line");
+    assert!(
+        matches!(first, Reply::Waiting { id, state: State::Running, .. } if id == a),
+        "{first:?}"
+    );
+    h.issuer.revoke(&cred);
+    let reason = denied(
+        waiter.join("the wait revoked mid-stream"),
+        "a wait whose credential was revoked between status lines",
+    );
+    assert!(reason.contains("revoked"), "{reason}");
+    // The run has not ended: the denial came from a status line's own check.
+    let same_session = h.intruder("ada-requester", "ada");
+    let view = h.list_as(&same_session);
+    assert_eq!(ids(&view.running), vec![a], "{view:?}");
+    assert_eq!(view.running[0].state, State::Running);
+    assert_eq!(view.waiters, 0);
+    assert_eq!(h.audit_events("identity-refused").len(), 1);
+    h.runner.finish(a, 0);
+}
+
+#[test]
+#[should_panic(expected = "startup not observed")]
+fn a_child_that_writes_nothing_before_the_deadline_fails_as_startup_not_observed() {
+    // An owned stand-in that stays silent; the helper kills it at the deadline.
+    run_within(Command::new("/bin/sleep").arg("30"));
+}
+
+#[test]
+#[should_panic(expected = "client did not finish")]
+fn a_child_that_writes_and_then_hangs_fails_as_client_did_not_finish() {
+    // An owned stand-in that writes one line, then stays; the helper kills it at the deadline.
+    run_within(Command::new("/bin/sh").args(["-c", "echo ready; exec /bin/sleep 30"]));
 }

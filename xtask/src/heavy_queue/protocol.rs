@@ -19,11 +19,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::identity::Credential;
-use super::outbox::{Broken, Delivery, EventId, Record};
+use super::outbox::{Delivery, EventId, Record};
 use super::store::{Meta, RunId, State};
 
 /// The protocol version a hello names.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// The longest line either side accepts, newline excluded.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long the service waits for each line a client sends.
@@ -83,17 +83,17 @@ pub enum Op {
     /// Only for the session that submitted the run.
     #[serde(rename = "result")]
     RunResult { credential: Credential, id: RunId },
-    /// The queue as it stands; exit codes, reasons and finished runs only of the credential's own
-    /// session.
+    /// The credential's own session's runs, and only a count of every other session's.
     List { credential: Credential },
-    /// The pending or uncertain notices of the holder's runs the credential's session submitted,
-    /// as they stand. A look marks nothing.
+    /// The pending, claimed or uncertain notices of the holder's runs the credential's session
+    /// submitted, as they stand. A look marks nothing.
     Notices {
         credential: Credential,
         holder: String,
     },
-    /// Hands those notices to the session's client to write. Each pending one is marked maybe
-    /// sent: the records show the mark as it stood before.
+    /// Hands the pending ones of those notices to the session's client to write. Each is claimed
+    /// and never handed out again; the records show the claim. A claimed notice is settled only by
+    /// the client's ack with the board entry's id, or its report that the write is uncertain.
     NoticesClaim {
         credential: Credential,
         holder: String,
@@ -173,7 +173,7 @@ pub enum Reply {
     },
 }
 
-/// Orch's view of the queue.
+/// The queue as one session sees it: its own runs as rows, every other session's as counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListView {
     pub serving_pid: u32,
@@ -192,12 +192,27 @@ pub struct ListView {
     pub held: Vec<RunRow>,
     /// The latest finished runs of the asking session, newest first.
     pub finished: Vec<RunRow>,
-    /// Notices files the outbox set apart because it cannot read them; what they owe waits on
-    /// disk.
+    /// How many runs of other sessions each row holds.
     #[serde(default)]
-    pub broken_notices: Vec<Broken>,
+    pub others: OtherRuns,
+    /// How many notices files the outbox set apart because it cannot read or write them; what they
+    /// owe waits on disk. Only a count: a file's name carries its run's number, which may be
+    /// another session's. The audit log names each file.
+    #[serde(default)]
+    pub broken_notices: usize,
 }
 
+/// Counts of other sessions' runs, one per row of a [`ListView`]. A count names no run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherRuns {
+    pub running: usize,
+    pub queued: usize,
+    pub lost: usize,
+    pub held: usize,
+    pub finished: usize,
+}
+
+/// One of the asking session's own runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRow {
     pub id: RunId,
@@ -209,9 +224,7 @@ pub struct RunRow {
     pub age_secs: u64,
     pub checkout: PathBuf,
     pub argv: Vec<String>,
-    /// Only for the session that submitted the run.
     pub code: Option<i32>,
-    /// Only for the session that submitted the run.
     pub reason: Option<String>,
     /// Why the run's slot is kept past its end, while it is.
     #[serde(default)]
@@ -219,8 +232,8 @@ pub struct RunRow {
 }
 
 impl RunRow {
-    /// `meta`'s row; its exit code and reason only when `own`, the asking session submitted it.
-    pub fn of(meta: &Meta, now: u64, own: bool) -> Self {
+    /// `meta`'s row, for the session that submitted the run.
+    pub fn of(meta: &Meta, now: u64) -> Self {
         Self {
             id: meta.id,
             holder: meta.holder.clone(),
@@ -231,8 +244,8 @@ impl RunRow {
             age_secs: now.saturating_sub(meta.started_at.unwrap_or(meta.submitted_at)),
             checkout: meta.checkout.clone(),
             argv: meta.argv.clone(),
-            code: meta.code.filter(|_| own),
-            reason: meta.reason.clone().filter(|_| own),
+            code: meta.code,
+            reason: meta.reason.clone(),
             held: meta.held.clone().filter(|_| meta.lock_open()),
         }
     }
