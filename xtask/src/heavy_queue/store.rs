@@ -115,7 +115,8 @@ impl State {
         }
         match self {
             State::Queued => matches!(next, State::Admitting | State::Cancelled),
-            // Back to queued when the slot was not free after all.
+            // Back to queued when the slot was not free after all. Leaving admitting for queued or a
+            // finished state needs the slot lock released first (`Store::set_state`).
             State::Admitting => matches!(
                 next,
                 State::Queued
@@ -673,8 +674,8 @@ impl Store {
 
     /// Moves a run to `state` and fills in `change`, then rewrites meta and its key record.
     /// Entering running stamps the start time; entering a finished state stamps the end time.
-    /// A move back to queued, or into admitting from another state, drops the slot record, so it
-    /// is refused while the run's slot lock is open: the caller frees the lock and calls
+    /// A move back to queued, into admitting from another state, or from admitting to a finished
+    /// state is refused while the run's slot lock is open: the caller frees the lock and calls
     /// [`Store::mark_released`] first.
     pub fn set_state(&mut self, id: RunId, state: State, change: Change, now: u64) -> Result<Meta> {
         let mut meta = self
@@ -685,7 +686,10 @@ impl Store {
         }
         let drops_slot =
             state == State::Queued || (state == State::Admitting && meta.state != State::Admitting);
-        if drops_slot && meta.lock_open() {
+        // An admission may hold a slot lock whose line meta has not recorded yet; ending the run
+        // there would leave that lock out of recovery's leftovers.
+        let ends_admission = meta.state == State::Admitting && state.is_finished();
+        if (drops_slot || ends_admission) && meta.lock_open() {
             bail!(
                 "run {id} cannot go from {} to {state} while its slot lock is open; \
                  release it first",
@@ -2259,6 +2263,27 @@ mod tests {
             .set_state(id, State::Queued, Change::default(), T0)
             .unwrap();
         assert_eq!((meta.state, meta.lock_line), (State::Queued, None));
+    }
+
+    #[test]
+    fn an_admission_cannot_end_while_its_slot_lock_is_open() {
+        for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
+            let (_dir, mut store) = fresh();
+            let id = new_run(&mut store, "ada", "k1");
+            // Admitting with no lock line yet: the lock may be taken but not recorded.
+            store
+                .set_state(id, State::Admitting, Change::default(), T0)
+                .unwrap();
+            let err = store.set_state(id, end, Change::default(), T0).unwrap_err();
+            assert!(
+                err.to_string().contains("slot lock is open"),
+                "{end}: {err}"
+            );
+            assert_eq!(store.meta(id).unwrap().unwrap().state, State::Admitting);
+            store.mark_released(id, T0).unwrap();
+            let meta = store.set_state(id, end, Change::default(), T0).unwrap();
+            assert_eq!(meta.state, end);
+        }
     }
 
     #[test]
