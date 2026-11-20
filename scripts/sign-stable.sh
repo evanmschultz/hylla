@@ -50,6 +50,26 @@ check_one() {
   echo "signed: $path ($id, team $team)"
 }
 
+# Prints each file's designated requirement; fails when one cannot be read or is empty.
+print_requirements() {
+  local f out req ok=0
+  for f in "$@"; do
+    if ! out="$(codesign -dr - "$f" 2>&1)"; then
+      echo "NO REQUIREMENT: $f cannot be read" >&2
+      ok=1
+      continue
+    fi
+    req="$(printf '%s\n' "$out" | sed -n 's/^#* *designated => //p')"
+    if test -z "$req"; then
+      echo "NO REQUIREMENT: $f shows none" >&2
+      ok=1
+      continue
+    fi
+    echo "designated: $f: $req"
+  done
+  return "$ok"
+}
+
 check_all() {
   local team="$1" app="$2" cli="$3" ok=0
   check_one "$app/Contents/MacOS/hylla-sessions" "$SESSIONS_ID" "$team" || ok=1
@@ -84,6 +104,4 @@ sign --identifier "$APP_ID" --entitlements "$ENTITLEMENTS" "$APP" || exit 3
 sign --identifier "$CLI_ID" "$CLI" || exit 3
 
 check_all "$TEAM" "$APP" "$CLI" || exit 3
-for f in "$APP/Contents/MacOS/hylla-sessions" "$APP" "$CLI"; do
-  codesign -dr - "$f" 2>&1 | sed -n 's/^#* *designated => /designated: /p'
-done
+print_requirements "$APP/Contents/MacOS/hylla-sessions" "$APP" "$CLI" || exit 3
