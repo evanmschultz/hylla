@@ -200,6 +200,10 @@ pub struct ListView {
     /// another session's. The audit log names each file.
     #[serde(default)]
     pub broken_notices: usize,
+    /// Why the scheduler is not running, when it is not: no run starts and every submit is
+    /// denied. Absent while it runs.
+    #[serde(default)]
+    pub scheduler: Option<String>,
 }
 
 /// Counts of other sessions' runs, one per row of a [`ListView`]. A count names no run.

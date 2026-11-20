@@ -17,6 +17,13 @@
 //! its notices and reports what became of each. Every event goes to `audit.jsonl` with env key
 //! names only, never their values, and never a credential.
 //!
+//! The scheduler calls the slots' checks under a panic guard. A panic there, or any exit of its
+//! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
+//! then denied and every list shows why, so a dead scheduler never accepts a run it will not start.
+//!
+//! An operator frees a held slot only through the service's own console
+//! ([`Service::console_on_stdin`]), never over the socket.
+//!
 //! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
 //! service with stand-ins and no real job starts.
 
@@ -43,7 +50,12 @@ use super::outbox::{ClientReport, EventId, EventKind, Outbox};
 use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow};
 use super::request::{self, Admitted, Facts, Request, valid_holder, valid_key};
-use super::store::{Change, Limits, Meta, RunId, RunSpec, State, Store, SubmitError, Submitted};
+use super::store::{
+    Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
+};
+
+mod console;
+pub use console::input_is_terminal;
 
 /// The socket, inside `state_dir`.
 pub const SOCKET_FILE: &str = "sock";
@@ -65,6 +77,8 @@ const DROPPED: &str = "the runner dropped the run without reporting its end";
 const LOST_START: &str = "the service lost what the run starts";
 /// The one denial for a run that is missing or another session's, so it tells nothing of either.
 const NO_SUCH_RUN: &str = "no such run for this session";
+/// Every submit's denial, and every list's and wait's note, once the scheduler has stopped.
+const SCHEDULER_DOWN: &str = "the scheduler is not running";
 
 /// An admitted run, as the service hands it to a [`Runner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +110,9 @@ pub trait Slots: Send + Sync {
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, String>;
     /// Frees `slot` only if its lock still carries `line`.
     fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String>;
+    /// Whether the lock of `slot` still carries exactly `line`. False when the lock is free or
+    /// carries another line; an error when the lock cannot be read.
+    fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
 }
 
 /// Reads what a submit check needs about a request's checkout.
@@ -362,6 +379,8 @@ pub fn start(parts: Parts) -> Result<Service> {
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
+        scheduler_up: AtomicBool::new(true),
+        scheduler_stop: Mutex::new(None),
         audit,
     });
     let scheduler = {
@@ -421,6 +440,10 @@ struct Shared {
     /// Signalled on every submit and every run state change.
     changed: Condvar,
     stopping: AtomicBool,
+    /// False once the scheduler has stopped while the service runs; it never comes back.
+    scheduler_up: AtomicBool,
+    /// Why the scheduler stopped; set once, under this lock, with its one audit line.
+    scheduler_stop: Mutex<Option<String>>,
     audit: Audit,
 }
 
@@ -494,6 +517,53 @@ impl Conn {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Marks the scheduler stopped, with why, and ends every queued run, since nothing will start
+    /// it. Only the first call counts and audits. Called under the service's lock, so no submit
+    /// checks the scheduler between the stop and the queue's end.
+    fn scheduler_stopped(&self, inner: &mut Inner, why: String) {
+        {
+            let mut stop = self
+                .scheduler_stop
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if stop.is_some() {
+                return;
+            }
+            self.audit
+                .write("scheduler-stopped", json!({ "reason": why }));
+            *stop = Some(why.clone());
+            self.scheduler_up.store(false, Ordering::SeqCst);
+        }
+        let reason = format!("{SCHEDULER_DOWN}: {why}");
+        inner.hold = None;
+        while let Some(id) = inner.queue.pop_front() {
+            inner.admitted.remove(&id);
+            self.cancel_queued(inner, id, &reason);
+        }
+        self.changed.notify_all();
+    }
+
+    /// Why no run will start, when the scheduler has stopped.
+    fn scheduler_down(&self) -> Option<String> {
+        if self.scheduler_up.load(Ordering::SeqCst) {
+            return None;
+        }
+        let stop = self
+            .scheduler_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Some(match stop.as_deref() {
+            Some(why) => format!("{SCHEDULER_DOWN}: {why}"),
+            None => SCHEDULER_DOWN.to_string(),
+        })
+    }
+
+    /// The slots' hold check, with a panic turned into an error.
+    fn slots_hold(&self) -> std::result::Result<Option<String>, String> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold()))
+            .map_err(|_| "the slots' hold check panicked".to_string())
     }
 
     /// The session and holder `credential` was issued to, when the issuer accepts it and
@@ -632,6 +702,11 @@ impl Shared {
         let mut inner = self.lock();
         if let Some(reply) = self.dedup(&inner, request, &principal, &hash, &fields)? {
             return Ok(reply);
+        }
+        // Checked under the lock, where every stop happens, so no run queues behind a stopped
+        // scheduler; after the key lookup, so a reconnecting client still gets its own run back.
+        if let Some(down) = self.scheduler_down() {
+            return Ok(self.deny(&fields, down));
         }
         // A run whose end went unrecorded has ended for its holder.
         let active = inner
@@ -791,13 +866,20 @@ impl Shared {
             inner.hold = None;
             return Admission::Idle;
         };
-        if let Some(reason) = self.slots.hold() {
-            self.set_hold(inner, id, reason);
-            return Admission::Idle;
+        match self.slots_hold() {
+            Ok(Some(reason)) => {
+                self.set_hold(inner, id, reason);
+                return Admission::Idle;
+            }
+            Ok(None) => {}
+            Err(why) => {
+                self.scheduler_stopped(inner, why);
+                return Admission::Idle;
+            }
         }
         let Some(admitted) = inner.admitted.get(&id).cloned() else {
             inner.queue.pop_front();
-            self.cancel_lost(inner, id);
+            self.cancel_queued(inner, id, LOST_START);
             return Admission::Next;
         };
         let now = unix_now();
@@ -811,7 +893,17 @@ impl Shared {
                 return Admission::Next;
             }
         };
-        let (slot, line) = match self.slots.take(&id.lock_holder(&meta.holder)) {
+        let holder = id.lock_holder(&meta.holder);
+        let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(|| self.slots.take(&holder))) else {
+            // The take may have left its lock in place, so the claim is kept; a slot set that
+            // panics is not trusted with the next run.
+            let why = "taking a slot panicked";
+            let e = anyhow!("{why}");
+            self.fail_admission(inner, id, Claim::Unknown(why.into()), &e, now);
+            self.scheduler_stopped(inner, why.into());
+            return Admission::Idle;
+        };
+        let (slot, line) = match taken {
             Ok(Some(taken)) => taken,
             Ok(None) => {
                 // The take says nothing was taken, so no lock of this run is open.
@@ -901,6 +993,16 @@ impl Shared {
         inner.hold = None;
         let error = format!("{error:#}");
         let reason = format!("admission failed: {error}");
+        // Every failure here comes before the runner is called, which the run's own record keeps
+        // as proof, against the exact lock line taken.
+        let evidence = match &claim {
+            Claim::Taken(_, line) => Some(SlotEvidence::RunnerNotInvoked {
+                lock_line: line.clone(),
+                at: now,
+                why: error.clone(),
+            }),
+            Claim::Nothing | Claim::Unknown(_) => None,
+        };
         let (slot, line, held) = match claim {
             Claim::Nothing => (None, None, None),
             Claim::Unknown(why) => (
@@ -934,6 +1036,7 @@ impl Shared {
                     lock_line: line.clone(),
                     reason: Some(reason.clone()),
                     held: held.clone(),
+                    evidence,
                     ..Change::default()
                 },
                 now,
@@ -967,14 +1070,14 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// Cancels a queued run whose admitted request the service no longer has.
-    fn cancel_lost(&self, inner: &mut Inner, id: RunId) {
+    /// Cancels a run already out of the queue that took no slot, with `reason`.
+    fn cancel_queued(&self, inner: &mut Inner, id: RunId, reason: &str) {
         let now = unix_now();
         let cancelled = inner.store.set_state(
             id,
             State::Cancelled,
             Change {
-                reason: Some(LOST_START.into()),
+                reason: Some(reason.into()),
                 ..Change::default()
             },
             now,
@@ -982,7 +1085,7 @@ impl Shared {
         match cancelled {
             Ok(meta) => self.record_end(inner, &meta, now),
             Err(e) => {
-                let reason = Some(LOST_START.to_string());
+                let reason = Some(reason.to_string());
                 self.unrecorded_end(inner, id, State::Cancelled, None, reason, &e);
             }
         }
@@ -1111,6 +1214,11 @@ impl Shared {
             SlotEnd::Released => None,
             SlotEnd::Held(reason) => Some(reason.clone()),
         };
+        let outcome_text = match (code, &reason) {
+            (Some(code), _) => format!("{state} exit {code}"),
+            (None, Some(reason)) => format!("{state}: {reason}"),
+            (None, None) => state.to_string(),
+        };
         let meta = match inner.store.meta(id) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
@@ -1136,10 +1244,21 @@ impl Shared {
         } else {
             Ok(())
         };
+        // The runner's affirmation is recorded with the end, before any release is tried, so a
+        // release or its record that fails leaves proof an operator may reconcile on.
+        let evidence = match (&slot_end, &meta.lock_line) {
+            (SlotEnd::Released, Some(line)) => Some(SlotEvidence::RunnerCompleted {
+                lock_line: line.clone(),
+                at: now,
+                outcome: outcome_text,
+            }),
+            _ => None,
+        };
         let change = Change {
             code,
             reason: reason.clone(),
             held,
+            evidence,
             ..Change::default()
         };
         let recorded = ran.and_then(|()| inner.store.set_state(id, state, change, now));
@@ -1163,8 +1282,8 @@ impl Shared {
             match self.release_slot(id, &slot, &line) {
                 Ok(()) => match inner.store.mark_released(id, now) {
                     Ok(()) => meta.lock_released_at = Some(now),
-                    // The lock is free but meta says open, so the next start lists a leftover
-                    // whose lock is already gone: a claim too many, never one too few.
+                    // The lock is free but meta says open: a claim too many, never one too few.
+                    // The end's recorded proof lets an operator's reconcile record it free.
                     Err(e) => self.error(&format!("recording the release of run {id}"), &e),
                 },
                 Err(e) => {
@@ -1286,7 +1405,9 @@ impl Shared {
             }
             if now >= next_status {
                 next_status = now + self.status_every;
-                let hold = match inner.queue.iter().position(|q| *q == id) {
+                let queued = inner.queue.iter().position(|q| *q == id);
+                // A stopped scheduler ends every queued run, so a queued run has a live one.
+                let hold = match queued {
                     Some(0) => inner.hold.clone(),
                     Some(ahead) => Some(format!("queued behind {ahead} runs")),
                     None => None,
@@ -1400,8 +1521,11 @@ impl Shared {
             held: held_others,
             finished: finished_others.len(),
         };
-        let hold = if inner.queue.is_empty() {
-            self.slots.hold()
+        let scheduler = self.scheduler_down();
+        let hold = if scheduler.is_some() {
+            scheduler.clone()
+        } else if inner.queue.is_empty() {
+            self.slots_hold().unwrap_or_else(Some)
         } else {
             inner.hold.clone()
         };
@@ -1419,6 +1543,7 @@ impl Shared {
                 finished,
                 others,
                 broken_notices,
+                scheduler,
             }),
         })
     }
@@ -1498,10 +1623,36 @@ impl Shared {
     }
 }
 
+/// Marks the scheduler stopped when its thread ends, by a return or a panic, while the service
+/// still runs.
+struct SchedulerExit<'a>(&'a Shared);
+
+impl Drop for SchedulerExit<'_> {
+    fn drop(&mut self) {
+        if self.0.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let why = if thread::panicking() {
+            "the scheduler thread panicked"
+        } else {
+            "the scheduler thread ended"
+        };
+        // Under the service's lock, as every stop is, so a submit that checks the scheduler
+        // under it never queues a run behind a dead scheduler.
+        let mut inner = self.0.lock();
+        self.0.scheduler_stopped(&mut inner, why.into());
+    }
+}
+
 fn schedule(shared: &Arc<Shared>) {
+    // Declared before the lock guard, so it drops after it.
+    let _exit = SchedulerExit(shared);
     let mut inner = shared.lock();
     loop {
         if shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if !shared.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
         if let Some((run, done)) = shared.admit_head(&mut inner) {
@@ -1967,6 +2118,10 @@ impl Audit {
 // The admission's partial-write failures, through the store's test-only write seam.
 #[cfg(test)]
 mod admission_tests;
+
+// The console's reconcile over the admission tests' harness and the store's write seams.
+#[cfg(test)]
+mod reconcile_tests;
 
 #[cfg(test)]
 mod tests {

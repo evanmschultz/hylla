@@ -143,6 +143,10 @@ struct SlotState {
     releases: Vec<String>,
     /// Each take fails while set.
     fail_takes: bool,
+    /// The hold check panics while set.
+    panic_hold: bool,
+    /// Each take panics while set.
+    panic_take: bool,
     /// The run's recorded state at each take, failed ones too.
     seen: Vec<Option<String>>,
 }
@@ -156,6 +160,8 @@ impl FakeSlots {
                 most_busy: 0,
                 releases: Vec::new(),
                 fail_takes: false,
+                panic_hold: false,
+                panic_take: false,
                 seen: Vec::new(),
             }),
             state_dir,
@@ -178,6 +184,11 @@ impl FakeSlots {
 impl Slots for FakeSlots {
     fn hold(&self) -> Option<String> {
         let state = self.state.lock().unwrap();
+        if state.panic_hold {
+            // Unlocked first, so the panic poisons nothing the test reads.
+            drop(state);
+            panic!("the fake hold check panics");
+        }
         state
             .slots
             .iter()
@@ -187,6 +198,10 @@ impl Slots for FakeSlots {
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, String> {
         let mut state = self.state.lock().unwrap();
+        if state.panic_take {
+            drop(state);
+            panic!("the fake take panics");
+        }
         let seen = self.recorded_state(holder);
         state.seen.push(seen);
         if state.fail_takes {
@@ -219,6 +234,15 @@ impl Slots for FakeSlots {
         state.slots[i] = None;
         state.releases.push(line.to_string());
         Ok(())
+    }
+
+    fn holds(&self, slot: &Path, line: &str) -> Result<bool, String> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, held)| slot == Self::slot_path(i) && held.as_deref() == Some(line)))
     }
 }
 
@@ -1338,6 +1362,86 @@ fn a_failed_slot_take_ends_the_run_and_keeps_its_claim_until_freed_by_hand() {
     assert_eq!(leftovers[0]["id"], a.to_string());
     assert_eq!(ids(&h.list().held), vec![a]);
     assert_eq!(h.runner.starts(), 1);
+}
+
+#[test]
+fn a_hold_check_that_panics_stops_the_scheduler_ends_the_queue_and_denies_every_later_submit() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    h.slots.state.lock().unwrap().panic_hold = true;
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    eventually("the list shows the scheduler stopped", || {
+        h.list().scheduler.is_some()
+    });
+    let view = h.list();
+    let down = view.scheduler.clone().unwrap();
+    assert!(down.contains("the scheduler is not running"), "{down}");
+    assert!(down.contains("hold check panicked"), "{down}");
+    assert_eq!(view.hold.as_deref(), Some(down.as_str()), "{view:?}");
+    // Nothing will start the queued run, so it ends and its wait returns.
+    assert!(view.queued.is_empty(), "{view:?}");
+    assert!(
+        view.held.is_empty(),
+        "a run that took no slot holds none: {view:?}"
+    );
+    match h.wait("ada", a, None) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } if id == a => {
+            assert!(reason.contains("the scheduler is not running"), "{reason}");
+            assert!(reason.contains("hold check panicked"), "{reason}");
+        }
+        other => panic!("the queued run's wait did not end: {other:?}"),
+    }
+
+    let reason = denied(
+        h.submit("bo", "k1", CHECK, &[]),
+        "a submit to a stopped scheduler",
+    );
+    assert!(reason.contains("the scheduler is not running"), "{reason}");
+    assert_eq!(h.audit_events("scheduler-stopped").len(), 1);
+    assert_eq!(h.runner.starts(), 0);
+    assert!(h.slots.state.lock().unwrap().takes.is_empty());
+}
+
+#[test]
+fn a_slot_take_that_panics_ends_its_run_keeps_its_claim_and_stops_the_scheduler() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    h.slots.state.lock().unwrap().panic_take = true;
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    match h.wait("ada", a, None) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } if id == a => assert!(reason.contains("taking a slot panicked"), "{reason}"),
+        other => panic!("the panicking take did not end the wait: {other:?}"),
+    }
+    eventually("the list shows the scheduler stopped", || {
+        h.list().scheduler.is_some()
+    });
+    let view = h.list();
+    // The take may have left its lock in place, so the claim is kept.
+    assert_eq!(ids(&view.held), vec![a], "{view:?}");
+
+    h.slots.state.lock().unwrap().panic_take = false;
+    let reason = denied(
+        h.submit("bo", "k1", CHECK, &[]),
+        "a submit to a stopped scheduler",
+    );
+    assert!(reason.contains("the scheduler is not running"), "{reason}");
+    let stopped = h.audit_events("scheduler-stopped");
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert!(
+        stopped[0]["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("taking a slot panicked")),
+        "{stopped:?}"
+    );
+    assert_eq!(h.runner.starts(), 0);
 }
 
 #[test]

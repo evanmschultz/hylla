@@ -465,6 +465,10 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
             "serving pid {}, {} waiting clients",
             view.serving_pid, view.waiters
         );
+        match &view.scheduler {
+            Some(down) => println!("scheduler: {down}"),
+            None => println!("scheduler: running"),
+        }
         match &view.hold {
             Some(hold) => println!("held: {hold}"),
             None => println!("held: no"),

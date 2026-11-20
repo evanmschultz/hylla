@@ -223,6 +223,10 @@ pub struct Meta {
     /// remains. The lock stays open until [`Store::mark_released`] records it free.
     #[serde(default)]
     pub held: Option<String>,
+    /// Proof, recorded when the service learned it, that no work of the run can still use its
+    /// slot lock. Only with it may an operator's reconcile free a held lock.
+    #[serde(default)]
+    pub evidence: Option<SlotEvidence>,
     pub child_pid: Option<i32>,
     pub pgid: Option<i32>,
     /// The child's start time as read from the process table, to tell a reused pid apart.
@@ -256,6 +260,7 @@ impl Meta {
             lock_line: None,
             lock_released_at: None,
             held: None,
+            evidence: None,
             child_pid: None,
             pgid: None,
             child_start_time: None,
@@ -288,6 +293,50 @@ impl Meta {
         self.lock_line = None;
         self.lock_released_at = None;
         self.held = None;
+        self.evidence = None;
+    }
+}
+
+/// Affirmative proof that no work of a run can still use its slot lock, with the exact lock line
+/// it was recorded against, so it never vouches for a replacement lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SlotEvidence {
+    /// The admission failed before the service called the runner, so nothing of the run started.
+    RunnerNotInvoked {
+        lock_line: String,
+        at: u64,
+        /// The admission's failure.
+        why: String,
+    },
+    /// The runner affirmed that the run ended and that none of its work remains.
+    RunnerCompleted {
+        lock_line: String,
+        at: u64,
+        /// The end the runner reported.
+        outcome: String,
+    },
+}
+
+impl SlotEvidence {
+    /// The lock line this proof was recorded against.
+    pub fn lock_line(&self) -> &str {
+        match self {
+            SlotEvidence::RunnerNotInvoked { lock_line, .. }
+            | SlotEvidence::RunnerCompleted { lock_line, .. } => lock_line,
+        }
+    }
+
+    /// One line for an operator.
+    pub fn describe(&self) -> String {
+        match self {
+            SlotEvidence::RunnerNotInvoked { why, .. } => {
+                format!("the runner was never invoked ({why})")
+            }
+            SlotEvidence::RunnerCompleted { outcome, .. } => {
+                format!("the runner affirmed the run's end and that no work remains ({outcome})")
+            }
+        }
     }
 }
 
@@ -356,6 +405,8 @@ pub struct Change {
     pub reason: Option<String>,
     /// Keeps the slot lock past the run's end, with why: see [`Meta::held`].
     pub held: Option<String>,
+    /// See [`Meta::evidence`].
+    pub evidence: Option<SlotEvidence>,
 }
 
 impl Change {
@@ -369,6 +420,7 @@ impl Change {
             code,
             reason,
             held,
+            evidence,
         } = self;
         if slot.is_some() {
             meta.slot = slot;
@@ -393,6 +445,9 @@ impl Change {
         }
         if held.is_some() {
             meta.held = held;
+        }
+        if evidence.is_some() {
+            meta.evidence = evidence;
         }
     }
 }
@@ -491,6 +546,9 @@ pub struct Store {
     /// the public path.
     #[cfg(test)]
     fail_write: Vec<FailWrite>,
+    /// How many coming [`Store::mark_released`] writes fail, as an interruption there would.
+    #[cfg(test)]
+    fail_mark_released: usize,
 }
 
 /// Which write of a state change fails: meta's or the key record's.
@@ -592,6 +650,8 @@ impl Store {
                 crash_after: None,
                 #[cfg(test)]
                 fail_write: Vec::new(),
+                #[cfg(test)]
+                fail_mark_released: 0,
             },
             replaced_epoch: settled.replaced,
         })
@@ -948,10 +1008,21 @@ impl Store {
             .meta(id)?
             .ok_or_else(|| anyhow!("run {id} has no meta"))?;
         if meta.lock_released_at.is_none() {
+            #[cfg(test)]
+            if self.fail_mark_released > 0 {
+                self.fail_mark_released -= 1;
+                bail!("test write failure recording the release of run {id}");
+            }
             meta.lock_released_at = Some(now);
             self.write_meta(&meta)?;
         }
         Ok(())
+    }
+
+    /// Makes the next [`Store::mark_released`] write fail, once. Each call adds one such failure.
+    #[cfg(test)]
+    pub(crate) fn fail_next_mark_released(&mut self) {
+        self.fail_mark_released += 1;
     }
 
     /// The submitting holder has its output. An ok run's output goes now, or at a sweep once its

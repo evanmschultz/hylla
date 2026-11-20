@@ -4,7 +4,8 @@
 //! twice, the failure is audited once, and another holder's run goes on in the other slot. A
 //! write that fails before any slot is taken ends the run with no claim and stalls nothing. An end
 //! the store cannot record still reaches its client and frees its holder. A run whose admitted
-//! request the service lost ends cancelled, with an audit line and an ended notice.
+//! request the service lost ends cancelled, with an audit line and an ended notice. The reconcile
+//! tests share this harness.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,7 @@ const READ_LIMIT: Duration = Duration::from_secs(15);
 
 /// Starts nothing: records each start and keeps its completion until the test ends the run.
 #[derive(Default)]
-struct KeepRunner {
+pub(super) struct KeepRunner {
     starts: Mutex<Vec<RunId>>,
     live: Mutex<HashMap<RunId, Completion>>,
 }
@@ -39,33 +40,44 @@ impl Runner for KeepRunner {
 }
 
 impl KeepRunner {
-    fn starts(&self) -> Vec<RunId> {
+    pub(super) fn starts(&self) -> Vec<RunId> {
         self.starts.lock().unwrap().clone()
     }
 
-    fn finish(&self, id: RunId) {
+    fn take(&self, id: RunId) -> Completion {
         let done = self.live.lock().unwrap().remove(&id);
-        let done = done.unwrap_or_else(|| panic!("run {id} is not live"));
-        done.exited_released(0);
+        done.unwrap_or_else(|| panic!("run {id} is not live"))
+    }
+
+    /// Ends a live run with exit 0, its work affirmed gone.
+    pub(super) fn finish(&self, id: RunId) {
+        self.take(id).exited_released(0);
+    }
+
+    /// Ends a live run with exit 0, its work not affirmed gone.
+    pub(super) fn finish_held(&self, id: RunId, reason: &str) {
+        self.take(id).exited_held(0, reason);
     }
 }
 
 /// Two slots that are only names, with every take and release recorded.
 #[derive(Default)]
-struct TwoSlots {
-    state: Mutex<SlotState>,
+pub(super) struct TwoSlots {
+    pub(super) state: Mutex<SlotState>,
 }
 
 #[derive(Default)]
-struct SlotState {
-    held: [Option<String>; 2],
-    takes: Vec<(usize, String)>,
-    releases: Vec<String>,
+pub(super) struct SlotState {
+    pub(super) held: [Option<String>; 2],
+    pub(super) takes: Vec<(usize, String)>,
+    pub(super) releases: Vec<String>,
     /// The next take finds no free slot, though one is.
-    none_once: bool,
+    pub(super) none_once: bool,
+    /// The next release fails and leaves its lock in place.
+    pub(super) fail_release_once: bool,
 }
 
-fn slot_path(i: usize) -> PathBuf {
+pub(super) fn slot_path(i: usize) -> PathBuf {
     PathBuf::from(format!("/fake-slot-{i}"))
 }
 
@@ -95,6 +107,9 @@ impl Slots for TwoSlots {
 
     fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String> {
         let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.fail_release_once) {
+            return Err("the lock folder is not writable".into());
+        }
         let i = state
             .held
             .iter()
@@ -106,6 +121,12 @@ impl Slots for TwoSlots {
         state.held[i] = None;
         state.releases.push(line.to_string());
         Ok(())
+    }
+
+    fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String> {
+        let state = self.state.lock().unwrap();
+        Ok((0..state.held.len())
+            .any(|i| slot == slot_path(i) && state.held[i].as_deref() == Some(line)))
     }
 }
 
@@ -138,20 +159,20 @@ impl FactsReader for LaneFacts {
 }
 
 // Fields drop in order: the service stops before its temporary folder goes.
-struct Harness {
-    service: Option<Service>,
+pub(super) struct Harness {
+    pub(super) service: Option<Service>,
     root: PathBuf,
     lanes: BTreeMap<String, PathBuf>,
-    config: Config,
-    runner: Arc<KeepRunner>,
-    slots: Arc<TwoSlots>,
+    pub(super) config: Config,
+    pub(super) runner: Arc<KeepRunner>,
+    pub(super) slots: Arc<TwoSlots>,
     issuer: Arc<TestIssuer>,
-    creds: BTreeMap<String, Credential>,
+    pub(super) creds: BTreeMap<String, Credential>,
     _tmp: TempDir,
 }
 
 impl Harness {
-    fn start(holders: &[&str]) -> Self {
+    pub(super) fn start(holders: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let disk = root.join("disk");
@@ -237,24 +258,30 @@ impl Harness {
         }
     }
 
-    fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         self.service.take().unwrap().stop();
         self.serve();
     }
 
     /// Fails one chosen write of the running service's store.
-    fn fail_next_write(&self, at: FailWrite) {
+    pub(super) fn fail_next_write(&self, at: FailWrite) {
         let service = self.service.as_ref().unwrap();
         service.shared.lock().store.fail_next_write(at);
     }
 
-    fn client(&self) -> Client {
+    /// Fails the running service's next record of a released lock.
+    pub(super) fn fail_next_mark_released(&self) {
+        let service = self.service.as_ref().unwrap();
+        service.shared.lock().store.fail_next_mark_released();
+    }
+
+    pub(super) fn client(&self) -> Client {
         let client = Client::connect(self.service.as_ref().unwrap().socket()).unwrap();
         client.set_read_timeout(Some(READ_LIMIT)).unwrap();
         client
     }
 
-    fn submit(&self, holder: &str, key: &str) -> RunId {
+    pub(super) fn submit(&self, holder: &str, key: &str) -> RunId {
         let op = Op::Submit {
             credential: self.creds[holder].clone(),
             holder: holder.into(),
@@ -270,13 +297,13 @@ impl Harness {
     }
 
     /// The run's end, within a bound so a run that never ends fails the test in seconds.
-    fn wait(&self, holder: &str, id: RunId) -> Reply {
+    pub(super) fn wait(&self, holder: &str, id: RunId) -> Reply {
         self.client()
             .wait(&self.creds[holder], id, Some(PATIENCE.as_secs()), |_| {})
             .unwrap()
     }
 
-    fn list(&self) -> ListView {
+    pub(super) fn list(&self) -> ListView {
         let op = Op::List {
             credential: self.creds.values().next().unwrap().clone(),
         };
@@ -286,7 +313,7 @@ impl Harness {
         }
     }
 
-    fn audit_events(&self, event: &str, id: RunId) -> usize {
+    pub(super) fn audit_events(&self, event: &str, id: RunId) -> usize {
         let text = fs::read_to_string(self.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
         text.lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -294,7 +321,7 @@ impl Harness {
             .count()
     }
 
-    fn wait_starts(&self, n: usize) -> Vec<RunId> {
+    pub(super) fn wait_starts(&self, n: usize) -> Vec<RunId> {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let starts = self.runner.starts();
@@ -310,7 +337,7 @@ impl Harness {
     }
 }
 
-fn held_ids(view: &ListView) -> Vec<RunId> {
+pub(super) fn held_ids(view: &ListView) -> Vec<RunId> {
     view.held.iter().map(|r| r.id).collect()
 }
 
