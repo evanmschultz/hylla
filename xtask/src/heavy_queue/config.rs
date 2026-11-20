@@ -92,7 +92,8 @@ impl Config {
         for (holder, checkout) in &self.holders {
             if !valid_holder(holder) {
                 return Err(format!(
-                    "has the holder {holder:?}, which is not 1 to 64 of [A-Za-z0-9._-]"
+                    "has the holder {holder:?}, which is not 1 to 64 of [A-Za-z0-9._-] \
+                     starting with no '-'"
                 ));
             }
             check_path(&format!("holders.{holder}"), checkout)?;
@@ -260,6 +261,14 @@ bo = "/repo/lanes/wt-bo"
         for name in [r#""a da""#, r#"".""#, r#""..""#] {
             let err = Config::parse(&with("ada = ", &format!("{name} = "))).unwrap_err();
             assert!(err.contains("not 1 to 64"), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_holder_name_starting_with_a_dash_is_refused() {
+        for name in [r#""-ada""#, r#""--locked""#] {
+            let err = Config::parse(&with("ada = ", &format!("{name} = "))).unwrap_err();
+            assert!(err.contains("starting with no '-'"), "{name}: {err}");
         }
     }
 

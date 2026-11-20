@@ -6,12 +6,13 @@
 //! on is fsynced, and every rewrite goes through a temp file and a rename, so a crash leaves the old
 //! bytes or the new, never half. Meta is the authority; a key record follows it.
 //!
-//! One service owns the store (it holds `serve.lock`), and the `&mut self` methods keep its threads to
-//! one writer. Nothing here starts a process or takes a lock: the caller does that and records it
-//! here. Every time is unix seconds the caller passes in, so tests need no clock.
+//! One service owns the store: [`Store::open`] takes an exclusive lock on `serve.lock` before it
+//! recovers anything and holds it for the store's life, and the `&mut self` methods keep that
+//! service's threads to one writer. Nothing here starts a process or takes a slot lock: the caller
+//! does that and records it here. Every time is unix seconds the caller passes in, so tests need no clock.
 
 use std::fmt;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,8 @@ pub const OUTPUT_FILE: &str = "output.log";
 const META_FILE: &str = "meta.json";
 const NEXT_ID_FILE: &str = "next_id";
 const TEMP_SUFFIX: &str = ".tmp";
+/// Held for a store's life, so a second service cannot recover runs the first still drives.
+const SERVE_LOCK_FILE: &str = "serve.lock";
 
 const HOUR: u64 = 3600;
 
@@ -421,12 +424,15 @@ pub struct Swept {
 
 pub struct Store {
     root: PathBuf,
+    /// The exclusive lock on `serve.lock`. The kernel frees it when the store drops or the
+    /// process dies, so a crash never leaves the store locked.
+    _serve_lock: File,
 }
 
 impl Store {
-    /// Opens the store on `state_dir`, making its folders owner-only, then recovers what a
-    /// previous service left. No run comes back runnable; the leftovers may still hold a slot or a
-    /// process.
+    /// Opens the store on `state_dir`, making its folders owner-only, takes `serve.lock`, then
+    /// recovers what a previous service left. No run comes back runnable; the leftovers may still
+    /// hold a slot or a process. Fails, and recovers nothing, while another store holds the lock.
     pub fn open(state_dir: &Path, now: u64) -> Result<(Self, Vec<Leftover>)> {
         let mut store = Self::create(state_dir)?;
         let leftovers = store.recover(now)?;
@@ -434,15 +440,12 @@ impl Store {
     }
 
     fn create(state_dir: &Path) -> Result<Self> {
+        private_dir(state_dir)?;
         let store = Self {
             root: state_dir.to_path_buf(),
+            _serve_lock: take_serve_lock(state_dir)?,
         };
-        for dir in [
-            store.root.clone(),
-            store.state_dir(),
-            store.keys_dir(),
-            store.runs_dir(),
-        ] {
+        for dir in [store.state_dir(), store.keys_dir(), store.runs_dir()] {
             private_dir(&dir)?;
         }
         Ok(store)
@@ -481,7 +484,7 @@ impl Store {
     pub fn submit(&mut self, spec: &RunSpec, now: u64) -> Result<Submitted, SubmitError> {
         if !valid_holder(&spec.holder) {
             return Err(SubmitError::Invalid(format!(
-                "holder {:?} is not 1 to 64 of [A-Za-z0-9._-]",
+                "holder {:?} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
                 spec.holder
             )));
         }
@@ -637,12 +640,24 @@ impl Store {
 
     /// Moves a run to `state` and fills in `change`, then rewrites meta and its key record.
     /// Entering running stamps the start time; entering a finished state stamps the end time.
+    /// A move back to queued, or into admitting from another state, drops the slot record, so it
+    /// is refused while the run's slot lock is open: the caller frees the lock and calls
+    /// [`Store::mark_released`] first.
     pub fn set_state(&mut self, id: RunId, state: State, change: Change, now: u64) -> Result<Meta> {
         let mut meta = self
             .meta(id)?
             .ok_or_else(|| anyhow!("run {id} has no meta"))?;
         if !meta.state.may_become(state) {
             bail!("run {id} cannot go from {} to {state}", meta.state);
+        }
+        let drops_slot =
+            state == State::Queued || (state == State::Admitting && meta.state != State::Admitting);
+        if drops_slot && meta.lock_open() {
+            bail!(
+                "run {id} cannot go from {} to {state} while its slot lock is open; \
+                 release it first",
+                meta.state
+            );
         }
         if state == State::Admitting && meta.state != State::Admitting {
             meta.clear_slot();
@@ -823,6 +838,11 @@ impl Store {
                 let Some(record) = read_json::<KeyRecord>(&entry.path())? else {
                     continue;
                 };
+                // A run whose lock is open may still be live, so its key must not make a second
+                // run yet.
+                if self.meta(record.id)?.is_some_and(|m| m.lock_open()) {
+                    continue;
+                }
                 let age = now.saturating_sub(record.updated_at);
                 if record.state.is_finished() && age >= limits.key_keep_secs {
                     fs::remove_file(entry.path())
@@ -932,6 +952,28 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("cannot write {}", temp.display()))?;
     fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))?;
     sync_dir(dir)
+}
+
+/// Opens `<root>/serve.lock` and takes an exclusive lock on it without waiting.
+fn take_serve_lock(root: &Path) -> Result<File> {
+    let path = root.join(SERVE_LOCK_FILE);
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!(
+            "another heavy queue service holds {}; this one opens nothing",
+            path.display()
+        ),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("cannot lock {}", path.display()))
+        }
+    }
 }
 
 fn sync_dir(dir: &Path) -> Result<()> {
@@ -1200,6 +1242,7 @@ mod tests {
             ("..", "k", "holder"),
             ("a/b", "k", "holder"),
             ("", "k", "holder"),
+            ("-ada", "k", "holder"),
             ("ada", "a/b", "key"),
             ("ada", "", "key"),
         ] {
@@ -1970,6 +2013,7 @@ mod tests {
         let (_dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         drive(&mut store, id, "ada", State::Admitting, T0);
+        store.mark_released(id, T0).unwrap();
         let meta = store
             .set_state(id, State::Queued, Change::default(), T0)
             .unwrap();
@@ -1986,10 +2030,10 @@ mod tests {
         let (dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         drive(&mut store, id, "ada", State::Admitting, T0);
+        store.mark_released(id, T0).unwrap();
         store
             .set_state(id, State::Queued, Change::default(), T0)
             .unwrap();
-        store.mark_released(id, T0).unwrap();
         store
             .set_state(id, State::Admitting, Change::default(), T0 + 1)
             .unwrap();
@@ -2006,12 +2050,11 @@ mod tests {
         let r1 = new_run(&mut store, "ada", "k1");
         drive(&mut store, r1, "ada", State::Running, T0);
         drop(store);
-        // r1 is lost with its lock held, so its folder stays while its key record ages out.
         let (mut store, _) = reopen(&dir, T0 + 1);
+        // The sweep keeps a key record while its run's lock is open; removing it by hand stands
+        // for a record gone while r1's meta stays.
+        fs::remove_file(store.key_path("ada", "k1")).unwrap();
         let later = T0 + 1 + 72 * HOUR;
-        let swept = store.sweep(later, &Limits::default()).unwrap();
-        assert_eq!(swept.keys, [("ada".to_string(), "k1".to_string())]);
-        assert!(swept.runs.is_empty(), "{swept:?}");
         let r2 = match store.submit(&spec("ada", "k1", "h1"), later).unwrap() {
             Submitted::New(id) => id,
             other => panic!("expected a new run, got {other:?}"),
@@ -2024,7 +2067,7 @@ mod tests {
     }
 
     #[test]
-    fn a_swept_key_record_stays_swept_across_a_restart() {
+    fn a_missing_key_record_of_a_finished_run_is_not_remade_on_restart() {
         let (dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         drive(&mut store, id, "ada", State::Running, T0);
@@ -2033,13 +2076,87 @@ mod tests {
             ..Change::default()
         };
         store.set_state(id, State::Failed, change, T0).unwrap();
-        let swept = store.sweep(T0 + 72 * HOUR, &Limits::default()).unwrap();
-        assert_eq!(swept.keys, [("ada".to_string(), "k1".to_string())]);
-        assert!(swept.runs.is_empty(), "its lock is still held");
+        fs::remove_file(store.key_path("ada", "k1")).unwrap();
         drop(store);
         let (store, leftovers) = reopen(&dir, T0 + 72 * HOUR + 1);
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
         assert_eq!(store.key_record("ada", "k1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_key_record_older_than_72_hours_is_kept_while_its_runs_lock_is_open() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        drive(&mut store, id, "ada", State::Running, T0);
+        let change = Change {
+            code: Some(1),
+            ..Change::default()
+        };
+        store.set_state(id, State::Failed, change, T0).unwrap();
+        let limits = Limits::default();
+        let swept = store.sweep(T0 + 1000 * HOUR, &limits).unwrap();
+        assert!(swept.keys.is_empty(), "{swept:?}");
+        assert!(store.key_record("ada", "k1").unwrap().is_some());
+        store.mark_released(id, T0 + 1000 * HOUR).unwrap();
+        let swept = store.sweep(T0 + 1000 * HOUR, &limits).unwrap();
+        assert_eq!(swept.keys, [("ada".to_string(), "k1".to_string())]);
+        assert_eq!(swept.runs, [id]);
+        assert_eq!(store.key_record("ada", "k1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_move_back_to_the_queue_is_refused_while_the_slot_lock_is_open() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        drive(&mut store, id, "ada", State::Admitting, T0);
+        let err = store
+            .set_state(id, State::Queued, Change::default(), T0)
+            .unwrap_err();
+        assert!(err.to_string().contains("slot lock is open"), "{err}");
+        let meta = store.meta(id).unwrap().unwrap();
+        assert_eq!(
+            (meta.state, meta.lock_line),
+            (State::Admitting, Some(lock_line(id, "ada")))
+        );
+        store.mark_released(id, T0).unwrap();
+        let meta = store
+            .set_state(id, State::Queued, Change::default(), T0)
+            .unwrap();
+        assert_eq!((meta.state, meta.lock_line), (State::Queued, None));
+    }
+
+    #[test]
+    fn a_move_into_admitting_is_refused_while_the_slot_lock_is_open() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let mut meta = store.meta(id).unwrap().unwrap();
+        meta.lock_line = Some(lock_line(id, "ada"));
+        store.write_meta(&meta).unwrap();
+        let err = store
+            .set_state(id, State::Admitting, Change::default(), T0)
+            .unwrap_err();
+        assert!(err.to_string().contains("slot lock is open"), "{err}");
+        assert_eq!(store.meta(id).unwrap().unwrap(), meta);
+    }
+
+    #[test]
+    fn a_second_open_fails_while_the_first_store_lives_and_succeeds_after_it_drops() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        drive(&mut store, id, "ada", State::Running, T0);
+        let Err(err) = Store::open(&root(&dir), T0 + 1) else {
+            panic!("a second open succeeded while the first store lives");
+        };
+        assert!(err.to_string().contains(SERVE_LOCK_FILE), "{err:#}");
+        assert_eq!(
+            store.meta(id).unwrap().unwrap().state,
+            State::Running,
+            "the refused open recovered nothing"
+        );
+        drop(store);
+        let (store, leftovers) = reopen(&dir, T0 + 2);
+        assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+        assert_eq!(store.meta(id).unwrap().unwrap().state, State::Lost);
     }
 
     #[test]

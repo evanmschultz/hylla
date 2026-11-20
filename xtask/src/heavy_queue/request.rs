@@ -4,8 +4,12 @@
 //! the gate mark, the build folder) and this decides from them and the config alone. Every
 //! denial carries a plain reason; nothing denied is queued.
 //!
-//! The allow-list fixes the caps and the build folder. It does not contain the code a run
-//! executes: whoever can write in the bound worktree chooses that.
+//! [`check`] refuses the argv flags and env keys that move the build folder or lift the caps, and
+//! checks that the build folder the caller read for the checkout is that worktree's own, exists
+//! and has a jobs cap. It does not pin them: the checkout's tracked `.cargo/config.toml` includes
+//! `.hylla/cargo-build.toml`, and cargo lays the including file's own values over the included
+//! ones, so a committed `[build] target-dir` or `jobs` there still wins over what was checked. Nor
+//! does it contain the code a run executes: whoever can write in the bound worktree chooses that.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -87,10 +91,11 @@ fn deny<T>(why: impl Into<String>) -> Result<T, Denied> {
     Err(Denied(why.into()))
 }
 
-/// A holder name: 1 to 64 of `[A-Za-z0-9._-]`, so it cannot forge fields in a lock line, and
-/// never `.` or `..`, since it also names a folder in the run store.
+/// A holder name: 1 to 64 of `[A-Za-z0-9._-]`, so it cannot forge fields in a lock line; never
+/// `.` or `..`, since it also names a folder in the run store; and never starting with `-`, so
+/// no tool that takes it as an argument reads it as a flag.
 pub fn valid_holder(name: &str) -> bool {
-    safe_word(name, HOLDER_MAX) && name != "." && name != ".."
+    safe_word(name, HOLDER_MAX) && name != "." && name != ".." && !name.starts_with('-')
 }
 
 /// A request key: 1 to 128 of `[A-Za-z0-9._-]`.
@@ -108,7 +113,7 @@ fn safe_word(s: &str, max: usize) -> bool {
 pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitted, Denied> {
     if !valid_holder(&request.holder) {
         return deny(format!(
-            "holder {:?} is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-]",
+            "holder {:?} is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-] starting with no '-'",
             request.holder
         ));
     }
@@ -563,6 +568,16 @@ mod tests {
             req.holder = holder.clone();
             let why = denied(&config(), &req, &facts());
             assert!(why.contains("is not 1 to 64"), "{holder:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_holder_starting_with_a_dash_is_denied() {
+        for holder in ["-ada", "--locked", "-"] {
+            let mut req = request(CARGO_OK);
+            req.holder = holder.into();
+            let why = denied(&config(), &req, &facts());
+            assert!(why.contains("starting with no '-'"), "{holder:?}: {why}");
         }
     }
 
