@@ -566,9 +566,9 @@ pub struct Store {
     /// The lowest counter value this store may give out: every number below it was given out in
     /// this epoch, or was passed over when the epoch began.
     floor: u64,
-    /// The exclusive lock on `serve.lock`. The kernel frees it when the store drops or the
-    /// process dies, so a crash never leaves the store locked.
-    _serve_lock: File,
+    /// The exclusive lock on `serve.lock`, unlocked when the store drops (an orderly release). A
+    /// crash leaves it to the kernel, which frees it when the last copy of the descriptor closes.
+    _serve_lock: ServeLock,
     /// Stops a submit after this step, as a crash would, so tests reach each point through the
     /// public path.
     #[cfg(test)]
@@ -700,6 +700,12 @@ impl Store {
             root: &self.root,
             epoch: &self.epoch,
         }
+    }
+
+    /// The lock's descriptor, so a test can hold an incidental duplicate of it.
+    #[cfg(test)]
+    fn serve_lock_file(&self) -> &File {
+        &self._serve_lock.0
     }
 
     /// The epoch every new run of this store is submitted under.
@@ -1487,8 +1493,20 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     sync_dir(dir)
 }
 
+/// The held `serve.lock`, made only once its lock is taken, so only the owner unlocks it.
+struct ServeLock(File);
+
+impl Drop for ServeLock {
+    /// Unlocks before the close. A copy of the descriptor a child is still holding (inherited
+    /// between its fork and its exec) shares this lock, so a close alone would leave the lock held
+    /// until that copy closes; the unlock frees it now. A failed unlock leaves the close to free it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Opens `<root>/serve.lock` and takes an exclusive lock on it without waiting.
-fn take_serve_lock(root: &Path) -> Result<File> {
+fn take_serve_lock(root: &Path) -> Result<ServeLock> {
     let path = root.join(SERVE_LOCK_FILE);
     let file = OpenOptions::new()
         .write(true)
@@ -1498,7 +1516,7 @@ fn take_serve_lock(root: &Path) -> Result<File> {
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(ServeLock(file)),
         Err(TryLockError::WouldBlock) => bail!(
             "another heavy queue service holds {}; this one opens nothing",
             path.display()
@@ -2242,6 +2260,31 @@ mod tests {
         assert_eq!(r.slot, Some(PathBuf::from("/locks/fable-heavy-1.lock")));
         assert_eq!((r.child_pid, r.pgid), (Some(5003), Some(5003)));
         assert_eq!(r.child_start_time, Some(T0));
+    }
+
+    /// An incidental duplicate of the lock's descriptor, as a child being started holds one,
+    /// never keeps the lock alive past the owner's orderly release, and closing it later never
+    /// frees a successor's lock.
+    #[test]
+    fn an_orderly_release_frees_the_lock_while_a_duplicate_stays_open() {
+        let dir = TempDir::new().unwrap();
+        let open = || Store::open(OpenKey::for_tests(), &root(&dir));
+        let refused = |what: &str| {
+            let err = format!(
+                "{:#}",
+                open().err().unwrap_or_else(|| panic!("{what}: opened"))
+            );
+            assert!(err.contains("holds"), "{what}: {err}");
+        };
+        let owner = open().unwrap();
+        let duplicate = owner.store.serve_lock_file().try_clone().unwrap();
+        refused("a second opener while the owner lives");
+        drop(owner);
+        let successor = open().expect("a reopen after the owner's release, the duplicate open");
+        drop(duplicate);
+        refused("a second opener after the old duplicate closed");
+        drop(successor);
+        open().expect("a reopen after the successor's release");
     }
 
     #[test]
