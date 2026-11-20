@@ -8,15 +8,17 @@
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, held_ids};
+use super::admission_tests::{Harness, heard_of, held_ids};
 use super::*;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// A claim of another run in the second slot, so the next job can only take the reconciled one.
 const OTHER: &str = "other run=r99 pid=1";
+/// What the store's planted write failure says, the cause of a failed admission.
+const CAUSE: &str = "test write failure";
 
 /// What the console wrote for `lines`, fed to it as a terminal's input.
-fn console(h: &Harness, lines: &str) -> String {
+pub(super) fn console(h: &Harness, lines: &str) -> String {
     console_on(h, lines, true)
 }
 
@@ -114,11 +116,10 @@ fn a_slot_whose_runner_was_never_invoked_is_reconciled_and_admits_the_next_job()
     ));
     let a_line = take_line(&h, 0);
     match meta(&h, a).evidence {
-        // The store's error names its own paths, so the proof the operator's record keeps holds
-        // only the fixed text.
+        // The operator's proof keeps the admission's own cause; no requester view reads it.
         Some(SlotEvidence::RunnerNotInvoked { lock_line, why, .. }) => {
             assert_eq!(lock_line, a_line);
-            assert_eq!(why, ADMISSION_FAILED);
+            assert!(why.contains(CAUSE), "{why}");
         }
         other => panic!("no proof that the runner was never invoked: {other:?}"),
     }
@@ -126,8 +127,13 @@ fn a_slot_whose_runner_was_never_invoked_is_reconciled_and_admits_the_next_job()
     let b = h.submit("bo", "k1");
     assert!(h.runner.starts().is_empty(), "both slots are claimed");
 
+    for shown in heard_of(&h, "ada", a) {
+        assert!(!shown.contains(CAUSE), "{shown}");
+    }
+
     let held = console(&h, "held\n");
     assert!(held.contains("the runner was never invoked"), "{held}");
+    assert!(held.contains(CAUSE), "{held}");
     assert!(held.contains("reconcile: may free its lock"), "{held}");
 
     // Another id typed at the confirmation changes nothing.

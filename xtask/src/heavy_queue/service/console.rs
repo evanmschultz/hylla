@@ -227,9 +227,9 @@ impl Shared {
             id,
             json!({
                 "slot": plan.slot.to_string_lossy(),
-                "lock_line": plan.line,
+                "lock_line": cut_to(&plan.line, AUDIT_DETAIL_MAX),
                 "evidence": plan.evidence,
-                "held": meta.held,
+                "held": meta.held.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
             }),
         );
         let lock = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -284,11 +284,17 @@ impl Shared {
             id,
             json!({
                 "state": meta.map(|m| m.state.as_str()),
-                "held": meta.and_then(|m| m.held.clone()),
+                "held": meta
+                    .and_then(|m| m.held.as_deref())
+                    .map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
                 "evidence": meta.and_then(|m| m.evidence.clone()),
             }),
         );
-        self.reconcile_outcome(id, "refused", json!({ "reason": why }));
+        self.reconcile_outcome(
+            id,
+            "refused",
+            json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) }),
+        );
         Reconciled::Refused(why)
     }
 
@@ -334,7 +340,11 @@ impl Shared {
     }
 
     fn reconcile_failed(&self, id: RunId, outcome: &str, why: String) -> Reconciled {
-        self.reconcile_outcome(id, outcome, json!({ "reason": why }));
+        self.reconcile_outcome(
+            id,
+            outcome,
+            json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) }),
+        );
         Reconciled::Failed(why)
     }
 

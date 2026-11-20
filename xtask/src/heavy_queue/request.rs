@@ -276,6 +276,25 @@ pub const UNREADABLE_ENTRY_MAX: usize = 1024;
 /// What ends a text [`cut_to`] shortened.
 pub const CUT_MARK: &str = " [cut]";
 
+/// The most bytes of one value the requester sent (a holder, a key, an argv word, an env key or
+/// value) a reason quotes back: enough to tell which value it was, and few enough that a reason
+/// quoting it, escaped, stays far inside the protocol's line bound.
+pub const ECHO_MAX: usize = 128;
+/// The most bytes of the requester's checkout path a reason quotes back: a whole path of any real
+/// checkout.
+pub const ECHO_PATH_MAX: usize = 1024;
+
+/// `value`, which the requester sent, as a reason quotes it: cut to [`ECHO_MAX`] bytes, then
+/// escaped.
+pub fn echo(value: &str) -> String {
+    format!("{:?}", cut_to(value, ECHO_MAX))
+}
+
+/// The requester's checkout `path` as a reason names it, cut to [`ECHO_PATH_MAX`] bytes.
+pub fn echo_path(path: &Path) -> String {
+    cut_to(&path.display().to_string(), ECHO_PATH_MAX)
+}
+
 /// `text` whole when it holds at most `max` bytes; otherwise its start, cut on a char boundary,
 /// and [`CUT_MARK`], together at most `max` bytes.
 pub fn cut_to(text: &str, max: usize) -> String {
@@ -323,14 +342,14 @@ fn safe_word(s: &str, max: usize) -> bool {
 pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitted, Denied> {
     if !valid_holder(&request.holder) {
         return deny(format!(
-            "holder {:?} is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-] starting with no '-'",
-            request.holder
+            "holder {} is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-] starting with no '-'",
+            echo(&request.holder)
         ));
     }
     if !valid_key(&request.key) {
         return deny(format!(
-            "key {:?} is not 1 to {KEY_MAX} of [A-Za-z0-9._-]",
-            request.key
+            "key {} is not 1 to {KEY_MAX} of [A-Za-z0-9._-]",
+            echo(&request.key)
         ));
     }
     if !facts.unreadable.is_empty() {
@@ -398,20 +417,20 @@ fn check_checkout<'a>(
 ) -> Result<&'a Path, Denied> {
     let Some(bound) = config.holders.get(&request.holder) else {
         return deny(format!(
-            "holder {:?} has no worktree in the config's [holders]",
-            request.holder
+            "holder {} has no worktree in the config's [holders]",
+            echo(&request.holder)
         ));
     };
     if !request.checkout.is_absolute() {
         return deny(format!(
             "checkout {} is not an absolute path",
-            request.checkout.display()
+            echo_path(&request.checkout)
         ));
     }
     let Some(checkout) = facts.checkout.as_deref() else {
         return deny(format!(
             "checkout {} does not resolve",
-            request.checkout.display()
+            echo_path(&request.checkout)
         ));
     };
     if checkout == facts.main_checkout {
@@ -421,21 +440,21 @@ fn check_checkout<'a>(
     // setting, and the resolved path may lead where a link points.
     if checkout != bound {
         return deny(format!(
-            "checkout {} is not the worktree the service binds to holder {:?}",
-            request.checkout.display(),
-            request.holder
+            "checkout {} is not the worktree the service binds to holder {}",
+            echo_path(&request.checkout),
+            echo(&request.holder)
         ));
     }
     if facts.gate_marked {
         return deny(format!(
             "checkout {} is the gate's checkout",
-            request.checkout.display()
+            echo_path(&request.checkout)
         ));
     }
     if !facts.worktrees.iter().any(|w| w == checkout) {
         return deny(format!(
             "checkout {} is not in the worktree list",
-            request.checkout.display()
+            echo_path(&request.checkout)
         ));
     }
     Ok(checkout)
@@ -508,8 +527,9 @@ pub fn effective_jobs(
         Some(word) if word == "cargo" => {}
         Some(word) => {
             return Err(format!(
-                "the jobs cap is proven only for cargo run in the checkout; {word:?} may start \
-                 cargo under config the reader does not prove"
+                "the jobs cap is proven only for cargo run in the checkout; {} may start \
+                 cargo under config the reader does not prove",
+                echo(word)
             ));
         }
         None => return Err("argv is empty".to_string()),
@@ -543,8 +563,12 @@ pub fn effective_jobs(
 
 fn env_jobs(place: &str, value: &str) -> String {
     match parse_jobs(value) {
-        Ok(_) => format!("{JOBS_ENV}={value:?} in {place}"),
-        Err(why) => format!("{JOBS_ENV}={value:?} in {place} ({why})"),
+        Ok(_) => format!("{JOBS_ENV}={} in {place}", echo(value)),
+        Err(why) => format!(
+            "{JOBS_ENV}={} in {place} ({})",
+            echo(value),
+            cut_to(&why, ECHO_MAX)
+        ),
     }
 }
 
@@ -560,8 +584,12 @@ pub struct ArgvJobs {
 impl ArgvJobs {
     fn describe(&self) -> String {
         match &self.value {
-            Ok(_) => format!("`{}` in argv", self.written),
-            Err(why) => format!("`{}` in argv ({why})", self.written),
+            Ok(_) => format!("`{}` in argv", cut_to(&self.written, ECHO_MAX)),
+            Err(why) => format!(
+                "`{}` in argv ({})",
+                cut_to(&self.written, ECHO_MAX),
+                cut_to(why, ECHO_MAX)
+            ),
         }
     }
 }
@@ -707,12 +735,13 @@ fn check_argv(
         }
         "knip" => {
             if let Some(arg) = args.first() {
-                return deny(format!("knip takes no arguments, got {arg:?}"));
+                return deny(format!("knip takes no arguments, got {}", echo(arg)));
             }
             Ok((config.node_bin.join("knip"), checkout.join("app")))
         }
         other => deny(format!(
-            "program {other:?} is not allowed; only cargo, playwright and knip"
+            "program {} is not allowed; only cargo, playwright and knip",
+            echo(other)
         )),
     }
 }
@@ -727,7 +756,10 @@ enum Sub {
 
 fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
     if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
-        return deny(format!("cargo toolchain override {first:?} is not allowed"));
+        return deny(format!(
+            "cargo toolchain override {} is not allowed",
+            echo(first)
+        ));
     }
     if args.first() == Some(&"xtask") {
         return check_ci_job(config, &args[1..]);
@@ -739,8 +771,9 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
         [] => return deny("cargo needs a subcommand"),
         [first, ..] => {
             return deny(format!(
-                "cargo {first:?} is not allowed; only build, check, test, nextest run, clippy, \
-                 doc and xtask ci-job"
+                "cargo {} is not allowed; only build, check, test, nextest run, clippy, doc and \
+                 xtask ci-job",
+                echo(first)
             ));
         }
     };
@@ -754,19 +787,23 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             }
             if let Some(flag) = rest.by_ref().find(|a| a.starts_with('-')) {
                 return deny(format!(
-                    "test-binary flag {flag:?} is not allowed; only test names follow `--`"
+                    "test-binary flag {} is not allowed; only test names follow `--`",
+                    echo(flag)
                 ));
             }
             break;
         }
         if arg.starts_with('+') {
-            return deny(format!("cargo toolchain override {arg:?} is not allowed"));
+            return deny(format!(
+                "cargo toolchain override {} is not allowed",
+                echo(arg)
+            ));
         }
         if !arg.starts_with('-') {
             if testing {
                 continue;
             }
-            return deny(format!("cargo argument {arg:?} is not allowed here"));
+            return deny(format!("cargo argument {} is not allowed here", echo(arg)));
         }
         let (name, inline) = match arg.split_once('=') {
             Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
@@ -788,16 +825,16 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             "--no-fail-fast" if testing => false,
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
             "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
-            _ => return deny(format!("cargo flag {name:?} is not allowed")),
+            _ => return deny(format!("cargo flag {} is not allowed", echo(name))),
         };
         let value = match (takes_value, inline) {
-            (false, Some(_)) => return deny(format!("cargo flag {name:?} takes no value")),
+            (false, Some(_)) => return deny(format!("cargo flag {} takes no value", echo(name))),
             (false, None) => continue,
             (true, Some(value)) => Some(value),
             (true, None) => rest.next().copied(),
         };
         if !is_value(value) {
-            return deny(format!("cargo flag {name:?} needs a value"));
+            return deny(format!("cargo flag {} needs a value", echo(name)));
         }
     }
     // With CARGO_NET_OFFLINE=true in every run's env, --locked runs as --frozen.
@@ -843,10 +880,10 @@ fn check_playwright(args: &[&str]) -> Result<(), Denied> {
             _ => (arg, None),
         };
         if !matches!(name, "--grep" | "--project") {
-            return deny(format!("playwright flag {name:?} is not allowed"));
+            return deny(format!("playwright flag {} is not allowed", echo(name)));
         }
         if !is_value(inline.or_else(|| rest.next().copied())) {
-            return deny(format!("playwright flag {name:?} needs a value"));
+            return deny(format!("playwright flag {} needs a value", echo(name)));
         }
     }
     Ok(())
@@ -865,7 +902,8 @@ fn child_env(
 ) -> Result<BTreeMap<String, String>, Denied> {
     if let Some(key) = extras.keys().find(|k| !EXTRA_ENV.contains(&k.as_str())) {
         return deny(format!(
-            "env key {key:?} is not allowed; only {}",
+            "env key {} is not allowed; only {}",
+            echo(key),
             EXTRA_ENV.join(", ")
         ));
     }

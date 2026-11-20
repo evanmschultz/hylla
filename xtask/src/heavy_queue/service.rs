@@ -39,9 +39,16 @@
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
 //! line, why it is kept and every error a fixed reason stands for stay with the console and the
-//! audit log, each audit field cut to [`AUDIT_DETAIL_MAX`]. What it hears of a stored reason or
-//! notice body is decided when it asks, from the record's structured fields and the service's
-//! fixed texts, so a record an older service wrote with paths or argv in its texts shows none.
+//! audit log. Each error, built reason, kept-slot text, lock line and run-home path the service
+//! writes there is cut to [`AUDIT_DETAIL_MAX`]. Its other fields are fixed texts, numbers and ids;
+//! slot and notice-file paths the service builds from its config; stored proof, whose lock line
+//! the service built and whose reason was cut when stored; and a request's own fields (holder,
+//! key, checkout, argv and env key names, notice id), logged as the request sent them, inside the
+//! protocol's line bound. A denial quotes a requester's value cut to [`request::ECHO_MAX`] (its
+//! checkout to [`request::ECHO_PATH_MAX`]), and a submit's denial is itself cut to
+//! [`AUDIT_DETAIL_MAX`], so its reply stays inside that bound too. What it hears of a stored
+//! reason or notice body is decided when it asks, from the record's structured fields and the service's fixed texts, so a record an older service
+//! wrote with paths or argv in its texts shows none.
 //!
 //! Facts can change while a run waits (a jobs cap raised, a build folder gone, the gate's mark
 //! made), so just before the queue's head takes a slot the service reads its facts again and runs
@@ -95,7 +102,7 @@ use super::outbox::{
 use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow, capacity_held};
 use super::request::{
-    self, Admitted, Denied, Facts, Request, RunHome, cut_to, valid_holder, valid_key,
+    self, Admitted, Denied, Facts, Request, RunHome, cut_to, echo, valid_holder, valid_key,
 };
 use super::run_home;
 use super::store::{
@@ -533,7 +540,7 @@ pub fn start(parts: Parts) -> Result<Service> {
     if let Some(reason) = &replaced_epoch {
         audit.write(
             "epoch-replaced",
-            json!({ "reason": reason, "epoch": store.epoch() }),
+            json!({ "reason": cut_to(reason, AUDIT_DETAIL_MAX), "epoch": store.epoch() }),
         );
     }
     for left in &leftovers {
@@ -543,7 +550,7 @@ pub fn start(parts: Parts) -> Result<Service> {
                 "id": left.id.to_string(),
                 "holder": left.holder,
                 "interrupted": left.interrupted.as_str(),
-                "lock_line": left.lock_line,
+                "lock_line": left.lock_line.as_deref().map(|l| cut_to(l, AUDIT_DETAIL_MAX)),
             }),
         );
     }
@@ -576,12 +583,15 @@ pub fn start(parts: Parts) -> Result<Service> {
         match swept {
             run_home::Swept::Removed { root, owner } => audit.write(
                 "home-swept",
-                json!({ "id": owner, "path": root.display().to_string() }),
+                json!({
+                    "id": owner,
+                    "path": cut_to(&root.display().to_string(), AUDIT_DETAIL_MAX),
+                }),
             ),
             run_home::Swept::Left { root, why } => audit.write(
                 "home-left",
                 json!({
-                    "path": root.display().to_string(),
+                    "path": cut_to(&root.display().to_string(), AUDIT_DETAIL_MAX),
                     "error": cut_to(&why, AUDIT_DETAIL_MAX),
                 }),
             ),
@@ -871,8 +881,10 @@ impl Shared {
             if stop.is_some() {
                 return;
             }
-            self.audit
-                .write("scheduler-stopped", json!({ "reason": why }));
+            self.audit.write(
+                "scheduler-stopped",
+                json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) }),
+            );
             *stop = Some(why.clone());
             self.scheduler_up.store(false, Ordering::SeqCst);
         }
@@ -945,8 +957,9 @@ impl Shared {
             && holder != principal.holder
         {
             let reason = format!(
-                "holder {holder:?} is not the credential's holder {:?}",
-                principal.holder
+                "holder {} is not the credential's holder {}",
+                echo(holder),
+                echo(&principal.holder)
             );
             let audited = cut_to(&reason, AUDIT_DETAIL_MAX);
             self.audit.write(
@@ -1032,15 +1045,18 @@ impl Shared {
             return Ok(self.deny(
                 &fields,
                 format!(
-                    "holder {:?} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
-                    request.holder
+                    "holder {} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
+                    echo(&request.holder)
                 ),
             ));
         }
         if !valid_key(&request.key) {
             return Ok(self.deny(
                 &fields,
-                format!("key {:?} is not 1 to 128 of [A-Za-z0-9._-]", request.key),
+                format!(
+                    "key {} is not 1 to 128 of [A-Za-z0-9._-]",
+                    echo(&request.key)
+                ),
             ));
         }
         let hash = request_hash(request);
@@ -1081,8 +1097,8 @@ impl Shared {
             return Ok(self.deny(
                 &fields,
                 format!(
-                    "holder {:?} already has {which} queued or running; one at a time",
-                    request.holder
+                    "holder {} already has {which} queued or running; one at a time",
+                    echo(&request.holder)
                 ),
             ));
         }
@@ -1183,8 +1199,8 @@ impl Shared {
             return Ok(Some(self.deny(
                 fields,
                 format!(
-                    "key {:?} names a run this session did not submit; use another key",
-                    request.key
+                    "key {} names a run this session did not submit; use another key",
+                    echo(&request.key)
                 ),
             )));
         };
@@ -1224,18 +1240,15 @@ impl Shared {
         self.deny_with(fields, Denied::new(reason))
     }
 
-    /// Audits `denied` with its operator-only detail and replies with its reason alone.
+    /// Audits `denied` with its operator-only detail and replies with its reason alone. The
+    /// reason is cut to [`AUDIT_DETAIL_MAX`] for both, so the reply stays inside the protocol's
+    /// line bound whatever the reason quotes.
     fn deny_with(&self, fields: &Value, denied: Denied) -> Reply {
         let Denied { reason, detail } = denied;
+        let reason = cut_to(&reason, AUDIT_DETAIL_MAX);
         self.audit.write(
             "denied",
-            with_detail(
-                with(
-                    fields,
-                    json!({ "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
-                ),
-                detail,
-            ),
+            with_detail(with(fields, json!({ "reason": reason })), detail),
         );
         Reply::Denied { reason }
     }
@@ -1340,7 +1353,10 @@ impl Shared {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
-                with_detail(json!({ "id": id.to_string(), "reason": reason }), detail),
+                with_detail(
+                    json!({ "id": id.to_string(), "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
+                    detail,
+                ),
             );
             self.cancel_queued(inner, id, &reason, None);
             return Admission::Next;
@@ -1435,7 +1451,7 @@ impl Shared {
                 "id": id.to_string(),
                 "holder": meta.holder,
                 "slot": slot.to_string_lossy(),
-                "lock_line": line,
+                "lock_line": cut_to(&line, AUDIT_DETAIL_MAX),
             }),
         );
         if let Err(e) = inner
@@ -1532,12 +1548,13 @@ impl Shared {
         let error = format!("{error:#}");
         let reason = ADMISSION_FAILED.to_string();
         // Every failure here comes before the runner is called, which the run's own record keeps
-        // as proof, against the exact lock line taken.
+        // as proof, against the exact lock line taken, with the failure's cause for the operator:
+        // no requester view reads the evidence.
         let evidence = match &claim {
             Claim::Taken(_, line) => Some(SlotEvidence::RunnerNotInvoked {
                 lock_line: line.clone(),
                 at: now,
-                why: ADMISSION_FAILED.into(),
+                why: cut_to(&error, AUDIT_DETAIL_MAX),
             }),
             Claim::Nothing | Claim::Unknown { .. } => None,
         };
@@ -1583,7 +1600,7 @@ impl Shared {
         let mut fields = json!({
             "id": id.to_string(),
             "slot": slot.as_ref().map(|s| s.to_string_lossy()),
-            "lock_line": line,
+            "lock_line": line.as_deref().map(|l| cut_to(l, AUDIT_DETAIL_MAX)),
             "held": held.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
             "error": cut_to(&error, AUDIT_DETAIL_MAX),
             "recorded": ended.is_ok(),
@@ -1652,7 +1669,7 @@ impl Shared {
                 "id": id.to_string(),
                 "state": state.as_str(),
                 "code": code,
-                "reason": reason,
+                "reason": reason.as_deref().map(|r| cut_to(r, AUDIT_DETAIL_MAX)),
                 "error": cut_to(&error, AUDIT_DETAIL_MAX),
             }),
         );
@@ -1732,7 +1749,7 @@ impl Shared {
                 json!({
                     "id": id.to_string(),
                     "slot": slot.to_string_lossy(),
-                    "lock_line": line,
+                    "lock_line": cut_to(line, AUDIT_DETAIL_MAX),
                     "error": cut_to(e, AUDIT_DETAIL_MAX),
                 }),
             );
@@ -1846,9 +1863,10 @@ impl Shared {
         );
         let end = match doubt {
             Some(doubt) => End::unconfirmed(format!("{START_FAILED}; {doubt}")),
+            // The proof keeps the runner's cause for the operator: no requester view reads it.
             None => End {
                 outcome: Outcome::Failed(SPAWN_NOT_ATTEMPTED.into()),
-                slot: SlotEnd::SpawnNotAttempted(SPAWN_NOT_ATTEMPTED.into()),
+                slot: SlotEnd::SpawnNotAttempted(cut_to(&reason, AUDIT_DETAIL_MAX)),
             },
         };
         self.end_locked(inner, id, end);
@@ -1920,7 +1938,7 @@ impl Shared {
             (SlotEnd::Released, Some(line)) => Some(SlotEvidence::RunnerCompleted {
                 lock_line: line.clone(),
                 at: now,
-                outcome: outcome_text,
+                outcome: cut_to(&outcome_text, AUDIT_DETAIL_MAX),
             }),
             (SlotEnd::SpawnNotAttempted(why), Some(line)) => {
                 Some(SlotEvidence::SpawnNotAttempted {
@@ -1992,7 +2010,7 @@ impl Shared {
                 "holder": meta.holder,
                 "state": meta.state.as_str(),
                 "code": meta.code,
-                "reason": meta.reason,
+                "reason": meta.reason.as_deref().map(|r| cut_to(r, AUDIT_DETAIL_MAX)),
                 "held": meta
                     .held
                     .as_deref()
@@ -2497,7 +2515,9 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream) {
         Err(e) => {
             shared.audit.write(
                 "connect-denied",
-                json!({ "reason": format!("cannot read the peer's uid: {e}") }),
+                json!({
+                    "reason": cut_to(&format!("cannot read the peer's uid: {e}"), AUDIT_DETAIL_MAX)
+                }),
             );
             return;
         }
@@ -2715,7 +2735,8 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
             {
                 Reply::Denied {
                     reason: format!(
-                        "item {item:?} is not 1 to {ITEM_MAX} printable characters with no space"
+                        "item {} is not 1 to {ITEM_MAX} printable characters with no space",
+                        echo(&item)
                     ),
                 }
             } else {
@@ -2817,8 +2838,7 @@ fn request_hash(request: &Request) -> String {
         .collect()
 }
 
-/// `fields` with a denial's operator-only detail, when it has one.
-/// The detail is cut to [`AUDIT_DETAIL_MAX`].
+/// `fields` with a denial's operator-only detail, cut to [`AUDIT_DETAIL_MAX`], when it has one.
 fn with_detail(fields: Value, detail: Option<String>) -> Value {
     match detail {
         Some(detail) => with(

@@ -35,6 +35,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::config::Config;
+use super::request::{ECHO_MAX, cut_to};
 use super::store::{
     Held, Meta, RunId, State, TEXTS, private_dir, read_json, remove_temps, sync_dir, write_atomic,
 };
@@ -667,11 +668,13 @@ impl Outbox {
         report: ClientReport,
         now: u64,
     ) -> Result<Delivery> {
+        // The requester names the event, so a refusal quotes only its start.
+        let shown = cut_to(&event.to_string(), ECHO_MAX);
         if let ClientReport::Delivered { item_id } = &report
             && item_id.trim().is_empty()
         {
             return Err(refused(format!(
-                "a delivery of notice {event} needs the board entry's id"
+                "a delivery of notice {shown} needs the board entry's id"
             )));
         }
         for mut notices in self.all()? {
@@ -684,7 +687,7 @@ impl Outbox {
             let record = &mut notices.events[i];
             if !record.claimed && !matches!(record.delivery, Delivery::Claimed { .. }) {
                 return Err(refused(format!(
-                    "there is no notice {event} for this session"
+                    "there is no notice {shown} for this session"
                 )));
             }
             let next = match (&record.delivery, report) {
@@ -719,7 +722,7 @@ impl Outbox {
             return Ok(next);
         }
         Err(refused(format!(
-            "there is no notice {event} for this session"
+            "there is no notice {shown} for this session"
         )))
     }
 

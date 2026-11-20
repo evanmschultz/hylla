@@ -17,9 +17,11 @@
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, audit_lines, held_ids, result_of};
+use super::admission_tests::{Harness, audit_lines, heard_of, held_ids, result_of};
+use super::reconcile_tests::console;
 use super::*;
 use crate::heavy_queue::protocol::CAPACITY_HELD;
+use crate::heavy_queue::request::CUT_MARK;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// A claim of another run in the second slot, so the next job can only take the first one.
@@ -67,12 +69,13 @@ fn releases_of(h: &Harness, line: &str) -> usize {
     slots.releases.iter().filter(|r| r.as_str() == line).count()
 }
 
-/// The proof recorded for a start whose spawn was not attempted, against `line`.
+/// The proof recorded for a start whose spawn was not attempted, against `line`, with the
+/// runner's own cause for the operator.
 fn assert_spawn_not_attempted(meta: &Meta, line: &str) {
     match &meta.evidence {
         Some(SlotEvidence::SpawnNotAttempted { lock_line, why, .. }) => {
             assert_eq!(lock_line, line, "{meta:?}");
-            assert_eq!(why, SPAWN_NOT_ATTEMPTED, "{meta:?}");
+            assert_eq!(why, WHY, "{meta:?}");
         }
         other => panic!("no proof that spawn was not attempted: {other:?}"),
     }
@@ -718,4 +721,37 @@ fn a_reconcile_refuses_proof_that_contradicts_the_run_record() {
         "{out}"
     );
     assert_eq!(h.slots.state.lock().unwrap().releases, vec![a_line]);
+}
+
+/// What the operator's console lists as held.
+#[test]
+fn the_runners_cause_is_kept_cut_in_the_proof_for_the_operator_and_told_to_no_requester() {
+    let h = Harness::start(&["ada", "bo"]);
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(OTHER.into());
+        slots.fail_release_once = true;
+    }
+    let cause = format!("{WHY} {}", "x".repeat(AUDIT_DETAIL_MAX));
+    h.runner
+        .fail_next_start(StartError::SpawnNotAttempted(cause));
+    let a = h.submit("ada", "k1");
+    for shown in heard_of(&h, "ada", a) {
+        assert!(!shown.contains(WHY), "{shown}");
+    }
+    let a_line = take_line(&h, 0);
+    match meta(&h, a).evidence {
+        Some(SlotEvidence::SpawnNotAttempted { lock_line, why, .. }) => {
+            assert_eq!(lock_line, a_line);
+            assert!(why.starts_with(WHY), "{why}");
+            assert!(why.ends_with(CUT_MARK), "{why}");
+            assert!(why.len() <= AUDIT_DETAIL_MAX, "{}", why.len());
+        }
+        other => panic!("no proof that spawn was not attempted: {other:?}"),
+    }
+    let held = console(&h, "held\n");
+    assert!(
+        held.contains(&format!("spawn not attempted ({WHY}")),
+        "{held}"
+    );
 }

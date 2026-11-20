@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use super::outbox::NOTICES_DIR;
 use super::owned::OpenKey;
-use super::request::{Request, valid_holder, valid_key};
+use super::request::{Request, echo, valid_holder, valid_key};
 
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
@@ -740,14 +740,14 @@ impl Store {
     pub fn submit(&mut self, spec: &RunSpec, now: u64) -> Result<Submitted, SubmitError> {
         if !valid_holder(&spec.holder) {
             return Err(SubmitError::Invalid(format!(
-                "holder {:?} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
-                spec.holder
+                "holder {} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
+                echo(&spec.holder)
             )));
         }
         if !valid_key(&spec.key) {
             return Err(SubmitError::Invalid(format!(
-                "key {:?} is not 1 to 128 of [A-Za-z0-9._-]",
-                spec.key
+                "key {} is not 1 to 128 of [A-Za-z0-9._-]",
+                echo(&spec.key)
             )));
         }
         if let Some(record) = self.key_record(&spec.holder, &spec.key)? {

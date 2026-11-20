@@ -1578,6 +1578,19 @@ pub(super) fn result_of(h: &Harness, holder: &str, id: RunId) -> Reply {
     h.client().call(&op).unwrap()
 }
 
+/// What `holder` hears of its finished run `id`, each as the JSON line it receives: the wait's
+/// end, the run's result, its list and its notices.
+pub(super) fn heard_of(h: &Harness, holder: &str, id: RunId) -> Vec<String> {
+    let end = h.wait(holder, id);
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    vec![
+        json(&end),
+        json(&result_of(h, holder, id)),
+        json(&h.list_as(holder)),
+        json(&notices_of(h, holder)),
+    ]
+}
+
 /// The notices reply holds an ended notice of run `id`.
 fn assert_ended_notice(notices: &Reply, id: RunId) {
     let Reply::Notices { records } = notices else {
@@ -1932,17 +1945,59 @@ fn a_dispatch_refusal_on_a_changed_lane_config_names_the_file_and_key_not_the_va
 #[test]
 fn an_audit_detail_is_cut_to_its_bound_on_a_char_boundary() {
     let h = Harness::start(&["ada"]);
-    // Each entry alone is cut to its own bound; enough of them pass the whole detail's.
-    let entry = format!("{OUTSIDE}/{} cannot be read", "é".repeat(800));
-    *h.unreadable.lock().unwrap() = vec![entry; 8];
+    // Each entry is under its own bound, so only the whole detail's cut acts, and the byte it
+    // would cut at falls inside a two-byte character.
+    let entry = format!("{OUTSIDE}/{} cannot be read", "é".repeat(400));
+    assert!(entry.len() < UNREADABLE_ENTRY_MAX, "{}", entry.len());
+    let entries = vec![entry; 8];
+    let whole = entries.join("; ");
+    let at = AUDIT_DETAIL_MAX - CUT_MARK.len();
+    assert!(
+        !whole.is_char_boundary(at),
+        "the cut must split a character"
+    );
+    *h.unreadable.lock().unwrap() = entries;
     match submit_reply(&h, "k1") {
         Reply::Denied { reason } => assert_eq!(reason, UNREADABLE_FACTS),
         other => panic!("the submit was not denied: {other:?}"),
     }
     let denied = audit_lines(&h, "denied");
     let detail = denied[0]["detail"].as_str().unwrap();
-    assert!(detail.len() <= AUDIT_DETAIL_MAX, "{}", detail.len());
-    assert!(detail.ends_with(CUT_MARK), "{detail}");
+    assert_eq!(detail, format!("{}{CUT_MARK}", &whole[..at - 1]));
+    assert_eq!(detail.len(), AUDIT_DETAIL_MAX - 1);
+}
+
+/// A holder or key of quote characters, each of which the reply escapes twice over, is denied
+/// with a reason that quotes only its start, so the reply fits a protocol line: echoed whole, the
+/// value alone would pass the bound.
+#[test]
+fn a_huge_value_of_quote_characters_is_denied_within_the_line_bound() {
+    use crate::heavy_queue::protocol::MAX_LINE;
+    use crate::heavy_queue::request::ECHO_MAX;
+    let h = Harness::start(&["ada"]);
+    let huge = "\"".repeat(MAX_LINE / 3);
+    for (holder, key, said) in [
+        (huge.clone(), "k1".to_string(), "holder"),
+        ("ada".to_string(), huge, "key"),
+    ] {
+        let op = Op::Submit {
+            credential: h.creds["ada"].clone(),
+            holder,
+            key,
+            checkout: h.lanes["ada"].clone(),
+            argv: CHECK.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+        };
+        let reply = h.client().call(&op).unwrap();
+        let Reply::Denied { reason } = &reply else {
+            panic!("{said}: not denied: {reply:?}");
+        };
+        assert!(reason.starts_with(said), "{reason}");
+        assert!(reason.contains(CUT_MARK), "{said}: {reason}");
+        assert!(reason.len() < 4 * ECHO_MAX, "{said}: {}", reason.len());
+        assert!(json(&reply).len() < MAX_LINE, "{said}");
+    }
+    assert!(h.runner.starts().is_empty());
 }
 
 #[test]

@@ -1525,30 +1525,72 @@ mod tests {
         let include = "include = [{ path = \"../.hylla/cargo-build.toml\", optional = true }]\n";
         let folder = t.folder("ada");
         let build = format!("[build]\ntarget-dir = \"{}\"\njobs = 6\n", folder.display());
+        // Where a marked case is refused: the reader's config chain, with the words its reason
+        // holds, or the build folder check, with the words of that denial.
+        enum Refused {
+            Config(&'static str),
+            Folder(&'static str),
+        }
         let checkout_cases = [
-            format!("include = [{{ path = \"../{MARK}.toml\", optional = true }}]\n"),
-            format!("include = \"{MARK}\"\n"),
-            format!("{include}[alias]\n{MARK} = \"build\"\n"),
-            format!("{include}[alias]\nxtask = \"run {MARK}\"\n"),
-            format!("{include}{MARK} = 1\n"),
-            format!("{include}[build]\n{MARK} = 1\n"),
-            format!("{include}x = \"{MARK}\n"),
+            (
+                format!("include = [{{ path = \"../{MARK}.toml\", optional = true }}]\n"),
+                Refused::Config("has an include entry that is not"),
+            ),
+            (
+                format!("include = \"{MARK}\"\n"),
+                Refused::Config("has an include entry that is not"),
+            ),
+            (
+                format!("{include}[alias]\n{MARK} = \"build\"\n"),
+                Refused::Config("an [alias] entry other than the reviewed one"),
+            ),
+            (
+                format!("{include}[alias]\nxtask = \"run {MARK}\"\n"),
+                Refused::Config("[alias] entry `xtask` set to another value"),
+            ),
+            (
+                format!("{include}{MARK} = 1\n"),
+                Refused::Config("a top-level key cargo does not define"),
+            ),
+            (
+                format!("{include}x = \"{MARK}\n"),
+                Refused::Config("cannot be parsed"),
+            ),
         ];
         let build_cases = [
-            format!("{MARK} = 1\n{build}"),
-            format!("{build}{MARK} = 1\n"),
-            format!("[build]\ntarget-dir = \"{MARK}\"\njobs = 6\n"),
-            format!("[build]\ntarget-dir = [\"{MARK}\"]\njobs = 6\n"),
-            format!(
-                "[build]\ntarget-dir = \"{}\"\njobs = \"{MARK}\"\n",
-                folder.display()
+            (
+                format!("{MARK} = 1\n{build}"),
+                Refused::Config("a top-level key cargo does not define"),
+            ),
+            (
+                format!("{build}{MARK} = 1\n"),
+                Refused::Config("a [build] key cargo does not define"),
+            ),
+            (
+                format!("[build]\ntarget-dir = \"{MARK}\"\njobs = 6\n"),
+                Refused::Folder("not this worktree's own build folder"),
+            ),
+            (
+                format!("[build]\ntarget-dir = [\"{MARK}\"]\njobs = 6\n"),
+                Refused::Config("has a build.target-dir that is no folder path"),
+            ),
+            (
+                format!(
+                    "[build]\ntarget-dir = \"{}\"\njobs = \"{MARK}\"\n",
+                    folder.display()
+                ),
+                Refused::Config("jobs is a string"),
             ),
         ];
         let cases = checkout_cases
             .iter()
-            .map(|text| (text, true))
-            .chain(build_cases.iter().map(|text| (text, false)));
-        for (text, in_checkout) in cases {
+            .map(|(text, refused)| (text, refused, true))
+            .chain(
+                build_cases
+                    .iter()
+                    .map(|(text, refused)| (text, refused, false)),
+            );
+        for (text, refused, in_checkout) in cases {
             let (config, cargo_build) = if in_checkout {
                 (text.as_str(), build.as_str())
             } else {
@@ -1556,16 +1598,45 @@ mod tests {
             };
             fs::write(ada.join(CARGO_CONFIG), config).unwrap();
             t.cargo_build(&ada, cargo_build);
-            if let Err(why) = t.read("ada", &ada).config_jobs {
+            let config_jobs = t.read("ada", &ada).config_jobs;
+            let denied = t.check("ada", &ada).unwrap_err();
+            // Each case reaches its own refusal, so the checks below see a config value's path
+            // through the reader, never the unqualified job that every repository job gets.
+            match refused {
+                Refused::Config(why) => {
+                    let err = config_jobs.as_ref().unwrap_err();
+                    assert!(err.contains(why), "{text}: {err}");
+                    assert!(denied.reason.contains(why), "{text}: {denied:?}");
+                }
+                Refused::Folder(why) => {
+                    assert!(config_jobs.is_ok(), "{text}: {config_jobs:?}");
+                    assert!(denied.reason.contains(why), "{text}: {denied:?}");
+                }
+            }
+            assert_ne!(denied.reason, unqualified(), "{text}");
+            if let Err(why) = &config_jobs {
                 assert!(!why.contains(MARK), "{text}: {why}");
             }
-            let denied = t.check("ada", &ada).unwrap_err();
             assert!(!denied.reason.contains(MARK), "{text}: {denied:?}");
             assert!(
                 denied.detail.as_deref().is_none_or(|d| !d.contains(MARK)),
                 "{text}: {denied:?}"
             );
         }
+        // The reader takes only jobs and target-dir from the checkout config's [build], and
+        // refuses those two there, so another key there reaches no refusal: the cap comes from
+        // cargo-build.toml alone, the facts hold nothing of the key, and the one denial is the
+        // unqualified job's.
+        fs::write(
+            ada.join(CARGO_CONFIG),
+            format!("{include}[build]\n{MARK} = 1\n"),
+        )
+        .unwrap();
+        t.cargo_build(&ada, &build);
+        let facts = t.read("ada", &ada);
+        assert_eq!(facts.config_jobs.as_ref().map(|cap| cap.jobs), Ok(6));
+        assert!(!format!("{facts:?}").contains(MARK), "{facts:?}");
+        assert!(t.only_unqualified("ada", &ada));
         // The control: the tracked files pass every check but the unqualified job.
         fs::write(ada.join(CARGO_CONFIG), TRACKED).unwrap();
         t.cargo_build(&ada, &build);
