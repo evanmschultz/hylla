@@ -989,6 +989,8 @@ test.describe("who the person's writes go to (live devserver)", () => {
       );
       await expect(said).toHaveAttribute("role", "status");
       await picture(page, info, "picker-3-session-removed", form);
+      await page.reload();
+      await page.getByTestId("kanban-new-card-open").click();
       await form.getByRole("button", { name: "Add recipient" }).click();
       await expect(
         page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
@@ -1102,6 +1104,10 @@ test.describe("who the person's writes go to (live devserver)", () => {
     ).toBeGreaterThan(info.timeout);
     // The list is open on the session; behind it, the session is taken off.
     await add.click();
+    expect(await listed()).toContain(session);
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: session, exact: true }),
+    ).toHaveCount(0);
     await page
       .getByRole("menu")
       .getByRole("menuitem", { name: "Take a session off the list" })
@@ -1148,10 +1154,39 @@ test.describe("who the person's writes go to (live devserver)", () => {
       await page.keyboard.press("Escape");
     });
 
+    // The menu opens while the name is unheld. Removal must consult the
+    // current holder, not the ownership state when that menu opened.
+    await page.reload();
+    await page.getByTestId("kanban-new-card-open").click();
+    await add.click();
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: session, exact: true }),
+    ).toHaveCount(0);
+    await page
+      .getByRole("menuitem", { name: "Take a session off the list" })
+      .click();
+    const take = page.getByRole("menuitem", {
+      name: `Take ${session} off the list`,
+    });
+    await expect(take).toBeVisible();
+    await connectOnce(async () => {
+      const response = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith("/board_session_remove"),
+      );
+      await take.click();
+      expect((await response).status()).toBe(409);
+      await expect(said).toContainText("is connected now");
+      expect(await listed()).toContain(session);
+    });
+    const conflict =
+      "Failed to load resource: the server responded with a status of 409 (Conflict)";
+    expect(errors.filter((e) => e === conflict)).toHaveLength(1);
     const refusal =
       "Failed to load resource: the server responded with a status of 404 (Not Found)";
     expect(errors.filter((e) => e === refusal)).toHaveLength(1);
-    const others = errors.filter((e) => e !== refusal);
+    const others = errors.filter((e) => e !== refusal && e !== conflict);
     expect(others, others.join("\n")).toHaveLength(0);
   });
 });
