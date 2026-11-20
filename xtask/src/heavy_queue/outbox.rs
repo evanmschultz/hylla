@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use super::config::Config;
 use super::store::{
-    Held, Meta, RunId, private_dir, read_json, remove_temps, sync_dir, write_atomic,
+    Held, Meta, RunId, State, TEXTS, private_dir, read_json, remove_temps, sync_dir, write_atomic,
 };
 
 /// The notices folder under the state folder; the store reads its file names at open.
@@ -49,6 +49,16 @@ const CLAIM_CUT_OFF: &str =
     "it was handed to the client, which never reported; the write may have landed";
 const CLAIM_TIMED_OUT: &str =
     "it was handed to the client, which did not report in time; the write may have landed";
+const SEND_CUT_OFF: &str = "a send was cut off and may have landed";
+/// Why a claimed notice is uncertain when the reply that handed it out failed to send; the
+/// service's `notices-unsent` audit line keeps the send's error.
+pub const REPLY_UNSENT: &str =
+    "the reply that handed it to the client failed to send; the write may have landed";
+/// The delivery reasons the outbox itself writes, which any requester may read.
+const FIXED_REASONS: [&str; 4] = [CLAIM_CUT_OFF, CLAIM_TIMED_OUT, SEND_CUT_OFF, REPLY_UNSENT];
+/// What a requester is shown of a delivery reason the outbox did not write itself and the
+/// requester's own client did not report: an adapter's or an older service's text may name paths.
+const REASON_WITHHELD: &str = "the operator's audit log has the detail";
 
 /// A report [`Outbox::report`] refuses for what the client sent. Its text names only the event
 /// or item the client itself sent, so the requester may hear it; any other error of a report is
@@ -164,6 +174,10 @@ pub struct Record {
     /// on: the outbox never sends it, since the client may have written it to the board.
     #[serde(default)]
     pub claimed: bool,
+    /// The delivery reason and `last_reason` are what the submitting session's own client
+    /// reported, so its requester may read them back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reported: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -182,6 +196,10 @@ struct RunNotices {
     /// notices to a newer run of the same number.
     submitted_at: u64,
     events: Vec<Record>,
+    /// [`TEXTS`] for a file this service made; 0 for one an older service made. Only a file that
+    /// carries it shows a requester a reason its own client reported.
+    #[serde(default)]
+    texts: u32,
 }
 
 impl RunNotices {
@@ -501,6 +519,7 @@ impl Outbox {
             requester: session.clone(),
             submitted_at: meta.submitted_at,
             events: Vec::new(),
+            texts: TEXTS,
         });
         if notices.holder != meta.holder {
             bail!(
@@ -544,7 +563,7 @@ impl Outbox {
                 holder: meta.holder.clone(),
                 session: assignment.session.clone(),
                 card: assignment.card.clone(),
-                body: body(meta, kind),
+                body: stored_body(meta, kind),
             },
             delivery: Delivery::Pending {
                 attempts: 0,
@@ -555,6 +574,7 @@ impl Outbox {
             maybe_sent: false,
             last_reason: None,
             claimed: false,
+            reported: false,
             created_at: now,
             updated_at: now,
         });
@@ -576,8 +596,8 @@ impl Outbox {
     }
 
     /// The notices still owed (pending, claimed or uncertain) of the holder's runs that `session`
-    /// submitted, oldest run first. A look writes nothing; a claim past [`CLAIM_TIMEOUT_SECS`]
-    /// shows as the uncertain notice it is.
+    /// submitted, oldest run first, as [`shown`] makes them. A look writes nothing; a claim past
+    /// [`CLAIM_TIMEOUT_SECS`] shows as the uncertain notice it is.
     pub fn owed(&self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
         let mut out = Vec::new();
         for mut notices in self.all()? {
@@ -585,23 +605,24 @@ impl Outbox {
                 continue;
             }
             settle_claims(&mut notices, CLAIM_TIMED_OUT, now, timed_out(now));
-            out.extend(notices.events.into_iter().filter(|record| {
+            let owed = notices.events.iter().filter(|record| {
                 matches!(
                     record.delivery,
                     Delivery::Pending { .. }
                         | Delivery::Claimed { .. }
                         | Delivery::Uncertain { .. }
                 )
-            }));
+            });
+            out.extend(owed.map(|record| shown(record.clone(), &notices)));
         }
         Ok(out)
     }
 
     /// Hands the pending notices of the holder's runs that `session` submitted, oldest run first,
     /// to that session's client, which writes them to the board. Each is claimed, durably, before
-    /// it is handed out: the records returned show the claim. A claimed or uncertain notice is
-    /// never handed out again, since its write may have landed; only the client's report settles
-    /// it. A file whose claim cannot be written hands out nothing and is listed as failing.
+    /// it is handed out: the records returned show the claim, as [`shown`] makes them. A claimed
+    /// or uncertain notice is never handed out again, since its write may have landed; only the
+    /// client's report settles it. A file whose claim cannot be written hands out nothing and is listed as failing.
     pub fn hand_out(&mut self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
         let mut out = Vec::new();
         for mut notices in self.all()? {
@@ -625,7 +646,7 @@ impl Outbox {
             if changed && self.save(&notices).is_err() {
                 continue;
             }
-            out.extend(handed);
+            out.extend(handed.into_iter().map(|record| shown(record, &notices)));
         }
         Ok(out)
     }
@@ -686,6 +707,7 @@ impl Outbox {
                 }
                 (_, ClientReport::Uncertain { reason }) => {
                     record.maybe_sent = true;
+                    record.reported = true;
                     record.last_reason = Some(reason.clone());
                     Delivery::Uncertain { reason }
                 }
@@ -735,6 +757,7 @@ impl Outbox {
                 }
                 record.claimed = true;
                 record.maybe_sent = true;
+                record.reported = false;
                 record.last_reason = Some(reason.to_string());
                 record.delivery = Delivery::Uncertain {
                     reason: reason.to_string(),
@@ -789,7 +812,7 @@ impl Outbox {
                 if self.save(&notices).is_err() {
                     continue 'files;
                 }
-                let outcome = adapter.deliver(&notices.events[i].event);
+                let outcome = adapter.deliver(&sendable(&notices, i));
                 let record = &mut notices.events[i];
                 record.in_flight = false;
                 record.sends = record.sends.saturating_add(1);
@@ -859,6 +882,7 @@ fn settle_claims(
         {
             record.claimed = true;
             record.maybe_sent = true;
+            record.reported = false;
             record.last_reason = Some(reason.to_string());
             record.delivery = Delivery::Uncertain {
                 reason: reason.to_string(),
@@ -883,7 +907,7 @@ fn settle_cut_off(notices: &mut RunNotices, now: u64) -> bool {
         record.in_flight = false;
         record.maybe_sent = true;
         record.delivery = Delivery::Uncertain {
-            reason: "a send was cut off and may have landed".into(),
+            reason: SEND_CUT_OFF.into(),
         };
         record.updated_at = now;
         changed = true;
@@ -927,6 +951,7 @@ fn settle(record: &mut Record, outcome: Outcome, idempotent: bool, backoff: &Bac
         }
     };
     record.updated_at = now;
+    record.reported = false;
     let delivery = match outcome {
         Outcome::Delivered { item_id } => {
             record.last_reason = None;
@@ -965,15 +990,77 @@ fn refused(text: String) -> anyhow::Error {
     ReportRefused(text).into()
 }
 
-fn body(meta: &Meta, kind: EventKind) -> String {
-    match kind {
-        EventKind::Submitted => format!("{} submitted by {}", meta.id, meta.holder),
-        EventKind::Ended => match (meta.code, &meta.reason) {
-            (Some(code), _) => format!("{} ended {} (exit {code})", meta.id, meta.state),
-            (None, Some(reason)) => format!("{} ended {}: {reason}", meta.id, meta.state),
-            (None, None) => format!("{} ended {}", meta.id, meta.state),
+/// A run's end as a notice may tell it: its state, its exit code and a reason its requester may
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndShown<'a> {
+    pub state: State,
+    pub code: Option<i32>,
+    pub reason: Option<&'a str>,
+}
+
+/// A notice's body, built from the run's number, the holder and, for an ended notice, the run's
+/// end as `end` gives it. No stored text reaches it.
+pub fn body_of(run: RunId, kind: EventKind, holder: &str, end: Option<EndShown<'_>>) -> String {
+    match (kind, end) {
+        (EventKind::Submitted, _) => format!("{run} submitted by {holder}"),
+        (EventKind::Ended, None) => format!("{run} ended"),
+        (
+            EventKind::Ended,
+            Some(EndShown {
+                state,
+                code,
+                reason,
+            }),
+        ) => match (code, reason) {
+            (Some(code), _) => format!("{run} ended {state} (exit {code})"),
+            (None, Some(reason)) => format!("{run} ended {state}: {reason}"),
+            (None, None) => format!("{run} ended {state}"),
         },
     }
+}
+
+/// The body a new notice is stored with. It leaves out the run's reason, which only the service
+/// can tell is fit for a requester; a requester's view builds its body afresh ([`shown`]).
+fn stored_body(meta: &Meta, kind: EventKind) -> String {
+    let end = EndShown {
+        state: meta.state,
+        code: meta.code,
+        reason: None,
+    };
+    body_of(meta.id, kind, &meta.holder, Some(end))
+}
+
+/// `record` as its requester is shown it. Its body is built from the run's number and the file's
+/// holder, never read from the file: an older service stored argv and paths there. The service
+/// adds the run's end to an ended notice's body, and the session and card of the holder's current
+/// assignment. A delivery reason is shown as stored only when it is one of the outbox's own fixed
+/// texts, or what the requester's own client reported in a file that carries [`TEXTS`]; any other,
+/// such as an adapter's error, is replaced with a fixed text. The event id, the delivery's kind and
+/// every count stay as stored.
+fn shown(mut record: Record, notices: &RunNotices) -> Record {
+    let event = &mut record.event;
+    event.body = body_of(event.run, event.kind, &notices.holder, None);
+    let reported = record.reported && notices.texts >= TEXTS;
+    let readable = |reason: &str| reported || FIXED_REASONS.contains(&reason);
+    if let Delivery::Uncertain { reason } | Delivery::Failed { reason } = &mut record.delivery
+        && !readable(reason.as_str())
+    {
+        *reason = REASON_WITHHELD.into();
+    }
+    if record.last_reason.as_deref().is_some_and(|r| !readable(r)) {
+        record.last_reason = Some(REASON_WITHHELD.into());
+    }
+    record
+}
+
+/// The event an adapter sends for notice `i` of `notices`, its body built afresh from the run's
+/// number and the file's holder: a stored body is never sent, since an older service stored argv
+/// and paths there.
+fn sendable(notices: &RunNotices, i: usize) -> Event {
+    let mut event = notices.events[i].event.clone();
+    event.body = body_of(event.run, event.kind, &notices.holder, None);
+    event
 }
 
 /// Opens `<state_dir>/outbox.lock` and takes an exclusive lock on it without waiting.
@@ -1755,22 +1842,41 @@ mod tests {
     }
 
     #[test]
-    fn an_ended_body_names_the_exit_code_or_the_reason() {
+    fn an_ended_body_names_the_exit_code_or_the_reason_it_is_given() {
+        let ended = |state, code, reason| {
+            let end = EndShown {
+                state,
+                code,
+                reason,
+            };
+            body_of(RunId(4), EventKind::Ended, "ada", Some(end))
+        };
+        let r = RunId(4);
+        assert_eq!(
+            ended(State::Failed, Some(2), Some("ignored")),
+            "r4 ended failed (exit 2)"
+        );
+        assert_eq!(
+            ended(State::Lost, None, Some("service restarted")),
+            "r4 ended lost: service restarted"
+        );
+        assert_eq!(ended(State::Cancelled, None, None), "r4 ended cancelled");
+        assert_eq!(body_of(r, EventKind::Ended, "ada", None), "r4 ended");
+        assert_eq!(
+            body_of(r, EventKind::Submitted, "ada", None),
+            "r4 submitted by ada"
+        );
+    }
+
+    #[test]
+    fn a_stored_body_leaves_out_the_runs_reason() {
         let (_dir, mut store, _outbox) = fresh();
         let mut meta = run(&mut store, "ada", "k1");
-        meta.state = State::Failed;
-        meta.code = Some(2);
-        meta.reason = Some("ignored when there is a code".into());
-        assert_eq!(
-            body(&meta, EventKind::Ended),
-            format!("{} ended failed (exit 2)", meta.id)
-        );
         meta.state = State::Lost;
-        meta.code = None;
-        meta.reason = Some("service restarted".into());
+        meta.reason = Some("/PATHMARK-2b7d/state".into());
         assert_eq!(
-            body(&meta, EventKind::Ended),
-            format!("{} ended lost: service restarted", meta.id)
+            stored_body(&meta, EventKind::Ended),
+            format!("{} ended lost", meta.id)
         );
     }
 

@@ -223,8 +223,8 @@ pub struct OtherRuns {
 }
 
 /// One of the asking session's own runs, as its requester may see it: the run's number, the
-/// holder and key of its own request, its state and age, its exit code, the service's fixed
-/// reason, and [`CAPACITY_HELD`] while its slot is kept. A row names no slot, lock line, path, pid
+/// holder and key of its own request, its state and age, its exit code, the reason the service
+/// shows for it, and [`CAPACITY_HELD`] while its slot is kept. A row names no slot, lock line, path, pid
 /// or other holder's text: those stay with the operator's console and audit log. The list rows
 /// and the result reply both carry it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,8 +243,9 @@ pub struct RunRow {
 }
 
 impl RunRow {
-    /// `meta`'s row, for the session that submitted the run.
-    pub fn of(meta: &Meta, now: u64) -> Self {
+    /// `meta`'s row, for the session that submitted the run, with `reason` as its reason: the
+    /// service decides what of a stored reason a requester may read, so the row never copies it.
+    pub fn of(meta: &Meta, reason: Option<String>, now: u64) -> Self {
         Self {
             id: meta.id,
             holder: meta.holder.clone(),
@@ -252,7 +253,7 @@ impl RunRow {
             state: meta.state,
             age_secs: now.saturating_sub(meta.started_at.unwrap_or(meta.submitted_at)),
             code: meta.code,
-            reason: meta.reason.clone(),
+            reason,
             held: capacity_held(meta),
         }
     }

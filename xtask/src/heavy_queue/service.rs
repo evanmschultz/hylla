@@ -39,7 +39,9 @@
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
 //! line, why it is kept and every error a fixed reason stands for stay with the console and the
-//! audit log, each audit field cut to [`AUDIT_DETAIL_MAX`].
+//! audit log, each audit field cut to [`AUDIT_DETAIL_MAX`]. What it hears of a stored reason or
+//! notice body is decided when it asks, from the record's structured fields and the service's
+//! fixed texts, so a record an older service wrote with paths or argv in its texts shows none.
 //!
 //! Facts can change while a run waits (a jobs cap raised, a build folder gone, the gate's mark
 //! made), so just before the queue's head takes a slot the service reads its facts again and runs
@@ -87,7 +89,9 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, Issuer, Principal};
-use super::outbox::{ClientReport, Delivery, EventId, EventKind, Outbox, Record, ReportRefused};
+use super::outbox::{
+    ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
+};
 use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow, capacity_held};
 use super::request::{
@@ -100,6 +104,7 @@ use super::store::{
 
 mod console;
 pub use console::input_is_terminal;
+mod requester_text;
 
 /// The socket, inside `state_dir`.
 pub const SOCKET_FILE: &str = "sock";
@@ -123,6 +128,8 @@ const LOST_START: &str = "the service lost what the run starts";
 const NO_SUCH_RUN: &str = "no such run for this session";
 /// The start of the end reason of a run whose dispatch recheck failed.
 pub const DISPATCH_REFUSED: &str = "refused at dispatch";
+/// The end reason of a run whose runner accepted a cancel.
+const CANCELLED: &str = "cancelled";
 /// The end reason of a run whose admission failed; the `admission-failed` audit line keeps why.
 const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
 /// What a run's end reason adds when the store could not record that end; the `end-unrecorded`
@@ -757,9 +764,8 @@ impl Unrecorded {
         RunRow {
             state: self.state,
             code: self.code,
-            reason: self.reason.clone(),
             held: unrecorded_held(meta),
-            ..RunRow::of(meta, now)
+            ..RunRow::of(meta, self.reason.clone(), now)
         }
     }
 }
@@ -1628,7 +1634,8 @@ impl Shared {
     }
 
     /// Ends run `id` for its client though the store could not record the end, and audits it once.
-    /// Nothing is released: the run's meta keeps its claim for the next start's recovery.
+    /// Nothing is released: the run's meta keeps its claim for the next start's recovery. The client
+    /// hears the reason as [`requester_text::told`] gives it; only the audit keeps it as given.
     fn unrecorded_end(
         &self,
         inner: &mut Inner,
@@ -1650,7 +1657,7 @@ impl Shared {
             }),
         );
         let reason = Some(match reason {
-            Some(reason) => format!("{reason}; {END_UNRECORDED}"),
+            Some(reason) => format!("{}; {END_UNRECORDED}", requester_text::told(state, &reason)),
             None => END_UNRECORDED.to_string(),
         });
         inner.unrecorded.insert(
@@ -1870,7 +1877,7 @@ impl Shared {
             Outcome::Exit(0) => (State::Ok, Some(0), None),
             Outcome::Exit(code) => (State::Failed, Some(code), None),
             Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
-            Outcome::Cancelled(code) => (State::Cancelled, code, Some("cancelled".to_string())),
+            Outcome::Cancelled(code) => (State::Cancelled, code, Some(CANCELLED.to_string())),
         };
         let held = match &slot_end {
             SlotEnd::Released | SlotEnd::SpawnNotAttempted(_) => None,
@@ -2140,7 +2147,7 @@ impl Shared {
         };
         if meta.state.is_finished() {
             Reply::RunResult {
-                run: Box::new(RunRow::of(&meta, unix_now())),
+                run: Box::new(requester_text::row(&meta, unix_now())),
             }
         } else if let Some(end) = inner.unrecorded.get(&id) {
             // The requester already heard this end, so its result is that end.
@@ -2224,7 +2231,7 @@ impl Shared {
             .take(FINISHED_SHOWN)
             .map(|m| match inner.unrecorded.get(&m.id) {
                 Some(end) if !m.state.is_finished() => end.row(m, now),
-                _ => RunRow::of(m, now),
+                _ => requester_text::row(m, now),
             })
             .collect();
         let others = OtherRuns {
@@ -2264,10 +2271,13 @@ impl Shared {
 
     /// The owed notices of the principal's own runs, as they stand; a look marks nothing.
     fn notices(&self, principal: &Principal) -> Result<Reply> {
-        let records =
-            self.lock()
+        let inner = self.lock();
+        let mut records =
+            inner
                 .outbox
                 .owed(&principal.holder, &principal.session_id, unix_now())?;
+        requester_text::tell_ends(&inner.store, principal, &mut records);
+        requester_text::address(&self.config, principal, &mut records);
         Ok(Reply::Notices { records })
     }
 
@@ -2276,10 +2286,12 @@ impl Shared {
     fn claim_notices(&self, principal: &Principal) -> Result<Vec<Record>> {
         let mut guard = self.lock();
         let inner = &mut *guard;
-        let records =
+        let mut records =
             inner
                 .outbox
                 .hand_out(&principal.holder, &principal.session_id, unix_now())?;
+        requester_text::tell_ends(&inner.store, principal, &mut records);
+        requester_text::address(&self.config, principal, &mut records);
         if !records.is_empty() {
             self.audit.write(
                 "notices-handed-out",
@@ -2316,12 +2328,11 @@ impl Shared {
         if let Err(e) = &sent
             && !handed.is_empty()
         {
-            let reason = format!("the reply that handed it to the client failed to send: {e}");
             let settled = self.lock().outbox.claim_unsent(
                 &principal.holder,
                 &principal.session_id,
                 &handed,
-                &reason,
+                REPLY_UNSENT,
                 unix_now(),
             );
             match settled {
@@ -2745,7 +2756,7 @@ fn own_rows<'a>(
     let mut others = 0;
     for meta in runs {
         if meta.owned_by(session) {
-            rows.push(RunRow::of(meta, now));
+            rows.push(requester_text::row(meta, now));
         } else {
             others += 1;
         }
@@ -2784,7 +2795,7 @@ fn end_reply(meta: &Meta) -> Reply {
         id: meta.id,
         state: meta.state,
         code: meta.code,
-        reason: meta.reason.clone(),
+        reason: requester_text::reason(meta),
         held: capacity_held(meta),
     }
 }
@@ -2933,6 +2944,10 @@ mod lock_slots_tests;
 // Each run's owned CARGO_HOME and HOME, over the admission tests' harness.
 #[cfg(test)]
 mod home_tests;
+
+// A state folder an older service wrote, opened again, over the admission tests' harness.
+#[cfg(test)]
+mod upgrade_tests;
 
 #[cfg(test)]
 mod tests {

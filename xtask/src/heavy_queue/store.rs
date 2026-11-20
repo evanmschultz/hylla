@@ -45,6 +45,18 @@ const SERVE_LOCK_FILE: &str = "serve.lock";
 
 const HOUR: u64 = 3600;
 
+/// The rules a record's requester texts were written under. A run's meta and a notices file this
+/// service writes carry it; one an older service wrote carries none (0). Only a record that
+/// carries it may show a requester a reason built from a fixed head and a detail (a dispatch
+/// denial, which names only checkout-relative files and key names; a start's fixed doubt; why the
+/// scheduler stopped). A record without it shows only exactly known fixed texts, and a fixed
+/// fallback for the rest, since an older service stored paths and argv in its texts.
+pub const TEXTS: u32 = 1;
+/// The end reason of a run a restart found running or spawning, or queued.
+pub const RESTARTED: &str = "service restarted";
+/// The end reason of a run a restart found admitting.
+pub const RESTARTED_ADMITTING: &str = "service restarted while admitting";
+
 /// A run's number; it shows as `r<N>` and names the run's folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -239,6 +251,10 @@ pub struct Meta {
     pub acked: bool,
     /// When the output was removed; meta stays so `result` still answers.
     pub output_removed_at: Option<u64>,
+    /// [`TEXTS`] for a record this service wrote; 0 for one an older service wrote. It is never
+    /// rewritten, so an older record keeps showing only its known fixed texts.
+    #[serde(default)]
+    pub texts: u32,
 }
 
 impl Meta {
@@ -270,6 +286,7 @@ impl Meta {
             code: None,
             acked: false,
             output_removed_at: None,
+            texts: TEXTS,
         }
     }
 
@@ -1104,9 +1121,9 @@ impl Store {
         for mut meta in self.runs()? {
             let was = meta.state;
             let next = match was {
-                State::Running | State::Spawning => Some((State::Lost, "service restarted")),
-                State::Admitting => Some((State::Cancelled, "service restarted while admitting")),
-                State::Queued => Some((State::Cancelled, "service restarted")),
+                State::Running | State::Spawning => Some((State::Lost, RESTARTED)),
+                State::Admitting => Some((State::Cancelled, RESTARTED_ADMITTING)),
+                State::Queued => Some((State::Cancelled, RESTARTED)),
                 _ => None,
             };
             let changed = next.is_some();

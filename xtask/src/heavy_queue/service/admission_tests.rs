@@ -399,7 +399,9 @@ impl Harness {
         h
     }
 
-    fn unstarted(holders: &[&str]) -> Self {
+    /// The harness with its folders and config made and no service started, so a test can lay
+    /// out a state folder first.
+    pub(super) fn unstarted(holders: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let disk = root.join("disk");
@@ -482,7 +484,7 @@ impl Harness {
         }
     }
 
-    fn serve(&mut self) {
+    pub(super) fn serve(&mut self) {
         // A stopped service's connection threads may hold its store for a moment after the stop.
         let deadline = Instant::now() + PATIENCE;
         loop {
