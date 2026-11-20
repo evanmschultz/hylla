@@ -49,7 +49,15 @@
 //! main checkout's byte for byte, either present in both or absent in both.
 //!
 //! Any other shape, or a file that cannot be read or parsed, proves no cap, and the reason says
-//! which.
+//! which. A parse error is reported by its file, line and column only: a parser's own message
+//! quotes the source line, and the reason reaches the requester and the audit log.
+//!
+//! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's files
+//! from the checkout, the main checkout's from the main checkout, a worktree admin folder's from the
+//! repository's common git folder and a worktree's `.git` file from that worktree. The opened
+//! handle's own path is checked, and a file with a second name is refused, so neither a symbolic
+//! nor a hard link leads out of that folder, and no line of the file it leads to reaches a reason.
+//! The checkout's files are read only once git names the checkout a worktree.
 //!
 //! Dependencies: a repository job is qualified only with separately provisioned, verified
 //! read-only dependency inputs. None exist yet, so this reader marks every repository job
@@ -65,9 +73,12 @@
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
 //! service exists, so only tests construct it.
 
-use std::fs::{self, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::config::Config;
@@ -188,17 +199,23 @@ impl FactsReader for GitFactsReader {
             Vec::new()
         });
         let checkout = request.checkout.canonicalize().ok();
+        // The checkout's own files are read only once git names it a worktree: a folder the
+        // request names authorizes no read by itself.
+        let authorized = checkout.as_ref().filter(|root| worktrees.contains(root));
         // A cargo run starts in the checkout itself; the argv check refuses every other program.
         let job = match &checkout {
             None => Err("the checkout does not resolve".to_string()),
             Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env)),
         };
-        let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match &checkout {
+        let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match authorized {
             None => (
                 false,
                 None,
                 false,
-                Err("the checkout does not resolve".to_string()),
+                Err(match &checkout {
+                    None => "the checkout does not resolve".to_string(),
+                    Some(root) => format!("{} is no worktree git names", root.display()),
+                }),
             ),
             Some(root) => {
                 let gate_marked = gate_mark(root).unwrap_or_else(|why| {
@@ -268,7 +285,10 @@ fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
         Err(e) => return Err(format!("{} cannot be read ({e})", git.display())),
     };
     let (common, mut found) = if kind.is_dir() {
-        (git.clone(), vec![main.to_path_buf()])
+        let common = git
+            .canonicalize()
+            .map_err(|e| format!("{} cannot be resolved ({e})", git.display()))?;
+        (common, vec![main.to_path_buf()])
     } else if kind.is_file() {
         (bare_common(main, &git)?, Vec::new())
     } else {
@@ -293,7 +313,7 @@ fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
         if !kind.is_dir() {
             continue;
         }
-        if let Some(tree) = worktree_of(&admin)? {
+        if let Some(tree) = worktree_of(&admin, &common)? {
             found.push(tree);
         }
     }
@@ -311,54 +331,75 @@ fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The common git folder of a main checkout whose `.git` is the file `git`: the bare repository
-/// its admin folder's `commondir` names, once that admin folder names the main checkout back and
-/// sits in that repository's `worktrees`.
+/// whose `worktrees` holds the admin folder it names, once that admin folder names the main
+/// checkout back and its `commondir` names that same repository. The admin folder's files are
+/// read only from that repository.
 fn bare_common(main: &Path, git: &Path) -> Result<PathBuf, String> {
     let no_main = |why: String| format!("{why}, so {} is no main checkout", main.display());
-    let text =
-        read_bounded_string(git).map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
+    let text = read_bounded_string(git, Root::main_checkout(main))
+        .map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
     let Some(pointer) = text.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
         return Err(no_main(format!("{} names no gitdir", git.display())));
     };
-    let admin = resolve(main, pointer);
-    if worktree_of(&admin)?.as_deref() != Some(main) {
+    let named = resolve(main, pointer);
+    // Names only the file: its pointer text is never echoed.
+    let not_named_back = || {
+        no_main(format!(
+            "{} names a folder that does not name it back",
+            git.display()
+        ))
+    };
+    let Ok(admin) = named.canonicalize() else {
+        return Err(not_named_back());
+    };
+    let Some(common) = admin
+        .parent()
+        .filter(|parent| parent.file_name() == Some(OsStr::new("worktrees")))
+        .and_then(Path::parent)
+    else {
         return Err(no_main(format!(
-            "{} names {}, which does not name it back",
-            git.display(),
+            "{} is not in a repository's worktrees",
             admin.display()
         )));
+    };
+    let common = common.to_path_buf();
+    if worktree_of(&admin, &common)?.as_deref() != Some(main) {
+        return Err(not_named_back());
     }
     let commondir = admin.join("commondir");
-    let text = match read_bounded_string(&commondir) {
+    let text = match read_bounded_string(&commondir, Root::common(&common)) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(no_main(format!("{} is missing", commondir.display())));
         }
         Err(e) => return Err(format!("{} cannot be read ({e})", commondir.display())),
     };
-    let common = resolve(&admin, text.trim_end_matches(['\n', '\r']));
-    let common = common
+    // Names only the file: its text is never echoed, since it may be any file in the common folder.
+    let named_common = resolve(&admin, text.trim_end_matches(['\n', '\r']))
         .canonicalize()
-        .map_err(|e| format!("{} cannot be resolved ({e})", common.display()))?;
-    let admin = admin
-        .canonicalize()
-        .map_err(|e| format!("{} cannot be resolved ({e})", admin.display()))?;
-    if admin.parent() != Some(common.join("worktrees").as_path()) {
+        .map_err(|_| {
+            no_main(format!(
+                "{} names a folder that does not resolve",
+                commondir.display()
+            ))
+        })?;
+    if named_common != common {
         return Err(no_main(format!(
-            "{} is not in {}",
-            admin.display(),
-            common.join("worktrees").display()
+            "{} names a repository other than the one holding {}",
+            commondir.display(),
+            admin.display()
         )));
     }
     Ok(common)
 }
 
-/// The worktree the admin folder `admin` names, canonical, when that worktree's `.git` file names
-/// `admin` back. A worktree that is gone, or whose `.git` file is missing or points elsewhere, is
-/// none; an admin folder whose `gitdir` cannot be read is an error.
-fn worktree_of(admin: &Path) -> Result<Option<PathBuf>, String> {
+/// The worktree the admin folder `admin` in the common git folder `common` names, canonical,
+/// when that worktree's `.git` file names `admin` back. A worktree that is gone, or whose `.git`
+/// file is missing, points elsewhere or leads out of the worktree, is none; an admin folder whose
+/// `gitdir` cannot be read from `common` is an error.
+fn worktree_of(admin: &Path, common: &Path) -> Result<Option<PathBuf>, String> {
     let gitdir_file = admin.join("gitdir");
-    let text = match read_bounded_string(&gitdir_file) {
+    let text = match read_bounded_string(&gitdir_file, Root::common(common)) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} cannot be read ({e})", gitdir_file.display())),
@@ -370,7 +411,7 @@ fn worktree_of(admin: &Path) -> Result<Option<PathBuf>, String> {
     let Ok(tree) = tree.canonicalize() else {
         return Ok(None);
     };
-    let Ok(back) = read_bounded_string(&tree.join(".git")) else {
+    let Ok(back) = read_bounded_string(&tree.join(".git"), Root::worktree(&tree)) else {
         return Ok(None);
     };
     let Some(pointer) = back.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
@@ -416,8 +457,9 @@ fn build_table(root: &Path) -> Result<(PathBuf, toml::Table), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{} cannot be read ({e})", legacy.display())),
     }
+    let checkout = Root::checkout(root);
     let config_path = root.join(CARGO_CONFIG);
-    let config = read_table(&config_path)?;
+    let config = read_table(&config_path, checkout)?;
     check_include(&config_path, &config)?;
     check_checkout_keys(&config_path, &config)?;
     if let Some(build) = config.get("build") {
@@ -437,7 +479,7 @@ fn build_table(root: &Path) -> Result<(PathBuf, toml::Table), String> {
         }
     }
     let path = root.join(CARGO_BUILD);
-    let included = read_table(&path)?;
+    let included = read_table(&path, checkout)?;
     let mut build = toml::Table::new();
     for (key, value) in included {
         let Some(table) = value.as_table().filter(|_| key == "build") else {
@@ -537,7 +579,7 @@ fn check_outer_configs(root: &Path, cwd: &Path, home: &RunHome) -> Result<(), St
         for name in ["config", "config.toml"] {
             let path = folder.join(".cargo").join(name);
             if exists(&path)? {
-                check_outer(&path, &read_table(&path)?)?;
+                check_outer(&path, &read_table(&path, Root::checkout(root))?)?;
             }
         }
     }
@@ -595,8 +637,8 @@ fn check_outer(path: &Path, config: &toml::Table) -> Result<(), String> {
 /// The checkout's toolchain files are the main checkout's, byte for byte.
 fn check_toolchain(main: &Path, root: &Path) -> Result<(), String> {
     for name in TOOLCHAIN_FILES {
-        let reviewed = read_optional(&main.join(name))?;
-        let found = read_optional(&root.join(name))?;
+        let reviewed = read_optional(&main.join(name), Root::main_checkout(main))?;
+        let found = read_optional(&root.join(name), Root::checkout(root))?;
         if reviewed != found {
             return Err(format!(
                 "{} is not the main checkout's {name}, so rustup may pick another cargo",
@@ -607,41 +649,104 @@ fn check_toolchain(main: &Path, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match read_bounded(path) {
+fn read_optional(path: &Path, root: Root<'_>) -> Result<Option<Vec<u8>>, String> {
+    match read_bounded(path, root) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{} cannot be read ({e})", path.display())),
     }
 }
 
-fn read_table(path: &Path) -> Result<toml::Table, String> {
-    let text = read_bounded_string(path).map_err(|e| match e.kind() {
+fn read_table(path: &Path, root: Root<'_>) -> Result<toml::Table, String> {
+    let text = read_bounded_string(path, root).map_err(|e| match e.kind() {
         ErrorKind::NotFound => format!("{} is missing", path.display()),
         _ => format!("{} cannot be read ({e})", path.display()),
     })?;
-    text.parse::<toml::Table>().map_err(|e| {
-        format!(
-            "{} cannot be parsed ({})",
-            path.display(),
-            e.to_string().trim_end()
-        )
-    })
+    text.parse::<toml::Table>()
+        .map_err(|e| unparsed(path, &text, e.span().map(|span| span.start)))
 }
 
-/// The bytes of the regular file at `path`, at most [`READ_MAX`] of them. The open does not block,
-/// and the opened handle is checked, so a FIFO, a device or a folder in a file's place is refused
-/// at once, never waited on. At most one byte past the cap is read, so a file that grows while it
-/// is read is still refused, never read without end.
-fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+/// Why the file at `path`, whose text is `text`, does not parse: its path, and the line and
+/// column where the parser stopped when it says. Never the parser's own message, which quotes the
+/// source line.
+fn unparsed(path: &Path, text: &str, at: Option<usize>) -> String {
+    let Some(at) = at else {
+        return format!("{} cannot be parsed: it is not valid TOML", path.display());
+    };
+    let before = &text.as_bytes()[..at.min(text.len())];
+    let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+    let line_start = before
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    let column = before.len() - line_start + 1;
+    format!(
+        "{} cannot be parsed: it is not valid TOML at line {line}, column {column}",
+        path.display()
+    )
+}
+
+/// The folder a file is read from, and the words a refusal names it by.
+#[derive(Debug, Clone, Copy)]
+struct Root<'a> {
+    dir: &'a Path,
+    name: &'static str,
+}
+
+impl<'a> Root<'a> {
+    fn checkout(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the checkout",
+        }
+    }
+
+    fn main_checkout(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the main checkout",
+        }
+    }
+
+    fn common(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the repository's common git folder",
+        }
+    }
+
+    fn worktree(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the worktree",
+        }
+    }
+}
+
+/// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the opened file
+/// lies inside `root` and has no other name. The open does not block, and the opened handle is checked, so a FIFO, a
+/// device or a folder in a file's place is refused at once, never waited on, and a link that
+/// leads out of `root` is refused before a byte is read. At most one byte past the cap is read,
+/// so a file that grows while it is read is still refused, never read without end.
+fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    // Confined first, so a refusal says nothing of what lies outside `root`.
+    confine(&file, root)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             "not a regular file",
+        ));
+    }
+    // The handle's path is one of the file's names; a second name may lie outside `root`.
+    if meta.nlink() != 1 {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "it has more than one link, so the folder it lies in is not proven",
         ));
     }
     let mut bytes = Vec::new();
@@ -656,9 +761,48 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// [`read_bounded`], as UTF-8 text.
-fn read_bounded_string(path: &Path) -> io::Result<String> {
-    String::from_utf8(read_bounded(path)?)
+fn read_bounded_string(path: &Path, root: Root<'_>) -> io::Result<String> {
+    String::from_utf8(read_bounded(path, root)?)
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+}
+
+/// Refuses `file` unless the path the system holds for the open handle lies inside the canonical
+/// `root`. The check is on the handle, so nothing can swap the file between check and read. The
+/// refusal names only the rule, never the path the file resolved to or its bytes.
+fn confine(file: &File, root: Root<'_>) -> io::Result<()> {
+    let dir = root
+        .dir
+        .canonicalize()
+        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))?;
+    if opened_path(file)?.starts_with(&dir) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        ErrorKind::PermissionDenied,
+        format!(
+            "it resolves outside {}, the only folder it is read from",
+            root.name
+        ),
+    ))
+}
+
+/// The path the system holds for the open `file`, through fcntl(2)'s `F_GETPATH`.
+fn opened_path(file: &File) -> io::Result<PathBuf> {
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: `buf` holds PATH_MAX bytes, the most F_GETPATH writes, and `file` keeps the
+    // descriptor open for the call.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let Some(end) = buf.iter().position(|b| *b == 0) else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "the opened file's path is not terminated",
+        ));
+    };
+    buf.truncate(end);
+    Ok(PathBuf::from(OsString::from_vec(buf)))
 }
 
 /// The build folder `build` names, read against the checkout as cargo reads a path in a config
@@ -1571,7 +1715,7 @@ mod tests {
         let path = ada.join(CARGO_CONFIG);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
-        let err = read_bounded(&path).unwrap_err();
+        let err = read_bounded(&path, Root::checkout(&ada)).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
         assert!(err.to_string().contains("not a regular file"), "{err}");
         let facts = t.read("ada", &ada);
@@ -1583,7 +1727,12 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("cap");
         fs::write(&path, vec![b'#'; READ_MAX as usize]).unwrap();
-        assert_eq!(read_bounded(&path).unwrap().len() as u64, READ_MAX);
+        assert_eq!(
+            read_bounded(&path, Root::checkout(tmp.path()))
+                .unwrap()
+                .len() as u64,
+            READ_MAX
+        );
     }
 
     #[test]
@@ -1591,7 +1740,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("over");
         fs::write(&path, vec![b'#'; READ_MAX as usize + 1]).unwrap();
-        let err = read_bounded(&path).unwrap_err();
+        let err = read_bounded(&path, Root::checkout(tmp.path())).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
         assert!(err.to_string().contains("longer than"), "{err}");
     }
@@ -1612,5 +1761,181 @@ mod tests {
             t.only_unqualified("ada", &ada),
             "a file of exactly the cap is read"
         );
+    }
+
+    /// A string only a test's synthetic file holds, so a reason that quotes the file shows it.
+    const MARKER: &str = "hq_marker_5f1e";
+
+    #[test]
+    fn a_checkout_config_linked_to_a_file_outside_the_checkout_is_refused_unread() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let outside = t.root.join("outside.toml");
+        let path = ada.join(CARGO_CONFIG);
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        // One file that would parse and be quoted by its key, one that would not parse.
+        for text in [format!("{MARKER} = 1\n"), format!("{MARKER} = = 1\n")] {
+            fs::write(&outside, &text).unwrap();
+            let facts = t.read("ada", &ada);
+            assert_config_refused(&t, &ada, &facts, "resolves outside the checkout");
+            let denied = t.denied("ada", &ada);
+            assert!(!denied.contains(MARKER), "{text}: {denied}");
+            assert!(
+                !denied.contains(&outside.display().to_string()),
+                "{text}: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_checkout_config_linked_to_a_file_inside_the_checkout_is_read() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let inside = ada.join(".hylla").join("config-copy.toml");
+        fs::write(&inside, TRACKED).unwrap();
+        let path = ada.join(CARGO_CONFIG);
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&inside, &path).unwrap();
+        assert!(t.only_unqualified("ada", &ada), "{}", t.denied("ada", &ada));
+    }
+
+    #[test]
+    fn a_checkout_config_hard_linked_to_a_file_outside_the_checkout_is_refused_unread() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let outside = t.root.join("outside.toml");
+        fs::write(&outside, format!("{MARKER} = 1\n")).unwrap();
+        let path = ada.join(CARGO_CONFIG);
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&outside, &path).unwrap();
+        let facts = t.read("ada", &ada);
+        assert_config_refused(&t, &ada, &facts, "more than one link");
+        assert!(!t.denied("ada", &ada).contains(MARKER));
+    }
+
+    #[test]
+    fn a_checkout_config_linked_to_a_folder_outside_the_checkout_is_refused_as_outside() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let outside = t.root.join("outside-folder");
+        fs::create_dir(&outside).unwrap();
+        let path = ada.join(CARGO_CONFIG);
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        // The refusal is the same as for an outside regular file, so it shows no file type.
+        let facts = t.read("ada", &ada);
+        assert_config_refused(&t, &ada, &facts, "resolves outside the checkout");
+    }
+
+    #[test]
+    fn a_checkout_git_does_not_name_has_no_file_read() {
+        let mut t = tree();
+        t.lane("ada");
+        let stray = t.root.join("stray");
+        fs::create_dir_all(stray.join(".cargo")).unwrap();
+        fs::write(stray.join(CARGO_CONFIG), format!("{MARKER} = 1\n")).unwrap();
+        let facts = t.read("ada", &stray);
+        let err = facts.config_jobs.clone().unwrap_err();
+        assert!(err.contains("is no worktree git names"), "{err}");
+        assert!(!err.contains(MARKER), "{err}");
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(!t.denied("ada", &stray).contains(MARKER));
+    }
+
+    #[test]
+    fn a_config_that_does_not_parse_is_named_by_file_and_line_never_quoted() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let config = ada.join(CARGO_CONFIG);
+        let build = ada.join(CARGO_BUILD);
+        // TRACKED is six lines, so the bad line is the seventh.
+        for (path, text, line) in [
+            (&config, format!("{TRACKED}{MARKER} = = 1\n"), "line 7,"),
+            (&build, format!("[build]\n{MARKER} = = 1\n"), "line 2,"),
+        ] {
+            fs::write(path, &text).unwrap();
+            let err = t.read("ada", &ada).config_jobs.unwrap_err();
+            assert!(err.contains("cannot be parsed"), "{err}");
+            assert!(err.contains(&path.display().to_string()), "{err}");
+            assert!(err.contains(line), "{err}");
+            assert!(!err.contains(MARKER), "{err}");
+            let denied = t.denied("ada", &ada);
+            assert!(denied.contains(&path.display().to_string()), "{denied}");
+            assert!(!denied.contains(MARKER), "{denied}");
+            fs::write(&config, TRACKED).unwrap();
+            t.cargo_build(
+                &ada,
+                &format!(
+                    "[build]\ntarget-dir = \"{}\"\njobs = 6\n",
+                    t.folder("ada").display()
+                ),
+            );
+        }
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_parse_position_is_counted_in_lines_and_byte_columns() {
+        let path = Path::new("/c/x.toml");
+        assert_eq!(
+            unparsed(path, "a\nbc", Some(3)),
+            "/c/x.toml cannot be parsed: it is not valid TOML at line 2, column 2"
+        );
+        assert_eq!(
+            unparsed(path, "ab", Some(0)),
+            "/c/x.toml cannot be parsed: it is not valid TOML at line 1, column 1"
+        );
+        assert_eq!(
+            unparsed(path, "ab", None),
+            "/c/x.toml cannot be parsed: it is not valid TOML"
+        );
+    }
+
+    #[test]
+    fn a_worktree_gitdir_linked_outside_the_common_git_folder_is_refused_unread() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let gitdir = t.admin("ada").join("gitdir");
+        // The outside file names the lane as the real one does, so only the confinement refuses it.
+        let outside = t.root.join("outside-gitdir");
+        fs::write(&outside, format!("{}\n", ada.join(".git").display())).unwrap();
+        fs::remove_file(&gitdir).unwrap();
+        std::os::unix::fs::symlink(&outside, &gitdir).unwrap();
+        let facts = t.read("ada", &ada);
+        let why = facts.unreadable.join("; ");
+        assert!(
+            why.contains("resolves outside the repository's common git folder"),
+            "{why}"
+        );
+        assert!(why.contains(&gitdir.display().to_string()), "{why}");
+        let denied = t.denied("ada", &ada);
+        assert!(denied.contains("could not read"), "{denied}");
+        assert!(!denied.contains("outside-gitdir"), "{denied}");
+    }
+
+    #[test]
+    fn a_bare_layouts_commondir_linked_outside_the_common_git_folder_is_refused_unread() {
+        let mut t = bare_tree();
+        let ada = t.lane("ada");
+        let commondir = t.admin_root.join("main").join("commondir");
+        // The outside file says what the real one says, so only the confinement refuses it.
+        let elsewhere = TempDir::new().unwrap();
+        let outside = elsewhere.path().join("commondir");
+        fs::write(&outside, "../..\n").unwrap();
+        fs::remove_file(&commondir).unwrap();
+        std::os::unix::fs::symlink(&outside, &commondir).unwrap();
+        let denied = t.denied("ada", &ada);
+        assert!(
+            denied.contains("resolves outside the repository's common git folder"),
+            "{denied}"
+        );
+        assert!(
+            denied.contains(&commondir.display().to_string()),
+            "{denied}"
+        );
+        fs::remove_file(&commondir).unwrap();
+        fs::write(&commondir, "../..\n").unwrap();
+        assert!(t.only_unqualified("ada", &ada));
     }
 }
