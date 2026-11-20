@@ -19,7 +19,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use real_app::RealApp;
 use serde_json::{json, Value};
@@ -207,13 +207,13 @@ Promise.all([checks, waited]).then(
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// The test's one loopback server: `/page` is the http page, and every
-/// request under `/sink/` is recorded by its request line. It stops, and
-/// its thread ends, when this is dropped.
+/// request under `/sink/` is recorded by its request line. Drop stops and
+/// joins every worker, including when startup or a worker fails.
 struct Loopback {
     port: u16,
     log: Log,
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Loopback {
@@ -223,23 +223,36 @@ impl Loopback {
         let log: Log = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let page = HTTP_PAGE.replace("__SINK__", &format!("http://127.0.0.1:{port}"));
-        let (seen, stopped) = (Arc::clone(&log), Arc::clone(&stop));
-        let thread = std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if stopped.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(stream) = stream else { continue };
-                let (seen, page) = (Arc::clone(&seen), page.clone());
-                // Its read and write are bounded, so it ends by itself.
-                std::thread::spawn(move || answer(stream, &seen, &page));
-            }
-        });
-        Self {
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let listener = Arc::new(listener);
+        // Own each handle as soon as it exists, so a later spawn failure also
+        // stops and joins the workers already started.
+        let mut server = Self {
             port,
             log,
             stop,
-            thread: Some(thread),
+            workers: Vec::new(),
+        };
+        for _ in 0..LOOPBACK_WORKERS {
+            let listener = Arc::clone(&listener);
+            let seen = Arc::clone(&server.log);
+            let stopped = Arc::clone(&server.stop);
+            let page = page.clone();
+            let worker = std::thread::Builder::new()
+                .spawn(move || {
+                    while !stopped.load(Ordering::SeqCst) {
+                        match listener.accept() {
+                            Ok((stream, _)) => answer(stream, &seen, &page, &stopped),
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(LOOPBACK_POLL);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(e) => panic!("accept loopback request: {e}"),
+                        }
+                    }
+                })
+                .expect("spawn loopback worker");
+            server.workers.push(worker);
         }
     }
 
@@ -258,27 +271,29 @@ impl Loopback {
 impl Drop for Loopback {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // The accept loop reads the flag only when a connection arrives.
-        let woken = TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], self.port)),
-            Duration::from_secs(2),
-        );
-        // Without the wake-up the loop never reads the flag: the thread is left
-        // to end with the test process, not waited for.
-        if let (Ok(_), Some(thread)) = (woken, self.thread.take()) {
-            drop(thread.join());
+        let mut failed = false;
+        for worker in self.workers.drain(..) {
+            failed |= worker.join().is_err();
+        }
+        // Join the rest before reporting failure; never double-panic in Drop.
+        if failed && !std::thread::panicking() {
+            panic!("a loopback worker failed");
         }
     }
 }
 
-fn answer(mut stream: TcpStream, log: &Log, page: &str) {
-    drop(stream.set_read_timeout(Some(Duration::from_secs(2))));
-    drop(stream.set_write_timeout(Some(Duration::from_secs(2))));
+fn answer(mut stream: TcpStream, log: &Log, page: &str, stop: &AtomicBool) {
+    let deadline = Instant::now() + REQUEST_LIFETIME;
+    stream.set_nonblocking(true).expect("nonblocking client");
+    let active = || !stop.load(Ordering::SeqCst) && Instant::now() < deadline;
     let mut head = Vec::new();
     let mut chunk = [0_u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        if !active() || head.len() >= 16 * 1024 {
+            return;
+        }
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => return,
             Ok(n) => head.extend_from_slice(&chunk[..n]),
         }
     }
@@ -288,6 +303,14 @@ fn answer(mut stream: TcpStream, log: &Log, page: &str) {
     let origin = lines
         .find_map(|l| {
             l.to_ascii_lowercase()
+// Eight workers leave room for concurrent frame and sink requests without
+// creating a thread per connection. Two seconds is the existing socket budget,
+// now shared by the whole request: trickled bytes cannot renew it.
+const LOOPBACK_WORKERS: usize = 8;
+const REQUEST_LIFETIME: Duration = Duration::from_secs(2);
+// Nonblocking I/O lets shutdown cancel idle clients without a wake connection.
+const LOOPBACK_POLL: Duration = Duration::from_millis(5);
+
                 .starts_with("origin:")
                 .then(|| l[7..].trim().to_owned())
         })
@@ -310,8 +333,124 @@ fn answer(mut stream: TcpStream, log: &Log, page: &str) {
          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    drop(stream.write_all(head.as_bytes()));
-    drop(stream.write_all(body));
+    for mut remaining in [head.as_bytes(), body] {
+        while !remaining.is_empty() && active() {
+            match stream.write(remaining) {
+                Ok(0) => return,
+                Ok(n) => remaining = &remaining[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(LOOPBACK_POLL);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return, // The peer may leave before reading its reply.
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+
+    fn connect(server: &Loopback) -> TcpStream {
+        let stream = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], server.port)),
+            Duration::from_secs(2),
+        )
+        .expect("connect to loopback");
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+    }
+
+    fn response(server: &Loopback, request: &[u8]) -> String {
+        let mut stream = connect(server);
+        stream.write_all(request).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn loopback_serves_page_and_records_sink_beside_idle_clients() {
+        let server = Loopback::start();
+        let _idle = connect(&server);
+        let page = response(&server, b"GET /page HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (headers, body) = page.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(headers.contains("Content-Type: text/html; charset=utf-8"));
+        assert_eq!(body, HTTP_PAGE.replace("__SINK__", &server.base()));
+        let sink = response(
+            &server,
+            b"GET /sink/control?who=outer HTTP/1.1\r\nOrigin: http://example.test\r\n\r\n",
+        );
+        assert!(sink.ends_with("\r\n\r\nok"));
+        assert_eq!(
+            server.lines(),
+            ["GET /sink/control?who=outer HTTP/1.1 origin=http://example.test"]
+        );
+    }
+
+    #[test]
+    fn loopback_trickled_header_expires_without_recording_a_report() {
+        let server = Loopback::start();
+        let mut stream = connect(&server);
+        stream.write_all(b"GET /sink/incomplete HTTP/1.1\r\nX: ").unwrap();
+        stream.set_nonblocking(true).unwrap();
+        // Keep sending well inside the old per-read timeout. A renewed read
+        // timeout would leave this connection alive beyond the total budget.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut closed = false;
+        while Instant::now() < deadline {
+            let mut byte = [0];
+            match stream.read(&mut byte) {
+                Ok(0) => {
+                    closed = true;
+                    break;
+                }
+                Ok(_) => panic!("incomplete request received a response"),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
+                    closed = true;
+                    break;
+                }
+                Err(e) => panic!("read trickled connection: {e}"),
+            }
+            // A failed write is not our closure oracle: observe EOF/reset above.
+            let _ = stream.write(b"x");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(closed, "trickled header renewed the request lifetime");
+        assert!(server.lines().is_empty());
+        assert!(response(&server, b"GET / HTTP/1.1\r\n\r\n").ends_with("\r\n\r\nok"));
+    }
+
+    #[test]
+    fn loopback_drop_closes_clients_and_listener_during_unwind() {
+        let server = Loopback::start();
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], server.port));
+        let mut clients: Vec<_> = (0..16).map(|_| connect(&server)).collect();
+        for client in &mut clients {
+            client.write_all(b"GET /sink/partial HTTP/1.1\r\n").unwrap();
+        }
+        let start = Instant::now();
+        // The owner is consumed and dropped here; no server state is reused after unwinding.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _server = server;
+            panic!("exercise owner cleanup on failure");
+        }));
+        assert!(result.is_err());
+        assert!(start.elapsed() < Duration::from_secs(2), "shutdown waited for client timeout");
+        for mut client in clients {
+            let mut byte = [0];
+            match client.read(&mut byte) {
+                Ok(0) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("client remained open after owner dropped: {other:?}"),
+            }
+        }
+        assert!(TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_err());
+    }
 }
 
 /// What the page and the server saw.
@@ -324,6 +463,7 @@ impl Seen {
     /// The messages the app's page got under `row` from `who` ("inner": a
     /// document behind an asset address; "outer": the http page).
     fn messages(&self, row: &str, who: &str) -> Vec<Value> {
+        server
         self.page["messages"]
             .as_array()
             .into_iter()
@@ -363,8 +503,16 @@ impl Row {
 fn silent(seen: &Seen, name: &'static str) -> Row {
     let (messages, hits) = (seen.messages(name, "inner"), seen.hits(name, "inner"));
     let loaded = seen.page["loads"]
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(LOOPBACK_POLL);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return, // A disconnected client owns no report.
         .as_array()
         .is_some_and(|l| l.iter().any(|r| r == name));
+    if !active() {
+        return;
+    }
     Row {
         name,
         pass: messages.is_empty() && hits.is_empty(),
