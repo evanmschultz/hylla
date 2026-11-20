@@ -1,4 +1,5 @@
-//! The fixture runner's owner, scan and profile through a stand-in kernel: no process starts.
+//! The fixture runner's owner, scan and profile through a stand-in kernel, and its dispatch check
+//! over fake files in owned temp folders: no process starts.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -8,7 +9,9 @@ const PID: i32 = 4242;
 const OWN: i32 = 100;
 const START: u64 = 1_800_000_000_000_000;
 const SRUN: u32 = 2;
-const BOUND: Duration = Duration::from_millis(20);
+/// Long enough that no descheduled test thread reaches it: the stand-in kernel answers a timed wait
+/// at once, so no test ever waits this long.
+const BOUND: Duration = Duration::from_secs(3600);
 
 fn info(status: u32) -> ProcInfo {
     ProcInfo {
@@ -27,9 +30,17 @@ enum Group {
     Fails(i32),
 }
 
-/// A scripted kernel: events come in order, and every syscall is logged.
+/// A scripted kernel: events come in order, and every syscall is logged. A cancel in the script
+/// was accepted before the owner started, as a queued event is; `cancel_at` posts one at a named
+/// moment instead, as [`Runner::cancel`] would.
 struct Fake {
     events: VecDeque<Option<Event>>,
+    decision: Arc<Decision>,
+    /// Moments at which a cancel is posted, each once: `exit-event` (queued right behind the
+    /// exit), `reap`, `eof-wait` and `scan`.
+    cancel_at: Vec<&'static str>,
+    /// What each posted cancel was answered.
+    cancels: Vec<Result<(), String>>,
     /// Events that arrive right after a kill, before anything else.
     after_kill: Vec<Event>,
     /// Each pid's answers; the last one repeats.
@@ -42,12 +53,21 @@ struct Fake {
     log: Vec<&'static str>,
     blocking_waits: usize,
     panic_on_event: bool,
+    /// The first wait after the reap panics, as an owner that fails while it gathers evidence.
+    panic_after_reap: bool,
 }
 
 impl Fake {
     fn new(events: &[Option<Event>]) -> Self {
+        let decision = Arc::new(Decision::default());
+        if events.contains(&Some(Event::Cancel)) {
+            decision.cancel(|| Ok(())).unwrap();
+        }
         Self {
             events: events.iter().copied().collect(),
+            decision,
+            cancel_at: Vec::new(),
+            cancels: Vec::new(),
             after_kill: Vec::new(),
             infos: HashMap::from([(PID, VecDeque::from([Ok(info(SRUN))]))]),
             groups: VecDeque::new(),
@@ -58,6 +78,7 @@ impl Fake {
             log: Vec::new(),
             blocking_waits: 0,
             panic_on_event: false,
+            panic_after_reap: false,
         }
     }
 
@@ -70,11 +91,35 @@ impl Fake {
         self.groups = groups.into();
         self
     }
+
+    fn cancel_at(mut self, moments: &[&'static str]) -> Self {
+        self.cancel_at = moments.to_vec();
+        self
+    }
+
+    /// Posts a cancel if `moment` is due: through the decision, its event queued next.
+    fn cancel_if_at(&mut self, moment: &'static str) {
+        let Some(at) = self.cancel_at.iter().position(|m| *m == moment) else {
+            return;
+        };
+        self.cancel_at.remove(at);
+        let decision = Arc::clone(&self.decision);
+        let events = &mut self.events;
+        let answer = decision.cancel(|| {
+            events.push_front(Some(Event::Cancel));
+            Ok(())
+        });
+        self.cancels.push(answer);
+    }
 }
 
 impl Sys for Fake {
     fn own_pid(&self) -> i32 {
         OWN
+    }
+
+    fn decision(&self) -> &Decision {
+        &self.decision
     }
 
     fn watch_exit(&mut self, _pid: i32) -> Result<(), i32> {
@@ -83,12 +128,20 @@ impl Sys for Fake {
 
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32> {
         assert!(!self.panic_on_event, "the stand-in kernel fails the owner");
+        assert!(
+            !(self.panic_after_reap && self.log.contains(&"reap")),
+            "the stand-in kernel fails the owner after the reap"
+        );
         if timeout.is_none() {
             self.blocking_waits += 1;
+        }
+        if timeout.is_some() && self.log.contains(&"reap") {
+            self.cancel_if_at("eof-wait");
         }
         let next = self.events.pop_front();
         if next == Some(Some(Event::Exit)) {
             self.log.push("exit-event");
+            self.cancel_if_at("exit-event");
         }
         match next {
             Some(event) => Ok(event),
@@ -100,6 +153,7 @@ impl Sys for Fake {
 
     fn reap(&mut self, _pid: i32) -> Result<Wait, i32> {
         self.log.push("reap");
+        self.cancel_if_at("reap");
         self.reap
     }
 
@@ -116,6 +170,7 @@ impl Sys for Fake {
 
     fn group_pids(&mut self, _pgid: i32, capacity: usize) -> Result<Vec<i32>, i32> {
         self.capacities.push(capacity);
+        self.cancel_if_at("scan");
         match self.groups.pop_front() {
             None => Ok(Vec::new()),
             Some(Group::Pids(pids)) => Ok(pids),
@@ -161,6 +216,8 @@ fn a_clean_run_is_released_after_a_blocking_wait_that_follows_note_exit() {
     let mut sys = Fake::new(&[EXIT, EOF]);
     let owned = own(&mut sys, &watch(true), BOUND);
     assert_eq!(owned.end, Final::Released(0));
+    assert_eq!(owned.held, None);
+    assert!(owned.quiet);
     assert!(owned.eof);
     assert_eq!(sys.log, ["exit-event", "reap"]);
     assert_eq!(sys.blocking_waits, 1);
@@ -206,6 +263,7 @@ fn no_eof_keeps_the_claim() {
     let owned = own(&mut sys, &watch(true), BOUND);
     assert_eq!(owned.end, Final::ExitHeld(0, NO_EOF));
     assert!(!owned.eof);
+    assert!(!owned.quiet, "an open pipe may mean a child still runs");
 }
 
 #[test]
@@ -339,12 +397,182 @@ fn an_accepted_cancel_is_cancelled_even_on_exit_0_with_the_code_kept() {
 }
 
 #[test]
+fn a_winning_cancel_still_names_the_runs_own_held_reason() {
+    // Clean evidence: the cancelled end names only the cancel, and the run is quiet.
+    let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF]);
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Cancelled(Some(0)));
+    assert_eq!(owned.held, None);
+    assert!(owned.quiet);
+    assert_eq!(cancelled_reason(owned.held), CANCELLED);
+
+    // A failed reap: the leader may still run unreaped.
+    let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF]);
+    sys.reap = Err(libc::ECHILD);
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Cancelled(None));
+    assert_eq!(owned.held, Some(NOT_OUR_CHILD));
+    assert!(!owned.quiet);
+    assert_eq!(
+        cancelled_reason(owned.held),
+        format!("{CANCELLED}; {NOT_OUR_CHILD}")
+    );
+
+    // A live group member, found by the scan the cancel does not skip.
+    let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF])
+        .groups(vec![Group::Pids(vec![77])])
+        .infos(77, &[Ok(info(SRUN))]);
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Cancelled(Some(0)));
+    assert_eq!(owned.held, Some(GROUP_LIVE));
+    assert!(!owned.quiet);
+    assert_eq!(sys.capacities, [SCAN_START], "the group was scanned once");
+}
+
+#[test]
+fn a_cancel_event_the_decision_never_accepted_signals_nothing() {
+    let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF]);
+    // A fresh decision: the event in the script was never accepted by it.
+    sys.decision = Arc::new(Decision::default());
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert!(sys.kills.is_empty(), "{:?}", sys.kills);
+    assert_eq!(owned.signals, 0);
+    assert_eq!(owned.end, Final::Released(0), "completion won the decision");
+}
+
+#[test]
 fn a_cancel_after_the_exit_event_sends_nothing() {
     let mut sys = Fake::new(&[EXIT, CANCEL, EOF]);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
         Final::Cancelled(Some(0))
     );
+    assert!(sys.kills.is_empty(), "{:?}", sys.kills);
+}
+
+#[test]
+fn a_cancel_after_the_exit_event_sends_nothing_when_eof_came_first() {
+    // The cancel sits behind the exit and the end of file came first, so its event is never read.
+    let mut sys = Fake::new(&[EOF, EXIT, CANCEL]);
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Cancelled(Some(0)));
+    assert_eq!(sys.events, [CANCEL], "the cancel's event was never read");
+    assert!(sys.kills.is_empty(), "{:?}", sys.kills);
+}
+
+#[test]
+fn eof_before_the_exit_with_a_cancel_posted_behind_the_exit_ends_cancelled() {
+    let mut sys = Fake::new(&[EOF, EXIT]).cancel_at(&["exit-event"]);
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert_eq!(sys.cancels, [Ok(())], "the cancel won");
+    assert_eq!(owned.end, Final::Cancelled(Some(0)));
+    assert_eq!(sys.events, [CANCEL], "the cancel's event was never read");
+    assert!(sys.kills.is_empty(), "{:?}", sys.kills);
+}
+
+#[test]
+fn a_cancel_during_the_reap_the_eof_wait_or_the_scan_wins_and_ends_cancelled() {
+    for (moment, script) in [
+        ("reap", [EXIT, EOF]),
+        ("reap", [EOF, EXIT]),
+        ("eof-wait", [EXIT, EOF]),
+        ("scan", [EXIT, EOF]),
+        ("scan", [EOF, EXIT]),
+    ] {
+        let mut sys = Fake::new(&script).cancel_at(&[moment]);
+        let owned = own(&mut sys, &watch(true), BOUND);
+        assert!(
+            sys.cancel_at.is_empty(),
+            "{moment} {script:?}: never reached"
+        );
+        assert_eq!(sys.cancels, [Ok(())], "{moment} {script:?}");
+        assert_eq!(owned.end, Final::Cancelled(Some(0)), "{moment} {script:?}");
+        assert!(sys.kills.is_empty(), "{moment} {script:?}: {:?}", sys.kills);
+    }
+}
+
+#[test]
+fn a_cancel_after_completion_won_is_refused_and_the_end_stands() {
+    let mut sys = Fake::new(&[EXIT, EOF]);
+    let owned = own(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Released(0));
+    let refused = sys
+        .decision
+        .cancel(|| panic!("a refused cancel posts nothing"));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("already finished")),
+        "{refused:?}"
+    );
+    assert!(!sys.decision.cancelled());
+    assert!(
+        !sys.decision.settle(),
+        "completion still holds the decision"
+    );
+
+    // A held end is decided the same way: the cancel cannot turn it into a cancelled one.
+    let mut sys = Fake::new(&[EXIT]);
+    assert_eq!(
+        own(&mut sys, &watch(true), BOUND).end,
+        Final::ExitHeld(0, NO_EOF)
+    );
+    assert!(sys.decision.cancel(|| Ok(())).is_err());
+}
+
+#[test]
+fn a_cancel_whose_post_fails_is_refused_and_leaves_the_run_to_complete() {
+    let decision = Decision::default();
+    let refused = decision.cancel(|| Err(io::Error::from_raw_os_error(libc::EBADF)));
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains("cannot post")),
+        "{refused:?}"
+    );
+    assert!(!decision.cancelled());
+    assert!(!decision.settle(), "completion wins the decision");
+}
+
+#[test]
+fn a_second_cancel_of_a_cancelled_run_is_accepted_and_posts_nothing() {
+    let decision = Decision::default();
+    let mut posts = 0;
+    assert_eq!(
+        decision.cancel(|| {
+            posts += 1;
+            Ok(())
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        decision.cancel(|| {
+            posts += 1;
+            Ok(())
+        }),
+        Ok(())
+    );
+    assert_eq!(posts, 1);
+    assert!(decision.settle(), "the cancel holds the decision");
+}
+
+#[test]
+fn an_owner_that_panics_after_an_accepted_cancel_ends_cancelled() {
+    let mut sys = Fake::new(&[CANCEL, EXIT, EOF]);
+    sys.panic_on_event = true;
+    let owned = own_guarded(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Cancelled(None));
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn an_owner_that_panics_after_the_reap_with_a_cancel_accepted_keeps_the_exit_code() {
+    let mut sys = Fake::new(&[EXIT]).cancel_at(&["reap"]);
+    sys.reap = Ok(Wait::Exited(3));
+    sys.panic_after_reap = true;
+    let owned = own_guarded(&mut sys, &watch(true), BOUND);
+    assert_eq!(sys.cancels, [Ok(())], "the cancel won");
+    assert_eq!(owned.end, Final::Cancelled(Some(3)));
+    assert_eq!(owned.held, Some(OWNER_FAILED));
+    assert!(!owned.quiet);
     assert!(sys.kills.is_empty(), "{:?}", sys.kills);
 }
 
@@ -461,6 +689,8 @@ fn an_owner_that_panics_keeps_the_claim() {
     sys.panic_on_event = true;
     let owned = own_guarded(&mut sys, &watch(true), BOUND);
     assert_eq!(owned.end, Final::FailedHeld(OWNER_FAILED));
+    assert_eq!(owned.held, Some(OWNER_FAILED));
+    assert!(!owned.quiet);
     assert!(!owned.eof);
     assert!(sys.kills.is_empty());
 }
@@ -468,7 +698,7 @@ fn an_owner_that_panics_keeps_the_claim() {
 #[test]
 fn a_cancel_is_a_message_on_the_runs_kqueue_and_signals_nothing() {
     let kq = Arc::new(Kqueue::new().unwrap());
-    let mut sys = RealSys::new(Arc::clone(&kq));
+    let mut sys = RealSys::new(Arc::clone(&kq), Arc::default());
     assert_eq!(sys.next_event(Some(Duration::ZERO)), Ok(None));
     kq.cancel().unwrap();
     assert_eq!(
@@ -673,4 +903,354 @@ fn a_run_folder_outside_the_root_or_inside_its_pkg_is_refused() {
         assert!(Layout::create(&root, &run).is_err(), "{}", run.display());
     }
     assert!(!root.join("outside").exists(), "nothing was made");
+}
+
+/// A fake fixture in an owned temp folder, with one owned level between `ROOT` and `RUN`: fake
+/// binaries whose digests stand as the reviewed ones, and a package with its digests recorded. No
+/// toolchain runs. The check also reads the real folders above the temp folder, so those must hold
+/// no Cargo config: a `TMPDIR` inside a checkout fails every check with a `cargo-config` error.
+struct FakeInputs {
+    _tmp: tempfile::TempDir,
+    layout: Layout,
+    toolchain: Toolchain,
+    package: PackageDigests,
+}
+
+impl FakeInputs {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let layout = Layout {
+            root: root.clone(),
+            pkg: root.join("pkg"),
+            run: root.join("a").join("run"),
+        };
+        fs::create_dir_all(layout.cargo_home()).unwrap();
+        fs::create_dir_all(layout.pkg.join("src").join("inner")).unwrap();
+        let tc = root.join("tc");
+        fs::create_dir_all(tc.join("bin")).unwrap();
+        fs::write(tc.join("bin").join("rustc"), "fake rustc").unwrap();
+        fs::write(tc.join("bin").join("cargo"), "fake cargo").unwrap();
+        let toolchain = Toolchain {
+            rustc_sha256: sha256_file(&tc.join("bin").join("rustc")).unwrap(),
+            cargo_sha256: sha256_file(&tc.join("bin").join("cargo")).unwrap(),
+            tc,
+        };
+        fs::write(layout.manifest(), "[package]\n").unwrap();
+        fs::write(layout.pkg.join("Cargo.lock"), "version = 4\n").unwrap();
+        fs::write(layout.pkg.join("src").join("lib.rs"), "pub mod inner;\n").unwrap();
+        fs::write(layout.pkg.join("src").join("inner").join("mod.rs"), "").unwrap();
+        let package = PackageDigests::read(&layout.pkg).unwrap();
+        Self {
+            _tmp: tmp,
+            layout,
+            toolchain,
+            package,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        check_inputs(&self.layout, &self.toolchain, &self.package)
+    }
+
+    /// The check refuses, naming `check` and `path`.
+    fn refused(&self, check: &str, path: &Path) {
+        let err = self.check().unwrap_err();
+        assert!(
+            err.contains(&format!("dispatch check {check}:"))
+                && err.contains(&path.display().to_string()),
+            "{err}"
+        );
+    }
+}
+
+fn plant(file: &Path) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "[build]\n").unwrap();
+}
+
+#[test]
+fn unchanged_inputs_pass_the_dispatch_check() {
+    let fake = FakeInputs::new();
+    assert_eq!(fake.check(), Ok(()));
+    let files: Vec<&PathBuf> = fake.package.files.keys().collect();
+    assert_eq!(files.len(), 4, "{files:?}");
+}
+
+#[test]
+fn a_cargo_config_in_run_is_refused_at_dispatch() {
+    for name in ["config.toml", "config"] {
+        let fake = FakeInputs::new();
+        let file = fake.layout.run.join(".cargo").join(name);
+        plant(&file);
+        fake.refused(CHECK_CARGO_CONFIG, &file);
+    }
+}
+
+#[test]
+fn a_cargo_config_in_an_ancestor_of_run_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let between = fake.layout.root.join("a");
+    assert!(fake.layout.run.starts_with(&between) && between != fake.layout.run);
+    let file = between.join(".cargo").join("config.toml");
+    plant(&file);
+    fake.refused(CHECK_CARGO_CONFIG, &file);
+}
+
+#[test]
+fn a_dangling_link_as_a_cargo_config_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let file = fake.layout.run.join(".cargo").join("config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let target = fake.layout.root.join("nothing-here");
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert!(!file.exists(), "the link dangles");
+    fake.refused(CHECK_CARGO_CONFIG, &file);
+}
+
+#[test]
+fn a_config_in_cargo_home_is_refused_at_dispatch() {
+    for name in ["config.toml", "config"] {
+        let fake = FakeInputs::new();
+        let file = fake.layout.cargo_home().join(name);
+        plant(&file);
+        fake.refused(CHECK_CARGO_CONFIG, &file);
+    }
+}
+
+#[test]
+fn a_job_with_no_recorded_package_digests_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let job = FixtureJob {
+        layout: fake.layout.clone(),
+        toolchain: fake.toolchain.clone(),
+        package: None,
+    };
+    let err = job.check_dispatch().unwrap_err();
+    assert!(
+        err.contains(&format!("dispatch check {CHECK_PACKAGE}:"))
+            && err.contains(&fake.layout.pkg.display().to_string()),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_build_script_or_a_linked_src_folder_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let build = fake.layout.pkg.join("build.rs");
+    fs::write(&build, "fn main() {}\n").unwrap();
+    fake.refused(CHECK_PACKAGE, &build);
+
+    let fake = FakeInputs::new();
+    let src = fake.layout.pkg.join("src");
+    let moved = fake.layout.root.join("real-src");
+    fs::rename(&src, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &src).unwrap();
+    fake.refused(CHECK_PACKAGE, &src);
+}
+
+/// The error names `tool`, its reviewed digest and the digest its bytes give now.
+fn names_both_digests(err: &str, tool: &Path, reviewed: &str) {
+    let found = sha256_file(tool).unwrap();
+    assert_ne!(found, reviewed);
+    assert!(
+        err.contains(&tool.display().to_string())
+            && err.contains(&format!("expected SHA-256 {reviewed}"))
+            && err.contains(&format!("found {found}")),
+        "{err}"
+    );
+}
+
+fn select(toolchain: &mut Toolchain, tool: Tool) -> (PathBuf, &mut String) {
+    match tool {
+        Tool::Rustc => (toolchain.rustc(), &mut toolchain.rustc_sha256),
+        Tool::Cargo => (toolchain.cargo(), &mut toolchain.cargo_sha256),
+    }
+}
+
+/// The reviewed digests `toolchain` carries, as the config would give them.
+fn reviewed_of(toolchain: &Toolchain) -> ReviewedDigests {
+    ReviewedDigests {
+        rustc: toolchain.rustc_sha256.clone(),
+        cargo: toolchain.cargo_sha256.clone(),
+    }
+}
+
+/// Through [`Toolchain::from_sysroot`], the part of [`Toolchain::pin`] after the sysroot probe,
+/// on the fake sysroot, so no binary runs.
+#[test]
+fn a_binary_that_differs_from_its_reviewed_digest_is_refused_at_the_pin() {
+    for tool in [Tool::Rustc, Tool::Cargo] {
+        let fake = FakeInputs::new();
+        let tc = fake.toolchain.tc.clone();
+        let reviewed = reviewed_of(&fake.toolchain);
+        assert_eq!(
+            Toolchain::from_sysroot(&tc, &reviewed),
+            Ok(fake.toolchain.clone())
+        );
+
+        // Bytes changed after the review.
+        let mut toolchain = fake.toolchain.clone();
+        let (path, digest) = select(&mut toolchain, tool);
+        let digest = digest.clone();
+        fs::write(&path, "another binary").unwrap();
+        let err = Toolchain::from_sysroot(&tc, &reviewed).unwrap_err();
+        names_both_digests(&err, &path, &digest);
+
+        // A reviewed digest that these bytes never had.
+        let fake = FakeInputs::new();
+        let tc = fake.toolchain.tc.clone();
+        let mut toolchain = fake.toolchain.clone();
+        let (path, digest) = select(&mut toolchain, tool);
+        *digest = "0".repeat(64);
+        let err = Toolchain::from_sysroot(&tc, &reviewed_of(&toolchain)).unwrap_err();
+        names_both_digests(&err, &path, &"0".repeat(64));
+    }
+}
+
+#[test]
+fn a_binary_that_differs_from_its_reviewed_digest_is_refused_at_dispatch() {
+    for tool in [Tool::Rustc, Tool::Cargo] {
+        let mut fake = FakeInputs::new();
+        let (path, reviewed) = select(&mut fake.toolchain, tool);
+        let reviewed = reviewed.clone();
+        fs::write(&path, "another binary").unwrap();
+        fake.refused(CHECK_TOOLCHAIN, &path);
+        names_both_digests(&fake.check().unwrap_err(), &path, &reviewed);
+
+        let mut fake = FakeInputs::new();
+        let (path, reviewed) = select(&mut fake.toolchain, tool);
+        *reviewed = "0".repeat(64);
+        fake.refused(CHECK_TOOLCHAIN, &path);
+        names_both_digests(&fake.check().unwrap_err(), &path, &"0".repeat(64));
+    }
+}
+
+#[test]
+fn a_binary_that_is_no_longer_a_regular_file_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let rustc = fake.toolchain.rustc();
+    let moved = fake.layout.root.join("real-rustc");
+    fs::rename(&rustc, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &rustc).unwrap();
+    fake.refused(CHECK_TOOLCHAIN, &rustc);
+}
+
+#[test]
+fn a_changed_package_file_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let lock = fake.layout.pkg.join("Cargo.lock");
+    fs::write(&lock, "version = 3\n").unwrap();
+    fake.refused(CHECK_PACKAGE, &lock);
+
+    let fake = FakeInputs::new();
+    let inner = fake.layout.pkg.join("src").join("inner").join("mod.rs");
+    fs::write(&inner, "pub fn two() {}\n").unwrap();
+    fake.refused(CHECK_PACKAGE, &inner);
+}
+
+#[test]
+fn an_added_or_removed_src_file_is_refused_at_dispatch() {
+    let fake = FakeInputs::new();
+    let added = fake.layout.pkg.join("src").join("extra.rs");
+    fs::write(&added, "").unwrap();
+    fake.refused(CHECK_PACKAGE, &added);
+
+    let fake = FakeInputs::new();
+    let removed = fake.layout.pkg.join("src").join("inner").join("mod.rs");
+    fs::remove_file(&removed).unwrap();
+    fake.refused(CHECK_PACKAGE, &removed);
+}
+
+#[test]
+fn a_job_without_fixture_rustc_in_its_config_is_never_made() {
+    let config = Config::parse(crate::heavy_queue::config::tests::GOOD).unwrap();
+    assert_eq!(config.fixture_rustc, None);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let err = FixtureJob::from_config(&config, &root, &root.join("run")).unwrap_err();
+    assert!(err.contains("fixture_rustc"), "{err}");
+    assert!(!root.join("pkg").exists(), "nothing was made");
+}
+
+/// The parsed config with the three fixture keys set, each line present only when given.
+fn fixture_config(
+    rustc: Option<&Path>,
+    rustc_sha: Option<&str>,
+    cargo_sha: Option<&str>,
+) -> Config {
+    let mut text = String::new();
+    if let Some(rustc) = rustc {
+        text.push_str(&format!("fixture_rustc = \"{}\"\n", rustc.display()));
+    }
+    if let Some(digest) = rustc_sha {
+        text.push_str(&format!("fixture_rustc_sha256 = \"{digest}\"\n"));
+    }
+    if let Some(digest) = cargo_sha {
+        text.push_str(&format!("fixture_cargo_sha256 = \"{digest}\"\n"));
+    }
+    text.push_str(crate::heavy_queue::config::tests::GOOD);
+    Config::parse(&text).unwrap()
+}
+
+#[test]
+fn a_job_without_a_reviewed_digest_in_its_config_is_never_made() {
+    let fake = FakeInputs::new();
+    let rustc = fake.toolchain.rustc();
+    let (rs, cs) = (
+        fake.toolchain.rustc_sha256.as_str(),
+        fake.toolchain.cargo_sha256.as_str(),
+    );
+    for (config, key) in [
+        (
+            fixture_config(Some(rustc.as_path()), None, Some(cs)),
+            "fixture_rustc_sha256",
+        ),
+        (
+            fixture_config(Some(rustc.as_path()), Some(rs), None),
+            "fixture_cargo_sha256",
+        ),
+        (
+            fixture_config(Some(rustc.as_path()), None, None),
+            "fixture_rustc_sha256",
+        ),
+        (fixture_config(None, Some(rs), Some(cs)), "fixture_rustc"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let err = FixtureJob::from_config(&config, &root, &root.join("run")).unwrap_err();
+        assert!(err.contains(&format!("`{key}`")), "{key}: {err}");
+        assert!(!root.join("pkg").exists(), "{key}: something was made");
+    }
+
+    // A digest that bypassed the parse is still refused, naming its key.
+    let mut config = fixture_config(Some(rustc.as_path()), Some(rs), Some(cs));
+    config.fixture_cargo_sha256 = Some(cs.to_uppercase());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let err = FixtureJob::from_config(&config, &root, &root.join("run")).unwrap_err();
+    assert!(
+        err.contains("`fixture_cargo_sha256`") && err.contains("64 lowercase hex"),
+        "{err}"
+    );
+    assert!(!root.join("pkg").exists(), "something was made");
+}
+
+#[test]
+fn a_configured_rustc_that_differs_from_its_reviewed_digest_is_refused_before_anything_is_made() {
+    // The fake rustc is never run: the digest check comes first.
+    let fake = FakeInputs::new();
+    let rustc = fake.toolchain.rustc();
+    let wrong = "0".repeat(64);
+    let config = fixture_config(
+        Some(rustc.as_path()),
+        Some(&wrong),
+        Some(&fake.toolchain.cargo_sha256),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let err = FixtureJob::from_config(&config, &root, &root.join("run")).unwrap_err();
+    names_both_digests(&err, &rustc, &wrong);
+    assert!(!root.join("pkg").exists(), "something was made");
+    assert!(!root.join("run").exists(), "something was made");
 }

@@ -13,7 +13,29 @@
 //! `CARGO_NET_OFFLINE=true`, `CARGO_INCREMENTAL=0`, `CARGO_TERM_COLOR=never` and `LANG=C`, its own
 //! process group, stdin null, and stdout and stderr on one pipe whose write end the runner drops
 //! at once. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc` and `bin/cargo` must
-//! be regular files at exactly those canonical paths and report release 1.99.0.
+//! be regular files at exactly those canonical paths, give the SHA-256 digests a person reviewed,
+//! and report release 1.99.0.
+//!
+//! The pinned rustc comes from the service config's `fixture_rustc` key, and the reviewed
+//! digests from its `fixture_rustc_sha256` and `fixture_cargo_sha256` keys, through
+//! [`FixtureJob::from_config`]. Nothing is looked up through `PATH`, and with any of the three
+//! keys unset no job is made. The configured rustc's digest is checked before it first runs, and
+//! both binaries' digests before either reports its version: a mismatch refuses the pin and names
+//! the binary, the reviewed digest and the digest found. The digests are checked again before the
+//! lock file is generated and at every dispatch, and only there: the commands tests run beside
+//! the job ([`FixtureJob::sandboxed`], [`FixtureJob::unsandboxed`]) recheck nothing, and a
+//! same-user writer can still change a binary between a check and its run.
+//!
+//! # The dispatch check
+//!
+//! Every start rechecks the job's inputs through [`check_inputs`], before it spawns anything and
+//! before it records a child: no Cargo config file exists in `RUN`, in any ancestor of `RUN` or in
+//! `RUN/cargo-home` (a dangling link counts as one); `TC/bin/rustc` and `TC/bin/cargo` are still
+//! regular files at their canonical paths inside `TC`, with their reviewed digests; and
+//! `PKG/Cargo.toml`, `PKG/Cargo.lock`, any `PKG/build.rs` and the files under a real `PKG/src`
+//! folder are still the same set with the digests recorded once the package was written. A
+//! failure is the start's error, which fails the run with its slot held and nothing spawned. A
+//! same-user writer can still change an input between the check and the spawn.
 //!
 //! # The profile
 //!
@@ -21,8 +43,9 @@
 //! points, and the syscalls and fcntl commands dyld needs); `bsd.sb` and `system.sb` never are.
 //! No network. Exec of the two pinned binaries only. Every path comes in as its own `-D`
 //! parameter, canonical, absolute, non-empty and of `[A-Za-z0-9/_.-]` only; nothing is joined
-//! inside the profile. Reads: `TC`, `PKG`, `RUN`, `/usr/lib`, `/System/Library` and three device
-//! files; metadata and existence only for each ancestor folder of `RUN`, `PKG` and `TC`. Writes:
+//! inside the profile. Reads: `TC`, `PKG`, `RUN`, `/usr/lib`, `/System/Library`, three device
+//! files and `/private/etc/ssl/openssl.cnf`, which this toolchain's cargo was seen to need on this
+//! machine; metadata and existence only for each ancestor folder of `RUN`, `PKG` and `TC`. Writes:
 //! `PKG/target`, `RUN/tmp` and `RUN/cargo-home`. After those allows come denies of every Cargo
 //! config file Cargo would read: `.cargo/config.toml` and `.cargo/config` in `RUN` and each of its
 //! ancestors, and `config.toml` and `config` in `RUN/cargo-home`. That the later deny wins is not
@@ -55,7 +78,18 @@
 //!
 //! One owner thread per run owns its kqueue, its `waitpid` and its one possible `kill`. A cancel
 //! ([`Runner::cancel`]) only triggers an `EVFILT_USER` event on that kqueue; the output reader
-//! triggers another at end of file. Before `start` returns, the child's pid, process group and
+//! triggers another at end of file. The kqueue's `EINTR` retries keep the wait's first deadline.
+//!
+//! A cancel and the run's own completion race on one [`Decision`], under one lock, and the first
+//! to take it wins. A cancel that wins returns ok, and the run ends cancelled whatever the owner
+//! sees after, its event read or not, with the observed exit code kept apart. The owner gathers
+//! its evidence (the reap, the end-of-file wait and the group scan) whether or not a cancel won,
+//! then takes the decision as it begins choosing the end; from then on completion has won, a
+//! cancel returns an error saying the run already finished, and the run ends as completion
+//! decides. So a cancel never returns ok for a run that then ends any other way. A cancelled end
+//! still names the run's own held reason after `cancelled` when its evidence would keep the
+//! claim too, and a panic after the reap keeps the exit code. Only a cancel the decision accepted
+//! leads the owner to signal. Before `start` returns, the child's pid, process group and
 //! start time are recorded through [`Completion::spawned`]. If that record fails, `start` still
 //! returns ok, so no early end is published; the owner sends the leader one SIGTERM, reaps it and
 //! reports `spawn-unrecorded` with the claim held.
@@ -77,13 +111,15 @@
 //!
 //! Two known liveness limits, both safe because the claim stays held: when the exit watch or the
 //! kqueue fails (other than ESRCH), the owner skips its event loop and blocks in `waitpid`, so it
-//! cannot act on a cancel and a hung cargo pins it; and when the owner thread cannot be spawned,
+//! cannot signal on a cancel (an accepted one still ends the run cancelled) and a hung cargo pins
+//! it; and when the owner thread cannot be spawned,
 //! the owner runs inside `start` and blocks the scheduler for the whole build.
 //!
 //! The syscalls go through [`Sys`], so unit tests drive identity mismatches, late exits, scan
 //! failures and an owner that panics with no process at all.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -95,12 +131,13 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use super::config::{Config, valid_sha256};
 use super::service::{Completion, Runner, StartRun};
 use super::store::RunId;
 
@@ -118,6 +155,11 @@ pub const WATCH_UNCERTAIN: &str = "watch-uncertain";
 pub const SPAWN_UNRECORDED: &str = "spawn-unrecorded";
 pub const CANCELLED: &str = "cancelled";
 pub const OWNER_FAILED: &str = "owner-failed";
+
+/// The dispatch checks, as a start error names them.
+pub const CHECK_CARGO_CONFIG: &str = "cargo-config";
+pub const CHECK_TOOLCHAIN: &str = "toolchain";
+pub const CHECK_PACKAGE: &str = "package";
 
 /// Every sysctl name the profile lets the job read; the module doc lists the same names.
 pub const SYSCTL_NAMES: &[&str] = &[
@@ -312,7 +354,29 @@ impl Layout {
     }
 }
 
-/// The pinned toolchain: its canonical sysroot and the digests of its two binaries.
+/// The SHA-256 digests a person reviewed for the two pinned binaries, as the service config's
+/// `fixture_rustc_sha256` and `fixture_cargo_sha256` give them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedDigests {
+    pub rustc: String,
+    pub cargo: String,
+}
+
+/// `tool`'s bytes give the `reviewed` SHA-256. The error names the binary, the reviewed digest
+/// and the digest found.
+pub fn check_digest(tool: &Path, reviewed: &str) -> Result<(), String> {
+    let found = sha256_file(tool)?;
+    if found != reviewed {
+        return Err(format!(
+            "{} does not match its reviewed digest: expected SHA-256 {reviewed}, found {found}",
+            tool.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The pinned toolchain: its canonical sysroot and the reviewed digests of its two binaries,
+/// which their bytes matched at the pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toolchain {
     pub tc: PathBuf,
@@ -329,24 +393,42 @@ impl Toolchain {
         self.tc.join("bin").join("cargo")
     }
 
+    /// Both binaries' bytes still give the reviewed digests this toolchain carries.
+    pub fn check_digests(&self) -> Result<(), String> {
+        check_digest(&self.rustc(), &self.rustc_sha256)?;
+        check_digest(&self.cargo(), &self.cargo_sha256)
+    }
+
     /// Pins the toolchain of `rustc`, an absolute path that is never looked up through `PATH`:
-    /// its sysroot, canonical, is `TC`; `TC/bin/rustc` and `TC/bin/cargo` must be regular files
-    /// at exactly those canonical paths, so neither is a proxy, and must report the pinned
-    /// release. Every probe runs with a cleared environment and the layout's folders.
-    pub fn pin(rustc: &Path, layout: &Layout) -> Result<Self, String> {
+    /// `rustc` must give the reviewed rustc digest before it runs; its sysroot must pass
+    /// [`Toolchain::from_sysroot`]; then both binaries must report the pinned release. Every probe
+    /// runs with a cleared environment and the layout's folders.
+    pub fn pin(rustc: &Path, reviewed: &ReviewedDigests, layout: &Layout) -> Result<Self, String> {
         if !rustc.is_absolute() {
             return Err(format!(
                 "the pinned rustc {} is not absolute",
                 rustc.display()
             ));
         }
+        check_digest(rustc, &reviewed.rustc)?;
         let sysroot = probe(rustc, &["--print", "sysroot"], layout, None)?;
-        let tc = canonical(Path::new(sysroot.trim()))?;
+        let pinned = Self::from_sysroot(Path::new(sysroot.trim()), reviewed)?;
+        let rustc_vv = probe(&pinned.rustc(), &["-vV"], layout, Some(&pinned.tc))?;
+        let cargo_v = probe(&pinned.cargo(), &["-V"], layout, Some(&pinned.tc))?;
+        check_versions(&rustc_vv, &cargo_v)?;
+        Ok(pinned)
+    }
+
+    /// The toolchain at `sysroot`, made canonical as `TC`: `TC/bin/rustc` and `TC/bin/cargo`
+    /// must be regular files at exactly those canonical paths, so neither is a proxy, and must
+    /// give the `reviewed` digests, which the toolchain then carries. Nothing runs.
+    pub fn from_sysroot(sysroot: &Path, reviewed: &ReviewedDigests) -> Result<Self, String> {
+        let tc = canonical(sysroot)?;
         check_path(&tc)?;
         let pinned = Self {
             tc,
-            rustc_sha256: String::new(),
-            cargo_sha256: String::new(),
+            rustc_sha256: reviewed.rustc.clone(),
+            cargo_sha256: reviewed.cargo.clone(),
         };
         for tool in [pinned.rustc(), pinned.cargo()] {
             let meta = fs::symlink_metadata(&tool)
@@ -358,14 +440,8 @@ impl Toolchain {
                 meta.file_type().is_file(),
             )?;
         }
-        let rustc_vv = probe(&pinned.rustc(), &["-vV"], layout, Some(&pinned.tc))?;
-        let cargo_v = probe(&pinned.cargo(), &["-V"], layout, Some(&pinned.tc))?;
-        check_versions(&rustc_vv, &cargo_v)?;
-        Ok(Self {
-            rustc_sha256: sha256_file(&pinned.rustc())?,
-            cargo_sha256: sha256_file(&pinned.cargo())?,
-            ..pinned
-        })
+        pinned.check_digests()?;
+        Ok(pinned)
     }
 }
 
@@ -410,6 +486,143 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// The digest of `path`, which must be a regular file itself, never a link to one.
+fn regular_digest(path: &Path) -> Result<String, String> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    sha256_file(path)
+}
+
+/// The SHA-256 of every package input the job builds from, by path: `PKG/Cargo.toml`,
+/// `PKG/Cargo.lock`, `PKG/build.rs` when it exists, since Cargo builds it unasked, and every
+/// file under `PKG/src`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PackageDigests {
+    pub files: BTreeMap<PathBuf, String>,
+}
+
+impl PackageDigests {
+    /// Reads the digests as the files are now. `src` itself must be a real folder, and anything
+    /// under it that is neither a folder nor a regular file is refused, so no link can point the
+    /// build elsewhere.
+    pub fn read(pkg: &Path) -> Result<Self, String> {
+        let mut files = BTreeMap::new();
+        for file in [pkg.join("Cargo.toml"), pkg.join("Cargo.lock")] {
+            let digest = regular_digest(&file)?;
+            files.insert(file, digest);
+        }
+        let build = pkg.join("build.rs");
+        match fs::symlink_metadata(&build) {
+            Ok(_) => {
+                let digest = regular_digest(&build)?;
+                files.insert(build, digest);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", build.display())),
+        }
+        let src = pkg.join("src");
+        let src_meta = fs::symlink_metadata(&src)
+            .map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+        if !src_meta.is_dir() {
+            return Err(format!("{} is not a folder", src.display()));
+        }
+        let mut todo = vec![src];
+        while let Some(dir) = todo.pop() {
+            let entries =
+                fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+            for entry in entries {
+                let path = entry
+                    .map_err(|e| format!("cannot list {}: {e}", dir.display()))?
+                    .path();
+                let meta = fs::symlink_metadata(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                if meta.is_dir() {
+                    todo.push(path);
+                } else {
+                    let digest = regular_digest(&path)?;
+                    files.insert(path, digest);
+                }
+            }
+        }
+        Ok(Self { files })
+    }
+}
+
+/// Why `path` counts as present, or `None` when nothing is there. A dangling link is present,
+/// and so is a path whose lookup fails for any reason but absence, so the check fails closed.
+fn present(path: &Path) -> Option<String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Some(format!("{} exists", path.display())),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(e) => Some(format!("{} cannot be checked ({e})", path.display())),
+    }
+}
+
+/// The dispatch check: every Cargo config file Cargo would read from `layout` is absent, the two
+/// pinned binaries of `toolchain` still give their reviewed digests, and the package matches
+/// `package`. The error
+/// names the check and the path.
+pub fn check_inputs(
+    layout: &Layout,
+    toolchain: &Toolchain,
+    package: &PackageDigests,
+) -> Result<(), String> {
+    let mut configs = Vec::new();
+    for dir in layout.run.ancestors() {
+        configs.push(dir.join(".cargo").join("config.toml"));
+        configs.push(dir.join(".cargo").join("config"));
+    }
+    configs.push(layout.cargo_home().join("config.toml"));
+    configs.push(layout.cargo_home().join("config"));
+    if let Some(found) = configs.iter().find_map(|file| present(file)) {
+        return Err(format!("dispatch check {CHECK_CARGO_CONFIG}: {found}"));
+    }
+    let toolchain_err = |e: String| format!("dispatch check {CHECK_TOOLCHAIN}: {e}");
+    for (tool, reviewed) in [
+        (toolchain.rustc(), &toolchain.rustc_sha256),
+        (toolchain.cargo(), &toolchain.cargo_sha256),
+    ] {
+        let meta = fs::symlink_metadata(&tool)
+            .map_err(|e| toolchain_err(format!("cannot read {}: {e}", tool.display())))?;
+        check_tool_path(
+            &toolchain.tc,
+            &tool,
+            &canonical(&tool).map_err(toolchain_err)?,
+            meta.file_type().is_file(),
+        )
+        .map_err(toolchain_err)?;
+        check_digest(&tool, reviewed).map_err(toolchain_err)?;
+    }
+    let package_err = |e: String| format!("dispatch check {CHECK_PACKAGE}: {e}");
+    let now = PackageDigests::read(&layout.pkg).map_err(package_err)?;
+    if let Some(gone) = package.files.keys().find(|f| !now.files.contains_key(*f)) {
+        return Err(package_err(format!("{} was removed", gone.display())));
+    }
+    for (file, digest) in &now.files {
+        match package.files.get(file) {
+            None => return Err(package_err(format!("{} was added", file.display()))),
+            Some(recorded) if recorded != digest => {
+                return Err(package_err(format!(
+                    "{} has SHA-256 {digest}, not {recorded} as recorded",
+                    file.display()
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// The cleared environment every fixture process gets; `PATH` and `RUSTC` only once `TC` is
@@ -546,8 +759,9 @@ impl ProfileInputs {
                 "  (subpath \"/usr/lib\")",
                 "  (subpath \"/System/Library\")",
                 "  (literal \"/dev/null\")",
-                // Cargo's system TLS library reads this at start and stops when it is refused;
-                // it ignores OPENSSL_CONF.
+                // Observed for this toolchain's cargo on this machine only: the read was refused
+                // at start and the build stopped, and OPENSSL_CONF=/dev/null did not avoid the
+                // read. Not a claim about every library a cargo can link.
                 "  (literal \"/private/etc/ssl/openssl.cnf\")",
                 "  (literal \"/dev/urandom\")",
                 "  (literal \"/dev/random\"))",
@@ -587,16 +801,86 @@ pub enum Tool {
 pub struct FixtureJob {
     layout: Layout,
     toolchain: Toolchain,
+    /// Recorded once the package is written; every dispatch rechecks against it.
+    package: Option<PackageDigests>,
 }
 
 impl FixtureJob {
-    /// Makes the layout, pins the toolchain of `rustc` and writes the profile read-only.
-    pub fn prepare(rustc: &Path, root: &Path, run: &Path) -> Result<Self, String> {
+    /// Makes the layout, pins the toolchain of the rustc that `config` names in `fixture_rustc`
+    /// against the reviewed digests in `fixture_rustc_sha256` and `fixture_cargo_sha256`, and
+    /// writes the profile read-only. With any of the three keys unset or a digest malformed, or
+    /// when the configured rustc's bytes differ from its reviewed digest, it refuses before making
+    /// anything: the rustc is never looked up through `PATH` or guessed, and no digest is taken
+    /// from the binary itself.
+    pub fn from_config(config: &Config, root: &Path, run: &Path) -> Result<Self, String> {
+        let rustc = config.fixture_rustc.as_deref().ok_or_else(|| {
+            "the service config sets no `fixture_rustc`, so the fixture has no pinned rustc"
+                .to_string()
+        })?;
+        let digest = |key: &str, value: &Option<String>| match value {
+            Some(digest) if valid_sha256(digest) => Ok(digest.clone()),
+            Some(digest) => Err(format!(
+                "the service config's `{key}` {digest:?} is not a SHA-256 of 64 lowercase hex \
+                 digits"
+            )),
+            None => Err(format!(
+                "the service config sets no `{key}`, so the pinned binaries have no reviewed \
+                 digest"
+            )),
+        };
+        let reviewed = ReviewedDigests {
+            rustc: digest("fixture_rustc_sha256", &config.fixture_rustc_sha256)?,
+            cargo: digest("fixture_cargo_sha256", &config.fixture_cargo_sha256)?,
+        };
+        Self::prepare(rustc, &reviewed, root, run)
+    }
+
+    fn prepare(
+        rustc: &Path,
+        reviewed: &ReviewedDigests,
+        root: &Path,
+        run: &Path,
+    ) -> Result<Self, String> {
+        // Before the layout, so a rustc whose bytes were not reviewed leaves nothing made.
+        check_digest(rustc, &reviewed.rustc)?;
         let layout = Layout::create(root, run)?;
-        let toolchain = Toolchain::pin(rustc, &layout)?;
-        let job = Self { layout, toolchain };
+        let toolchain = Toolchain::pin(rustc, reviewed, &layout)?;
+        let job = Self {
+            layout,
+            toolchain,
+            package: None,
+        };
         job.write_profile()?;
         Ok(job)
+    }
+
+    /// Records the digests of the package inputs, which every dispatch then rechecks. Called once
+    /// `PKG/Cargo.toml`, `PKG/Cargo.lock` and `PKG/src` are written; a job with none recorded
+    /// refuses every dispatch. It records once only, so a later change cannot be recorded over.
+    pub fn record_package(&mut self) -> Result<(), String> {
+        if self.package.is_some() {
+            return Err(format!(
+                "the package digests for {} are already recorded",
+                self.layout.pkg.display()
+            ));
+        }
+        self.package = Some(PackageDigests::read(&self.layout.pkg)?);
+        Ok(())
+    }
+
+    pub fn package(&self) -> Option<&PackageDigests> {
+        self.package.as_ref()
+    }
+
+    /// [`check_inputs`] against what this job recorded.
+    pub fn check_dispatch(&self) -> Result<(), String> {
+        let package = self.package.as_ref().ok_or_else(|| {
+            format!(
+                "dispatch check {CHECK_PACKAGE}: no digests were recorded for {}",
+                self.layout.pkg.display()
+            )
+        })?;
+        check_inputs(&self.layout, &self.toolchain, package)
     }
 
     pub fn layout(&self) -> &Layout {
@@ -638,7 +922,7 @@ impl FixtureJob {
     }
 
     /// `tool` with `args` under the profile, with the fixture's cwd, environment and own process
-    /// group, and stdin null.
+    /// group, and stdin null. Unlike a dispatch, it rechecks no digest.
     pub fn sandboxed<S: AsRef<OsStr>>(&self, tool: Tool, args: &[S]) -> Result<Command, String> {
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         cmd.arg("-f").arg(self.layout.profile());
@@ -686,8 +970,10 @@ impl FixtureJob {
         self.sandboxed(Tool::Cargo, &self.build_args())
     }
 
-    /// Writes `PKG/Cargo.lock` with the pinned cargo, outside the sandbox, with cwd `PKG`.
+    /// Writes `PKG/Cargo.lock` with the pinned cargo, outside the sandbox, with cwd `PKG`, once
+    /// both binaries still give their reviewed digests.
     pub fn generate_lockfile(&self) -> Result<(), String> {
+        self.toolchain.check_digests()?;
         let out = self
             .unsandboxed(Tool::Cargo, &["generate-lockfile", "--offline"])
             .current_dir(&self.layout.pkg)
@@ -739,12 +1025,70 @@ pub(crate) enum Wait {
     NotExited,
 }
 
+/// Which of a cancel and the run's own completion decides how the run ends. Both take the one
+/// lock and the first wins: an accepted cancel ends the run cancelled whatever the owner sees
+/// after, and once the owner has settled on completion every cancel is refused. So a cancel never
+/// returns ok for a run that then ends any other way.
+#[derive(Debug, Default)]
+pub(crate) struct Decision {
+    state: Mutex<Decided>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Decided {
+    #[default]
+    Open,
+    Cancelled,
+    Completed,
+}
+
+impl Decision {
+    /// Accepts a cancel unless completion has won, and posts it to the owner through `post` under
+    /// the same lock, so the owner cannot settle between the two. A post that fails leaves the run
+    /// undecided, so its error is the whole answer. A cancel of a run already cancelled is
+    /// accepted and posts nothing more.
+    pub(crate) fn cancel(&self, post: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
+        let mut state = self.lock();
+        match *state {
+            Decided::Cancelled => Ok(()),
+            Decided::Completed => Err("the run already finished, so the cancel is refused".into()),
+            Decided::Open => {
+                post().map_err(|e| format!("cannot post the cancel: {e}"))?;
+                *state = Decided::Cancelled;
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether a cancel was accepted; once true it stays true.
+    pub(crate) fn cancelled(&self) -> bool {
+        *self.lock() == Decided::Cancelled
+    }
+
+    /// The owner's decision as it begins choosing the run's end: true when a cancel already won;
+    /// otherwise completion wins now and every later cancel is refused.
+    pub(crate) fn settle(&self) -> bool {
+        let mut state = self.lock();
+        if *state == Decided::Open {
+            *state = Decided::Completed;
+        }
+        *state == Decided::Cancelled
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Decided> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The syscalls an owner makes, so tests can stand in for the kernel. Errors are errnos.
 pub(crate) trait Sys {
     fn own_pid(&self) -> i32;
+    /// The run's [`Decision`], shared with whatever posts its cancels.
+    fn decision(&self) -> &Decision;
     /// Registers `NOTE_EXIT | NOTE_EXITSTATUS` for `pid`.
     fn watch_exit(&mut self, pid: i32) -> Result<(), i32>;
-    /// The next event; `None` once `timeout` passes. `None` as the timeout blocks.
+    /// The next event; `None` once `timeout` passes, measured from the call, so an EINTR retry
+    /// waits only for what is left. `None` as the timeout blocks.
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32>;
     /// A blocking `waitpid(pid, 0)`, retried on EINTR.
     fn reap(&mut self, pid: i32) -> Result<Wait, i32>;
@@ -793,6 +1137,13 @@ pub(crate) enum Final {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Owned {
     pub(crate) end: Final,
+    /// Why the run's own evidence keeps the claim, whether or not a cancel won; `None` only when
+    /// A1 to A3 all held.
+    pub(crate) held: Option<&'static str>,
+    /// Nothing of the run is seen still running: the leader was reaped, the output reached end of
+    /// file and the group scan was clean. A run that is not quiet may have a child still using its
+    /// folders.
+    pub(crate) quiet: bool,
     /// The output reader reached end of file, so it can be joined.
     pub(crate) eof: bool,
     pub(crate) signals: u32,
@@ -809,7 +1160,17 @@ struct Seen {
 /// Where a run reports to; the service's [`Completion`] in production.
 pub(crate) trait Report: Send {
     fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> Result<(), String>;
-    fn finish(self: Box<Self>, end: Final);
+    /// Reports `end`; `held` is [`Owned::held`], which a cancelled end names too.
+    fn finish(self: Box<Self>, end: Final, held: Option<&'static str>);
+}
+
+/// The held reason of a cancelled run: `cancelled`, then the run's own reason when its evidence
+/// would keep the claim too, so an operator still sees why it is held.
+pub(crate) fn cancelled_reason(held: Option<&str>) -> String {
+    match held {
+        Some(reason) => format!("{CANCELLED}; {reason}"),
+        None => CANCELLED.to_string(),
+    }
 }
 
 impl Report for Completion {
@@ -817,13 +1178,13 @@ impl Report for Completion {
         Completion::spawned(self, pid, pgid, start_time)
     }
 
-    fn finish(self: Box<Self>, end: Final) {
+    fn finish(self: Box<Self>, end: Final, held: Option<&'static str>) {
         let done = *self;
         match end {
             Final::Released(code) => done.exited_released(code),
             Final::ExitHeld(code, reason) => done.exited_held(code, reason),
             Final::FailedHeld(reason) => done.failed_held(reason),
-            Final::Cancelled(code) => done.cancelled_held(code, CANCELLED),
+            Final::Cancelled(code) => done.cancelled_held(code, cancelled_reason(held)),
         }
     }
 }
@@ -911,7 +1272,19 @@ fn group_clean(sys: &mut dyn Sys, pgid: i32) -> bool {
 
 /// Owns one run from its spawn to its report: waits for the exit, cancels at most once, reaps,
 /// waits for end of file and scans the group, and says how the run ends.
+#[cfg(test)]
 pub(crate) fn own(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
+    own_noting(sys, w, eof_bound, &Cell::new(None))
+}
+
+/// [`own`], noting the exit code in `noted` as soon as the reap gives it, so an owner that panics
+/// after the reap still reports it.
+fn own_noting(
+    sys: &mut dyn Sys,
+    w: &Watch,
+    eof_bound: Duration,
+    noted: &Cell<Option<i32>>,
+) -> Owned {
     let mut seen = Seen::default();
     let mut uncertain = false;
     match w.watch {
@@ -926,8 +1299,9 @@ pub(crate) fn own(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
         match sys.next_event(None) {
             Ok(Some(Event::Exit)) => seen.exit = true,
             Ok(Some(Event::Eof)) => seen.eof = true,
+            // Signalled only for a cancel the decision accepted, never for the event alone.
             Ok(Some(Event::Cancel)) => {
-                if !seen.cancelled {
+                if !seen.cancelled && sys.decision().cancelled() {
                     seen.cancelled = true;
                     signal_leader(sys, w, &mut seen);
                 }
@@ -938,6 +1312,11 @@ pub(crate) fn own(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
     }
     // From here on nothing is signalled: once reaped, the pid may be reused.
     let waited = sys.reap(w.pid);
+    let code = match waited {
+        Ok(Wait::Exited(code)) => Some(code),
+        _ => None,
+    };
+    noted.set(code);
     let deadline = Instant::now() + eof_bound;
     while !seen.eof {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -951,54 +1330,92 @@ pub(crate) fn own(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
             Ok(None) | Err(_) => break,
         }
     }
-    let code = match waited {
-        Ok(Wait::Exited(code)) => Some(code),
-        _ => None,
+    let pgid = match w.identity {
+        Identity::Proven(info) => Some(info.pgid),
+        Identity::Mismatch | Identity::Unreadable => None,
     };
-    let end = if waited.is_err() {
+    // A3, read once and only after the reap and the end of file, cancel or not.
+    let clean_group = waited.is_ok() && seen.eof && pgid.is_some_and(|pgid| group_clean(sys, pgid));
+    let completed = completion(w, waited, code, seen.eof, uncertain, clean_group);
+    // Taken after all the evidence, so a cancel accepted at any moment before decides the end,
+    // its event read or not: it may sit behind the exit, or arrive during the reap, the
+    // end-of-file wait or the scan.
+    let end = if sys.decision().settle() {
+        Final::Cancelled(code)
+    } else {
+        completed.clone()
+    };
+    Owned {
+        end,
+        held: held_reason(&completed),
+        quiet: clean_group,
+        eof: seen.eof,
+        signals: seen.signals,
+    }
+}
+
+/// The reason `end` keeps the claim, or `None` for a release.
+fn held_reason(end: &Final) -> Option<&'static str> {
+    match end {
+        Final::Released(_) => None,
+        Final::ExitHeld(_, reason) | Final::FailedHeld(reason) => Some(*reason),
+        Final::Cancelled(_) => Some(CANCELLED),
+    }
+}
+
+/// The end the run's own evidence gives, with no cancel accepted; `clean_group` is A3.
+fn completion(
+    w: &Watch,
+    waited: Result<Wait, i32>,
+    code: Option<i32>,
+    eof: bool,
+    uncertain: bool,
+    clean_group: bool,
+) -> Final {
+    if waited.is_err() {
         Final::FailedHeld(NOT_OUR_CHILD)
     } else if w.identity == Identity::Mismatch {
-        // Never signalled, but an accepted cancel still ends cancelled, which keeps the claim.
+        // Never signalled; an accepted cancel of it still ends cancelled, through the decision.
         match code {
-            _ if seen.cancelled => Final::Cancelled(code),
             Some(code) => Final::ExitHeld(code, NOT_OUR_CHILD),
             None => Final::FailedHeld(NOT_OUR_CHILD),
         }
     } else if !w.recorded {
         Final::FailedHeld(SPAWN_UNRECORDED)
-    } else if seen.cancelled {
-        Final::Cancelled(code)
     } else if let Some(code) = code {
-        let pgid = match w.identity {
-            Identity::Proven(info) => Some(info.pgid),
-            Identity::Mismatch | Identity::Unreadable => None,
-        };
         if uncertain {
             Final::ExitHeld(code, WATCH_UNCERTAIN)
-        } else if !seen.eof {
+        } else if !eof {
             Final::ExitHeld(code, NO_EOF)
-        } else if !pgid.is_some_and(|pgid| group_clean(sys, pgid)) {
+        } else if !clean_group {
             Final::ExitHeld(code, GROUP_LIVE)
         } else {
             Final::Released(code)
         }
     } else {
         Final::FailedHeld(NOT_EXITED)
-    };
-    Owned {
-        end,
-        eof: seen.eof,
-        signals: seen.signals,
     }
 }
 
-/// [`own`] with a panic turned into an end that keeps the claim.
+/// [`own`] with a panic turned into an end that keeps the claim. It still goes through the
+/// decision, so a cancel accepted before the panic ends the run cancelled, with the exit code
+/// when the reap had given it.
 pub(crate) fn own_guarded(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
-    panic::catch_unwind(AssertUnwindSafe(|| own(sys, w, eof_bound))).unwrap_or(Owned {
-        end: Final::FailedHeld(OWNER_FAILED),
-        eof: false,
-        signals: 0,
-    })
+    let noted = Cell::new(None);
+    match panic::catch_unwind(AssertUnwindSafe(|| own_noting(sys, w, eof_bound, &noted))) {
+        Ok(owned) => owned,
+        Err(_) => Owned {
+            end: if sys.decision().settle() {
+                Final::Cancelled(noted.get())
+            } else {
+                Final::FailedHeld(OWNER_FAILED)
+            },
+            held: Some(OWNER_FAILED),
+            quiet: false,
+            eof: false,
+            signals: 0,
+        },
+    }
 }
 
 fn errno() -> i32 {
@@ -1087,23 +1504,28 @@ impl Kqueue {
     }
 }
 
-/// The real kernel, through one run's kqueue.
+/// The real kernel, through one run's kqueue, beside the run's decision.
 pub(crate) struct RealSys {
     kq: Arc<Kqueue>,
+    decision: Arc<Decision>,
     own: i32,
 }
 
 impl RealSys {
-    pub(crate) fn new(kq: Arc<Kqueue>) -> Self {
+    pub(crate) fn new(kq: Arc<Kqueue>, decision: Arc<Decision>) -> Self {
         // SAFETY: getpid takes no arguments.
         let own = unsafe { libc::getpid() };
-        Self { kq, own }
+        Self { kq, decision, own }
     }
 }
 
 impl Sys for RealSys {
     fn own_pid(&self) -> i32 {
         self.own
+    }
+
+    fn decision(&self) -> &Decision {
+        &self.decision
     }
 
     fn watch_exit(&mut self, pid: i32) -> Result<(), i32> {
@@ -1132,15 +1554,23 @@ impl Sys for RealSys {
     }
 
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32> {
-        let ts = timeout.map(|t| libc::timespec {
-            tv_sec: libc::time_t::try_from(t.as_secs()).unwrap_or(libc::time_t::MAX),
-            tv_nsec: libc::c_long::from(t.subsec_nanos()),
-        });
-        let ts_ptr: *const libc::timespec = match &ts {
-            Some(t) => t,
-            None => ptr::null(),
-        };
+        // One deadline for the whole call, so a retry after EINTR never starts the wait again.
+        let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         loop {
+            let left = match (timeout, deadline) {
+                (None, _) => None,
+                (Some(_), Some(at)) => Some(at.saturating_duration_since(Instant::now())),
+                // A timeout too far off for a deadline is waited whole each time.
+                (Some(t), None) => Some(t),
+            };
+            let ts = left.map(|t| libc::timespec {
+                tv_sec: libc::time_t::try_from(t.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_nsec: libc::c_long::from(t.subsec_nanos()),
+            });
+            let ts_ptr: *const libc::timespec = match &ts {
+                Some(t) => t,
+                None => ptr::null(),
+            };
             let mut out = kev(0, 0, 0, 0);
             // SAFETY: no changes, one live result slot, and a live timeout or none.
             let n = unsafe {
@@ -1308,6 +1738,20 @@ fn spawn_reader(
         })
 }
 
+/// A live run as a cancel reaches it: its owner's kqueue and its decision.
+#[derive(Clone)]
+struct Live {
+    kq: Arc<Kqueue>,
+    decision: Arc<Decision>,
+}
+
+impl Live {
+    /// Posts a cancel through the run's decision; see [`Decision::cancel`].
+    fn cancel(&self) -> Result<(), String> {
+        self.decision.cancel(|| self.kq.cancel())
+    }
+}
+
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
 struct OwnerTask {
     id: RunId,
@@ -1316,8 +1760,9 @@ struct OwnerTask {
     report: Box<dyn Report>,
     reader: JoinHandle<()>,
     eof_bound: Duration,
-    live: Arc<Mutex<HashMap<RunId, Arc<Kqueue>>>>,
+    live: Arc<Mutex<HashMap<RunId, Live>>>,
     detached: Arc<AtomicUsize>,
+    unquiet: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
 }
 
@@ -1330,13 +1775,16 @@ impl OwnerTask {
             // The pipe is still open somewhere, so its reader cannot end; it is counted instead.
             self.detached.fetch_add(1, Ordering::SeqCst);
         }
+        if !owned.quiet {
+            self.unquiet.fetch_add(1, Ordering::SeqCst);
+        }
         self.signals
             .fetch_add(owned.signals as usize, Ordering::SeqCst);
         self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
-        self.report.finish(owned.end);
+        self.report.finish(owned.end, owned.held);
     }
 }
 
@@ -1345,10 +1793,12 @@ impl OwnerTask {
 pub struct FixtureRunner {
     job: FixtureJob,
     eof_bound: Duration,
-    live: Arc<Mutex<HashMap<RunId, Arc<Kqueue>>>>,
+    live: Arc<Mutex<HashMap<RunId, Live>>>,
     owners: Mutex<Vec<JoinHandle<()>>>,
     outputs: Mutex<HashMap<RunId, PathBuf>>,
     detached: Arc<AtomicUsize>,
+    /// Runs that ended without proof that nothing of theirs still runs; see [`Owned::quiet`].
+    unquiet: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
 }
 
@@ -1361,6 +1811,7 @@ impl FixtureRunner {
             owners: Mutex::default(),
             outputs: Mutex::default(),
             detached: Arc::default(),
+            unquiet: Arc::default(),
             signals: Arc::default(),
         }
     }
@@ -1383,22 +1834,25 @@ impl FixtureRunner {
         self.signals.load(Ordering::SeqCst)
     }
 
-    /// Posts a cancel to every live run, so a test can end its children before its folders go.
+    /// Posts a cancel to every live run, so a test can end its children before its folders go. A
+    /// run whose completion already won ends as completion decides.
     pub fn cancel_live(&self) {
-        let live: Vec<Arc<Kqueue>> = self
+        let live: Vec<Live> = self
             .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .cloned()
             .collect();
-        for kq in live {
-            let _ = kq.cancel();
+        for run in live {
+            let _ = run.cancel();
         }
     }
 
     /// Waits up to `limit` for every owner thread to end, then joins each. An error names what is
-    /// still live: an owner, or an output reader whose pipe never closed.
+    /// or may still be live: an owner, an output reader whose pipe never closed, or a run that
+    /// ended without proof that its children are gone (its leader unreaped, its output open or its
+    /// group not cleanly scanned), whatever its decision.
     pub fn join_owners(&self, limit: Duration) -> Result<(), String> {
         let deadline = Instant::now() + limit;
         loop {
@@ -1427,15 +1881,30 @@ impl FixtureRunner {
                 .join()
                 .map_err(|_| "an owner thread panicked".to_string())?;
         }
+        let mut live = Vec::new();
         match self.detached.load(Ordering::SeqCst) {
-            0 => Ok(()),
-            n => Err(format!("{n} output readers never reached end of file")),
+            0 => {}
+            n => live.push(format!("{n} output readers never reached end of file")),
+        }
+        match self.unquiet.load(Ordering::SeqCst) {
+            0 => {}
+            n => live.push(format!(
+                "{n} runs ended without proof that nothing of theirs still runs"
+            )),
+        }
+        if live.is_empty() {
+            Ok(())
+        } else {
+            Err(live.join("; "))
         }
     }
 
     fn launch(&self, id: RunId, output: &Path, report: Box<dyn Report>) -> Result<(), String> {
+        // First, so a refused input leaves no kqueue, output file, reader or child behind.
+        self.job.check_dispatch()?;
         let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue: {e}"))?);
-        let mut sys = RealSys::new(Arc::clone(&kq));
+        let decision = Arc::new(Decision::default());
+        let mut sys = RealSys::new(Arc::clone(&kq), Arc::clone(&decision));
         check_children_kept(&mut sys)?;
         self.job.check_ready()?;
         if let Some(dir) = output.parent() {
@@ -1488,7 +1957,13 @@ impl FixtureRunner {
         self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, Arc::clone(&kq));
+            .insert(
+                id,
+                Live {
+                    kq: Arc::clone(&kq),
+                    decision,
+                },
+            );
         let task = Arc::new(Mutex::new(Some(OwnerTask {
             id,
             sys,
@@ -1503,6 +1978,7 @@ impl FixtureRunner {
             eof_bound: self.eof_bound,
             live: Arc::clone(&self.live),
             detached: Arc::clone(&self.detached),
+            unquiet: Arc::clone(&self.unquiet),
             signals: Arc::clone(&self.signals),
         })));
         let take = |task: &Mutex<Option<OwnerTask>>| {
@@ -1540,16 +2016,17 @@ impl Runner for FixtureRunner {
         self.launch(run.id, &run.output, Box::new(done))
     }
 
+    /// Ok only when the cancel won the run's decision, so the run then ends cancelled; an error
+    /// when the run is not live here, its completion already won, or the post failed.
     fn cancel(&self, id: RunId) -> Result<(), String> {
-        let kq = self
+        let live = self
             .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("run {id} is not live here"))?;
-        kq.cancel()
-            .map_err(|e| format!("cannot post the cancel of run {id}: {e}"))
+        live.cancel().map_err(|e| format!("run {id}: {e}"))
     }
 }
 

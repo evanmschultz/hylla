@@ -7,7 +7,22 @@
 //! or a Ghostty speedup.
 //!
 //! The pinned rustc is `HQ_FIXTURE_RUSTC` when set, else the `rustc` beside the cargo that built
-//! this test; the fixture refuses any toolchain that is not 1.99.0.
+//! this test. It reaches the fixture only through the parsed service config's `fixture_rustc` key,
+//! the route the service takes; the fixture refuses any toolchain that is not 1.99.0. The reviewed
+//! digests come from `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set, else the
+//! test computes them from the binaries it chose (the pinned rustc, and `bin/cargo` in that
+//! rustc's canonical sysroot, which is the cargo the fixture pins), so it is then its own reviewer
+//! and shows only that the digest route works, not that a person reviewed the bytes. A wrong
+//! digest in the config makes no job.
+//!
+//! When a teardown finds a run that may not have ended (a failed join, an output reader whose pipe
+//! never closed, or a run that ended without proof that nothing of it still runs), it keeps
+//! `ROOT` and the state folder on disk and prints their paths, since a child may still use them.
+//!
+//! The runner rechecks the job's inputs (Cargo config files, the pinned binaries' reviewed
+//! digests, the package's digests) at every dispatch, before any spawn, so a planted config fails
+//! the run with nothing spawned; the profile's own config denies are shown by running the build
+//! under it directly, and that test says on stderr which branch it saw.
 #![cfg(target_os = "macos")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,15 +32,19 @@ use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::Value;
 use tempfile::TempDir;
 use xtask::heavy_queue::Config;
-use xtask::heavy_queue::fixture_runner::{FixtureJob, FixtureRunner, Layout, Tool, sha256_file};
+use xtask::heavy_queue::config::valid_sha256;
+use xtask::heavy_queue::fixture_runner::{
+    CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, sha256_file,
+};
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::protocol::{self, Client, Op, Reply};
 use xtask::heavy_queue::request::{Facts, Request};
@@ -51,6 +70,111 @@ fn pinned_rustc() -> PathBuf {
     std::env::var_os("HQ_FIXTURE_RUSTC")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO")).with_file_name("rustc"))
+}
+
+/// The cargo the fixture pins: `bin/cargo` in the pinned rustc's canonical sysroot. The rustc
+/// runs for its sysroot only once its bytes give the reviewed rustc digest.
+fn pinned_cargo() -> &'static Path {
+    static CARGO: OnceLock<PathBuf> = OnceLock::new();
+    CARGO.get_or_init(|| {
+        let rustc = pinned_rustc();
+        check_digest(&rustc, &reviewed_rustc()).unwrap_or_else(|e| panic!("{e}"));
+        let out = Command::new(&rustc)
+            .args(["--print", "sysroot"])
+            .env_clear()
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run {} --print sysroot: {e}", rustc.display()));
+        assert!(
+            out.status.success(),
+            "{} --print sysroot failed with {}: {}",
+            rustc.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sysroot = String::from_utf8(out.stdout).expect("the sysroot path is UTF-8");
+        let tc = Path::new(sysroot.trim())
+            .canonicalize()
+            .unwrap_or_else(|e| panic!("cannot resolve the sysroot {}: {e}", sysroot.trim()));
+        tc.join("bin").join("cargo")
+    })
+}
+
+/// The reviewed digest from `var` when set, else the digest of `binary` as it is now, which makes
+/// the test its own reviewer.
+fn reviewed_digest(var: &str, binary: &Path) -> String {
+    match std::env::var(var) {
+        Ok(digest) => {
+            assert!(
+                valid_sha256(&digest),
+                "{var} is not 64 lowercase hex digits"
+            );
+            digest
+        }
+        Err(_) => sha256_file(binary)
+            .unwrap_or_else(|e| panic!("cannot take the digest of {}: {e}", binary.display())),
+    }
+}
+
+fn reviewed_rustc() -> String {
+    reviewed_digest("HQ_FIXTURE_RUSTC_SHA256", &pinned_rustc())
+}
+
+/// The reviewed digests of the pinned rustc and cargo.
+fn reviewed_digests() -> (String, String) {
+    (
+        reviewed_rustc(),
+        reviewed_digest("HQ_FIXTURE_CARGO_SHA256", pinned_cargo()),
+    )
+}
+
+/// The service config under the owned folder `base`, with `tables` as its holder and notice
+/// tables, the pinned rustc in its `fixture_rustc` key and the reviewed digests beside it.
+fn service_config(base: &Path, tables: &str) -> Config {
+    let (rustc_sha256, cargo_sha256) = reviewed_digests();
+    config_with_digests(base, tables, &rustc_sha256, &cargo_sha256)
+}
+
+/// [`service_config`] with the given digests in its `fixture_*_sha256` keys.
+fn config_with_digests(
+    base: &Path,
+    tables: &str,
+    rustc_sha256: &str,
+    cargo_sha256: &str,
+) -> Config {
+    let rustc = pinned_rustc();
+    let rustc = rustc.to_str().expect("the pinned rustc path is UTF-8");
+    assert!(
+        !rustc.contains(['"', '\\']),
+        "the pinned rustc path {rustc} needs TOML escapes"
+    );
+    let text = format!(
+        "disk = \"{base}/disk\"\n\
+         floor_gib = 25\n\
+         gate_marker = \"{base}/gate-e2e-running\"\n\
+         state_dir = \"{base}/state\"\n\
+         path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
+         cargo = \"{base}/no-such-cargo\"\n\
+         node_bin = \"{base}/no-such-node-bin\"\n\
+         fixture_rustc = \"{rustc}\"\n\
+         fixture_rustc_sha256 = \"{rustc_sha256}\"\n\
+         fixture_cargo_sha256 = \"{cargo_sha256}\"\n\
+         ci_jobs = [\"lint\"]\n\n\
+         {tables}",
+        base = base.display(),
+    );
+    Config::parse(&text).unwrap()
+}
+
+/// An owned, canonical state folder that is not on a volume.
+fn state_folder() -> (TempDir, PathBuf) {
+    let state = tempfile::tempdir().unwrap();
+    let base = state.path().canonicalize().unwrap();
+    assert!(
+        !base.starts_with("/Volumes"),
+        "the state folder {} is on a volume",
+        base.display()
+    );
+    (state, base)
 }
 
 /// Writes the package: no dependencies, no build script, and a source that fails to compile under
@@ -106,7 +230,8 @@ fn tree(root: &Path) -> BTreeSet<PathBuf> {
 struct Prepared {
     job: FixtureJob,
     hashes: BTreeMap<PathBuf, String>,
-    _root: TempDir,
+    /// `None` once kept on disk by [`Prepared::keep_root`].
+    root: Option<TempDir>,
 }
 
 /// The fixture library's one item.
@@ -115,11 +240,15 @@ const GOOD_BODY: &str = "pub fn one() -> u32 {\n    1\n}\n";
 const BAD_BODY: &str = "pub fn one() -> u32 {\n    \"one\"\n}\n";
 
 impl Prepared {
-    fn new() -> Self {
-        Self::with_body(GOOD_BODY)
+    /// A fixture with no service beside it; its config comes from a state folder of its own,
+    /// returned so it lives as long as the fixture.
+    fn alone() -> (Self, TempDir) {
+        let (state, base) = state_folder();
+        let config = service_config(&base, "[holders]\n\n[notices]\n");
+        (Self::with_body(&config, GOOD_BODY), state)
     }
 
-    fn with_body(body: &str) -> Self {
+    fn with_body(config: &Config, body: &str) -> Self {
         let tmp = tempfile::Builder::new().prefix("hqfx").tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         assert!(
@@ -129,7 +258,7 @@ impl Prepared {
         );
         // One level between ROOT and RUN, owned, for the ancestor config test.
         let run = root.join("a").join("run");
-        let job = FixtureJob::prepare(&pinned_rustc(), &root, &run)
+        let mut job = FixtureJob::from_config(config, &root, &run)
             .unwrap_or_else(|e| panic!("the fixture cannot be prepared: {e}"));
         write_package(job.layout(), body);
         job.generate_lockfile()
@@ -139,15 +268,26 @@ impl Prepared {
             fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
             hashes.insert(file.clone(), sha256_file(&file).unwrap());
         }
+        job.record_package()
+            .unwrap_or_else(|e| panic!("the package digests cannot be recorded: {e}"));
         Self {
             job,
             hashes,
-            _root: tmp,
+            root: Some(tmp),
         }
     }
 
     fn layout(&self) -> &Layout {
         self.job.layout()
+    }
+
+    /// Keeps `ROOT` on disk instead of removing it, since a run that did not end may still use
+    /// it, and says where it is.
+    fn keep_root(&mut self, why: &str) {
+        if let Some(root) = self.root.take() {
+            let path = root.keep();
+            eprintln!("keeping the fixture ROOT {} on disk: {why}", path.display());
+        }
     }
 
     /// The checks after every job: the rlib is there, the package is unchanged, nothing was
@@ -277,22 +417,18 @@ struct Fixture {
     lanes: BTreeMap<String, PathBuf>,
     creds: BTreeMap<String, Credential>,
     prepared: Prepared,
-    _state: TempDir,
+    /// The service state, with the run output and the lock root; `None` once kept on disk by
+    /// [`Fixture::keep_folders`].
+    state: Option<TempDir>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        Self::serving(Prepared::new())
+        Self::with_body(GOOD_BODY)
     }
 
-    fn serving(prepared: Prepared) -> Self {
-        let state = tempfile::tempdir().unwrap();
-        let base = state.path().canonicalize().unwrap();
-        assert!(
-            !base.starts_with("/Volumes"),
-            "the state folder {} is on a volume",
-            base.display()
-        );
+    fn with_body(body: &str) -> Self {
+        let (state, base) = state_folder();
         let disk = base.join("disk");
         let main = base.join("main");
         fs::create_dir_all(&main).unwrap();
@@ -315,20 +451,10 @@ impl Fixture {
             let session = format!("{holder}-requester");
             creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
         }
-        let text = format!(
-            "disk = \"{disk}\"\n\
-             floor_gib = 25\n\
-             gate_marker = \"{base}/gate-e2e-running\"\n\
-             state_dir = \"{base}/state\"\n\
-             path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
-             cargo = \"{base}/no-such-cargo\"\n\
-             node_bin = \"{base}/no-such-node-bin\"\n\
-             ci_jobs = [\"lint\"]\n\n\
-             [holders]\n{holder_lines}\n{notice_tables}",
-            disk = disk.display(),
-            base = base.display(),
-        );
-        let config = Config::parse(&text).unwrap();
+        let tables = format!("[holders]\n{holder_lines}\n{notice_tables}");
+        let config = service_config(&base, &tables);
+        assert_eq!(config.disk, disk);
+        let prepared = Prepared::with_body(&config, body);
         let socket = config.state_dir.join(service::SOCKET_FILE);
         assert!(
             socket.as_os_str().len() < 100,
@@ -360,7 +486,17 @@ impl Fixture {
             lanes,
             creds,
             prepared,
-            _state: state,
+            state: Some(state),
+        }
+    }
+
+    /// Keeps `ROOT` and the state folder on disk, since a run that may not have ended may still
+    /// use them, and the state folder holds its output and its held lock; says where they are.
+    fn keep_folders(&mut self, why: &str) {
+        self.prepared.keep_root(why);
+        if let Some(state) = self.state.take() {
+            let path = state.keep();
+            eprintln!("keeping the state folder {} on disk: {why}", path.display());
         }
     }
 
@@ -430,15 +566,19 @@ impl Fixture {
     }
 
     /// Joins every owner thread, so every child is reaped and every output reader has ended,
-    /// then stops the service; the folders go after.
+    /// then stops the service; the folders go after. A failed join, or a run that ended without
+    /// proof that nothing of it still runs, keeps `ROOT` and the state folder on disk.
     fn finish(mut self) {
-        let joined = self.runner.join_owners(JOIN_LIMIT);
-        assert_eq!(joined, Ok(()));
+        if let Err(e) = self.runner.join_owners(JOIN_LIMIT) {
+            self.keep_folders(&e);
+            panic!("the fixture's runs did not all end: {e}");
+        }
         self.service.take().unwrap().stop();
     }
 }
 
-// On a failed test too, every run ends before the fields, and with them ROOT, drop.
+// On a failed test too, every run ends before the fields, and with them ROOT, drop; a run that
+// may still be going keeps ROOT and the state folder on disk instead.
 impl Drop for Fixture {
     fn drop(&mut self) {
         let Some(service) = self.service.take() else {
@@ -449,6 +589,7 @@ impl Drop for Fixture {
         self.runner.cancel_live();
         if let Err(e) = self.runner.join_owners(JOIN_LIMIT) {
             eprintln!("the fixture's runs did not all end before cleanup: {e}");
+            self.keep_folders(&e);
         }
     }
 }
@@ -487,7 +628,7 @@ fn two_fixture_jobs_reuse_one_slot() {
 
 #[test]
 fn a_failed_fixture_build_still_releases() {
-    let fx = Fixture::serving(Prepared::with_body(BAD_BODY));
+    let fx = Fixture::with_body(BAD_BODY);
     let before = tree(&fx.prepared.layout().root);
     let a = fx.submit("ada", "k1");
     match fx.wait("ada", a) {
@@ -507,61 +648,93 @@ fn a_failed_fixture_build_still_releases() {
     fx.finish();
 }
 
+/// What the build under the profile did with the planted configs.
+#[derive(Debug)]
+enum Planted {
+    /// It succeeded without reading any of them.
+    NotRead,
+    /// It failed on the denied read of this one.
+    FailClosed(PathBuf),
+}
+
+/// Plants both spellings of every Cargo config file Cargo would read, `.cargo/config.toml` and
+/// the extensionless `.cargo/config`, and runs the build under the profile. The branch seen is
+/// always printed on stderr, and asserted against `HQ_FIXTURE_PLANTED_EXPECT` when that is set.
+/// The status asserts inside each branch only restate the match; the real checks there are
+/// `after_job` and, for a refusal, the planted file it names. The unsandboxed twins then show
+/// that cargo reads each plant without the profile.
 #[test]
-fn a_planted_cargo_config_is_not_read() {
-    let fx = Fixture::new();
-    let layout = fx.prepared.layout().clone();
+fn a_planted_cargo_config_is_not_read_under_the_profile() {
+    let (prepared, _state) = Prepared::alone();
+    let job = &prepared.job;
+    let layout = prepared.layout().clone();
     let between = layout.root.join("a");
     assert!(layout.run.starts_with(&between) && between != layout.run && between != layout.root);
     let planted = "[build]\nrustflags = [\"--cfg\", \"planted\"]\n";
     let files = [
         layout.run.join(".cargo").join("config.toml"),
+        layout.run.join(".cargo").join("config"),
         between.join(".cargo").join("config.toml"),
+        between.join(".cargo").join("config"),
         layout.cargo_home().join("config.toml"),
+        layout.cargo_home().join("config"),
     ];
     for file in &files {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, planted).unwrap();
     }
     let before = tree(&layout.root);
-    let a = fx.submit("ada", "k1");
-    let reply = fx.wait("ada", a);
-    let output = fx.output(a);
+    // Run under the profile straight, not through the service: the runner's dispatch check
+    // refuses these plants before any spawn, so only a direct run reaches the profile's denies.
+    let out = job.build_command().unwrap().output().unwrap();
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         !output.contains(PLANTED),
         "a planted config was read under the profile:\n{output}"
     );
     // Fail-closed only when the refusal names a planted file, not some unrelated denial.
-    let refused = (output.contains("Operation not permitted")
-        || output.contains("Permission denied"))
-        && files
-            .iter()
-            .any(|file| output.contains(&file.display().to_string()));
-    match reply {
-        Reply::End {
-            state: State::Ok,
-            code: Some(0),
-            ..
-        } => {
-            println!("planted config: not read; the build succeeded under the profile");
-            fx.assert_released_ok(a, reply);
-            fx.prepared.after_job(&before, true);
+    let denied = output.contains("Operation not permitted") || output.contains("Permission denied");
+    let named = files
+        .iter()
+        .find(|file| output.contains(&file.display().to_string()));
+    let seen = match (out.status.success(), denied, named) {
+        (true, _, _) => Planted::NotRead,
+        (false, true, Some(file)) => Planted::FailClosed(file.clone()),
+        _ => panic!(
+            "neither a clean build nor a permission refusal naming a plant: {}\n{output}",
+            out.status
+        ),
+    };
+    eprintln!("planted config outcome: {seen:?} ({})", out.status);
+    match &seen {
+        Planted::NotRead => {
+            assert!(out.status.success(), "{output}");
+            prepared.after_job(&before, true);
         }
-        Reply::End {
-            state: State::Failed,
-            code: Some(_),
-            ..
-        } if refused => {
-            println!("planted config: fail-closed; cargo refused the denied read:\n{output}");
-            let meta = fx.meta(a);
-            assert!(meta["child_pid"].as_i64().unwrap_or_default() > 1, "{meta}");
-            assert!(
-                meta["lock_released_at"].is_u64() || !meta["held"].is_null(),
-                "the slot neither released nor held: {meta}"
+        Planted::FailClosed(file) => {
+            assert!(!out.status.success(), "{output}");
+            assert!(output.contains(&file.display().to_string()), "{output}");
+            eprintln!(
+                "cargo refused the denied read of {}:\n{output}",
+                file.display()
             );
-            fx.prepared.after_job(&before, false);
+            prepared.after_job(&before, false);
         }
-        other => panic!("neither a clean build nor a permission refusal: {other:?}\n{output}"),
+    }
+    // A run can demand the branch it measured before, so a change of outcome fails it.
+    if let Ok(expected) = std::env::var("HQ_FIXTURE_PLANTED_EXPECT") {
+        let label = match seen {
+            Planted::NotRead => "not-read",
+            Planted::FailClosed(_) => "fail-closed",
+        };
+        assert_eq!(
+            label, expected,
+            "the planted-config branch changed:\n{output}"
+        );
     }
 
     // Each plant alone breaks the same build without the profile, so the outcome above shows
@@ -571,10 +744,8 @@ fn a_planted_cargo_config_is_not_read() {
     }
     for file in &files {
         fs::write(file, planted).unwrap();
-        let twin = fx
-            .prepared
-            .job
-            .unsandboxed(Tool::Cargo, &fx.prepared.job.build_args())
+        let twin = job
+            .unsandboxed(Tool::Cargo, &job.build_args())
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&twin.stderr);
@@ -585,6 +756,105 @@ fn a_planted_cargo_config_is_not_read() {
         );
         fs::remove_file(file).unwrap();
     }
+}
+
+#[test]
+fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
+    let (rustc_sha256, cargo_sha256) = reviewed_digests();
+    let wrong = "0".repeat(64);
+    let rustc = pinned_rustc().display().to_string();
+    let cargo = pinned_cargo().display().to_string();
+    for (rustc_digest, cargo_digest, names) in [
+        (wrong.as_str(), cargo_sha256.as_str(), rustc.as_str()),
+        (rustc_sha256.as_str(), wrong.as_str(), cargo.as_str()),
+    ] {
+        let (_state, base) = state_folder();
+        let tables = "[holders]\n\n[notices]\n";
+        let config = config_with_digests(&base, tables, rustc_digest, cargo_digest);
+        let tmp = tempfile::Builder::new().prefix("hqfx").tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let run = root.join("a").join("run");
+        let err = match FixtureJob::from_config(&config, &root, &run) {
+            Ok(_) => panic!("a job was made with the wrong digest for {names}"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains(names)
+                && err.contains(&format!("expected SHA-256 {wrong}"))
+                && err.contains("found "),
+            "{err}"
+        );
+        assert!(
+            !run.join("ro").join("profile.sb").exists(),
+            "a profile was written: {err}"
+        );
+        if names == rustc {
+            assert!(!root.join("pkg").exists(), "the layout was made: {err}");
+        }
+    }
+}
+
+#[test]
+fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
+    let fx = Fixture::new();
+    let layout = fx.prepared.layout().clone();
+    let plant = layout.run.join(".cargo").join("config.toml");
+    fs::create_dir_all(plant.parent().unwrap()).unwrap();
+    fs::write(&plant, "[build]\nrustflags = [\"--cfg\", \"planted\"]\n").unwrap();
+    // Preparing may already have left cargo's own files there, so compare with what was there.
+    let target_before = tree(&layout.pkg_target());
+    let a = fx.submit("ada", "k1");
+    let planted_path = plant.display().to_string();
+    match fx.wait("ada", a) {
+        Reply::End {
+            state: State::Failed,
+            code: None,
+            reason: Some(reason),
+            ..
+        } if reason.contains(CHECK_CARGO_CONFIG) && reason.contains(&planted_path) => {}
+        other => panic!("{a} did not fail the dispatch check: {other:?}"),
+    }
+    let meta = fx.meta(a);
+    assert!(meta["child_pid"].is_null(), "a child was recorded: {meta}");
+    assert!(
+        meta["held"]
+            .as_str()
+            .is_some_and(|held| held.contains(CHECK_CARGO_CONFIG)),
+        "{meta}"
+    );
+    assert!(meta["lock_released_at"].is_null(), "{meta}");
+    assert_eq!(fx.runner.output_of(a), None, "the run was launched");
+    assert_eq!(
+        tree(&layout.pkg_target()),
+        target_before,
+        "build output appeared"
+    );
+
+    // A start error keeps its slot held, since the service cannot tell what the runner did, so
+    // removing the plant does not let the next job run: it stays queued behind the held slot.
+    fs::remove_file(&plant).unwrap();
+    fs::remove_dir(plant.parent().unwrap()).unwrap();
+    let b = fx.submit("bo", "k1");
+    match fx
+        .client()
+        .wait(&fx.creds["bo"], b, Some(2), |_| {})
+        .unwrap()
+    {
+        Reply::Timeout {
+            state: State::Queued,
+            ..
+        } => {}
+        other => panic!("{b} did not stay queued behind the held slot: {other:?}"),
+    }
+    let events = fx.slots.events();
+    let kinds: Vec<&str> = events.iter().map(|e| e.0).collect();
+    assert_eq!(kinds, ["take"], "{events:?}");
+    assert!(
+        events[0].2.starts_with(&format!("ada run={a} ")),
+        "{events:?}"
+    );
+    assert!(fx.slots.dir.exists(), "the slot stays held");
+    assert_eq!(fx.runner.signals_sent(), 0);
     fx.finish();
 }
 
@@ -642,7 +912,7 @@ impl Drop for Loopback {
 
 #[test]
 fn benign_controls_under_the_profile() {
-    let prepared = Prepared::new();
+    let (prepared, _state) = Prepared::alone();
     let job = &prepared.job;
     let layout = prepared.layout();
 

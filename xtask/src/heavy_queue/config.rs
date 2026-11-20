@@ -1,7 +1,8 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
-//! Every key is required and no other key is allowed. Every path is absolute with no `..` part:
-//! a relative path would mean a different place to each reader, so it is refused, never resolved.
+//! Every key but the three `fixture_*` keys is required and no other key is allowed. Every path is
+//! absolute with no `..` part: a relative path would mean a different place to each reader, so it
+//! is refused, never resolved.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -41,6 +42,19 @@ pub struct Config {
     /// Each holder's notice destination. A request never names one, so a submit cannot send a
     /// notice anywhere its holder is not assigned.
     pub notices: BTreeMap<String, Assignment>,
+    /// The pinned 1.99.0 rustc the fixture runner builds with. Optional, since only a fixture
+    /// runner reads it, and the fixture job is never made without it; never looked up through
+    /// `PATH`.
+    #[serde(default)]
+    pub fixture_rustc: Option<PathBuf>,
+    /// The reviewed SHA-256 of the pinned rustc, as 64 lowercase hex digits. The fixture job is
+    /// never made without it and refuses a rustc whose bytes give another digest.
+    #[serde(default)]
+    pub fixture_rustc_sha256: Option<String>,
+    /// The reviewed SHA-256 of the cargo beside the pinned rustc, held to the same rules as
+    /// `fixture_rustc_sha256`.
+    #[serde(default)]
+    pub fixture_cargo_sha256: Option<String>,
 }
 
 /// Where a holder's run notices go: the session addressed and the card they are written on.
@@ -69,6 +83,28 @@ impl Config {
             ("node_bin", &self.node_bin),
         ] {
             check_path(key, path)?;
+        }
+        if let Some(rustc) = &self.fixture_rustc {
+            if rustc.as_os_str().as_encoded_bytes().contains(&0) {
+                return Err(format!(
+                    "has `fixture_rustc` {:?}, which contains a NUL byte",
+                    rustc.display()
+                ));
+            }
+            check_path("fixture_rustc", rustc)?;
+        }
+        for (key, digest) in [
+            ("fixture_rustc_sha256", &self.fixture_rustc_sha256),
+            ("fixture_cargo_sha256", &self.fixture_cargo_sha256),
+        ] {
+            if let Some(digest) = digest
+                && !valid_sha256(digest)
+            {
+                return Err(format!(
+                    "has `{key}` {digest:?}, which is not a SHA-256 of exactly 64 lowercase hex \
+                     digits"
+                ));
+            }
         }
         if self.path.is_empty() {
             return Err("has an empty `path`".into());
@@ -163,6 +199,11 @@ fn check_path(key: &str, path: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A SHA-256 digest as the config writes it: exactly 64 of `[0-9a-f]`.
+pub fn valid_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn valid_job_name(name: &str) -> bool {
@@ -277,6 +318,75 @@ card = "lane-bo"
         ] {
             let err = Config::parse(&with(from, to)).unwrap_err();
             assert!(err.contains(&format!("notices.ada.{field}")), "{to}: {err}");
+        }
+    }
+
+    #[test]
+    fn fixture_rustc_is_optional_and_parses_to_its_path() {
+        assert_eq!(Config::parse(GOOD).unwrap().fixture_rustc, None);
+        let text = format!("fixture_rustc = \"/opt/tc/bin/rustc\"\n{GOOD}");
+        assert_eq!(
+            Config::parse(&text).unwrap().fixture_rustc,
+            Some(PathBuf::from("/opt/tc/bin/rustc"))
+        );
+    }
+
+    #[test]
+    fn a_relative_empty_or_nul_fixture_rustc_is_refused() {
+        // The NUL comes in as a TOML escape, so the parse itself yields it.
+        for (value, says) in [
+            (r#""bin/rustc""#, "not an absolute path"),
+            (r#""rustc""#, "not an absolute path"),
+            (r#""""#, "empty"),
+            (r#""/opt/tc/bin/rust\u0000c""#, "NUL"),
+        ] {
+            let text = format!("fixture_rustc = {value}\n{GOOD}");
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("fixture_rustc") && err.contains(says),
+                "{value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_reviewed_digests_are_optional_and_parse_to_their_text() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(config.fixture_rustc_sha256, None);
+        assert_eq!(config.fixture_cargo_sha256, None);
+        let rustc = "0123456789abcdef".repeat(4);
+        let cargo = "f".repeat(64);
+        let text = format!(
+            "fixture_rustc_sha256 = \"{rustc}\"\nfixture_cargo_sha256 = \"{cargo}\"\n{GOOD}"
+        );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.fixture_rustc_sha256.as_deref(), Some(rustc.as_str()));
+        assert_eq!(config.fixture_cargo_sha256.as_deref(), Some(cargo.as_str()));
+    }
+
+    #[test]
+    fn a_malformed_reviewed_digest_is_refused_naming_its_key() {
+        let upper = "A".repeat(64);
+        let short = "a".repeat(63);
+        let long = "a".repeat(65);
+        let not_hex = format!("{}g", "a".repeat(63));
+        let prefixed = format!("0x{}", "a".repeat(62));
+        let spaced = format!(" {}", "a".repeat(63));
+        let multibyte = format!("{}é", "a".repeat(62));
+        for key in ["fixture_rustc_sha256", "fixture_cargo_sha256"] {
+            for value in [
+                "", &upper, &short, &long, &not_hex, &prefixed, &spaced, &multibyte,
+            ] {
+                let text = format!("{key} = \"{value}\"\n{GOOD}");
+                let err = Config::parse(&text).unwrap_err();
+                assert!(
+                    err.contains(&format!("`{key}`")) && err.contains("64 lowercase hex"),
+                    "{key} = {value:?}: {err}"
+                );
+            }
+            let text = format!("{key} = 7\n{GOOD}");
+            let err = Config::parse(&text).unwrap_err();
+            assert!(err.contains("cannot be parsed"), "{key} = 7: {err}");
         }
     }
 
