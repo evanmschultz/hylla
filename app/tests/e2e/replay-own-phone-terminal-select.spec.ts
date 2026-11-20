@@ -214,50 +214,109 @@ function wordRow(page: Page): Promise<{ row: number; col: number } | null> {
   });
 }
 
-/**
- * Times every pointer move with the button down: from the move to the
- * moment the selection's moving end holds the cell under it. A move a later
- * one overtook is done when that later one is.
- */
-async function timeMoves(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const probe = {
-      pending: [] as { t: number; x: number; y: number }[],
-      took: [] as number[],
-    };
-    (window as unknown as { __probe: typeof probe }).__probe = probe;
-    const check = () => {
-      const ends = window.__ends();
-      if (!ends) return;
-      const now = performance.now();
-      for (let i = probe.pending.length - 1; i >= 0; i--) {
-        const p = probe.pending[i];
-        const c = window.__cellAt(p.x, p.y);
-        if (c && c.line === ends.b.line && c.col === ends.b.col) {
-          for (const q of probe.pending.splice(0, i + 1))
-            probe.took.push(now - q.t);
-          return;
+type Cell = NonNullable<ReturnType<Window["__cellAt"]>>;
+type Move = {
+  id: number;
+  arrivedAt: number;
+  target: Cell | null;
+  endpointAtArrival: Cell | null;
+  // First sample showing this move's target, not the time of mutation or paint.
+  stateSeenAtSelect: number | null;
+  targetSeenAt: number | null;
+  observedAt: number | null;
+  viaMove: number | null;
+  source: "selection-notification" | "animation-frame" | null;
+};
+
+declare global {
+  interface Window {
+    __dragMoves?: Move[];
+    __releaseDragMove?: () => void;
+  }
+}
+
+async function timeMoves(page: Page, holdOne = false): Promise<void> {
+  await page.evaluate((holdOne) => {
+    const moves: Move[] = [];
+    window.__dragMoves = moves;
+    let next = 0;
+    const check = (source: NonNullable<Move["source"]>) => {
+      if (next === moves.length) return;
+      const endpoint = window.__ends()?.b;
+      if (!endpoint) return;
+      for (let i = moves.length - 1; i >= next; i--) {
+        const match = moves[i];
+        if (match.target?.line !== endpoint.line || match.target.col !== endpoint.col) continue;
+        const now = performance.now();
+        match.targetSeenAt = now;
+        // An overtaken move keeps its full wait but has no sample of its own target.
+        for (; next <= i; next++) {
+          Object.assign(moves[next], { observedAt: now, source, viaMove: match.id });
         }
+        return;
       }
     };
-    addEventListener(
-      "mousemove",
-      (e) => {
-        if (e.buttons & 1)
-          probe.pending.push({
-            t: performance.now(),
-            x: e.clientX,
-            y: e.clientY,
-          });
-      },
-      true,
-    );
-    window.__term.onSelectionChange(check);
+    // At the renderer boundary, held cells have already changed. This is an
+    // upper bound on the mutation time, not evidence that pixels were painted.
+    const term = window.__term;
+    const select = term.select.bind(term);
+    term.select = (...args) => {
+      const end = window.__ends()?.b;
+      const m = moves.at(-1);
+      if (m && end && m.observedAt === null && m.stateSeenAtSelect === null &&
+          m.target?.col === end.col && m.target.line === end.line &&
+          (m.endpointAtArrival?.col !== end.col || m.endpointAtArrival.line !== end.line)) {
+        m.stateSeenAtSelect = performance.now();
+      }
+      select(...args);
+    };
+    let released: MouseEvent | undefined;
+    addEventListener("mousemove", (event) => {
+      if (!(event.buttons & 1) || event === released) return;
+      const arrivedAt = performance.now();
+      moves.push({
+        id: moves.length + 1, arrivedAt,
+        target: window.__cellAt(event.clientX, event.clientY),
+        endpointAtArrival: window.__ends()?.b ?? null,
+        stateSeenAtSelect: null, targetSeenAt: null, observedAt: null, viaMove: null, source: null,
+      });
+      if (!holdOne || moves.length !== 2) return;
+      // Installed before mouse-down binds the real drag listener. Hold the input,
+      // not the sampler: frames and selection notifications continue normally.
+      event.stopImmediatePropagation();
+      const target = event.target;
+      window.__releaseDragMove = () => {
+        released = new MouseEvent("mousemove", {
+          bubbles: true, cancelable: true, buttons: event.buttons,
+          clientX: event.clientX, clientY: event.clientY,
+        });
+        target?.dispatchEvent(released);
+        delete window.__releaseDragMove;
+      };
+    }, true);
+    window.__term.onSelectionChange(() => check("selection-notification"));
     const tick = () => {
-      check();
+      check("animation-frame");
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+  }, holdOne);
+}
+
+function lateMoves(moves: Move[]): number[] {
+  return moves.filter((m) => m.observedAt !== null && m.observedAt - m.arrivedAt > WORST_MS)
+    .map((m) => m.id);
+}
+
+async function attachMoves(moves: Move[], info: TestInfo) {
+  const waits = moves.flatMap((m) => m.observedAt === null ? [] : [m.observedAt - m.arrivedAt]);
+  waits.sort((a, b) => a - b);
+  const summary = { moves: waits.length, unresolved: moves.length - waits.length,
+    medianMs: waits[Math.floor(waits.length / 2)] ?? null, worstMs: waits.at(-1) ?? null };
+  console.log(`[${info.project.name}] pointer to selection:`, summary);
+  await info.attach("pointer-to-selection.json", {
+    body: JSON.stringify({ ...summary, limitMs: WORST_MS, lateMoves: lateMoves(moves), ordered: moves }, null, 2),
+    contentType: "application/json",
   });
 }
 
@@ -290,6 +349,13 @@ const bar = (page: Page) => page.getByTestId("terminal-selection-bar");
 
 test.describe("selecting while a real Claude Code session streams", () => {
   test.describe.configure({ timeout: 120_000 });
+
+  const judged = new WeakMap<Page, Move[]>();
+  test.afterEach(async ({ page }, info) => {
+    if (info.status === "skipped") return;
+    const moves = judged.get(page) ?? await page.evaluate(() => window.__dragMoves);
+    if (moves) await attachMoves(moves, info);
+  });
 
   test("a mouse drag keeps up, sends the program nothing, and Cmd+C writes what it held", async ({
     page,
@@ -332,31 +398,11 @@ test.describe("selecting while a real Claude Code session streams", () => {
     expect(await framesWritten(page)).toBeGreaterThanOrEqual(
       began.frames + Math.floor(STREAMING_PER_S * seconds),
     );
-    const probe = await page.evaluate(
-      () =>
-        (
-          window as unknown as {
-            __probe: { pending: unknown[]; took: number[] };
-          }
-        ).__probe,
-    );
-    const took = [...probe.took].sort((a, b) => a - b);
-    const median = took[Math.floor(took.length / 2)] ?? Number.NaN;
-    const worst = took.at(-1) ?? Number.NaN;
-    const numbers = {
-      moves: took.length,
-      unresolved: probe.pending.length,
-      medianMs: Math.round(median * 10) / 10,
-      worstMs: Math.round(worst * 10) / 10,
-    };
-    console.log(`[${info.project.name}] pointer to selection:`, numbers);
-    await info.attach("pointer-to-selection.json", {
-      body: JSON.stringify({ ...numbers, all: took }, null, 2),
-      contentType: "application/json",
-    });
-    expect(numbers.moves).toBeGreaterThanOrEqual(steps - 2);
-    expect(numbers.unresolved).toBe(0);
-    expect(worst).toBeLessThanOrEqual(WORST_MS);
+    const moves = await page.evaluate(() => window.__dragMoves ?? []);
+    judged.set(page, moves);
+    expect(moves.filter((m) => m.observedAt !== null).length).toBeGreaterThanOrEqual(steps - 2);
+    expect(moves.filter((m) => m.observedAt === null)).toEqual([]);
+    expect(lateMoves(moves)).toEqual([]);
     // Under the pointer: from where it went down to where it came up.
     expect(await page.evaluate(() => window.__held())).toEqual({
       start: await page.evaluate(([x, y]) => window.__cellAt(x, y), [
@@ -381,6 +427,41 @@ test.describe("selecting while a real Claude Code session streams", () => {
     await expect.poll(written).toEqual([expected]);
     await resume(page);
     expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("one held-back selection change exceeds the drag limit", async ({ page }, info) => {
+    landscapeOnly(info);
+    await mount(page);
+    await keepClipboardWrites(page);
+    await moreOutput(page);
+    await timeMoves(page, true);
+    const { row, from, to } = ALWAYS_TEXT;
+    const start = await cellPoint(page, from, row);
+    const end = await cellPoint(page, to, row);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move((start.x + end.x) / 2, start.y);
+    await page.waitForFunction(() => window.__dragMoves?.[0]?.targetSeenAt != null);
+    const established = await page.evaluate(() => window.__ends()?.b);
+    expect(established).toBeTruthy();
+    await page.mouse.move(end.x, end.y);
+    await page.waitForFunction((limit) => {
+      const m = window.__dragMoves?.[1];
+      return m && performance.now() - m.arrivedAt > limit;
+    }, WORST_MS);
+    expect(await page.evaluate(() => window.__ends()?.b)).toEqual(established);
+    await page.evaluate(() => window.__releaseDragMove!());
+    // No other move or release can supply the expected endpoint.
+    await page.waitForFunction(() => window.__dragMoves?.[1]?.targetSeenAt != null);
+    const moves = await page.evaluate(() => window.__dragMoves ?? []);
+    judged.set(page, moves);
+    expect(moves).toHaveLength(2);
+    expect(moves[1].endpointAtArrival).toEqual(established);
+    expect(moves[1].target).not.toBeNull();
+    expect(moves[1].target).not.toEqual(established);
+    expect(await page.evaluate(() => window.__ends()?.b)).toEqual(moves[1].target);
+    expect(lateMoves(moves)).toEqual([2]);
+    await page.mouse.up();
   });
 
   test("a finger's hold, a handle's drag and the bar's Copy work while it streams", async ({
