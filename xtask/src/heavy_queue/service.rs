@@ -97,9 +97,17 @@ pub struct StartRun {
 
 /// Starts admitted runs. `start` returns once the run is under way, and the run reports its end
 /// through `done`, from any thread. An error, like a panic, ends the run for its client, but its
-/// slot stays held: the service cannot tell what the runner did before it failed.
+/// slot stays held: the service cannot tell what the runner did before it failed. A runner that
+/// spawns a process records it through [`Completion::spawned`] before `start` returns.
 pub trait Runner: Send + Sync {
     fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), String>;
+
+    /// Asks the runner to cancel run `id`. It only posts a message to whatever owns the run, and
+    /// never signals from the calling thread; the run still reports its own end. A runner with
+    /// no way to cancel refuses.
+    fn cancel(&self, id: RunId) -> std::result::Result<(), String> {
+        Err(format!("this runner cannot cancel run {id}"))
+    }
 }
 
 /// The builder slots a run takes before it starts.
@@ -143,6 +151,8 @@ pub struct Parts {
 enum Outcome {
     Exit(i32),
     Failed(String),
+    /// An accepted cancel, whatever the exit: the exit code, when there was one, is kept apart.
+    Cancelled(Option<i32>),
 }
 
 /// What becomes of a run's slot at its end. The outcome never decides it: only affirmative
@@ -183,6 +193,36 @@ impl Completion {
         self.id
     }
 
+    /// Records the run's child (its pid, process group and start time as the process table gives
+    /// it) while the run is still spawning, so a restart finds the process the claim belongs to.
+    /// The runner calls it before `start` returns. An error means nothing was recorded: the
+    /// runner still owns the child, and must end the run with its claim held.
+    pub fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> std::result::Result<(), String> {
+        let mut inner = self.shared.lock();
+        let id = self.id;
+        match inner.store.meta(id) {
+            Ok(Some(meta)) if meta.state == State::Spawning => {}
+            Ok(Some(meta)) => return Err(format!("run {id} is {}, not spawning", meta.state)),
+            Ok(None) => return Err(format!("run {id} has no meta")),
+            Err(e) => return Err(format!("{e:#}")),
+        }
+        let change = Change {
+            child_pid: Some(pid),
+            pgid: Some(pgid),
+            child_start_time: Some(start_time),
+            ..Change::default()
+        };
+        inner
+            .store
+            .set_state(id, State::Spawning, change, unix_now())
+            .map_err(|e| format!("{e:#}"))?;
+        self.shared.audit.write(
+            "spawned",
+            json!({ "id": id.to_string(), "pid": pid, "pgid": pgid, "start_time": start_time }),
+        );
+        Ok(())
+    }
+
     /// The run's program exited with `code` (ok for 0, failed for any other), and the runner has
     /// affirmative evidence that no work of the run remains, so its slot is freed.
     pub fn exited_released(self, code: i32) {
@@ -204,6 +244,13 @@ impl Completion {
     /// of the run remains: the slot stays held with the same reason.
     pub fn failed_held(self, reason: impl Into<String>) {
         self.report_end(End::unconfirmed(reason.into()));
+    }
+
+    /// The run was cancelled and the cancel was accepted: it ends cancelled even when its program
+    /// then exited 0, with the observed exit `code` kept apart. A cancel never affirms that no
+    /// work remains, so the slot stays held with `reason`.
+    pub fn cancelled_held(self, code: Option<i32>, reason: impl Into<String>) {
+        self.report(Outcome::Cancelled(code), SlotEnd::Held(reason.into()));
     }
 
     fn report(self, outcome: Outcome, slot: SlotEnd) {
@@ -1225,6 +1272,7 @@ impl Shared {
             Outcome::Exit(0) => (State::Ok, Some(0), None),
             Outcome::Exit(code) => (State::Failed, Some(code), None),
             Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
+            Outcome::Cancelled(code) => (State::Cancelled, code, Some("cancelled".to_string())),
         };
         let held = match &slot_end {
             SlotEnd::Released => None,
@@ -2188,6 +2236,10 @@ mod reconcile_tests;
 
 #[cfg(test)]
 mod claim_reply_tests;
+
+// A runner's spawn record and a cancelled end, over the admission tests' harness.
+#[cfg(test)]
+mod spawned_tests;
 
 #[cfg(test)]
 mod tests {

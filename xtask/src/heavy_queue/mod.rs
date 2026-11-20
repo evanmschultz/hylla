@@ -1,9 +1,14 @@
 //! The heavy-run queue service: its typed config, its pure submit check, its requester identity,
 //! its run store, its notice outbox, its socket protocol and client, and the service that queues runs and hands each admitted
-//! one to a runner. Nothing here starts a process or talks to the board: a runner starts runs, and
-//! a holder's client writes its own notices.
+//! one to a runner. Nothing here talks to the board: a holder's client writes its own notices. A
+//! runner starts runs; the one runner here, the fixture runner, starts only its reviewed fixture
+//! job, as fixture proof.
 
 pub mod config;
+// Fixture proof only: a runner of one reviewed job shape under Seatbelt, kqueue and libproc,
+// beside the macOS-only service.
+#[cfg(target_os = "macos")]
+pub mod fixture_runner;
 // Only the Unix socket protocol and service use it, and its test-only issuer draws credentials
 // from /dev/urandom through the store.
 #[cfg(unix)]

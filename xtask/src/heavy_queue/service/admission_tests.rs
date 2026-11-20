@@ -30,12 +30,23 @@ const READ_LIMIT: Duration = Duration::from_secs(15);
 pub(super) struct KeepRunner {
     starts: Mutex<Vec<RunId>>,
     live: Mutex<HashMap<RunId, Completion>>,
+    /// When set, each start records this child (pid, pgid, start time) before it returns.
+    pub(super) spawn: Mutex<Option<(i32, i32, u64)>>,
+    /// What each start's spawn record returned, in start order.
+    pub(super) spawn_results: Mutex<Vec<std::result::Result<(), String>>>,
 }
 
 impl Runner for KeepRunner {
     fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), String> {
-        self.starts.lock().unwrap().push(run.id);
-        self.live.lock().unwrap().insert(run.id, done);
+        let id = run.id;
+        let spawn = *self.spawn.lock().unwrap();
+        if let Some((pid, pgid, start_time)) = spawn {
+            let recorded = done.spawned(pid, pgid, start_time);
+            self.spawn_results.lock().unwrap().push(recorded);
+        }
+        self.live.lock().unwrap().insert(id, done);
+        // Last, so a test that sees the start also sees its spawn record and its live run.
+        self.starts.lock().unwrap().push(id);
         Ok(())
     }
 }
@@ -58,6 +69,20 @@ impl KeepRunner {
     /// Ends a live run with exit 0, its work not affirmed gone.
     pub(super) fn finish_held(&self, id: RunId, reason: &str) {
         self.take(id).exited_held(0, reason);
+    }
+
+    /// Ends a live run as an accepted cancel whose program exited with `code`.
+    pub(super) fn finish_cancelled(&self, id: RunId, code: Option<i32>) {
+        self.take(id).cancelled_held(code, "cancelled");
+    }
+
+    /// Records a child for a live run after its start returned.
+    pub(super) fn spawned_late(&self, id: RunId) -> std::result::Result<(), String> {
+        let live = self.live.lock().unwrap();
+        let done = live
+            .get(&id)
+            .unwrap_or_else(|| panic!("run {id} is not live"));
+        done.spawned(7, 7, 1)
     }
 }
 
@@ -261,6 +286,14 @@ impl Harness {
 
     pub(super) fn restart(&mut self) {
         self.service.take().unwrap().stop();
+        self.serve();
+    }
+
+    /// Restarts as after a crash of the whole process: the runner's live runs go with the
+    /// stopped service, and with them their hold on its store.
+    pub(super) fn restart_after_crash(&mut self) {
+        self.service.take().unwrap().stop();
+        self.runner.live.lock().unwrap().clear();
         self.serve();
     }
 

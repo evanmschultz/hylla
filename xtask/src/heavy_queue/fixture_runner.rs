@@ -1,0 +1,1557 @@
+//! **Fixture proof only.** A [`Runner`] that runs one reviewed job shape and nothing else: a
+//! dependency-free `hq-fixture` library built by the pinned cargo under a deny-default Seatbelt
+//! profile, in folders a test owns. It ignores the admitted request's program and arguments: the
+//! request only names who waits on the run. It never runs agent checkout code, and it proves no
+//! same-user immutability, no production identity and no Ghostty speedup.
+//!
+//! # The job
+//!
+//! `/usr/bin/sandbox-exec -f <RUN>/ro/profile.sb -D <NAME>=<path> ... <TC>/bin/cargo build
+//! --frozen --lib -j 1 --config net.offline=true --target-dir <PKG>/target --manifest-path
+//! <PKG>/Cargo.toml`, with cwd `RUN`, a cleared environment plus `PATH=<TC>/bin`,
+//! `HOME=<RUN>/home`, `TMPDIR=<RUN>/tmp`, `CARGO_HOME=<RUN>/cargo-home`, `RUSTC=<TC>/bin/rustc`,
+//! `CARGO_NET_OFFLINE=true`, `CARGO_INCREMENTAL=0`, `CARGO_TERM_COLOR=never` and `LANG=C`, its own
+//! process group, stdin null, and stdout and stderr on one pipe whose write end the runner drops
+//! at once. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc` and `bin/cargo` must
+//! be regular files at exactly those canonical paths and report release 1.99.0.
+//!
+//! # The profile
+//!
+//! Deny by default. `dyld-support.sb` is imported for dyld's own bootstrap (the cryptex graft
+//! points, and the syscalls and fcntl commands dyld needs); `bsd.sb` and `system.sb` never are.
+//! No network. Exec of the two pinned binaries only. Every path comes in as its own `-D`
+//! parameter, canonical, absolute, non-empty and of `[A-Za-z0-9/_.-]` only; nothing is joined
+//! inside the profile. Reads: `TC`, `PKG`, `RUN`, `/usr/lib`, `/System/Library` and three device
+//! files; metadata and existence only for each ancestor folder of `RUN`, `PKG` and `TC`. Writes:
+//! `PKG/target`, `RUN/tmp` and `RUN/cargo-home`. After those allows come denies of every Cargo
+//! config file Cargo would read: `.cargo/config.toml` and `.cargo/config` in `RUN` and each of its
+//! ancestors, and `config.toml` and `config` in `RUN/cargo-home`. That the later deny wins is not
+//! proven by this text; the planted-config test is the proof. A further permission is added only
+//! from a recorded denial, never ahead of one.
+//!
+//! The sysctl names read, each by name and none by prefix, are airlock.sb's list with its
+//! `hw.perflevel` prefix spelled out, plus the names std, rustc and cargo read on this machine as
+//! far as known: `hw.activecpu`, `hw.cachelinesize`, `hw.cpufamily`, `hw.l2cachesize`,
+//! `hw.logicalcpu_max`, `hw.logicalcpu`, `hw.machine`, `hw.memsize`, `hw.model`, `hw.ncpu`,
+//! `hw.nperflevels`, `hw.optional.arm.caps`, `hw.optional.neon_fp16`, `hw.osenvironment`,
+//! `hw.pagesize_compat`, `hw.physicalcpu_max`, `hw.physicalcpu`, `hw.product`, `hw.target`,
+//! `hw.vectorunit`, `kern.hv_vmm_present`, `kern.maxfilesperproc`, `kern.osproductversion`,
+//! `kern.osvariant_status`, `kern.osversion`, `kern.secure_kernel`, `machdep.ptrauth_enabled`,
+//! `security.mac.lockdown_mode_state`, `sysctl.name2oid`, `vm.malloc_ranges`,
+//! `hw.perflevel0.logicalcpu`, `hw.perflevel0.physicalcpu`, `hw.perflevel1.logicalcpu`,
+//! `hw.perflevel1.physicalcpu`, `hw.pagesize`, `hw.cputype`, `hw.cpusubtype`,
+//! `sysctl.proc_cputype`, `kern.argmax`, `kern.osrelease`, `hw.optional.arm64`,
+//! `hw.optional.floatingpoint`, `hw.optional.AdvSIMD`, `hw.optional.neon`,
+//! `hw.optional.armv8_crc32`, `hw.optional.armv8_1_atomics`, `hw.optional.armv8_2_sha3`,
+//! `hw.optional.armv8_2_sha512`, `hw.optional.arm.FEAT_AES`, `hw.optional.arm.FEAT_PMULL`,
+//! `hw.optional.arm.FEAT_SHA1`, `hw.optional.arm.FEAT_SHA256`, `hw.optional.arm.FEAT_SHA3`,
+//! `hw.optional.arm.FEAT_SHA512`, `hw.optional.arm.FEAT_CRC32`, `hw.optional.arm.FEAT_LSE`,
+//! `hw.optional.arm.FEAT_LSE2`, `hw.optional.arm.FEAT_DotProd`, `hw.optional.arm.FEAT_FP16`,
+//! `hw.optional.arm.FEAT_RDM`, `hw.optional.arm.FEAT_FHM`, `hw.optional.arm.FEAT_LRCPC`,
+//! `hw.optional.arm.FEAT_LRCPC2`, `hw.optional.arm.FEAT_BF16` and `hw.optional.arm.FEAT_I8MM`.
+//! A read of any other name is denied silently, which can change behaviour without an error.
+//!
+//! # The lifecycle
+//!
+//! One owner thread per run owns its kqueue, its `waitpid` and its one possible `kill`. A cancel
+//! ([`Runner::cancel`]) only triggers an `EVFILT_USER` event on that kqueue; the output reader
+//! triggers another at end of file. Before `start` returns, the child's pid, process group and
+//! start time are recorded through [`Completion::spawned`]. If that record fails, `start` still
+//! returns ok, so no early end is published; the owner sends the leader one SIGTERM, reaps it and
+//! reports `spawn-unrecorded` with the claim held.
+//!
+//! The slot is freed only on affirmative evidence, in order: A1, `NOTE_EXIT` (or a watch refused
+//! with ESRCH) and then a blocking `waitpid` that returns the pid exited; A2, end of file on the
+//! output pipe within the bound; A3, a clean scan of the process group through
+//! `proc_listpgrppids`, which counts pids, not bytes, where an unreadable scan or a buffer still
+//! full after its last retry means `group-live`, and a pid gone between listing and reading is
+//! rescanned a bounded number of times and still ends held; A4, the release itself. Every other
+//! end keeps the claim with its reason. An accepted cancel ends cancelled even on exit 0, with the
+//! exit code kept apart.
+//!
+//! The leader alone is ever signalled, once, and only while every check holds: no `waitpid` yet, a
+//! zero-timeout drain finds no `NOTE_EXIT`, the pid is above 1 and not ours, its parent is us, its
+//! start time and group are the recorded ones, and `SIGCHLD` is neither ignored nor
+//! `SA_NOCLDWAIT`. A `NOTE_EXIT` that lands between the drain and the `kill` means at most one
+//! signal to our own unreaped zombie. A descendant that leaves the group is invisible to A2 and A3.
+//!
+//! Two known liveness limits, both safe because the claim stays held: when the exit watch or the
+//! kqueue fails (other than ESRCH), the owner skips its event loop and blocks in `waitpid`, so it
+//! cannot act on a cancel and a hung cargo pins it; and when the owner thread cannot be spawned,
+//! the owner runs inside `start` and blocks the scheduler for the whole build.
+//!
+//! The syscalls go through [`Sys`], so unit tests drive identity mismatches, late exits, scan
+//! failures and an owner that panics with no process at all.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use super::service::{Completion, Runner, StartRun};
+use super::store::RunId;
+
+/// The only toolchain release the fixture runs.
+pub const PINNED_RELEASE: &str = "1.99.0";
+/// How long the output pipe may stay open after the leader is reaped.
+pub const EOF_BOUND: Duration = Duration::from_secs(5);
+
+/// Held reasons, as the end of a run records them.
+pub const NOT_EXITED: &str = "not-exited";
+pub const NOT_OUR_CHILD: &str = "not-our-child";
+pub const NO_EOF: &str = "no-eof";
+pub const GROUP_LIVE: &str = "group-live";
+pub const WATCH_UNCERTAIN: &str = "watch-uncertain";
+pub const SPAWN_UNRECORDED: &str = "spawn-unrecorded";
+pub const CANCELLED: &str = "cancelled";
+pub const OWNER_FAILED: &str = "owner-failed";
+
+/// Every sysctl name the profile lets the job read; the module doc lists the same names.
+pub const SYSCTL_NAMES: &[&str] = &[
+    "hw.activecpu",
+    "hw.cachelinesize",
+    "hw.cpufamily",
+    "hw.l2cachesize",
+    "hw.logicalcpu_max",
+    "hw.logicalcpu",
+    "hw.machine",
+    "hw.memsize",
+    "hw.model",
+    "hw.ncpu",
+    "hw.nperflevels",
+    "hw.optional.arm.caps",
+    "hw.optional.neon_fp16",
+    "hw.osenvironment",
+    "hw.pagesize_compat",
+    "hw.physicalcpu_max",
+    "hw.physicalcpu",
+    "hw.product",
+    "hw.target",
+    "hw.vectorunit",
+    "kern.hv_vmm_present",
+    "kern.maxfilesperproc",
+    "kern.osproductversion",
+    "kern.osvariant_status",
+    "kern.osversion",
+    "kern.secure_kernel",
+    "machdep.ptrauth_enabled",
+    "security.mac.lockdown_mode_state",
+    "sysctl.name2oid",
+    "vm.malloc_ranges",
+    "hw.perflevel0.logicalcpu",
+    "hw.perflevel0.physicalcpu",
+    "hw.perflevel1.logicalcpu",
+    "hw.perflevel1.physicalcpu",
+    "hw.pagesize",
+    "hw.cputype",
+    "hw.cpusubtype",
+    "sysctl.proc_cputype",
+    "kern.argmax",
+    "kern.osrelease",
+    "hw.optional.arm64",
+    "hw.optional.floatingpoint",
+    "hw.optional.AdvSIMD",
+    "hw.optional.neon",
+    "hw.optional.armv8_crc32",
+    "hw.optional.armv8_1_atomics",
+    "hw.optional.armv8_2_sha3",
+    "hw.optional.armv8_2_sha512",
+    "hw.optional.arm.FEAT_AES",
+    "hw.optional.arm.FEAT_PMULL",
+    "hw.optional.arm.FEAT_SHA1",
+    "hw.optional.arm.FEAT_SHA256",
+    "hw.optional.arm.FEAT_SHA3",
+    "hw.optional.arm.FEAT_SHA512",
+    "hw.optional.arm.FEAT_CRC32",
+    "hw.optional.arm.FEAT_LSE",
+    "hw.optional.arm.FEAT_LSE2",
+    "hw.optional.arm.FEAT_DotProd",
+    "hw.optional.arm.FEAT_FP16",
+    "hw.optional.arm.FEAT_RDM",
+    "hw.optional.arm.FEAT_FHM",
+    "hw.optional.arm.FEAT_LRCPC",
+    "hw.optional.arm.FEAT_LRCPC2",
+    "hw.optional.arm.FEAT_BF16",
+    "hw.optional.arm.FEAT_I8MM",
+];
+
+/// The first group-scan buffer, in pids; each retry makes it four times larger.
+const SCAN_START: usize = 64;
+/// Retries of a group scan whose buffer came back full.
+const SCAN_RETRIES: usize = 3;
+/// Rescans of a group whose listed pid was gone by the time it was read.
+const ESRCH_RESCANS: usize = 3;
+/// `SZOMB` from `<sys/proc.h>`.
+const SZOMB: u32 = 5;
+/// `EVFILT_USER` and `NOTE_TRIGGER` from `<sys/event.h>`.
+const EVFILT_USER: i16 = -10;
+const NOTE_TRIGGER: u32 = 0x0100_0000;
+/// The two user events on a run's kqueue.
+const CANCEL_IDENT: usize = 1;
+const EOF_IDENT: usize = 2;
+
+/// A path a profile parameter or the layout may use: non-empty, absolute, no `..`, and of
+/// `[A-Za-z0-9/_.-]` only, so nothing in it can change how the profile reads.
+pub fn check_path(path: &Path) -> Result<(), String> {
+    let Some(text) = path.to_str() else {
+        return Err(format!("{} is not UTF-8", path.display()));
+    };
+    if text.is_empty() {
+        return Err("an empty path".into());
+    }
+    if !path.is_absolute() {
+        return Err(format!("{text} is not absolute"));
+    }
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(format!("{text} has a .. part"));
+    }
+    if let Some(bad) = text
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-')))
+    {
+        return Err(format!("{text} has the character {bad:?}"));
+    }
+    Ok(())
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|e| format!("cannot canonicalize {}: {e}", path.display()))
+}
+
+/// The folders of one fixture, all canonical and owned by the test that made them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub root: PathBuf,
+    pub pkg: PathBuf,
+    pub run: PathBuf,
+}
+
+impl Layout {
+    /// Makes the run folders under `root` (canonical, existing) with `run` below it, not inside
+    /// `root/pkg`. `RUN/home` is left empty and read-only.
+    pub fn create(root: &Path, run: &Path) -> Result<Self, String> {
+        check_path(root)?;
+        check_path(run)?;
+        if canonical(root)? != root {
+            return Err(format!("{} is not canonical", root.display()));
+        }
+        let pkg = root.join("pkg");
+        if !run.starts_with(root) || run == root || run.starts_with(&pkg) {
+            return Err(format!(
+                "{} is not a folder below {} outside its pkg",
+                run.display(),
+                root.display()
+            ));
+        }
+        let layout = Self {
+            root: root.to_path_buf(),
+            pkg,
+            run: run.to_path_buf(),
+        };
+        for dir in [
+            layout.run.join("ro"),
+            layout.home(),
+            layout.tmp(),
+            layout.cargo_home(),
+            layout.outside(),
+            layout.pkg.clone(),
+            // Made here: cargo makes a missing target folder through a temporary sibling in
+            // PKG, where the profile allows no write.
+            layout.pkg_target(),
+        ] {
+            fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        }
+        if canonical(&layout.run)? != layout.run {
+            return Err(format!("{} is not canonical", layout.run.display()));
+        }
+        fs::set_permissions(layout.home(), fs::Permissions::from_mode(0o555))
+            .map_err(|e| format!("cannot make {} read-only: {e}", layout.home().display()))?;
+        Ok(layout)
+    }
+
+    pub fn pkg_target(&self) -> PathBuf {
+        self.pkg.join("target")
+    }
+
+    pub fn manifest(&self) -> PathBuf {
+        self.pkg.join("Cargo.toml")
+    }
+
+    pub fn outside(&self) -> PathBuf {
+        self.root.join("outside")
+    }
+
+    pub fn profile(&self) -> PathBuf {
+        self.run.join("ro").join("profile.sb")
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.run.join("home")
+    }
+
+    pub fn tmp(&self) -> PathBuf {
+        self.run.join("tmp")
+    }
+
+    pub fn cargo_home(&self) -> PathBuf {
+        self.run.join("cargo-home")
+    }
+}
+
+/// The pinned toolchain: its canonical sysroot and the digests of its two binaries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toolchain {
+    pub tc: PathBuf,
+    pub rustc_sha256: String,
+    pub cargo_sha256: String,
+}
+
+impl Toolchain {
+    pub fn rustc(&self) -> PathBuf {
+        self.tc.join("bin").join("rustc")
+    }
+
+    pub fn cargo(&self) -> PathBuf {
+        self.tc.join("bin").join("cargo")
+    }
+
+    /// Pins the toolchain of `rustc`, an absolute path that is never looked up through `PATH`:
+    /// its sysroot, canonical, is `TC`; `TC/bin/rustc` and `TC/bin/cargo` must be regular files
+    /// at exactly those canonical paths, so neither is a proxy, and must report the pinned
+    /// release. Every probe runs with a cleared environment and the layout's folders.
+    pub fn pin(rustc: &Path, layout: &Layout) -> Result<Self, String> {
+        if !rustc.is_absolute() {
+            return Err(format!(
+                "the pinned rustc {} is not absolute",
+                rustc.display()
+            ));
+        }
+        let sysroot = probe(rustc, &["--print", "sysroot"], layout, None)?;
+        let tc = canonical(Path::new(sysroot.trim()))?;
+        check_path(&tc)?;
+        let pinned = Self {
+            tc,
+            rustc_sha256: String::new(),
+            cargo_sha256: String::new(),
+        };
+        for tool in [pinned.rustc(), pinned.cargo()] {
+            let meta = fs::symlink_metadata(&tool)
+                .map_err(|e| format!("cannot read {}: {e}", tool.display()))?;
+            check_tool_path(
+                &pinned.tc,
+                &tool,
+                &canonical(&tool)?,
+                meta.file_type().is_file(),
+            )?;
+        }
+        let rustc_vv = probe(&pinned.rustc(), &["-vV"], layout, Some(&pinned.tc))?;
+        let cargo_v = probe(&pinned.cargo(), &["-V"], layout, Some(&pinned.tc))?;
+        check_versions(&rustc_vv, &cargo_v)?;
+        Ok(Self {
+            rustc_sha256: sha256_file(&pinned.rustc())?,
+            cargo_sha256: sha256_file(&pinned.cargo())?,
+            ..pinned
+        })
+    }
+}
+
+/// A pinned binary is a regular file whose canonical path is the path it is run by, inside `tc`.
+pub fn check_tool_path(
+    tc: &Path,
+    tool: &Path,
+    canonical: &Path,
+    regular_file: bool,
+) -> Result<(), String> {
+    if !regular_file {
+        return Err(format!("{} is not a regular file", tool.display()));
+    }
+    if canonical != tool || !canonical.starts_with(tc) {
+        return Err(format!(
+            "{} resolves to {}, not to itself inside {}",
+            tool.display(),
+            canonical.display(),
+            tc.display()
+        ));
+    }
+    Ok(())
+}
+
+/// `rustc -vV` and `cargo -V` both report the pinned release.
+pub fn check_versions(rustc_vv: &str, cargo_v: &str) -> Result<(), String> {
+    let release = format!("release: {PINNED_RELEASE}");
+    if !rustc_vv.lines().any(|line| line.trim() == release) {
+        return Err(format!("rustc is not {PINNED_RELEASE}: {rustc_vv:?}"));
+    }
+    let cargo = format!("cargo {PINNED_RELEASE}");
+    let first = cargo_v.lines().next().unwrap_or_default().trim();
+    if first != cargo && !first.starts_with(&format!("{cargo} ")) {
+        return Err(format!("cargo is not {PINNED_RELEASE}: {cargo_v:?}"));
+    }
+    Ok(())
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// The cleared environment every fixture process gets; `PATH` and `RUSTC` only once `TC` is
+/// known.
+fn fixture_env(layout: &Layout, tc: Option<&Path>) -> Vec<(&'static str, OsString)> {
+    let mut env = Vec::new();
+    if let Some(tc) = tc {
+        env.push(("PATH", tc.join("bin").into_os_string()));
+        env.push(("RUSTC", tc.join("bin").join("rustc").into_os_string()));
+    }
+    env.extend([
+        ("HOME", layout.home().into_os_string()),
+        ("TMPDIR", layout.tmp().into_os_string()),
+        ("CARGO_HOME", layout.cargo_home().into_os_string()),
+        ("CARGO_NET_OFFLINE", "true".into()),
+        ("CARGO_INCREMENTAL", "0".into()),
+        ("CARGO_TERM_COLOR", "never".into()),
+        ("LANG", "C".into()),
+    ]);
+    env
+}
+
+/// Runs a pre-run probe outside the sandbox and returns its stdout; a failure is an error.
+fn probe(
+    program: &Path,
+    args: &[&str],
+    layout: &Layout,
+    tc: Option<&Path>,
+) -> Result<String, String> {
+    let out = Command::new(program)
+        .args(args)
+        .env_clear()
+        .envs(fixture_env(layout, tc))
+        .current_dir(&layout.run)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{} {args:?} failed with {}: {}",
+            program.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    String::from_utf8(out.stdout).map_err(|_| format!("{} printed no UTF-8", program.display()))
+}
+
+/// What the profile is rendered from: the four canonical roots of one fixture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileInputs {
+    pub root: PathBuf,
+    pub pkg: PathBuf,
+    pub run: PathBuf,
+    pub tc: PathBuf,
+}
+
+impl ProfileInputs {
+    /// Every `-D` parameter, in order, each checked by [`check_path`]. `ANC<n>` are the ancestor
+    /// folders that get metadata only; `CFG<n>` are the Cargo config files denied.
+    pub fn params(&self) -> Result<Vec<(String, PathBuf)>, String> {
+        let cargo_home = self.run.join("cargo-home");
+        let mut params: Vec<(String, PathBuf)> = [
+            ("TC", self.tc.clone()),
+            ("TC_CARGO", self.tc.join("bin").join("cargo")),
+            ("TC_RUSTC", self.tc.join("bin").join("rustc")),
+            ("TC_LIB", self.tc.join("lib")),
+            ("ROOT", self.root.clone()),
+            ("PKG", self.pkg.clone()),
+            ("PKG_TARGET", self.pkg.join("target")),
+            ("RUN", self.run.clone()),
+            ("RUN_TMP", self.run.join("tmp")),
+            ("CARGO_HOME", cargo_home.clone()),
+        ]
+        .into_iter()
+        .map(|(name, path)| (name.to_string(), path))
+        .collect();
+        let ancestors: BTreeSet<PathBuf> = [&self.run, &self.pkg, &self.tc]
+            .into_iter()
+            .flat_map(|p| p.ancestors().skip(1).map(Path::to_path_buf))
+            .collect();
+        for (i, dir) in ancestors.into_iter().enumerate() {
+            params.push((format!("ANC{i}"), dir));
+        }
+        let mut configs = Vec::new();
+        for dir in self.run.ancestors() {
+            configs.push(dir.join(".cargo").join("config.toml"));
+            configs.push(dir.join(".cargo").join("config"));
+        }
+        configs.push(cargo_home.join("config.toml"));
+        configs.push(cargo_home.join("config"));
+        for (i, file) in configs.into_iter().enumerate() {
+            params.push((format!("CFG{i}"), file));
+        }
+        for (name, path) in &params {
+            check_path(path).map_err(|e| format!("profile parameter {name}: {e}"))?;
+        }
+        Ok(params)
+    }
+
+    /// The profile text. It names parameters only; no path is written into it.
+    pub fn render(&self) -> Result<String, String> {
+        let params = self.params()?;
+        let literals = |prefix: &str| -> String {
+            params
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(name, _)| format!("\n  (literal (param \"{name}\"))"))
+                .collect()
+        };
+        let sysctls: String = SYSCTL_NAMES
+            .iter()
+            .map(|name| format!("\n  (sysctl-name \"{name}\")"))
+            .collect();
+        let ancestors = literals("ANC");
+        let configs = literals("CFG");
+        Ok([
+            "(version 1)".to_string(),
+            "(deny default)".to_string(),
+            "(import \"dyld-support.sb\")".to_string(),
+            "(deny network*)".to_string(),
+            "(allow process-fork)".to_string(),
+            "(allow process-exec\n  (literal (param \"TC_CARGO\"))\n  (literal (param \"TC_RUSTC\")))"
+                .to_string(),
+            "(allow signal (target self))".to_string(),
+            "(allow process-info* (target self))".to_string(),
+            format!("(allow sysctl-read{sysctls})"),
+            format!("(allow file-read-metadata file-test-existence{ancestors})"),
+            [
+                "(allow file-read* file-test-existence",
+                "  (subpath (param \"TC\"))",
+                "  (subpath (param \"PKG\"))",
+                "  (subpath (param \"RUN\"))",
+                "  (subpath \"/usr/lib\")",
+                "  (subpath \"/System/Library\")",
+                "  (literal \"/dev/null\")",
+                // Cargo's system TLS library reads this at start and stops when it is refused;
+                // it ignores OPENSSL_CONF.
+                "  (literal \"/private/etc/ssl/openssl.cnf\")",
+                "  (literal \"/dev/urandom\")",
+                "  (literal \"/dev/random\"))",
+            ]
+            .join("\n"),
+            [
+                "(allow file-map-executable",
+                "  (subpath (param \"TC_LIB\"))",
+                "  (subpath \"/usr/lib\")",
+                "  (subpath \"/System/Library\"))",
+            ]
+            .join("\n"),
+            [
+                "(allow file-write*",
+                "  (subpath (param \"PKG_TARGET\"))",
+                "  (subpath (param \"RUN_TMP\"))",
+                "  (subpath (param \"CARGO_HOME\")))",
+            ]
+            .join("\n"),
+            // After every allow, so a config file inside an allowed folder is still denied.
+            format!("(deny file-read* file-test-existence file-write*{configs})"),
+        ]
+        .join("\n")
+            + "\n")
+    }
+}
+
+/// One of the two pinned binaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Cargo,
+    Rustc,
+}
+
+/// The reviewed job and the commands its tests run beside it.
+#[derive(Debug, Clone)]
+pub struct FixtureJob {
+    layout: Layout,
+    toolchain: Toolchain,
+}
+
+impl FixtureJob {
+    /// Makes the layout, pins the toolchain of `rustc` and writes the profile read-only.
+    pub fn prepare(rustc: &Path, root: &Path, run: &Path) -> Result<Self, String> {
+        let layout = Layout::create(root, run)?;
+        let toolchain = Toolchain::pin(rustc, &layout)?;
+        let job = Self { layout, toolchain };
+        job.write_profile()?;
+        Ok(job)
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn toolchain(&self) -> &Toolchain {
+        &self.toolchain
+    }
+
+    pub fn inputs(&self) -> ProfileInputs {
+        ProfileInputs {
+            root: self.layout.root.clone(),
+            pkg: self.layout.pkg.clone(),
+            run: self.layout.run.clone(),
+            tc: self.toolchain.tc.clone(),
+        }
+    }
+
+    fn write_profile(&self) -> Result<(), String> {
+        let text = self.inputs().render()?;
+        let path = self.layout.profile();
+        match fs::read_to_string(&path) {
+            Ok(found) if found == text => return Ok(()),
+            Ok(_) => return Err(format!("{} holds another profile", path.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        }
+        fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))
+            .map_err(|e| format!("cannot make {} read-only: {e}", path.display()))
+    }
+
+    fn tool(&self, tool: Tool) -> PathBuf {
+        match tool {
+            Tool::Cargo => self.toolchain.cargo(),
+            Tool::Rustc => self.toolchain.rustc(),
+        }
+    }
+
+    /// `tool` with `args` under the profile, with the fixture's cwd, environment and own process
+    /// group, and stdin null.
+    pub fn sandboxed<S: AsRef<OsStr>>(&self, tool: Tool, args: &[S]) -> Result<Command, String> {
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.arg("-f").arg(self.layout.profile());
+        for (name, path) in self.inputs().params()? {
+            let mut define = OsString::from(format!("{name}="));
+            define.push(path.as_os_str());
+            cmd.arg("-D").arg(define);
+        }
+        cmd.arg(self.tool(tool)).args(args);
+        self.setup(&mut cmd);
+        Ok(cmd)
+    }
+
+    /// The same as [`FixtureJob::sandboxed`] with no sandbox: the twin of a control.
+    pub fn unsandboxed<S: AsRef<OsStr>>(&self, tool: Tool, args: &[S]) -> Command {
+        let mut cmd = Command::new(self.tool(tool));
+        cmd.args(args);
+        self.setup(&mut cmd);
+        cmd
+    }
+
+    fn setup(&self, cmd: &mut Command) {
+        cmd.env_clear()
+            .envs(fixture_env(&self.layout, Some(&self.toolchain.tc)))
+            .current_dir(&self.layout.run)
+            .process_group(0)
+            .stdin(Stdio::null());
+    }
+
+    /// The job's cargo arguments.
+    pub fn build_args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = ["build", "--frozen", "--lib", "-j", "1", "--config"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        args.push("net.offline=true".into());
+        args.push("--target-dir".into());
+        args.push(self.layout.pkg_target().into_os_string());
+        args.push("--manifest-path".into());
+        args.push(self.layout.manifest().into_os_string());
+        args
+    }
+
+    pub fn build_command(&self) -> Result<Command, String> {
+        self.sandboxed(Tool::Cargo, &self.build_args())
+    }
+
+    /// Writes `PKG/Cargo.lock` with the pinned cargo, outside the sandbox, with cwd `PKG`.
+    pub fn generate_lockfile(&self) -> Result<(), String> {
+        let out = self
+            .unsandboxed(Tool::Cargo, &["generate-lockfile", "--offline"])
+            .current_dir(&self.layout.pkg)
+            .output()
+            .map_err(|e| format!("cannot run cargo generate-lockfile: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cargo generate-lockfile failed with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_ready(&self) -> Result<(), String> {
+        for file in [self.layout.manifest(), self.layout.pkg.join("Cargo.lock")] {
+            if !file.is_file() {
+                return Err(format!("the fixture package has no {}", file.display()));
+            }
+        }
+        self.write_profile()
+    }
+}
+
+/// What a run's owner learns from its kqueue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Event {
+    Exit,
+    Cancel,
+    Eof,
+}
+
+/// What the process table says of one pid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcInfo {
+    pub(crate) ppid: i32,
+    pub(crate) pgid: i32,
+    pub(crate) status: u32,
+    /// Microseconds since the epoch.
+    pub(crate) start: u64,
+}
+
+/// A blocking `waitpid`'s answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    Exited(i32),
+    /// Killed by a signal, or any status that is not an exit.
+    NotExited,
+}
+
+/// The syscalls an owner makes, so tests can stand in for the kernel. Errors are errnos.
+pub(crate) trait Sys {
+    fn own_pid(&self) -> i32;
+    /// Registers `NOTE_EXIT | NOTE_EXITSTATUS` for `pid`.
+    fn watch_exit(&mut self, pid: i32) -> Result<(), i32>;
+    /// The next event; `None` once `timeout` passes. `None` as the timeout blocks.
+    fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32>;
+    /// A blocking `waitpid(pid, 0)`, retried on EINTR.
+    fn reap(&mut self, pid: i32) -> Result<Wait, i32>;
+    fn proc_info(&mut self, pid: i32) -> Result<ProcInfo, i32>;
+    /// `proc_listpgrppids` into a buffer of `capacity` pids: the pids it wrote, a count, never
+    /// bytes. As many as `capacity` may mean the buffer cut the list short.
+    fn group_pids(&mut self, pgid: i32, capacity: usize) -> Result<Vec<i32>, i32>;
+    /// Whether `SIGCHLD` is neither ignored nor `SA_NOCLDWAIT`, so our children stay ours to reap.
+    fn children_kept(&mut self) -> Result<bool, i32>;
+    /// `kill(pid, SIGTERM)`.
+    fn terminate(&mut self, pid: i32) -> Result<(), i32>;
+}
+
+/// Who the spawned child is, as the process table said right after the spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Identity {
+    /// Its parent is us and its group is its own pid.
+    Proven(ProcInfo),
+    /// The table names another parent or group.
+    Mismatch,
+    /// The table would not say.
+    Unreadable,
+}
+
+/// What an owner starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Watch {
+    pub(crate) pid: i32,
+    pub(crate) identity: Identity,
+    /// Whether [`Completion::spawned`] recorded the child.
+    pub(crate) recorded: bool,
+    /// The exit watch's registration.
+    pub(crate) watch: Result<(), i32>,
+}
+
+/// How a run ends, as its owner reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Final {
+    Released(i32),
+    ExitHeld(i32, &'static str),
+    FailedHeld(&'static str),
+    Cancelled(Option<i32>),
+}
+
+/// What an owner came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Owned {
+    pub(crate) end: Final,
+    /// The output reader reached end of file, so it can be joined.
+    pub(crate) eof: bool,
+    pub(crate) signals: u32,
+}
+
+#[derive(Debug, Default)]
+struct Seen {
+    exit: bool,
+    eof: bool,
+    cancelled: bool,
+    signals: u32,
+}
+
+/// Where a run reports to; the service's [`Completion`] in production.
+pub(crate) trait Report: Send {
+    fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> Result<(), String>;
+    fn finish(self: Box<Self>, end: Final);
+}
+
+impl Report for Completion {
+    fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> Result<(), String> {
+        Completion::spawned(self, pid, pgid, start_time)
+    }
+
+    fn finish(self: Box<Self>, end: Final) {
+        let done = *self;
+        match end {
+            Final::Released(code) => done.exited_released(code),
+            Final::ExitHeld(code, reason) => done.exited_held(code, reason),
+            Final::FailedHeld(reason) => done.failed_held(reason),
+            Final::Cancelled(code) => done.cancelled_held(code, CANCELLED),
+        }
+    }
+}
+
+/// Refuses to start while `SIGCHLD` would let the kernel reap our children for us.
+pub(crate) fn check_children_kept(sys: &mut dyn Sys) -> Result<(), String> {
+    match sys.children_kept() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("SIGCHLD is ignored or SA_NOCLDWAIT, so no child can be reaped".into()),
+        Err(errno) => Err(format!("cannot read the SIGCHLD action: errno {errno}")),
+    }
+}
+
+/// Sends the leader its one SIGTERM, only while every identity check holds.
+fn signal_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) {
+    if seen.signals > 0 || seen.exit {
+        return;
+    }
+    let Identity::Proven(recorded) = w.identity else {
+        return;
+    };
+    loop {
+        match sys.next_event(Some(Duration::ZERO)) {
+            Ok(Some(Event::Exit)) => {
+                seen.exit = true;
+                return;
+            }
+            Ok(Some(Event::Eof)) => seen.eof = true,
+            Ok(Some(Event::Cancel)) => seen.cancelled = true,
+            Ok(None) => break,
+            Err(_) => return,
+        }
+    }
+    let own = sys.own_pid();
+    if w.pid <= 1 || w.pid == own {
+        return;
+    }
+    match sys.proc_info(w.pid) {
+        Ok(now) if now.ppid == own && now.start == recorded.start && now.pgid == recorded.pgid => {}
+        _ => return,
+    }
+    if !matches!(sys.children_kept(), Ok(true)) {
+        return;
+    }
+    seen.signals += 1;
+    // A refused kill sends nothing; the run still ends held, as a cancel or an unrecorded spawn.
+    let _ = sys.terminate(w.pid);
+}
+
+/// A3: every pid of the group is a zombie, read cleanly.
+fn group_clean(sys: &mut dyn Sys, pgid: i32) -> bool {
+    'scan: for rescan in 0..=ESRCH_RESCANS {
+        let mut capacity = SCAN_START;
+        let mut listed = None;
+        for attempt in 0..=SCAN_RETRIES {
+            match sys.group_pids(pgid, capacity) {
+                Err(_) => return false,
+                Ok(pids) if pids.len() >= capacity => {
+                    if attempt == SCAN_RETRIES {
+                        return false;
+                    }
+                    capacity = capacity.saturating_mul(4);
+                }
+                Ok(pids) => {
+                    listed = Some(pids);
+                    break;
+                }
+            }
+        }
+        let Some(pids) = listed else {
+            return false;
+        };
+        for pid in pids {
+            match sys.proc_info(pid) {
+                Ok(info) if info.status == SZOMB => {}
+                Ok(_) => return false,
+                Err(libc::ESRCH) if rescan < ESRCH_RESCANS => continue 'scan,
+                Err(_) => return false,
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Owns one run from its spawn to its report: waits for the exit, cancels at most once, reaps,
+/// waits for end of file and scans the group, and says how the run ends.
+pub(crate) fn own(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
+    let mut seen = Seen::default();
+    let mut uncertain = false;
+    match w.watch {
+        Ok(()) => {}
+        Err(libc::ESRCH) => seen.exit = true,
+        Err(_) => uncertain = true,
+    }
+    if !w.recorded {
+        signal_leader(sys, w, &mut seen);
+    }
+    while !seen.exit && !uncertain {
+        match sys.next_event(None) {
+            Ok(Some(Event::Exit)) => seen.exit = true,
+            Ok(Some(Event::Eof)) => seen.eof = true,
+            Ok(Some(Event::Cancel)) => {
+                if !seen.cancelled {
+                    seen.cancelled = true;
+                    signal_leader(sys, w, &mut seen);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => uncertain = true,
+        }
+    }
+    // From here on nothing is signalled: once reaped, the pid may be reused.
+    let waited = sys.reap(w.pid);
+    let deadline = Instant::now() + eof_bound;
+    while !seen.eof {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match sys.next_event(Some(left)) {
+            Ok(Some(Event::Eof)) => seen.eof = true,
+            Ok(Some(Event::Cancel)) => seen.cancelled = true,
+            Ok(Some(Event::Exit)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    let code = match waited {
+        Ok(Wait::Exited(code)) => Some(code),
+        _ => None,
+    };
+    let end = if waited.is_err() {
+        Final::FailedHeld(NOT_OUR_CHILD)
+    } else if w.identity == Identity::Mismatch {
+        // Never signalled, but an accepted cancel still ends cancelled, which keeps the claim.
+        match code {
+            _ if seen.cancelled => Final::Cancelled(code),
+            Some(code) => Final::ExitHeld(code, NOT_OUR_CHILD),
+            None => Final::FailedHeld(NOT_OUR_CHILD),
+        }
+    } else if !w.recorded {
+        Final::FailedHeld(SPAWN_UNRECORDED)
+    } else if seen.cancelled {
+        Final::Cancelled(code)
+    } else if let Some(code) = code {
+        let pgid = match w.identity {
+            Identity::Proven(info) => Some(info.pgid),
+            Identity::Mismatch | Identity::Unreadable => None,
+        };
+        if uncertain {
+            Final::ExitHeld(code, WATCH_UNCERTAIN)
+        } else if !seen.eof {
+            Final::ExitHeld(code, NO_EOF)
+        } else if !pgid.is_some_and(|pgid| group_clean(sys, pgid)) {
+            Final::ExitHeld(code, GROUP_LIVE)
+        } else {
+            Final::Released(code)
+        }
+    } else {
+        Final::FailedHeld(NOT_EXITED)
+    };
+    Owned {
+        end,
+        eof: seen.eof,
+        signals: seen.signals,
+    }
+}
+
+/// [`own`] with a panic turned into an end that keeps the claim.
+pub(crate) fn own_guarded(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
+    panic::catch_unwind(AssertUnwindSafe(|| own(sys, w, eof_bound))).unwrap_or(Owned {
+        end: Final::FailedHeld(OWNER_FAILED),
+        eof: false,
+        signals: 0,
+    })
+}
+
+fn errno() -> i32 {
+    io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
+}
+
+fn kev(ident: usize, filter: i16, flags: u16, fflags: u32) -> libc::kevent {
+    libc::kevent {
+        ident,
+        filter,
+        flags,
+        fflags,
+        data: 0,
+        udata: ptr::null_mut(),
+    }
+}
+
+/// One run's kqueue: its exit watch and its two user events. The owner waits on it; a cancel
+/// and the output reader only trigger it.
+pub(crate) struct Kqueue {
+    fd: OwnedFd,
+}
+
+impl Kqueue {
+    pub(crate) fn new() -> io::Result<Self> {
+        // SAFETY: kqueue takes no arguments.
+        let fd = unsafe { libc::kqueue() };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: kqueue succeeded, so the descriptor is open and ours. A kqueue is not inherited
+        // across fork, so no child holds it.
+        let kq = Self {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        };
+        let flags = libc::EV_ADD | libc::EV_CLEAR;
+        let changes = [
+            kev(CANCEL_IDENT, EVFILT_USER, flags, 0),
+            kev(EOF_IDENT, EVFILT_USER, flags, 0),
+        ];
+        // SAFETY: two live changes, no result slots.
+        let n = unsafe {
+            libc::kevent(
+                kq.fd.as_raw_fd(),
+                changes.as_ptr(),
+                2,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        };
+        if n == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(kq)
+    }
+
+    fn trigger(&self, ident: usize) -> io::Result<()> {
+        let change = kev(ident, EVFILT_USER, 0, NOTE_TRIGGER);
+        // SAFETY: one live change, no result slots.
+        let n = unsafe {
+            libc::kevent(
+                self.fd.as_raw_fd(),
+                &change,
+                1,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        };
+        if n == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Posts a cancel to the run's owner; it signals nothing itself.
+    pub(crate) fn cancel(&self) -> io::Result<()> {
+        self.trigger(CANCEL_IDENT)
+    }
+
+    fn eof(&self) -> io::Result<()> {
+        self.trigger(EOF_IDENT)
+    }
+}
+
+/// The real kernel, through one run's kqueue.
+pub(crate) struct RealSys {
+    kq: Arc<Kqueue>,
+    own: i32,
+}
+
+impl RealSys {
+    pub(crate) fn new(kq: Arc<Kqueue>) -> Self {
+        // SAFETY: getpid takes no arguments.
+        let own = unsafe { libc::getpid() };
+        Self { kq, own }
+    }
+}
+
+impl Sys for RealSys {
+    fn own_pid(&self) -> i32 {
+        self.own
+    }
+
+    fn watch_exit(&mut self, pid: i32) -> Result<(), i32> {
+        let Ok(ident) = usize::try_from(pid) else {
+            return Err(libc::ESRCH);
+        };
+        let flags = libc::EV_ADD | libc::EV_RECEIPT | libc::EV_ONESHOT;
+        let fflags = libc::NOTE_EXIT | libc::NOTE_EXITSTATUS;
+        let change = kev(ident, libc::EVFILT_PROC, flags, fflags);
+        let mut out = kev(ident, libc::EVFILT_PROC, 0, 0);
+        let zero = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: one change and one result slot, both live locals.
+        let n = unsafe { libc::kevent(self.kq.fd.as_raw_fd(), &change, 1, &mut out, 1, &zero) };
+        if n == -1 {
+            return Err(errno());
+        }
+        // EV_RECEIPT answers the change with EV_ERROR; data 0 is success.
+        match (n, out.data) {
+            (1, 0) => Ok(()),
+            (1, e) => Err(i32::try_from(e).unwrap_or(libc::EIO)),
+            _ => Err(libc::EIO),
+        }
+    }
+
+    fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32> {
+        let ts = timeout.map(|t| libc::timespec {
+            tv_sec: libc::time_t::try_from(t.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::from(t.subsec_nanos()),
+        });
+        let ts_ptr: *const libc::timespec = match &ts {
+            Some(t) => t,
+            None => ptr::null(),
+        };
+        loop {
+            let mut out = kev(0, 0, 0, 0);
+            // SAFETY: no changes, one live result slot, and a live timeout or none.
+            let n = unsafe {
+                libc::kevent(self.kq.fd.as_raw_fd(), ptr::null(), 0, &mut out, 1, ts_ptr)
+            };
+            if n == -1 {
+                let e = errno();
+                if e == libc::EINTR {
+                    continue;
+                }
+                return Err(e);
+            }
+            if n == 0 {
+                return Ok(None);
+            }
+            if out.flags & libc::EV_ERROR != 0 {
+                return Err(i32::try_from(out.data).unwrap_or(libc::EIO));
+            }
+            if out.filter == libc::EVFILT_PROC && out.fflags & libc::NOTE_EXIT != 0 {
+                return Ok(Some(Event::Exit));
+            }
+            if out.filter == EVFILT_USER {
+                match out.ident {
+                    CANCEL_IDENT => return Ok(Some(Event::Cancel)),
+                    EOF_IDENT => return Ok(Some(Event::Eof)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn reap(&mut self, pid: i32) -> Result<Wait, i32> {
+        loop {
+            let mut status: libc::c_int = 0;
+            // SAFETY: a live status slot; pid names one child, never a group.
+            let got = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if got == pid {
+                return Ok(if libc::WIFEXITED(status) {
+                    Wait::Exited(libc::WEXITSTATUS(status))
+                } else {
+                    Wait::NotExited
+                });
+            }
+            if got == -1 {
+                let e = errno();
+                if e == libc::EINTR {
+                    continue;
+                }
+                return Err(e);
+            }
+            return Err(libc::ECHILD);
+        }
+    }
+
+    fn proc_info(&mut self, pid: i32) -> Result<ProcInfo, i32> {
+        let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>())
+            .map_err(|_| libc::EIO)?;
+        // SAFETY: an all-zero proc_bsdinfo is a valid value of a C struct of integers and byte
+        // arrays; proc_pidinfo fills at most `size` bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: errno is this thread's own; cleared, a failed call cannot carry a stale value.
+        unsafe { *libc::__error() = 0 };
+        // SAFETY: the buffer is live, writable and exactly `size` bytes long. The argument 1 asks
+        // the kernel to answer for a zombie too; with 0 it answers ESRCH for one, so an unreaped
+        // leader or a zombie group member would read as gone.
+        let got = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut info).cast(), size)
+        };
+        if got != size {
+            let e = errno();
+            return Err(if got <= 0 && e != 0 { e } else { libc::EIO });
+        }
+        Ok(ProcInfo {
+            ppid: i32::try_from(info.pbi_ppid).map_err(|_| libc::EIO)?,
+            pgid: i32::try_from(info.pbi_pgid).map_err(|_| libc::EIO)?,
+            status: info.pbi_status,
+            start: info
+                .pbi_start_tvsec
+                .saturating_mul(1_000_000)
+                .saturating_add(info.pbi_start_tvusec),
+        })
+    }
+
+    fn group_pids(&mut self, pgid: i32, capacity: usize) -> Result<Vec<i32>, i32> {
+        unsafe extern "C" {
+            fn proc_listpgrppids(
+                pgrpid: libc::pid_t,
+                buffer: *mut libc::c_void,
+                buffersize: libc::c_int,
+            ) -> libc::c_int;
+        }
+        let mut buf: Vec<libc::pid_t> = vec![0; capacity];
+        // The call takes its buffer size in bytes and returns a count of pids.
+        let bytes = capacity
+            .checked_mul(std::mem::size_of::<libc::pid_t>())
+            .and_then(|b| libc::c_int::try_from(b).ok())
+            .ok_or(libc::EINVAL)?;
+        // SAFETY: errno is this thread's own; cleared, it lets a 0 return tell a failed read.
+        unsafe { *libc::__error() = 0 };
+        // SAFETY: the buffer is live, writable and exactly `bytes` long.
+        let wrote = unsafe { proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes) };
+        if wrote < 0 {
+            return Err(errno());
+        }
+        if wrote == 0 {
+            // SAFETY: as above.
+            let e = unsafe { *libc::__error() };
+            if e != 0 {
+                return Err(e);
+            }
+        }
+        let count = usize::try_from(wrote).map_err(|_| libc::EIO)?;
+        if count > capacity {
+            return Err(libc::EIO);
+        }
+        buf.truncate(count);
+        Ok(buf)
+    }
+
+    fn children_kept(&mut self) -> Result<bool, i32> {
+        // SAFETY: an all-zero sigaction is a valid value of a C struct of integers.
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a null new action only reads the current one into a live slot.
+        if unsafe { libc::sigaction(libc::SIGCHLD, ptr::null(), &mut old) } != 0 {
+            return Err(errno());
+        }
+        Ok(old.sa_sigaction != libc::SIG_IGN && old.sa_flags & libc::SA_NOCLDWAIT == 0)
+    }
+
+    fn terminate(&mut self, pid: i32) -> Result<(), i32> {
+        // SAFETY: kill takes a pid and a signal and no pointers.
+        if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+            Ok(())
+        } else {
+            Err(errno())
+        }
+    }
+}
+
+/// Copies the merged output to the run's output file and triggers end of file on the kqueue.
+fn spawn_reader(
+    mut pipe: io::PipeReader,
+    mut out: File,
+    kq: Arc<Kqueue>,
+) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("hq-fixture-output".into())
+        .spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            let mut copying = true;
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = kq.eof();
+                        return;
+                    }
+                    // A failed write stops the copy, never the draining, so the child never
+                    // blocks on a full pipe.
+                    Ok(n) => copying = copying && out.write_all(&buf[..n]).is_ok(),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    // No end of file is claimed, so the run keeps its claim.
+                    Err(_) => return,
+                }
+            }
+        })
+}
+
+/// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
+struct OwnerTask {
+    id: RunId,
+    sys: RealSys,
+    watch: Watch,
+    report: Box<dyn Report>,
+    reader: JoinHandle<()>,
+    eof_bound: Duration,
+    live: Arc<Mutex<HashMap<RunId, Arc<Kqueue>>>>,
+    detached: Arc<AtomicUsize>,
+    signals: Arc<AtomicUsize>,
+}
+
+impl OwnerTask {
+    fn run(mut self) {
+        let owned = own_guarded(&mut self.sys, &self.watch, self.eof_bound);
+        if owned.eof {
+            let _ = self.reader.join();
+        } else {
+            // The pipe is still open somewhere, so its reader cannot end; it is counted instead.
+            self.detached.fetch_add(1, Ordering::SeqCst);
+        }
+        self.signals
+            .fetch_add(owned.signals as usize, Ordering::SeqCst);
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+        self.report.finish(owned.end);
+    }
+}
+
+/// **Fixture proof only**: runs the reviewed fixture job for every admitted run; see the module
+/// doc.
+pub struct FixtureRunner {
+    job: FixtureJob,
+    eof_bound: Duration,
+    live: Arc<Mutex<HashMap<RunId, Arc<Kqueue>>>>,
+    owners: Mutex<Vec<JoinHandle<()>>>,
+    outputs: Mutex<HashMap<RunId, PathBuf>>,
+    detached: Arc<AtomicUsize>,
+    signals: Arc<AtomicUsize>,
+}
+
+impl FixtureRunner {
+    pub fn new(job: FixtureJob) -> Self {
+        Self {
+            job,
+            eof_bound: EOF_BOUND,
+            live: Arc::default(),
+            owners: Mutex::default(),
+            outputs: Mutex::default(),
+            detached: Arc::default(),
+            signals: Arc::default(),
+        }
+    }
+
+    pub fn job(&self) -> &FixtureJob {
+        &self.job
+    }
+
+    /// Where run `id`'s merged output went.
+    pub fn output_of(&self, id: RunId) -> Option<PathBuf> {
+        self.outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+    }
+
+    /// The SIGTERMs the owners have sent.
+    pub fn signals_sent(&self) -> usize {
+        self.signals.load(Ordering::SeqCst)
+    }
+
+    /// Posts a cancel to every live run, so a test can end its children before its folders go.
+    pub fn cancel_live(&self) {
+        let live: Vec<Arc<Kqueue>> = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for kq in live {
+            let _ = kq.cancel();
+        }
+    }
+
+    /// Waits up to `limit` for every owner thread to end, then joins each. An error names what is
+    /// still live: an owner, or an output reader whose pipe never closed.
+    pub fn join_owners(&self, limit: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let done = self
+                .owners
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .all(JoinHandle::is_finished);
+            if done {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("an owner thread is still running".into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let owners: Vec<JoinHandle<()>> = self
+            .owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        for owner in owners {
+            owner
+                .join()
+                .map_err(|_| "an owner thread panicked".to_string())?;
+        }
+        match self.detached.load(Ordering::SeqCst) {
+            0 => Ok(()),
+            n => Err(format!("{n} output readers never reached end of file")),
+        }
+    }
+
+    fn launch(&self, id: RunId, output: &Path, report: Box<dyn Report>) -> Result<(), String> {
+        let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue: {e}"))?);
+        let mut sys = RealSys::new(Arc::clone(&kq));
+        check_children_kept(&mut sys)?;
+        self.job.check_ready()?;
+        if let Some(dir) = output.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        }
+        let out =
+            File::create(output).map_err(|e| format!("cannot create {}: {e}", output.display()))?;
+        self.outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, output.to_path_buf());
+        let mut cmd = self.job.build_command()?;
+        let (pipe, writer) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
+        let stdout = writer
+            .try_clone()
+            .map_err(|e| format!("cannot share the pipe: {e}"))?;
+        cmd.stdout(stdout).stderr(writer);
+        // Started before the child, so a full pipe never blocks it, and after every step that can
+        // fail without a child, so no reader is left unjoined.
+        let reader = spawn_reader(pipe, out, Arc::clone(&kq))
+            .map_err(|e| format!("cannot start the output reader: {e}"))?;
+        let spawned = cmd.spawn();
+        // The command holds our write ends; dropping it leaves only the child's.
+        drop(cmd);
+        let child = match spawned {
+            Ok(child) => child,
+            Err(e) => {
+                // No write end is left, so the reader reaches end of file and ends.
+                let _ = reader.join();
+                return Err(format!("spawn-error: {e}"));
+            }
+        };
+        // A macOS pid fits a pid_t.
+        let pid = child.id() as libc::pid_t;
+        // Never waited or killed through std: the owner's raw waitpid alone reaps it.
+        drop(child);
+        let watch = sys.watch_exit(pid);
+        let own = sys.own_pid();
+        let identity = match sys.proc_info(pid) {
+            Ok(info) if info.ppid == own && info.pgid == pid => Identity::Proven(info),
+            Ok(_) => Identity::Mismatch,
+            Err(_) => Identity::Unreadable,
+        };
+        // A failed record still returns ok: the owner then ends the run held, once, after its
+        // cleanup, so no early end reaches the client while the child runs.
+        let recorded = match identity {
+            Identity::Proven(info) => report.spawned(pid, info.pgid, info.start).is_ok(),
+            Identity::Mismatch | Identity::Unreadable => false,
+        };
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, Arc::clone(&kq));
+        let task = Arc::new(Mutex::new(Some(OwnerTask {
+            id,
+            sys,
+            watch: Watch {
+                pid,
+                identity,
+                recorded,
+                watch,
+            },
+            report,
+            reader,
+            eof_bound: self.eof_bound,
+            live: Arc::clone(&self.live),
+            detached: Arc::clone(&self.detached),
+            signals: Arc::clone(&self.signals),
+        })));
+        let take = |task: &Mutex<Option<OwnerTask>>| {
+            task.lock().unwrap_or_else(PoisonError::into_inner).take()
+        };
+        let handed = Arc::clone(&task);
+        let thread = thread::Builder::new()
+            .name(format!("hq-fixture-{id}"))
+            .spawn(move || {
+                if let Some(task) = take(&handed) {
+                    task.run();
+                }
+            });
+        match thread {
+            Ok(thread) => self
+                .owners
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(thread),
+            // The child is ours either way: with no thread, this one owns it to its end. That
+            // blocks the scheduler for the whole build, outside the service lock; the report
+            // still goes through `Completion`. A known liveness limit, never a false release.
+            Err(_) => {
+                if let Some(task) = take(&task) {
+                    task.run();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Runner for FixtureRunner {
+    fn start(&self, run: StartRun, done: Completion) -> Result<(), String> {
+        self.launch(run.id, &run.output, Box::new(done))
+    }
+
+    fn cancel(&self, id: RunId) -> Result<(), String> {
+        let kq = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("run {id} is not live here"))?;
+        kq.cancel()
+            .map_err(|e| format!("cannot post the cancel of run {id}: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests;
