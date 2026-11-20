@@ -6,12 +6,14 @@
 //! the store cannot record still reaches its client and frees its holder. A run whose admitted
 //! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
 //! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
-//! head's claim and denies later submits. A run whose jobs cap changes between its submit and its
-//! turn is refused at dispatch with no slot taken. The reconcile and spawn-not-attempted tests
-//! share this harness.
+//! head's claim and denies later submits. A run whose jobs cap or environment changes between its
+//! submit and its turn is refused at dispatch with no slot taken, with one ended notice. A dispatch
+//! read that blocks lets other sessions list and read results, and a head that leaves the queue
+//! while its read blocks starts nothing. The reconcile and spawn-not-attempted tests share this
+//! harness.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -212,15 +214,84 @@ impl Slots for TwoSlots {
     }
 }
 
+/// Blocks the first facts read made after it is armed, until the test lets that read go.
+#[derive(Default)]
+pub(super) struct ReadGate {
+    /// What the next read blocks on, while armed.
+    armed: Mutex<Option<mpsc::Receiver<()>>>,
+    /// The holder of each request a read blocked on, in order.
+    blocked: Mutex<Vec<String>>,
+    /// The holder of each request read, armed or not, in order.
+    reads: Mutex<Vec<String>>,
+}
+
+/// Lets the read an armed [`ReadGate`] blocks go when released or dropped, so a test that fails
+/// never leaves the scheduler blocked and the harness can stop.
+pub(super) struct Release(mpsc::Sender<()>);
+
+impl Release {
+    pub(super) fn release(self) {
+        let _ = self.0.send(());
+    }
+}
+
+impl ReadGate {
+    /// The next read blocks until the returned [`Release`] is released or dropped.
+    pub(super) fn arm(&self) -> Release {
+        let (tx, rx) = mpsc::channel();
+        *self.armed.lock().unwrap() = Some(rx);
+        Release(tx)
+    }
+
+    fn pass(&self, request: &Request) {
+        self.reads.lock().unwrap().push(request.holder.clone());
+        let armed = self.armed.lock().unwrap().take();
+        if let Some(rx) = armed {
+            self.blocked.lock().unwrap().push(request.holder.clone());
+            // A dropped sender ends the wait too.
+            let _ = rx.recv();
+        }
+    }
+
+    /// How many facts reads of `holder`'s requests were made, submit reads included.
+    pub(super) fn reads_of(&self, holder: &str) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| *h == holder)
+            .count()
+    }
+
+    /// The holders of the reads blocked so far, once there are `n`, within a bound.
+    pub(super) fn wait_blocked(&self, n: usize) -> Vec<String> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let blocked = self.blocked.lock().unwrap().clone();
+            if blocked.len() >= n {
+                return blocked;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{n} blocked reads never came; got {blocked:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 /// Every lane is a worktree with its own build folder, capped at the harness's `jobs`.
 struct LaneFacts {
     main: PathBuf,
     worktrees: Vec<PathBuf>,
     jobs: Arc<Mutex<u32>>,
+    lang: Arc<Mutex<String>>,
+    gate: Arc<ReadGate>,
 }
 
 impl FactsReader for LaneFacts {
     fn read(&self, config: &Config, request: &Request) -> Facts {
+        self.gate.pass(request);
         let checkout = request.checkout.canonicalize().ok();
         let build_folder = checkout.as_ref().and_then(|c| c.file_name()).map(|name| {
             config
@@ -228,7 +299,7 @@ impl FactsReader for LaneFacts {
                 .join(format!("hylla-build-{}", name.to_string_lossy()))
         });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
-        let service_env = vec![("LANG".to_string(), "C".to_string())];
+        let service_env = vec![("LANG".to_string(), self.lang.lock().unwrap().clone())];
         let job = checkout
             .clone()
             .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
@@ -267,6 +338,10 @@ pub(super) struct Harness {
     pub(super) creds: BTreeMap<String, Credential>,
     /// The jobs cap every lane's facts read, 6 until a test changes it.
     pub(super) jobs: Arc<Mutex<u32>>,
+    /// The service's `LANG` every lane's facts read, `C` until a test changes it.
+    pub(super) lang: Arc<Mutex<String>>,
+    /// Blocks a facts read once a test arms it.
+    pub(super) gate: Arc<ReadGate>,
     _tmp: TempDir,
 }
 
@@ -336,6 +411,8 @@ impl Harness {
             issuer,
             creds,
             jobs: Arc::new(Mutex::new(6)),
+            lang: Arc::new(Mutex::new("C".into())),
+            gate: Arc::new(ReadGate::default()),
             _tmp: tmp,
         }
     }
@@ -355,6 +432,8 @@ impl Harness {
                 main,
                 worktrees,
                 jobs: Arc::clone(&self.jobs),
+                lang: Arc::clone(&self.lang),
+                gate: Arc::clone(&self.gate),
             }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
             peer_uid: None,
@@ -448,6 +527,32 @@ impl Harness {
         match self.client().call(&op).unwrap() {
             Reply::List { view } => *view,
             other => panic!("list gave {other:?}"),
+        }
+    }
+
+    /// The queue as `holder`'s session sees it.
+    pub(super) fn list_as(&self, holder: &str) -> ListView {
+        let op = Op::List {
+            credential: self.creds[holder].clone(),
+        };
+        match self.client().call(&op).unwrap() {
+            Reply::List { view } => *view,
+            other => panic!("{holder}: list gave {other:?}"),
+        }
+    }
+
+    /// How many ended notices of run `id` its holder's notices hold.
+    pub(super) fn ended_notices(&self, holder: &str, id: RunId) -> usize {
+        let op = Op::Notices {
+            credential: self.creds[holder].clone(),
+            holder: holder.into(),
+        };
+        match self.client().call(&op).unwrap() {
+            Reply::Notices { records } => records
+                .iter()
+                .filter(|r| r.event.run == id && r.event.kind == EventKind::Ended)
+                .count(),
+            other => panic!("{holder}: notices gave {other:?}"),
         }
     }
 
@@ -963,13 +1068,19 @@ fn a_scheduler_that_dies_mid_admission_ends_every_waiter_and_keeps_the_heads_cla
 }
 
 /// Queues one run while both slots are busy, sets every lane's cap to `jobs`, frees the slots and
-/// returns the run's end reason, once it is shown that the recheck ended it before its admission:
-/// no slot taken or released, no start, no claim kept, audited once.
+/// returns the run's end reason, as [`a_fact_changed_after_submit`] shows it.
 fn a_cap_changed_after_submit(jobs: u32) -> (Harness, String) {
+    a_fact_changed_after_submit(|h| *h.jobs.lock().unwrap() = jobs)
+}
+
+/// Queues one run while both slots are busy, lets `change` change what the facts read, frees the
+/// slots and returns the run's end reason, once it is shown that the recheck ended it before its
+/// admission: no slot taken or released, no start, no claim kept, audited once.
+fn a_fact_changed_after_submit(change: impl FnOnce(&Harness)) -> (Harness, String) {
     let h = Harness::start(&["ada", "bo"]);
     h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
     let a = h.submit("ada", "k1");
-    *h.jobs.lock().unwrap() = jobs;
+    change(&h);
     h.slots.state.lock().unwrap().held = [None, None];
     let reason = match h.wait("ada", a) {
         Reply::End {
@@ -996,6 +1107,11 @@ fn a_cap_changed_after_submit(jobs: u32) -> (Harness, String) {
     assert_eq!(h.audit_events("admission-failed", a), 0);
     assert_eq!(h.audit_events("admitted", a), 0);
     assert_eq!(h.audit_events("ended", a), 1);
+    assert_eq!(
+        h.ended_notices("ada", a),
+        1,
+        "one notice for the refused run"
+    );
     let view = h.list();
     assert!(view.held.is_empty(), "no claim is kept: {view:?}");
     assert!(
@@ -1064,6 +1180,28 @@ fn a_cap_lowered_after_submit_is_refused_at_dispatch_as_a_change() {
 }
 
 #[test]
+fn an_environment_changed_after_submit_is_refused_at_dispatch_as_a_change() {
+    let (h, reason) =
+        a_fact_changed_after_submit(|h| *h.lang.lock().unwrap() = "en_US.UTF-8".into());
+    assert_eq!(
+        reason,
+        format!("{DISPATCH_REFUSED}: what the run would start changed since its submit")
+    );
+
+    // A new submit is checked against the facts as they are now, and starts.
+    let a2 = h.submit("ada", "k2");
+    assert_eq!(h.wait_starts(1), vec![a2]);
+    h.runner.finish(a2);
+    assert!(matches!(
+        h.wait("ada", a2),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
     let reason = "free space on the build volume is 24 GiB, below the floor of 25 GiB";
     let h = Harness::start(&["ada"]);
@@ -1094,4 +1232,177 @@ fn a_take_that_finds_a_new_hold_shows_that_hold_not_no_free_slot() {
     ));
     let slots = h.slots.state.lock().unwrap();
     assert_eq!(slots.releases.len(), 1, "the one take is freed once");
+}
+
+#[test]
+fn a_blocked_dispatch_read_lets_another_session_list_and_read_its_result() {
+    let h = Harness::start(&["ada", "bo"]);
+    // Bo's run ends first, so bo has a finished result to read while ada's read blocks.
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(1), vec![b]);
+    h.runner.finish(b);
+    assert!(matches!(
+        h.wait("bo", b),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+
+    // Both slots busy, so ada's submit read is done before the gate is armed.
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    let release = h.gate.arm();
+    h.slots.state.lock().unwrap().held = [None, None];
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+
+    // Each call takes the service's lock; a read made under it would fail the client's bounded
+    // read, and the dropped release would let the scheduler go.
+    let view = h.list_as("bo");
+    assert!(
+        view.queued.is_empty() && view.running.is_empty(),
+        "{view:?}"
+    );
+    assert_eq!(
+        view.others.queued, 1,
+        "ada's head is still queued: {view:?}"
+    );
+    let op = Op::RunResult {
+        credential: h.creds["bo"].clone(),
+        id: b,
+    };
+    match h.client().call(&op).unwrap() {
+        Reply::RunResult { meta } => {
+            assert_eq!(meta.id, b);
+            assert_eq!(meta.state, State::Ok);
+        }
+        other => panic!("bo's result gave {other:?}"),
+    }
+    assert_eq!(
+        h.runner.starts(),
+        vec![b],
+        "nothing starts while the read blocks"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().takes.len(), 1);
+
+    release.release();
+    assert_eq!(h.wait_starts(2), vec![b, a]);
+    h.runner.finish(a);
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+    assert_eq!(
+        h.gate.reads_of("ada"),
+        2,
+        "one submit read and one dispatch read"
+    );
+    assert_eq!(h.audit_events("dispatch-refused", a), 0);
+    assert_eq!(h.audit_events("admitted", a), 1);
+}
+
+#[test]
+fn a_submit_while_the_heads_read_blocks_reads_the_head_again_and_starts_it_once() {
+    let h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    let release = h.gate.arm();
+    h.slots.state.lock().unwrap().held = [None, None];
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+
+    // The head stays ada, but bo's submit changes the queue while ada's read blocks.
+    let b = h.submit("bo", "k1");
+    release.release();
+
+    assert_eq!(h.wait_starts(2), vec![a, b], "the head starts first, once");
+    assert_eq!(
+        h.gate.reads_of("ada"),
+        3,
+        "the stale dispatch read is made again"
+    );
+    assert_eq!(
+        h.gate.reads_of("bo"),
+        2,
+        "one submit read and one dispatch read"
+    );
+    assert_eq!(h.audit_events("dispatch-refused", a), 0);
+    assert_eq!(h.audit_events("admitted", a), 1);
+    assert_eq!(h.slots.state.lock().unwrap().takes.len(), 2);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish(id);
+        assert!(matches!(
+            h.wait(holder, id),
+            Reply::End {
+                state: State::Ok,
+                ..
+            }
+        ));
+        assert_eq!(h.ended_notices(holder, id), 1);
+    }
+}
+
+#[test]
+fn a_head_cancelled_while_its_read_blocks_starts_nothing_and_the_next_run_starts() {
+    let h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    let b = h.submit("bo", "k1");
+    let release = h.gate.arm();
+    h.slots.state.lock().unwrap().held = [None, None];
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+    // Bounded by the client's read, before the test takes the lock itself.
+    assert_eq!(h.list_as("bo").queued.len(), 1);
+
+    // No client op cancels a queued run, so the test ends the head as the service's own cancel
+    // does: out of the queue, then ended cancelled.
+    {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        assert_eq!(inner.pop_head(), Some(a));
+        shared.cancel_queued(&mut inner, a, "cancelled", None);
+    }
+    release.release();
+
+    assert_eq!(h.wait_starts(1), vec![b], "only the next run starts");
+    match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+        } if id == a => assert_eq!(reason, "cancelled"),
+        other => panic!("the cancelled head did not end cancelled: {other:?}"),
+    }
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.takes.len(), 1, "{:?}", slots.takes);
+        assert!(
+            slots.takes[0].1.starts_with(&format!("bo run={b} ")),
+            "{:?}",
+            slots.takes
+        );
+    }
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+    assert_eq!(
+        h.gate.reads_of("ada"),
+        2,
+        "the stale read is not made again"
+    );
+    assert_eq!(h.audit_events("dispatch-refused", a), 0);
+    assert_eq!(h.audit_events("admission-failed", a), 0);
+    assert_eq!(h.audit_events("admitted", a), 0);
+    assert_eq!(h.audit_events("ended", a), 1);
+    assert_eq!(h.ended_notices("ada", a), 1);
+
+    h.runner.finish(b);
+    assert!(matches!(
+        h.wait("bo", b),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
 }

@@ -1,7 +1,8 @@
-//! The production [`FactsReader`]: what the submit check and the dispatch recheck need, read with
-//! plain file reads from the repository's git metadata, the request's checkout and the service's
-//! own state folder. It starts no process, so the service may call it under its lock just before a
-//! run takes a slot.
+//! The production [`FactsReader`]: what the submit check and the dispatch recheck need, read from
+//! the repository's git metadata, the request's checkout and the service's own state folder. It
+//! starts no process, opens every file without blocking and reads only regular files of bounded
+//! size, so a read just before a run takes a slot stays short. The service makes it with its lock
+//! let go.
 //!
 //! Worktrees: the main checkout's `.git` is either the repository's own git folder, or, when the
 //! repository is bare, a file naming the main checkout's admin folder, whose `commondir` names the
@@ -64,8 +65,9 @@
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
 //! service exists, so only tests construct it.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::config::Config;
@@ -93,6 +95,9 @@ const REVIEWED_ALIAS: (&str, &str) = ("xtask", "run --quiet --package xtask --")
 const ALIASABLE: [&str; 3] = ["clippy", "nextest", "xtask"];
 /// The files rustup reads to pick a toolchain, relative to a checkout.
 const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+/// The most bytes the reader reads from one file: far above any real cargo config, toolchain file
+/// or git pointer, and small enough that one read stays short.
+const READ_MAX: u64 = 1 << 20;
 
 /// Reads [`Facts`] from the main checkout at `main`, the request's checkout and the run's owned
 /// folders.
@@ -311,7 +316,7 @@ fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
 fn bare_common(main: &Path, git: &Path) -> Result<PathBuf, String> {
     let no_main = |why: String| format!("{why}, so {} is no main checkout", main.display());
     let text =
-        fs::read_to_string(git).map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
+        read_bounded_string(git).map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
     let Some(pointer) = text.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
         return Err(no_main(format!("{} names no gitdir", git.display())));
     };
@@ -324,7 +329,7 @@ fn bare_common(main: &Path, git: &Path) -> Result<PathBuf, String> {
         )));
     }
     let commondir = admin.join("commondir");
-    let text = match fs::read_to_string(&commondir) {
+    let text = match read_bounded_string(&commondir) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(no_main(format!("{} is missing", commondir.display())));
@@ -353,7 +358,7 @@ fn bare_common(main: &Path, git: &Path) -> Result<PathBuf, String> {
 /// none; an admin folder whose `gitdir` cannot be read is an error.
 fn worktree_of(admin: &Path) -> Result<Option<PathBuf>, String> {
     let gitdir_file = admin.join("gitdir");
-    let text = match fs::read_to_string(&gitdir_file) {
+    let text = match read_bounded_string(&gitdir_file) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} cannot be read ({e})", gitdir_file.display())),
@@ -365,7 +370,7 @@ fn worktree_of(admin: &Path) -> Result<Option<PathBuf>, String> {
     let Ok(tree) = tree.canonicalize() else {
         return Ok(None);
     };
-    let Ok(back) = fs::read_to_string(tree.join(".git")) else {
+    let Ok(back) = read_bounded_string(&tree.join(".git")) else {
         return Ok(None);
     };
     let Some(pointer) = back.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
@@ -603,7 +608,7 @@ fn check_toolchain(main: &Path, root: &Path) -> Result<(), String> {
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match fs::read(path) {
+    match read_bounded(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{} cannot be read ({e})", path.display())),
@@ -611,7 +616,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn read_table(path: &Path) -> Result<toml::Table, String> {
-    let text = fs::read_to_string(path).map_err(|e| match e.kind() {
+    let text = read_bounded_string(path).map_err(|e| match e.kind() {
         ErrorKind::NotFound => format!("{} is missing", path.display()),
         _ => format!("{} cannot be read ({e})", path.display()),
     })?;
@@ -622,6 +627,38 @@ fn read_table(path: &Path) -> Result<toml::Table, String> {
             e.to_string().trim_end()
         )
     })
+}
+
+/// The bytes of the regular file at `path`, at most [`READ_MAX`] of them. The open does not block,
+/// and the opened handle is checked, so a FIFO, a device or a folder in a file's place is refused
+/// at once, never waited on. At most one byte past the cap is read, so a file that grows while it
+/// is read is still refused, never read without end.
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(READ_MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > READ_MAX {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("longer than {READ_MAX} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// [`read_bounded`], as UTF-8 text.
+fn read_bounded_string(path: &Path) -> io::Result<String> {
+    String::from_utf8(read_bounded(path)?)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
 }
 
 /// The build folder `build` names, read against the checkout as cargo reads a path in a config
@@ -1515,5 +1552,64 @@ mod tests {
         assert_eq!(facts.checkout, None);
         assert!(facts.config_jobs.is_err());
         assert!(t.read("ada", &ada).config_jobs.is_ok());
+    }
+
+    /// The checkout's cargo config, read through the reader, refused with `why` and denied.
+    fn assert_config_refused(t: &Tree, lane: &Path, facts: &Facts, why: &str) {
+        let err = facts.config_jobs.clone().unwrap_err();
+        let path = lane.join(CARGO_CONFIG).display().to_string();
+        assert!(err.contains(why) && err.contains(&path), "{err}");
+        let denied = t.denied("ada", lane);
+        assert!(denied.contains(why), "{denied}");
+    }
+
+    #[test]
+    fn a_folder_in_place_of_the_checkout_config_is_refused_as_not_a_regular_file() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let path = ada.join(CARGO_CONFIG);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let err = read_bounded(&path).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+        let facts = t.read("ada", &ada);
+        assert_config_refused(&t, &ada, &facts, "not a regular file");
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_read_cap_is_read_whole() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("cap");
+        fs::write(&path, vec![b'#'; READ_MAX as usize]).unwrap();
+        assert_eq!(read_bounded(&path).unwrap().len() as u64, READ_MAX);
+    }
+
+    #[test]
+    fn a_file_one_byte_over_the_read_cap_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("over");
+        fs::write(&path, vec![b'#'; READ_MAX as usize + 1]).unwrap();
+        let err = read_bounded(&path).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("longer than"), "{err}");
+    }
+
+    #[test]
+    fn a_checkout_config_over_the_read_cap_is_refused() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let path = ada.join(CARGO_CONFIG);
+        let mut text = TRACKED.to_string();
+        text.push_str(&"#".repeat(READ_MAX as usize + 1 - text.len()));
+        fs::write(&path, &text).unwrap();
+        let facts = t.read("ada", &ada);
+        assert_config_refused(&t, &ada, &facts, "longer than");
+        text.pop();
+        fs::write(&path, &text).unwrap();
+        assert!(
+            t.only_unqualified("ada", &ada),
+            "a file of exactly the cap is read"
+        );
     }
 }

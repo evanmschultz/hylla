@@ -40,7 +40,9 @@
 //! made), so just before the queue's head takes a slot the service reads its facts again and runs
 //! the submit check on them. A run that now fails the check, or whose start or jobs cap differ from
 //! what its submit admitted, ends cancelled with the reason before any write of its admission and
-//! before any slot is taken, and the runs behind it go on.
+//! before any slot is taken, and the runs behind it go on. That read runs with the service's lock
+//! let go, so a slow checkout stalls no other session; a read the queue changed under while it ran
+//! starts nothing, and the head as it is then is read again.
 //!
 //! Each admitted run gets its own folders under `state_dir` ([`RunHome`]): its `CARGO_HOME`, its
 //! `HOME` and its `TMPDIR`, named in the run's environment by the submit check. They are made
@@ -201,7 +203,9 @@ pub trait Slots: Send + Sync {
 }
 
 /// Reads what a submit check needs about a request's checkout. The dispatch recheck calls it again
-/// under the service's lock, so a reader starts no process and does not wait long.
+/// with the service's lock let go, so a slow read stalls no other session; a reader still starts no
+/// process, and the production reader opens every file without blocking and reads only regular
+/// files of bounded size.
 pub trait FactsReader: Send + Sync {
     fn read(&self, config: &Config, request: &Request) -> Facts;
 }
@@ -530,6 +534,7 @@ pub fn start(parts: Parts) -> Result<Service> {
             queue: VecDeque::new(),
             admitted: HashMap::new(),
             hold: None,
+            generation: 0,
             unrecorded: HashMap::new(),
             waiters: 0,
             broken_seen,
@@ -633,6 +638,10 @@ struct Inner {
     admitted: HashMap<RunId, Queued>,
     /// Why the queue's head last could not start.
     hold: Option<String>,
+    /// Bumped on every change to `queue` or `admitted`, so a head read with the lock let go is
+    /// known stale when the lock comes back. No run carries an owner or assignment generation yet;
+    /// the requester bridge will bring one, and each change of it must bump this too.
+    generation: u64,
     /// Runs whose end the store could not record. Each client still hears its end, and the run's
     /// meta, still live, comes back from the next start's recovery as a leftover with its claim.
     unrecorded: HashMap<RunId, Unrecorded>,
@@ -659,11 +668,46 @@ impl Unrecorded {
     }
 }
 
+impl Inner {
+    /// Queues run `id` at the tail with what its submit admitted.
+    fn enqueue(&mut self, id: RunId, queued: Queued) {
+        self.admitted.insert(id, queued);
+        self.queue.push_back(id);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Takes the head out of the queue, with what its submit admitted, and returns its id.
+    fn pop_head(&mut self) -> Option<RunId> {
+        let id = self.queue.pop_front()?;
+        self.admitted.remove(&id);
+        self.generation = self.generation.wrapping_add(1);
+        Some(id)
+    }
+}
+
 /// A queued run's request, kept for its dispatch recheck, and what its submit check admitted.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Queued {
     request: Request,
     admitted: Admitted,
+}
+
+/// The queue's head as the scheduler took it to read its facts with the lock let go: its id, its
+/// queued entry, and the queue's generation then.
+struct HeadRead {
+    id: RunId,
+    queued: Queued,
+    generation: u64,
+}
+
+/// What the queue's head comes to before its facts are read.
+enum Head {
+    /// Read the head's facts, then try its admission.
+    Read(Box<HeadRead>),
+    /// Nothing starts now.
+    Idle,
+    /// The head left the queue; the next one may start.
+    Next,
 }
 
 /// What a failed admission may hold.
@@ -724,8 +768,7 @@ impl Shared {
         }
         let reason = format!("{SCHEDULER_DOWN}: {why}");
         inner.hold = None;
-        while let Some(id) = inner.queue.pop_front() {
-            inner.admitted.remove(&id);
+        while let Some(id) = inner.pop_head() {
             // A head stopped mid-admission may have taken its slot's lock before meta recorded
             // the line, so its end keeps the claim, with why; no recorded proof can free it.
             let held = match inner.store.meta(id) {
@@ -971,14 +1014,13 @@ impl Shared {
                 json!({ "id": id.to_string(), "kind": "submitted", "error": format!("{e:#}") }),
             );
         }
-        inner.admitted.insert(
+        inner.enqueue(
             id,
             Queued {
                 request: request.clone(),
                 admitted,
             },
         );
-        inner.queue.push_back(id);
         self.audit.write(
             "queued",
             json!({ "id": id.to_string(), "holder": meta.holder, "position": inner.queue.len() }),
@@ -1047,48 +1089,100 @@ impl Shared {
     /// Admits the queue's head when nothing holds it and a slot is free. Returns the run to hand
     /// to the runner, which the caller does outside the lock. A head that cannot be admitted and
     /// never will (its request lost, its admission failed part way) leaves the queue, so the runs
-    /// behind it go on.
-    fn admit_head(self: &Arc<Self>, inner: &mut Inner) -> Option<(StartRun, Completion)> {
+    /// behind it go on. The head's facts are read with the lock let go, so a slow checkout read
+    /// stalls no other session; the lock comes back before anything of the admission happens.
+    fn admit_head<'a>(
+        self: &'a Arc<Self>,
+        mut inner: MutexGuard<'a, Inner>,
+    ) -> (MutexGuard<'a, Inner>, Option<(StartRun, Completion)>) {
         loop {
-            match self.try_admit(inner) {
-                Admission::Start(start) => return Some(*start),
-                Admission::Idle => return None,
+            let read = match self.head_to_read(&mut inner) {
+                Head::Read(read) => *read,
+                Head::Idle => return (inner, None),
+                Head::Next => continue,
+            };
+            drop(inner);
+            let facts = self.read_facts(&read.queued.request);
+            inner = self.lock();
+            match self.try_admit(&mut inner, read, facts) {
+                Admission::Start(start) => return (inner, Some(*start)),
+                Admission::Idle => return (inner, None),
                 Admission::Next => {}
             }
         }
     }
 
-    /// One try at the head: admitting is recorded before the slot is taken, the slot and its lock
-    /// line after, then spawning. A failed write, a refused take or a take that may have left a
-    /// lock ends the head's admission at once, so a failure is audited once and never blocks the
-    /// runs behind it. A take that failed for a cause outside the run and left nothing holds the
-    /// head with that reason instead, so one lasting cause ends no run. A claim the run
-    /// may hold is kept: never freed here, so no lock is released twice or left unaccounted for.
-    fn try_admit(self: &Arc<Self>, inner: &mut Inner) -> Admission {
+    /// The head and what its facts read needs, when nothing holds it and its request is kept.
+    fn head_to_read(&self, inner: &mut Inner) -> Head {
         let Some(&id) = inner.queue.front() else {
             inner.hold = None;
-            return Admission::Idle;
+            return Head::Idle;
         };
+        if self.head_held(inner, id) {
+            return Head::Idle;
+        }
+        let Some(queued) = inner.admitted.get(&id).cloned() else {
+            inner.pop_head();
+            self.cancel_queued(inner, id, LOST_START, None);
+            return Head::Next;
+        };
+        Head::Read(Box::new(HeadRead {
+            id,
+            queued,
+            generation: inner.generation,
+        }))
+    }
+
+    /// Whether the slots' hold keeps head `id` waiting. A hold check that panics stops the
+    /// scheduler, which holds the head too.
+    fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         match self.slots_hold() {
             Ok(Some(reason)) => {
                 self.set_hold(inner, id, reason);
-                return Admission::Idle;
+                true
             }
-            Ok(None) => {}
+            Ok(None) => false,
             Err(why) => {
                 self.scheduler_stopped(inner, why);
-                return Admission::Idle;
+                true
             }
         }
-        let Some(queued) = inner.admitted.get(&id).cloned() else {
-            inner.queue.pop_front();
-            self.cancel_queued(inner, id, LOST_START, None);
+    }
+
+    /// One try at the head, with the facts `read` was taken for: admitting is recorded before the
+    /// slot is taken, the slot and its lock line after, then spawning. A read the queue changed
+    /// under is stale and starts nothing, writes nothing and audits nothing, so the caller reads
+    /// again for the head as it is now. A failed write, a refused take or a take that may have
+    /// left a lock ends the head's admission at once, so a failure is audited once and never
+    /// blocks the runs behind it. A take that failed for a cause outside the run and left nothing holds the
+    /// head with that reason instead, so one lasting cause ends no run. A claim the run
+    /// may hold is kept: never freed here, so no lock is released twice or left unaccounted for.
+    fn try_admit(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        read: HeadRead,
+        facts: std::result::Result<Facts, String>,
+    ) -> Admission {
+        let HeadRead {
+            id,
+            queued,
+            generation,
+        } = read;
+        if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
+            return Admission::Idle;
+        }
+        let current = inner.generation == generation
+            && inner.queue.front() == Some(&id)
+            && inner.admitted.get(&id) == Some(&queued);
+        if !current {
             return Admission::Next;
-        };
+        }
+        if self.head_held(inner, id) {
+            return Admission::Idle;
+        }
         // Before the admitting write and the take, so a refused run holds no claim.
-        if let Err(reason) = self.recheck(&queued) {
-            inner.queue.pop_front();
-            inner.admitted.remove(&id);
+        if let Err(reason) = self.recheck(&queued, facts) {
+            inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
                 json!({ "id": id.to_string(), "reason": reason }),
@@ -1188,8 +1282,7 @@ impl Shared {
             self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
             return Admission::Next;
         }
-        inner.queue.pop_front();
-        inner.admitted.remove(&id);
+        inner.pop_head();
         inner.hold = None;
         let run = StartRun {
             id,
@@ -1206,18 +1299,22 @@ impl Shared {
         Admission::Start(Box::new((run, done)))
     }
 
-    /// Reads the queued run's facts again and reruns its submit check on them. Why the run may not
-    /// start, if the check now fails, the reader panics, or the start or the jobs cap the check
-    /// gives differ from what the submit admitted.
-    fn recheck(&self, queued: &Queued) -> std::result::Result<(), String> {
-        let read = panic::catch_unwind(AssertUnwindSafe(|| {
-            self.facts.read(&self.config, &queued.request)
-        }));
-        let Ok(facts) = read else {
-            return Err(format!(
-                "{DISPATCH_REFUSED}: reading the run's facts panicked"
-            ));
-        };
+    /// Reads a queued run's facts again, with a panic turned into the run's refusal reason. The
+    /// scheduler calls it with the service's lock let go.
+    fn read_facts(&self, request: &Request) -> std::result::Result<Facts, String> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.facts.read(&self.config, request)))
+            .map_err(|_| format!("{DISPATCH_REFUSED}: reading the run's facts panicked"))
+    }
+
+    /// Reruns the queued run's submit check on the facts read again. Why the run may not start, if
+    /// the check now fails, the read panicked, or the start or the jobs cap the check gives differ
+    /// from what the submit admitted.
+    fn recheck(
+        &self,
+        queued: &Queued,
+        read: std::result::Result<Facts, String>,
+    ) -> std::result::Result<(), String> {
+        let facts = read?;
         let now = request::check(&self.config, &queued.request, &facts)
             .map_err(|denied| format!("{DISPATCH_REFUSED}: {}", denied.0))?;
         let was = &queued.admitted;
@@ -1252,8 +1349,7 @@ impl Shared {
         error: &anyhow::Error,
         now: u64,
     ) {
-        inner.queue.pop_front();
-        inner.admitted.remove(&id);
+        inner.pop_head();
         inner.hold = None;
         let error = format!("{error:#}");
         let reason = format!("admission failed: {error}");
@@ -2086,7 +2182,9 @@ fn schedule(shared: &Arc<Shared>) {
         if !shared.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
-        if let Some((run, done)) = shared.admit_head(&mut inner) {
+        let (guard, admitted) = shared.admit_head(inner);
+        inner = guard;
+        if let Some((run, done)) = admitted {
             drop(inner);
             let id = run.id;
             *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some(Starting::new(id));
