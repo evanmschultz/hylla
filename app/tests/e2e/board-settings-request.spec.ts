@@ -196,7 +196,10 @@ async function checkDeliveryNames(detail: Locator): Promise<void> {
         const toggle = detail.locator(
           `button[aria-controls=${JSON.stringify(id)}]`,
         );
-        await expect(toggle, evidence).toHaveAttribute("aria-expanded", "false");
+        await expect(toggle, evidence).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
         await toggle.click();
         opened.push(toggle);
         await expect(toggle, evidence).toHaveAttribute("aria-expanded", "true");
@@ -218,7 +221,10 @@ async function checkDeliveryNames(detail: Locator): Promise<void> {
     } finally {
       for (const toggle of opened.reverse()) {
         await toggle.click();
-        await expect(toggle, evidence).toHaveAttribute("aria-expanded", "false");
+        await expect(toggle, evidence).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
       }
     }
   }
