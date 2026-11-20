@@ -1,6 +1,13 @@
 //! `heavy`: the heavy queue's thin client. It sends one request over the service's socket and
 //! turns the reply into output and an exit code; it decides nothing itself.
 //!
+//! Every command but `serve` sends the requester's credential, read from `HEAVY_CREDENTIAL`. The
+//! environment hides it no better than an argument from this user's own processes (`ps -E` shows
+//! it on macOS), and every caller here is this user; a production issuer must choose a private
+//! delivery, such as an inherited file descriptor or an owner-only file. This build has no trusted
+//! issuer, so nothing issues a credential, those commands refuse to run without one, and `serve`
+//! refuses to start.
+//!
 //! Exit codes: a run's own code for an ok or failed run; 70 for a run that ended without one; 69
 //! for no service, or a service gone before the end; 75 for a result of a run not yet finished; 77
 //! for a denial; 124 for a wait that timed out; 64 for a usage error; 1 for a service error. A
@@ -24,6 +31,7 @@ mod cli {
     use std::path::PathBuf;
     use std::process::ExitCode;
 
+    use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
     use xtask::heavy_queue::protocol::{self, Client, ListView, Op, Reply, RunRow, exit};
     use xtask::heavy_queue::store::RunId;
@@ -31,6 +39,9 @@ mod cli {
     /// The socket in the state folder the queue's config names on this Mac; `--socket` points
     /// elsewhere.
     const DEFAULT_SOCKET: &str = "/Volumes/HyllaBuild/heavy-queue/sock";
+
+    /// Where the requester's credential comes from.
+    const CREDENTIAL_ENV: &str = "HEAVY_CREDENTIAL";
 
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
   serve
@@ -41,22 +52,56 @@ mod cli {
   list   [--json]
   notices --holder <h> [--claim]
   notice-ack <event id> --holder <h> --item <board entry id>
-  notice-uncertain <event id> --holder <h> --reason <text>";
+  notice-uncertain <event id> --holder <h> --reason <text>
+Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
 
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let code = match run(&args) {
             Ok(code) => code,
-            Err(usage) => {
+            Err(Stop::Usage(usage)) => {
                 eprintln!("heavy: {usage}\n{USAGE}");
                 exit::USAGE
+            }
+            Err(Stop::NoCredential) => {
+                eprintln!(
+                    "heavy: no credential in {CREDENTIAL_ENV}; no trusted issuer in this build \
+                     issues one"
+                );
+                exit::ERROR
             }
         };
         ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(u8::MAX))
     }
 
-    /// Runs one command; `Err` is a usage error.
-    fn run(args: &[String]) -> Result<i32, String> {
+    /// Why a command stopped before it reached the service.
+    enum Stop {
+        Usage(String),
+        NoCredential,
+    }
+
+    impl From<String> for Stop {
+        fn from(usage: String) -> Self {
+            Stop::Usage(usage)
+        }
+    }
+
+    impl From<&str> for Stop {
+        fn from(usage: &str) -> Self {
+            Stop::Usage(usage.into())
+        }
+    }
+
+    /// The requester's credential from [`CREDENTIAL_ENV`].
+    fn credential() -> Result<Credential, Stop> {
+        match std::env::var(CREDENTIAL_ENV) {
+            Ok(text) if !text.is_empty() => Ok(Credential::new(text)),
+            _ => Err(Stop::NoCredential),
+        }
+    }
+
+    /// Runs one command; `Err` stops it before the service.
+    fn run(args: &[String]) -> Result<i32, Stop> {
         let (socket, args) = match args {
             [flag, path, rest @ ..] if flag == "--socket" => (PathBuf::from(path), rest),
             _ => (PathBuf::from(DEFAULT_SOCKET), args),
@@ -66,7 +111,7 @@ mod cli {
         };
         match command.as_str() {
             "serve" => {
-                eprintln!("heavy: serve: no runner in this build");
+                eprintln!("heavy: serve: no trusted issuer in this build");
                 Ok(exit::ERROR)
             }
             "submit" => {
@@ -83,6 +128,7 @@ mod cli {
             }
             "run" => {
                 let submit = parse_submit(rest)?;
+                let credential = submit.credential.clone();
                 Ok(with_client(&socket, |client| {
                     let reply = match client.call(&submit.op) {
                         Ok(reply) => reply,
@@ -92,21 +138,23 @@ mod cli {
                         return print_submitted(&reply);
                     };
                     print_submitted(&reply);
-                    wait_for(client, id, submit.timeout, submit.json)
+                    wait_for(client, &credential, id, submit.timeout, submit.json)
                 }))
             }
             "wait" => {
                 let (id, flags) = id_and_flags(rest)?;
                 let flags = Flags::parse(flags, &["--timeout", "--json"])?;
+                let credential = credential()?;
                 Ok(with_client(&socket, |client| {
-                    wait_for(client, id, flags.timeout, flags.json)
+                    wait_for(client, &credential, id, flags.timeout, flags.json)
                 }))
             }
             "result" => {
                 let (id, flags) = id_and_flags(rest)?;
                 let flags = Flags::parse(flags, &["--json"])?;
+                let credential = credential()?;
                 Ok(with_client(&socket, |client| {
-                    match client.call(&Op::RunResult { id }) {
+                    match client.call(&Op::RunResult { credential, id }) {
                         Ok(reply) => print_result(&reply, flags.json),
                         Err(e) => client_error(&e),
                     }
@@ -114,8 +162,9 @@ mod cli {
             }
             "list" => {
                 let flags = Flags::parse(rest, &["--json"])?;
+                let credential = credential()?;
                 Ok(with_client(&socket, |client| {
-                    match client.call(&Op::List) {
+                    match client.call(&Op::List { credential }) {
                         Ok(Reply::List { view }) => {
                             if flags.json {
                                 print_json(&view);
@@ -132,12 +181,12 @@ mod cli {
             "notices" => {
                 let flags = Flags::parse(rest, &["--holder", "--claim"])?;
                 let holder = flags.holder.ok_or("notices needs --holder")?;
-                // Only the holder's own client claims: a claim marks each pending notice maybe
-                // sent, and a plain look marks nothing.
+                let credential = credential()?;
+                // A claim marks each pending notice maybe sent; a plain look marks nothing.
                 let op = if flags.claim {
-                    Op::NoticesClaim { holder }
+                    Op::NoticesClaim { credential, holder }
                 } else {
-                    Op::Notices { holder }
+                    Op::Notices { credential, holder }
                 };
                 Ok(with_client(&socket, |client| match client.call(&op) {
                     Ok(Reply::Notices { records }) => {
@@ -152,22 +201,28 @@ mod cli {
             }
             "notice-ack" | "notice-uncertain" => {
                 let Some((event, flags)) = rest.split_first() else {
-                    return Err(format!("{command} needs an event id"));
+                    return Err(format!("{command} needs an event id").into());
                 };
                 let event = EventId(event.clone());
                 let op = if command == "notice-ack" {
                     let flags = Flags::parse(flags, &["--holder", "--item"])?;
+                    let holder = flags.holder.ok_or("notice-ack needs --holder")?;
+                    let item = flags.item.ok_or("notice-ack needs --item")?;
                     Op::NoticeAck {
+                        credential: credential()?,
                         event,
-                        holder: flags.holder.ok_or("notice-ack needs --holder")?,
-                        item: flags.item.ok_or("notice-ack needs --item")?,
+                        holder,
+                        item,
                     }
                 } else {
                     let flags = Flags::parse(flags, &["--holder", "--reason"])?;
+                    let holder = flags.holder.ok_or("notice-uncertain needs --holder")?;
+                    let reason = flags.reason.ok_or("notice-uncertain needs --reason")?;
                     Op::NoticeUncertain {
+                        credential: credential()?,
                         event,
-                        holder: flags.holder.ok_or("notice-uncertain needs --holder")?,
-                        reason: flags.reason.ok_or("notice-uncertain needs --reason")?,
+                        holder,
+                        reason,
                     }
                 };
                 Ok(with_client(&socket, |client| match client.call(&op) {
@@ -179,17 +234,18 @@ mod cli {
                     Err(e) => client_error(&e),
                 }))
             }
-            other => Err(format!("unknown command {other:?}")),
+            other => Err(format!("unknown command {other:?}").into()),
         }
     }
 
     struct SubmitArgs {
         op: Op,
+        credential: Credential,
         timeout: Option<u64>,
         json: bool,
     }
 
-    fn parse_submit(args: &[String]) -> Result<SubmitArgs, String> {
+    fn parse_submit(args: &[String]) -> Result<SubmitArgs, Stop> {
         let Some(split) = args.iter().position(|a| a == "--") else {
             return Err("the program goes after `--`".into());
         };
@@ -208,16 +264,22 @@ mod cli {
                 "--json",
             ],
         )?;
+        let holder = flags.holder.ok_or("--holder is required")?;
+        let key = flags.key.ok_or("--key is required")?;
+        let checkout = flags.checkout.ok_or("--checkout is required")?;
+        let credential = credential()?;
         Ok(SubmitArgs {
             op: Op::Submit {
-                holder: flags.holder.ok_or("--holder is required")?,
-                key: flags.key.ok_or("--key is required")?,
-                checkout: flags.checkout.ok_or("--checkout is required")?,
+                credential: credential.clone(),
+                holder,
+                key,
+                checkout,
                 argv,
                 env: flags.env,
             },
             timeout: flags.timeout,
             json: flags.json,
+            credential,
         })
     }
 
@@ -315,8 +377,14 @@ mod cli {
         }
     }
 
-    fn wait_for(client: &mut Client, id: RunId, timeout: Option<u64>, json: bool) -> i32 {
-        let reply = client.wait(id, timeout, |progress| {
+    fn wait_for(
+        client: &mut Client,
+        credential: &Credential,
+        id: RunId,
+        timeout: Option<u64>,
+        json: bool,
+    ) -> i32 {
+        let reply = client.wait(credential, id, timeout, |progress| {
             if let Reply::Waiting { id, state, hold } = progress {
                 match hold {
                     Some(hold) => eprintln!("heavy: {id} {state}: {hold}"),
@@ -410,6 +478,12 @@ mod cli {
             println!("{title}: {}", rows.len());
             for row in rows {
                 println!("  {}", row_line(row));
+            }
+        }
+        if !view.broken_notices.is_empty() {
+            println!("broken notices files: {}", view.broken_notices.len());
+            for file in &view.broken_notices {
+                println!("  {}: {}", file.path.display(), file.error);
             }
         }
     }

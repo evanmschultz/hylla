@@ -1,31 +1,41 @@
 //! The heavy queue's run store: the id counter, each run's folder and meta, the key records that
 //! make a submit idempotent, restart recovery and the sweep.
 //!
-//! Layout under the config's `state_dir`: `state/next_id`, `state/keys/<holder>/<key>.json`, and
-//! `runs/r<N>/` holding `meta.json` and the run's `output.log`. Every write a later step relies
+//! Layout under the config's `state_dir`: `state/next_id`, `state/epoch` (the epoch and the run
+//! number its counter had reached),
+//! `state/keys/<holder>/<key>.json`, and `runs/r<N>/` holding `meta.json` and the run's
+//! `output.log`. Every write a later step relies
 //! on is fsynced, and every rewrite goes through a temp file and a rename, so a crash leaves the old
 //! bytes or the new, never half. Meta is the authority; a key record follows it.
 //!
-//! One service owns the store: [`Store::open`] takes an exclusive lock on `serve.lock` before it
-//! recovers anything and holds it for the store's life, and the `&mut self` methods keep that
-//! service's threads to one writer. Nothing here starts a process or takes a slot lock: the caller
+//! One service owns the store: [`Store::open`] needs an [`OpenKey`] that only
+//! [`super::owned::open`] can make, so the store opens only with the outbox. It takes an exclusive
+//! lock on `serve.lock` and holds it for the store's life; recovery runs only once the outbox's
+//! lock is held too ([`Locked::recover`]). The `&mut self` methods keep that service's threads to
+//! one writer. Nothing here starts a process or takes a slot lock: the caller
 //! does that and records it here. Every time is unix seconds the caller passes in, so tests need no clock.
 
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::owned::OpenKey;
 use super::request::{Request, valid_holder, valid_key};
 
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
 const META_FILE: &str = "meta.json";
 const NEXT_ID_FILE: &str = "next_id";
+/// The store's epoch: a random value, and the run counter's value when it was last written. A
+/// counter found below that value, or missing, has started over, so the epoch is renewed and a run
+/// number used again never repeats a notice's event id.
+const EPOCH_FILE: &str = "epoch";
+const EPOCH_BYTES: usize = 16;
 const TEMP_SUFFIX: &str = ".tmp";
 /// Held for a store's life, so a second service cannot recover runs the first still drives.
 const SERVE_LOCK_FILE: &str = "serve.lock";
@@ -149,6 +159,8 @@ impl fmt::Display for State {
 pub struct RunSpec {
     pub holder: String,
     pub key: String,
+    /// The session the issuer bound the submitting credential to.
+    pub session: String,
     /// The caller's digest of the whole request; a same-key submit must match it. It is stored,
     /// so it must never cover a secret value.
     pub request_hash: String,
@@ -158,10 +170,15 @@ pub struct RunSpec {
 }
 
 impl RunSpec {
-    pub fn from_request(request: &Request, request_hash: impl Into<String>) -> Self {
+    pub fn from_request(
+        request: &Request,
+        session: impl Into<String>,
+        request_hash: impl Into<String>,
+    ) -> Self {
         Self {
             holder: request.holder.clone(),
             key: request.key.clone(),
+            session: session.into(),
             request_hash: request_hash.into(),
             checkout: request.checkout.clone(),
             argv: request.argv.clone(),
@@ -177,6 +194,14 @@ pub struct Meta {
     pub id: RunId,
     pub holder: String,
     pub key: String,
+    /// The session that submitted the run. Only it may wait on the run, read its result or settle
+    /// its notices. A meta written before sessions were recorded has none, and then no session may.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// The store epoch the run was submitted under; its notices' event ids carry it. A meta
+    /// written before epochs were recorded has none, and then it gets no notice.
+    #[serde(default)]
+    pub epoch: Option<String>,
     pub request_hash: String,
     pub checkout: PathBuf,
     pub argv: Vec<String>,
@@ -206,11 +231,13 @@ pub struct Meta {
 }
 
 impl Meta {
-    fn queued(id: RunId, spec: &RunSpec, now: u64) -> Self {
+    fn queued(id: RunId, spec: &RunSpec, epoch: &str, now: u64) -> Self {
         Self {
             id,
             holder: spec.holder.clone(),
             key: spec.key.clone(),
+            session: Some(spec.session.clone()),
+            epoch: Some(epoch.to_string()),
             request_hash: spec.request_hash.clone(),
             checkout: spec.checkout.clone(),
             argv: spec.argv.clone(),
@@ -240,6 +267,11 @@ impl Meta {
             && (self.lock_line.is_some()
                 || self.state == State::Admitting
                 || self.interrupted == Some(State::Admitting))
+    }
+
+    /// Whether `session_id` submitted this run.
+    pub fn owned_by(&self, session_id: &str) -> bool {
+        self.session.as_deref() == Some(session_id)
     }
 
     /// A run sent back to the queue holds no slot, and a new admission starts without one.
@@ -425,6 +457,7 @@ pub struct Swept {
 
 pub struct Store {
     root: PathBuf,
+    epoch: String,
     /// The exclusive lock on `serve.lock`. The kernel frees it when the store drops or the
     /// process dies, so a crash never leaves the store locked.
     _serve_lock: File,
@@ -444,28 +477,85 @@ enum CrashPoint {
     KeyRecord,
 }
 
-impl Store {
-    /// Opens the store on `state_dir`, making its folders owner-only, takes `serve.lock`, then
-    /// recovers what a previous service left. No run comes back runnable; the leftovers may still
-    /// hold a slot or a process. Fails, and recovers nothing, while another store holds the lock.
-    pub fn open(state_dir: &Path, now: u64) -> Result<(Self, Vec<Leftover>)> {
-        let mut store = Self::create(state_dir)?;
+/// A store whose `serve.lock` is held and whose recovery has not run yet.
+pub struct Locked {
+    store: Store,
+    replaced_epoch: Option<String>,
+}
+
+impl Locked {
+    /// Proof of the held `serve.lock`, for the outbox of the same folder.
+    pub(super) fn held(&self) -> Held<'_> {
+        self.store.held()
+    }
+
+    /// Why the epoch file was replaced with a new epoch, when it could not be read.
+    pub fn replaced_epoch(&self) -> Option<&str> {
+        self.replaced_epoch.as_deref()
+    }
+
+    /// Recovers what a previous service left. No run comes back runnable; the leftovers may still
+    /// hold a slot or a process.
+    pub(super) fn recover(self, now: u64) -> Result<(Store, Vec<Leftover>)> {
+        let mut store = self.store;
         let leftovers = store.recover(now)?;
         Ok((store, leftovers))
     }
+}
 
-    fn create(state_dir: &Path) -> Result<Self> {
+/// Proof that a live store holds `serve.lock` on its folder: only this module makes one, from a
+/// store it borrows.
+pub struct Held<'a> {
+    root: &'a Path,
+    epoch: &'a str,
+}
+
+impl Held<'_> {
+    pub fn root(&self) -> &Path {
+        self.root
+    }
+
+    /// The store's current epoch.
+    pub fn epoch(&self) -> &str {
+        self.epoch
+    }
+}
+
+impl Store {
+    /// Opens the store on `state_dir`, making its folders owner-only, and takes `serve.lock`.
+    /// Recovery waits for [`Locked::recover`]. Fails, and changes no run, while another store
+    /// holds the lock.
+    pub(super) fn open(_key: OpenKey, state_dir: &Path) -> Result<Locked> {
         private_dir(state_dir)?;
-        let store = Self {
-            root: state_dir.to_path_buf(),
-            _serve_lock: take_serve_lock(state_dir)?,
-            #[cfg(test)]
-            crash_after: None,
-        };
-        for dir in [store.state_dir(), store.keys_dir(), store.runs_dir()] {
+        let serve_lock = take_serve_lock(state_dir)?;
+        let state = state_dir.join("state");
+        for dir in [state.clone(), state.join("keys"), state_dir.join("runs")] {
             private_dir(&dir)?;
         }
-        Ok(store)
+        let settled = settle_epoch(&state)?;
+        Ok(Locked {
+            store: Self {
+                root: state_dir.to_path_buf(),
+                epoch: settled.epoch,
+                _serve_lock: serve_lock,
+                #[cfg(test)]
+                crash_after: None,
+            },
+            replaced_epoch: settled.replaced,
+        })
+    }
+
+    /// Proof of the held `serve.lock`, for the outbox of the same folder.
+    pub(super) fn held(&self) -> Held<'_> {
+        Held {
+            root: &self.root,
+            epoch: &self.epoch,
+        }
+    }
+
+    /// The epoch every new run of this store is submitted under.
+    pub fn epoch(&self) -> &str {
+        &self.epoch
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -527,7 +617,7 @@ impl Store {
         self.create_run_dir(id)?;
         #[cfg(test)]
         self.crash_here(CrashPoint::RunDir)?;
-        let meta = Meta::queued(id, spec, now);
+        let meta = Meta::queued(id, spec, &self.epoch, now);
         self.write_meta(&meta)?;
         #[cfg(test)]
         self.crash_here(CrashPoint::Meta)?;
@@ -565,6 +655,8 @@ impl Store {
     }
 
     /// Step 1: the next id, made durable before anything uses it, so no id is ever given twice.
+    /// The epoch file records the new value first: a crash between the two writes leaves the
+    /// counter below it, which only renews the epoch at the next open.
     fn take_id(&self) -> Result<RunId> {
         let path = self.state_dir().join(NEXT_ID_FILE);
         let next = match fs::read_to_string(&path) {
@@ -578,6 +670,7 @@ impl Store {
         let after = next
             .checked_add(1)
             .ok_or_else(|| anyhow!("{} is at its limit", path.display()))?;
+        write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, after)?;
         write_atomic(&path, format!("{after}\n").as_bytes())?;
         Ok(RunId(next))
     }
@@ -957,6 +1050,88 @@ fn file_len(path: &Path) -> Result<u64> {
     }
 }
 
+/// The epoch an open settled on.
+struct Settled {
+    epoch: String,
+    /// Why the epoch file was replaced, when it could not be read.
+    replaced: Option<String>,
+}
+
+/// What the epoch file holds: the epoch, and the counter's value when the file was written.
+struct EpochRecord {
+    epoch: String,
+    counter: u64,
+}
+
+/// Keeps the epoch while the run counter goes on from where the epoch file saw it, and writes a
+/// new one otherwise: in a new state folder, or one whose counter was lost, set back or holds no
+/// number, where run numbers may begin again. A damaged epoch file is replaced, not fatal: a new
+/// epoch is always safe, because each run keeps the epoch it was submitted under.
+fn settle_epoch(state: &Path) -> Result<Settled> {
+    let counter_path = state.join(NEXT_ID_FILE);
+    let counter = match fs::read_to_string(&counter_path) {
+        Ok(text) => text.trim().parse::<u64>().ok(),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot read {}", counter_path.display()));
+        }
+    };
+    let path = state.join(EPOCH_FILE);
+    let (record, replaced) = match read_epoch_file(&path) {
+        Ok(record) => (record, None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
+    if let (Some(counter), Some(record)) = (counter, record)
+        && counter >= record.counter
+    {
+        return Ok(Settled {
+            epoch: record.epoch,
+            replaced,
+        });
+    }
+    let epoch = random_hex(EPOCH_BYTES).context("cannot make a store epoch")?;
+    write_epoch(&path, &epoch, counter.unwrap_or(1))?;
+    Ok(Settled { epoch, replaced })
+}
+
+fn write_epoch(path: &Path, epoch: &str, counter: u64) -> Result<()> {
+    write_atomic(path, format!("{epoch} {counter}\n").as_bytes())
+}
+
+/// The epoch of the store under `state_dir`, which an open store has written.
+pub fn read_epoch(state_dir: &Path) -> Result<String> {
+    let path = state_dir.join("state").join(EPOCH_FILE);
+    read_epoch_file(&path)?
+        .map(|record| record.epoch)
+        .ok_or_else(|| anyhow!("{} is missing; open the store first", path.display()))
+}
+
+fn read_epoch_file(path: &Path) -> Result<Option<EpochRecord>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let damaged = || anyhow!("{} does not hold a store epoch", path.display());
+    let (epoch, counter) = text.trim().split_once(' ').ok_or_else(damaged)?;
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if epoch.len() != EPOCH_BYTES * 2 || !epoch.bytes().all(hex) {
+        return Err(damaged());
+    }
+    let counter = counter.parse::<u64>().map_err(|_| damaged())?;
+    Ok(Some(EpochRecord {
+        epoch: epoch.to_string(),
+        counter,
+    }))
+}
+
+/// `bytes` random bytes from the kernel, as lowercase hex.
+pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buf = vec![0; bytes];
+    File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Makes `dir` and its missing parents, and leaves it owner-only even when it already existed.
 pub(super) fn private_dir(dir: &Path) -> Result<()> {
     DirBuilder::new()
@@ -1056,6 +1231,7 @@ mod tests {
         RunSpec {
             holder: holder.into(),
             key: key.into(),
+            session: format!("{holder}-requester"),
             request_hash: hash.into(),
             checkout: PathBuf::from("/repo/lanes/wt-ada"),
             argv: ["cargo", "build", "--locked"].map(String::from).to_vec(),
@@ -1068,7 +1244,10 @@ mod tests {
     }
 
     fn reopen(dir: &TempDir, now: u64) -> (Store, Vec<Leftover>) {
-        Store::open(&root(dir), now).unwrap()
+        Store::open(OpenKey::for_tests(), &root(dir))
+            .unwrap()
+            .recover(now)
+            .unwrap()
     }
 
     fn fresh() -> (TempDir, Store) {
@@ -1316,7 +1495,7 @@ mod tests {
         )
         .unwrap();
         let Submitted::New(id) = store
-            .submit(&RunSpec::from_request(&request, "h1"), T0)
+            .submit(&RunSpec::from_request(&request, "s1", "h1"), T0)
             .unwrap()
         else {
             panic!("expected a new run");
@@ -2135,7 +2314,7 @@ mod tests {
 
     #[test]
     fn a_leftover_owns_only_its_own_runs_lock_line() {
-        let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), T0);
+        let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
         let leftover = Leftover::of(&meta);
         assert!(leftover.owns_lock_line("ada run=r1 pid=7 token=00000000000000ff"));
         for line in [
@@ -2331,7 +2510,7 @@ mod tests {
         let (dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
         drive(&mut store, id, "ada", State::Running, T0);
-        let Err(err) = Store::open(&root(&dir), T0 + 1) else {
+        let Err(err) = Store::open(OpenKey::for_tests(), &root(&dir)) else {
             panic!("a second open succeeded while the first store lives");
         };
         assert!(err.to_string().contains(SERVE_LOCK_FILE), "{err:#}");
@@ -2379,6 +2558,114 @@ mod tests {
         assert!(matches!(err, SubmitError::Store(_)), "{err:?}");
         assert!(err.to_string().contains("does not hold a number"), "{err}");
         assert!(store.runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_run_records_the_session_that_submitted_it() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let meta = store.meta(id).unwrap().unwrap();
+        assert_eq!(meta.session.as_deref(), Some("ada-requester"));
+        assert!(meta.owned_by("ada-requester"));
+        assert!(!meta.owned_by("bo-requester"));
+    }
+
+    #[test]
+    fn a_meta_written_with_no_session_belongs_to_no_session() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let path = store.run_dir(id).join(META_FILE);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("session");
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let meta = store.meta(id).unwrap().unwrap();
+        assert_eq!(meta.session, None);
+        assert!(!meta.owned_by("ada-requester"));
+        assert!(!meta.owned_by(""));
+    }
+
+    #[test]
+    fn the_epoch_stays_while_the_counter_goes_on() {
+        let (dir, mut store) = fresh();
+        let epoch = store.epoch().to_string();
+        assert_eq!(epoch.len(), EPOCH_BYTES * 2);
+        assert_eq!(read_epoch(&root(&dir)).unwrap(), epoch);
+        new_run(&mut store, "ada", "k1");
+        drop(store);
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.epoch(), epoch);
+    }
+
+    #[test]
+    fn a_counter_that_starts_over_gets_a_new_epoch() {
+        let (dir, mut store) = fresh();
+        let first = store.epoch().to_string();
+        new_run(&mut store, "ada", "k1");
+        drop(store);
+        fs::remove_file(root(&dir).join("state").join(NEXT_ID_FILE)).unwrap();
+        let (store, _) = reopen(&dir, T0);
+        assert_ne!(store.epoch(), first);
+        assert_eq!(read_epoch(&root(&dir)).unwrap(), store.epoch());
+    }
+
+    #[test]
+    fn a_damaged_epoch_is_replaced_and_named_and_the_runs_keep_theirs() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let first = store.epoch().to_string();
+        drop(store);
+        fs::write(root(&dir).join("state").join(EPOCH_FILE), b"not-hex\n").unwrap();
+        let locked = Store::open(OpenKey::for_tests(), &root(&dir)).unwrap();
+        let why = locked.replaced_epoch().unwrap().to_string();
+        assert!(why.contains("does not hold a store epoch"), "{why}");
+        let (mut store, _) = locked.recover(T0).unwrap();
+        assert_ne!(store.epoch(), first);
+        assert_eq!(read_epoch(&root(&dir)).unwrap(), store.epoch());
+        assert_eq!(
+            store.meta(id).unwrap().unwrap().epoch.as_deref(),
+            Some(first.as_str())
+        );
+        let next = new_run(&mut store, "ada", "k2");
+        assert_eq!(
+            store.meta(next).unwrap().unwrap().epoch.as_deref(),
+            Some(store.epoch())
+        );
+        drop(store);
+        let locked = Store::open(OpenKey::for_tests(), &root(&dir)).unwrap();
+        assert_eq!(
+            locked.replaced_epoch(),
+            None,
+            "the new epoch file reads back"
+        );
+    }
+
+    #[test]
+    fn a_counter_set_back_below_the_epochs_mark_gets_a_new_epoch() {
+        let (dir, mut store) = fresh();
+        new_run(&mut store, "ada", "k1");
+        new_run(&mut store, "ada", "k2");
+        let first = store.epoch().to_string();
+        drop(store);
+        // As a counter restored from an older copy, or edited by hand, would be.
+        fs::write(root(&dir).join("state").join(NEXT_ID_FILE), b"2\n").unwrap();
+        let (store, _) = reopen(&dir, T0);
+        assert_ne!(store.epoch(), first);
+        drop(store);
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(
+            read_epoch(&root(&dir)).unwrap(),
+            store.epoch(),
+            "the new epoch stays"
+        );
+    }
+
+    #[test]
+    fn a_new_run_records_the_epoch_it_was_submitted_under() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let meta = store.meta(id).unwrap().unwrap();
+        assert_eq!(meta.epoch.as_deref(), Some(store.epoch()));
     }
 
     #[test]

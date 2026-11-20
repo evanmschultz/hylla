@@ -1,12 +1,18 @@
-//! The heavy-run queue service: its typed config, its pure submit check, its run store, its notice
-//! outbox, its socket protocol and client, and the service that queues runs and hands each admitted
+//! The heavy-run queue service: its typed config, its pure submit check, its requester identity,
+//! its run store, its notice outbox, its socket protocol and client, and the service that queues runs and hands each admitted
 //! one to a runner. Nothing here starts a process or talks to the board: a runner starts runs, and
 //! a holder's client writes its own notices.
 
 pub mod config;
+// Test credentials come from /dev/urandom.
+#[cfg(unix)]
+pub mod identity;
 // The outbox shares the store's owner-only, fsynced file writes.
 #[cfg(unix)]
 pub mod outbox;
+// Opens the store and the outbox together, so one service owns both.
+#[cfg(unix)]
+pub mod owned;
 // The protocol and client speak over a Unix socket.
 #[cfg(unix)]
 pub mod protocol;

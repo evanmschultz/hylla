@@ -4,6 +4,9 @@
 //! version, and a mismatch is refused: a reinstall while the service runs pairs a new client with
 //! an old service. A line over [`MAX_LINE`] is refused, and the service waits at most
 //! [`HANDSHAKE`] for each line it reads.
+//!
+//! Every request carries the requester's credential, and the service asks its trusted issuer who
+//! that is. A holder a request names is only a cross-check: it must be the credential's own holder.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,11 +18,12 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::outbox::{Delivery, EventId, Record};
+use super::identity::Credential;
+use super::outbox::{Broken, Delivery, EventId, Record};
 use super::store::{Meta, RunId, State};
 
 /// The protocol version a hello names.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The longest line either side accepts, newline excluded.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long the service waits for each line a client sends.
@@ -59,6 +63,8 @@ pub struct Hello {
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Op {
     Submit {
+        credential: Credential,
+        /// Must be the credential's own holder.
         holder: String,
         key: String,
         checkout: PathBuf,
@@ -66,35 +72,42 @@ pub enum Op {
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
-    /// Blocks until the run ends, or until `timeout_secs` passes.
+    /// Blocks until the run ends, or until `timeout_secs` passes. Only for the session that
+    /// submitted the run.
     Wait {
+        credential: Credential,
         id: RunId,
         #[serde(default)]
         timeout_secs: Option<u64>,
     },
+    /// Only for the session that submitted the run.
     #[serde(rename = "result")]
-    RunResult {
-        id: RunId,
-    },
-    List,
-    /// The holder's pending or uncertain notices, as they stand. A look marks nothing.
+    RunResult { credential: Credential, id: RunId },
+    /// The queue as it stands; exit codes, reasons and finished runs only of the credential's own
+    /// session.
+    List { credential: Credential },
+    /// The pending or uncertain notices of the holder's runs the credential's session submitted,
+    /// as they stand. A look marks nothing.
     Notices {
+        credential: Credential,
         holder: String,
     },
-    /// Hands the holder's pending or uncertain notices to its client to write. Each pending one is
-    /// marked maybe sent: the records show the mark as it stood before. Holder names are
-    /// cooperative, so only the holder's own client should claim.
+    /// Hands those notices to the session's client to write. Each pending one is marked maybe
+    /// sent: the records show the mark as it stood before.
     NoticesClaim {
+        credential: Credential,
         holder: String,
     },
-    /// The holder's client wrote the notice to the board as entry `item`.
+    /// The submitting session's client wrote the notice to the board as entry `item`.
     NoticeAck {
+        credential: Credential,
         event: EventId,
         holder: String,
         item: String,
     },
-    /// The holder's client cannot tell whether its write of the notice landed.
+    /// The submitting session's client cannot tell whether its write of the notice landed.
     NoticeUncertain {
+        credential: Credential,
         event: EventId,
         holder: String,
         reason: String,
@@ -112,7 +125,7 @@ pub enum Reply {
     Refused {
         reason: String,
     },
-    /// Queued now, or the same holder, key and request came before (`dedup`).
+    /// Queued now, or the same session, holder, key and request came before (`dedup`).
     Submitted {
         id: RunId,
         state: State,
@@ -146,7 +159,7 @@ pub enum Reply {
         meta: Box<Meta>,
     },
     List {
-        view: ListView,
+        view: Box<ListView>,
     },
     Notices {
         records: Vec<Record>,
@@ -173,8 +186,12 @@ pub struct ListView {
     pub queued: Vec<RunRow>,
     /// Runs a restart found live whose slot lock is not yet free.
     pub lost: Vec<RunRow>,
-    /// The latest finished runs, newest first.
+    /// The latest finished runs of the asking session, newest first.
     pub finished: Vec<RunRow>,
+    /// Notices files the outbox set apart because it cannot read them; what they owe waits on
+    /// disk.
+    #[serde(default)]
+    pub broken_notices: Vec<Broken>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,12 +205,15 @@ pub struct RunRow {
     pub age_secs: u64,
     pub checkout: PathBuf,
     pub argv: Vec<String>,
+    /// Only for the session that submitted the run.
     pub code: Option<i32>,
+    /// Only for the session that submitted the run.
     pub reason: Option<String>,
 }
 
 impl RunRow {
-    pub fn of(meta: &Meta, now: u64) -> Self {
+    /// `meta`'s row; its exit code and reason only when `own`, the asking session submitted it.
+    pub fn of(meta: &Meta, now: u64, own: bool) -> Self {
         Self {
             id: meta.id,
             holder: meta.holder.clone(),
@@ -204,8 +224,8 @@ impl RunRow {
             age_secs: now.saturating_sub(meta.started_at.unwrap_or(meta.submitted_at)),
             checkout: meta.checkout.clone(),
             argv: meta.argv.clone(),
-            code: meta.code,
-            reason: meta.reason.clone(),
+            code: meta.code.filter(|_| own),
+            reason: meta.reason.clone().filter(|_| own),
         }
     }
 }
@@ -378,11 +398,16 @@ impl Client {
     /// client never polls.
     pub fn wait(
         &mut self,
+        credential: &Credential,
         id: RunId,
         timeout_secs: Option<u64>,
         mut progress: impl FnMut(&Reply),
     ) -> Result<Reply, ClientError> {
-        self.send(&Op::Wait { id, timeout_secs })?;
+        self.send(&Op::Wait {
+            credential: credential.clone(),
+            id,
+            timeout_secs,
+        })?;
         loop {
             let reply = self.recv()?;
             match reply {
@@ -465,12 +490,26 @@ mod tests {
     #[test]
     fn ops_round_trip() {
         let op = Op::Wait {
+            credential: Credential::new("opaque"),
             id: RunId(4),
             timeout_secs: None,
         };
         let line = serde_json::to_string(&op).unwrap();
         assert_eq!(parse::<Op>(&line).unwrap(), op);
-        assert_eq!(parse::<Op>(r#"{"op":"list"}"#).unwrap(), Op::List);
+        assert!(
+            !format!("{op:?}").contains("opaque"),
+            "a debug line shows no credential"
+        );
+        assert_eq!(
+            parse::<Op>(r#"{"op":"list","credential":"opaque"}"#).unwrap(),
+            Op::List {
+                credential: Credential::new("opaque")
+            }
+        );
+        assert!(
+            parse::<Op>(r#"{"op":"list"}"#).is_err(),
+            "a list needs a credential"
+        );
     }
 
     #[test]

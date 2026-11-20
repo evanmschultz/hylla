@@ -4,18 +4,22 @@
 //!
 //! The service opens the run store first, which takes `serve.lock`, so only one service binds
 //! the socket and a socket file left behind is stale. Only a peer of the service's own uid is
-//! served. A submit is looked up by holder and key first, then checked, stored, its submitted
-//! notice recorded, and queued. A client in a wait blocks on a condition variable the run's end
-//! signals, so it is woken without polling. The service makes no board call: a holder's client
-//! claims its own notices and reports what became of each. Holder names are cooperative: any
-//! same-uid client may name any holder, so the holder checks on notices hold only against honest
-//! clients, and a look at another holder's notices changes nothing. Every event goes to
-//! `audit.jsonl` with env key names only, never their values.
+//! served. Neither the peer's uid nor a holder name proves who asks: every request carries a
+//! credential, the trusted [`Issuer`] names the session and holder it was issued to, and the
+//! holder the request names must be that holder. A wait asks the issuer again before each line it
+//! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by holder and key
+//! first, then checked, stored with the submitting session, its submitted notice recorded, and
+//! queued. Only that session may wait on the run, read its result, see its exit code and reason in
+//! a list, or look at, claim or settle its notices. Another session's run gets the same denial as a
+//! run that does not exist. A client in a wait blocks on a condition variable the run's end signals, so it is
+//! woken without polling. The service makes no board call: the submitting session's client claims
+//! its notices and reports what became of each. Every event goes to `audit.jsonl` with env key
+//! names only, never their values, and never a credential.
 //!
 //! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
 //! service with stand-ins and no real job starts.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -33,7 +37,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::config::Config;
-use super::outbox::{ClientReport, EventId, EventKind, Outbox};
+use super::identity::{Credential, Issuer, Principal};
+use super::outbox::{Broken, ClientReport, EventId, EventKind, Outbox};
+use super::owned::{self, Owned};
 use super::protocol::{self, Hello, ListView, Op, Reply, RunRow};
 use super::request::{self, Admitted, Facts, Request, valid_holder, valid_key};
 use super::store::{Change, Limits, Meta, RunId, RunSpec, State, Store, SubmitError, Submitted};
@@ -54,6 +60,8 @@ const ITEM_MAX: usize = 200;
 const REASON_MAX: usize = 1000;
 /// The end a run gets when its runner lets its [`Completion`] go without a report.
 const DROPPED: &str = "the runner dropped the run without reporting its end";
+/// The one denial for a run that is missing or another session's, so it tells nothing of either.
+const NO_SUCH_RUN: &str = "no such run for this session";
 
 /// An admitted run, as the service hands it to a [`Runner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +102,8 @@ pub struct Parts {
     pub runner: Arc<dyn Runner>,
     pub slots: Arc<dyn Slots>,
     pub facts: Arc<dyn FactsReader>,
+    /// Says which session and holder each request's credential was issued to.
+    pub issuer: Arc<dyn Issuer>,
     /// The only peer uid served; `None` serves the service's own effective uid.
     pub peer_uid: Option<u32>,
     /// How often a waiting client hears why its run has not ended; normally
@@ -208,22 +218,34 @@ impl Drop for Service {
     }
 }
 
-/// Opens the store (taking `serve.lock`) and the outbox, records the notices a crash may have
-/// left unrecorded, binds the socket owner-only, and starts the accept loop and the scheduler.
+/// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
+/// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
+/// owner-only, and starts the accept loop and the scheduler.
 pub fn start(parts: Parts) -> Result<Service> {
     let Parts {
         config,
         runner,
         slots,
         facts,
+        issuer,
         peer_uid,
         status_every,
     } = parts;
     let state_dir = config.state_dir.clone();
     let now = unix_now();
-    let (mut store, leftovers) = Store::open(&state_dir, now)?;
-    let mut outbox = Outbox::open(&state_dir, now)?;
+    let Owned {
+        mut store,
+        mut outbox,
+        leftovers,
+        replaced_epoch,
+    } = owned::open(&state_dir, now)?;
     let audit = Audit::new(&state_dir);
+    if let Some(reason) = &replaced_epoch {
+        audit.write(
+            "epoch-replaced",
+            json!({ "reason": reason, "epoch": store.epoch() }),
+        );
+    }
     for left in &leftovers {
         audit.write(
             "leftover",
@@ -239,6 +261,17 @@ pub fn start(parts: Parts) -> Result<Service> {
     for id in &reconciled.unassigned {
         audit.write("notice-unassigned", json!({ "id": id.to_string() }));
     }
+    for id in &reconciled.unbound {
+        audit.write("notice-unbound", json!({ "id": id.to_string() }));
+    }
+    for (id, error) in &reconciled.failed {
+        audit.write(
+            "notice-error",
+            json!({ "id": id.to_string(), "kind": "reconcile", "error": error }),
+        );
+    }
+    let mut broken_seen = HashSet::new();
+    report_broken(&audit, &outbox, &mut broken_seen);
     store.sweep(now, &Limits::default())?;
 
     let socket = state_dir.join(SOCKET_FILE);
@@ -261,6 +294,7 @@ pub fn start(parts: Parts) -> Result<Service> {
         runner,
         slots,
         facts,
+        issuer,
         peer_uid: peer_uid.unwrap_or_else(effective_uid),
         status_every,
         starting: Mutex::new(None),
@@ -271,6 +305,7 @@ pub fn start(parts: Parts) -> Result<Service> {
             admitted: HashMap::new(),
             hold: None,
             waiters: 0,
+            broken_seen,
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -323,6 +358,7 @@ struct Shared {
     runner: Arc<dyn Runner>,
     slots: Arc<dyn Slots>,
     facts: Arc<dyn FactsReader>,
+    issuer: Arc<dyn Issuer>,
     peer_uid: u32,
     status_every: Duration,
     /// The run the scheduler is handing to the runner, and whether its completion was dropped
@@ -345,6 +381,8 @@ struct Inner {
     /// Why the queue's head last could not start.
     hold: Option<String>,
     waiters: usize,
+    /// The broken notices files already reported to the audit log.
+    broken_seen: HashSet<PathBuf>,
 }
 
 /// One served connection.
@@ -365,10 +403,106 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn submit(&self, request: &Request, conn: &Conn) -> Result<Reply> {
+    /// The session and holder `credential` was issued to, when the issuer accepts it and
+    /// `holder`, if the request names one, is that holder. Otherwise the denial to send.
+    fn authorize(
+        &self,
+        op: &str,
+        credential: &Credential,
+        holder: Option<&str>,
+        conn: &Conn,
+    ) -> std::result::Result<Principal, Reply> {
+        let fields = json!({ "op": op, "peer_uid": conn.peer_uid, "peer_pid": conn.peer_pid });
+        let principal = match self.issuer.verify(credential) {
+            Ok(principal) => principal,
+            Err(refused) => {
+                let reason = refused.to_string();
+                self.audit.write(
+                    "identity-refused",
+                    with(&fields, json!({ "reason": reason })),
+                );
+                return Err(Reply::Denied { reason });
+            }
+        };
+        if let Some(holder) = holder
+            && holder != principal.holder
+        {
+            let reason = format!(
+                "holder {holder:?} is not the credential's holder {:?}",
+                principal.holder
+            );
+            self.audit.write(
+                "identity-refused",
+                with(
+                    &fields,
+                    json!({ "reason": reason, "session": principal.session_id }),
+                ),
+            );
+            return Err(Reply::Denied { reason });
+        }
+        Ok(principal)
+    }
+
+    /// `authorize` again, for a reply sent long after the request: the credential must still be
+    /// accepted, and still name the same session.
+    fn reauthorize(
+        &self,
+        op: &str,
+        credential: &Credential,
+        principal: &Principal,
+        conn: &Conn,
+    ) -> std::result::Result<(), Reply> {
+        let now = self.authorize(op, credential, Some(principal.holder.as_str()), conn)?;
+        if now.session_id != principal.session_id {
+            let reason = "the credential now names another session".to_string();
+            self.audit.write(
+                "identity-refused",
+                json!({ "op": op, "reason": reason, "session": principal.session_id }),
+            );
+            return Err(Reply::Denied { reason });
+        }
+        Ok(())
+    }
+
+    /// Run `id`'s meta when `principal`'s session submitted it; otherwise the reply to send. A
+    /// missing run and another session's run get the same denial.
+    fn run_of(
+        &self,
+        inner: &Inner,
+        op: &str,
+        id: RunId,
+        principal: &Principal,
+    ) -> std::result::Result<Meta, Reply> {
+        let meta = match inner.store.meta(id) {
+            Ok(meta) => meta.filter(|meta| meta.owned_by(&principal.session_id)),
+            Err(e) => return Err(error_reply(&e)),
+        };
+        meta.ok_or_else(|| {
+            self.audit.write(
+                "access-denied",
+                json!({
+                    "op": op,
+                    "id": id.to_string(),
+                    "session": principal.session_id,
+                    "reason": NO_SUCH_RUN,
+                }),
+            );
+            Reply::Denied {
+                reason: NO_SUCH_RUN.into(),
+            }
+        })
+    }
+
+    fn submit(&self, credential: &Credential, request: &Request, conn: &Conn) -> Result<Reply> {
+        let authorized = self.authorize("submit", credential, Some(request.holder.as_str()), conn);
+        let principal = match authorized {
+            Ok(principal) => principal,
+            Err(reply) => return Ok(reply),
+        };
         let env_keys: Vec<&String> = request.env.keys().collect();
         let fields = json!({
             "holder": request.holder,
+            "session": principal.session_id,
             "key": request.key,
             "checkout": request.checkout.to_string_lossy(),
             "argv": request.argv,
@@ -393,7 +527,7 @@ impl Shared {
         }
         let hash = request_hash(request);
         // The key lookup runs before any check, so a reconnecting client gets its own run back.
-        if let Some(reply) = self.dedup(&self.lock(), request, &hash, &fields)? {
+        if let Some(reply) = self.dedup(&self.lock(), request, &principal, &hash, &fields)? {
             return Ok(reply);
         }
         // Read outside the lock: it may list worktrees.
@@ -403,23 +537,36 @@ impl Shared {
             Err(denied) => return Ok(self.deny(&fields, denied.0)),
         };
         let mut inner = self.lock();
-        if let Some(reply) = self.dedup(&inner, request, &hash, &fields)? {
+        if let Some(reply) = self.dedup(&inner, request, &principal, &hash, &fields)? {
             return Ok(reply);
         }
         if let Some(active) = inner.store.active_run(&request.holder)? {
+            // Another session's run is not named.
+            let own = inner
+                .store
+                .meta(active)?
+                .is_some_and(|meta| meta.owned_by(&principal.session_id));
+            let which = if own {
+                format!("run {active}")
+            } else {
+                "a run".to_string()
+            };
             return Ok(self.deny(
                 &fields,
                 format!(
-                    "holder {:?} already has run {active} queued or running; one at a time",
+                    "holder {:?} already has {which} queued or running; one at a time",
                     request.holder
                 ),
             ));
         }
         let now = unix_now();
-        let spec = RunSpec::from_request(request, hash);
+        let spec = RunSpec::from_request(request, principal.session_id.as_str(), hash);
         let id = match inner.store.submit(&spec, now) {
             Ok(Submitted::New(id)) => id,
             Ok(Submitted::Existing { id, state, .. }) => {
+                if let Err(reply) = self.run_of(&inner, "submit", id, &principal) {
+                    return Ok(reply);
+                }
                 self.audit.write(
                     "dedup-hit",
                     with(
@@ -469,27 +616,39 @@ impl Shared {
         })
     }
 
-    /// The reply for a holder and key seen before: the same run, or a denial for a changed
-    /// request.
+    /// The reply for a holder and key seen before: the same run to the session that submitted it,
+    /// or a denial for another session or a changed request.
     fn dedup(
         &self,
         inner: &Inner,
         request: &Request,
+        principal: &Principal,
         hash: &str,
         fields: &Value,
     ) -> Result<Option<Reply>> {
         let Some(record) = inner.store.key_record(&request.holder, &request.key)? else {
             return Ok(None);
         };
+        // A run whose meta is gone has no session to match, so its key is no one's.
+        let Some(meta) = inner
+            .store
+            .meta(record.id)?
+            .filter(|meta| meta.owned_by(&principal.session_id))
+        else {
+            return Ok(Some(self.deny(
+                fields,
+                format!(
+                    "key {:?} names a run this session did not submit; use another key",
+                    request.key
+                ),
+            )));
+        };
         if record.request_hash != hash {
             return Ok(Some(
                 self.deny(fields, "key reused with a different request".into()),
             ));
         }
-        let state = inner
-            .store
-            .meta(record.id)?
-            .map_or(record.state, |meta| meta.state);
+        let state = meta.state;
         self.audit.write(
             "dedup-hit",
             with(
@@ -795,23 +954,37 @@ impl Shared {
         if let Err(e) = inner.outbox.prune(now, NOTICE_KEEP_SECS, &held) {
             self.error("pruning notices", &e);
         }
+        report_broken(&self.audit, &inner.outbox, &mut inner.broken_seen);
     }
 
     /// Blocks until run `id` ends, its timeout passes or the service stops, sending a progress
     /// line every `status_every`. A stop ends the wait with no line, so the client reads the
-    /// service as gone. A timeout too far off to count is no deadline.
-    fn wait(&self, conn: &mut Conn, id: RunId, timeout: Option<Duration>) -> io::Result<()> {
+    /// service as gone. A timeout too far off to count is no deadline. Only the session that
+    /// submitted the run may wait on it, and the issuer is asked again before each line, so a
+    /// credential revoked meanwhile gets a denial instead.
+    fn wait(
+        &self,
+        conn: &mut Conn,
+        credential: &Credential,
+        principal: &Principal,
+        id: RunId,
+        timeout: Option<Duration>,
+    ) -> io::Result<()> {
         let started = Instant::now();
         let deadline = timeout.and_then(|t| started.checked_add(t));
         let mut next_status = started + self.status_every;
         let mut inner = self.lock();
+        if let Err(reply) = self.run_of(&inner, "wait", id, principal) {
+            drop(inner);
+            return conn.send(&reply);
+        }
         inner.waiters += 1;
         let reply = loop {
             let meta = match inner.store.meta(id) {
                 Ok(Some(meta)) => meta,
                 Ok(None) => {
-                    break Some(Reply::Error {
-                        message: format!("there is no run {id}"),
+                    break Some(Reply::Denied {
+                        reason: NO_SUCH_RUN.into(),
                     });
                 }
                 Err(e) => break Some(error_reply(&e)),
@@ -842,6 +1015,10 @@ impl Shared {
                     hold,
                 };
                 drop(inner);
+                if let Err(denied) = self.reauthorize("wait", credential, principal, conn) {
+                    inner = self.lock();
+                    break Some(denied);
+                }
                 let sent = conn.send(&line);
                 inner = self.lock();
                 if sent.is_err() {
@@ -858,19 +1035,23 @@ impl Shared {
         };
         inner.waiters -= 1;
         drop(inner);
-        match reply {
-            Some(reply) => conn.send(&reply),
-            None => Err(io::Error::other("the wait ended without an end line")),
-        }
+        let reply = match reply {
+            Some(reply @ Reply::Denied { .. }) => reply,
+            Some(reply) => self
+                .reauthorize("wait", credential, principal, conn)
+                .map_or_else(|denied| denied, |()| reply),
+            None => return Err(io::Error::other("the wait ended without an end line")),
+        };
+        conn.send(&reply)
     }
 
-    fn result(&self, id: RunId) -> Result<Reply> {
-        let inner = self.lock();
-        let meta = inner
-            .store
-            .meta(id)?
-            .ok_or_else(|| anyhow!("there is no run {id}"))?;
-        Ok(if meta.state.is_finished() {
+    /// The run's record once it has finished, for the session that submitted it.
+    fn result(&self, principal: &Principal, id: RunId) -> Reply {
+        let meta = match self.run_of(&self.lock(), "result", id, principal) {
+            Ok(meta) => meta,
+            Err(reply) => return reply,
+        };
+        if meta.state.is_finished() {
             Reply::RunResult {
                 meta: Box::new(meta),
             }
@@ -879,44 +1060,53 @@ impl Shared {
                 id,
                 state: meta.state,
             }
-        })
+        }
     }
 
-    fn list(&self) -> Result<Reply> {
+    /// The queue as it stands. Every live run shows, so the queue's order and the slots in use are
+    /// plain; a run's exit code and reason show only to the session that submitted it, and the
+    /// finished runs listed are that session's own.
+    fn list(&self, principal: &Principal) -> Result<Reply> {
         let inner = self.lock();
         let now = unix_now();
         let runs = inner.store.runs()?;
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
+        let row = |meta: &Meta| RunRow::of(meta, now, meta.owned_by(&principal.session_id));
         let running = runs
             .iter()
             .filter(|m| matches!(m.state, State::Admitting | State::Spawning | State::Running))
-            .map(|m| RunRow::of(m, now))
+            .map(row)
             .collect();
         let lost = runs
             .iter()
             .filter(|m| m.state == State::Lost && m.lock_released_at.is_none())
-            .map(|m| RunRow::of(m, now))
+            .map(row)
             .collect();
         let queued = inner
             .queue
             .iter()
-            .filter_map(|id| by_id.get(id))
-            .map(|m| RunRow::of(m, now))
+            .filter_map(|id| by_id.get(id).copied())
+            .map(row)
             .collect();
-        let mut finished: Vec<&Meta> = runs.iter().filter(|m| m.state.is_finished()).collect();
+        let mut finished: Vec<&Meta> = runs
+            .iter()
+            .filter(|m| m.state.is_finished() && m.owned_by(&principal.session_id))
+            .collect();
         finished.sort_by_key(|m| std::cmp::Reverse((m.ended_at.unwrap_or(0), m.id)));
-        let finished = finished
-            .into_iter()
-            .take(FINISHED_SHOWN)
-            .map(|m| RunRow::of(m, now))
-            .collect();
+        let finished = finished.into_iter().take(FINISHED_SHOWN).map(row).collect();
         let hold = if inner.queue.is_empty() {
             self.slots.hold()
         } else {
             inner.hold.clone()
         };
+        let broken_notices = inner.outbox.broken().unwrap_or_else(|e| {
+            vec![Broken {
+                path: inner.outbox.dir().to_path_buf(),
+                error: format!("{e:#}"),
+            }]
+        });
         Ok(Reply::List {
-            view: ListView {
+            view: Box::new(ListView {
                 serving_pid: std::process::id(),
                 hold,
                 waiters: inner.waiters,
@@ -924,53 +1114,63 @@ impl Shared {
                 queued,
                 lost,
                 finished,
-            },
+                broken_notices,
+            }),
         })
     }
 
-    /// The holder's owed notices as they stand; a look marks nothing.
-    fn notices(&self, holder: &str) -> Result<Reply> {
-        if !valid_holder(holder) {
-            return Ok(Reply::Denied {
-                reason: format!("holder {holder:?} is not a holder name"),
-            });
-        }
-        let records = self.lock().outbox.owed(holder)?;
+    /// The owed notices of the principal's own runs, as they stand; a look marks nothing.
+    fn notices(&self, principal: &Principal) -> Result<Reply> {
+        let records = self
+            .lock()
+            .outbox
+            .owed(&principal.holder, &principal.session_id)?;
         Ok(Reply::Notices { records })
     }
 
-    /// Hands the holder's owed notices to its client to write; each pending one is marked maybe
-    /// sent.
-    fn claim_notices(&self, holder: &str) -> Result<Reply> {
-        if !valid_holder(holder) {
-            return Ok(Reply::Denied {
-                reason: format!("holder {holder:?} is not a holder name"),
-            });
-        }
-        let mut inner = self.lock();
-        let records = inner.outbox.hand_out(holder, unix_now())?;
+    /// Hands the owed notices of the principal's own runs to its client to write; each pending one
+    /// is marked maybe sent.
+    fn claim_notices(&self, principal: &Principal) -> Result<Reply> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let records =
+            inner
+                .outbox
+                .hand_out(&principal.holder, &principal.session_id, unix_now())?;
         if !records.is_empty() {
             self.audit.write(
                 "notices-handed-out",
                 json!({
-                    "holder": holder,
+                    "holder": principal.holder,
+                    "session": principal.session_id,
                     "events": records.iter().map(|r| r.event.id.to_string()).collect::<Vec<_>>(),
                 }),
             );
         }
+        report_broken(&self.audit, &inner.outbox, &mut inner.broken_seen);
         Ok(Reply::Notices { records })
     }
 
-    fn report(&self, event: EventId, holder: &str, report: ClientReport) -> Reply {
+    fn report(&self, event: EventId, principal: &Principal, report: ClientReport) -> Reply {
         let (name, detail) = match &report {
             ClientReport::Delivered { item_id } => ("notice-acked", json!({ "item": item_id })),
             ClientReport::Uncertain { reason } => ("notice-uncertain", json!({ "reason": reason })),
         };
         // "event" names the audit line itself, so the notice goes under its own key.
-        let fields = json!({ "notice": event.to_string(), "holder": holder });
+        let fields = json!({
+            "notice": event.to_string(),
+            "holder": principal.holder,
+            "session": principal.session_id,
+        });
         let reported = {
             let mut inner = self.lock();
-            inner.outbox.report(&event, holder, report, unix_now())
+            inner.outbox.report(
+                &event,
+                &principal.holder,
+                &principal.session_id,
+                report,
+                unix_now(),
+            )
         };
         match reported {
             Ok(delivery) => {
@@ -1203,6 +1403,7 @@ fn next_line(reader: &mut BufReader<LineDeadline>) -> io::Result<Option<String>>
 fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
     let reply = match op {
         Op::Submit {
+            credential,
             holder,
             key,
             checkout,
@@ -1217,23 +1418,58 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                 env,
             };
             shared
-                .submit(&request, conn)
+                .submit(&credential, &request, conn)
                 .unwrap_or_else(|e| error_reply(&e))
         }
-        Op::Wait { id, timeout_secs } => {
-            return shared.wait(conn, id, timeout_secs.map(Duration::from_secs));
+        Op::Wait {
+            credential,
+            id,
+            timeout_secs,
+        } => match shared.authorize("wait", &credential, None, conn) {
+            Ok(principal) => {
+                let timeout = timeout_secs.map(Duration::from_secs);
+                return shared.wait(conn, &credential, &principal, id, timeout);
+            }
+            Err(reply) => reply,
+        },
+        Op::RunResult { credential, id } => {
+            match shared.authorize("result", &credential, None, conn) {
+                Ok(principal) => shared.result(&principal, id),
+                Err(reply) => reply,
+            }
         }
-        Op::RunResult { id } => shared.result(id).unwrap_or_else(|e| error_reply(&e)),
-        Op::List => shared.list().unwrap_or_else(|e| error_reply(&e)),
-        Op::Notices { holder } => shared.notices(&holder).unwrap_or_else(|e| error_reply(&e)),
-        Op::NoticesClaim { holder } => shared
-            .claim_notices(&holder)
-            .unwrap_or_else(|e| error_reply(&e)),
+        Op::List { credential } => match shared.authorize("list", &credential, None, conn) {
+            Ok(principal) => shared.list(&principal).unwrap_or_else(|e| error_reply(&e)),
+            Err(reply) => reply,
+        },
+        Op::Notices { credential, holder } => {
+            match shared.authorize("notices", &credential, Some(holder.as_str()), conn) {
+                Ok(principal) => shared
+                    .notices(&principal)
+                    .unwrap_or_else(|e| error_reply(&e)),
+                Err(reply) => reply,
+            }
+        }
+        Op::NoticesClaim { credential, holder } => {
+            match shared.authorize("notices-claim", &credential, Some(holder.as_str()), conn) {
+                Ok(principal) => shared
+                    .claim_notices(&principal)
+                    .unwrap_or_else(|e| error_reply(&e)),
+                Err(reply) => reply,
+            }
+        }
         Op::NoticeAck {
+            credential,
             event,
             holder,
             item,
         } => {
+            let authorized =
+                shared.authorize("notice-ack", &credential, Some(holder.as_str()), conn);
+            let principal = match authorized {
+                Ok(principal) => principal,
+                Err(reply) => return conn.send(&reply),
+            };
             if item.is_empty()
                 || item.len() > ITEM_MAX
                 || !item.bytes().all(|b| b.is_ascii_graphic())
@@ -1244,24 +1480,51 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                     ),
                 }
             } else {
-                shared.report(event, &holder, ClientReport::Delivered { item_id: item })
+                shared.report(event, &principal, ClientReport::Delivered { item_id: item })
             }
         }
         Op::NoticeUncertain {
+            credential,
             event,
             holder,
             reason,
         } => {
+            let authorized =
+                shared.authorize("notice-uncertain", &credential, Some(holder.as_str()), conn);
+            let principal = match authorized {
+                Ok(principal) => principal,
+                Err(reply) => return conn.send(&reply),
+            };
             if reason.trim().is_empty() || reason.len() > REASON_MAX {
                 Reply::Denied {
                     reason: format!("a reason needs 1 to {REASON_MAX} characters"),
                 }
             } else {
-                shared.report(event, &holder, ClientReport::Uncertain { reason })
+                shared.report(event, &principal, ClientReport::Uncertain { reason })
             }
         }
     };
     conn.send(&reply)
+}
+
+/// Writes each notices file the outbox has set apart to the audit log once, with its path.
+fn report_broken(audit: &Audit, outbox: &Outbox, seen: &mut HashSet<PathBuf>) {
+    match outbox.broken() {
+        Ok(broken) => {
+            for file in broken {
+                if seen.insert(file.path.clone()) {
+                    audit.write(
+                        "notice-file-broken",
+                        json!({ "path": file.path.to_string_lossy(), "error": file.error }),
+                    );
+                }
+            }
+        }
+        Err(e) => audit.write(
+            "error",
+            json!({ "what": "listing the notices files", "error": format!("{e:#}") }),
+        ),
+    }
 }
 
 fn end_reply(meta: &Meta) -> Reply {

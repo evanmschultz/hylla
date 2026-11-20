@@ -17,13 +17,14 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::TempDir;
 use xtask::heavy_queue::Config;
-use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind};
+use xtask::heavy_queue::identity::{Credential, Issuer, TestIssuer};
+use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
 use xtask::heavy_queue::protocol::{self, Client, ClientError, ListView, Op, Reply};
 use xtask::heavy_queue::request::{Facts, Request};
 use xtask::heavy_queue::service::{
     self, AUDIT_FILE, Completion, FactsReader, Parts, Runner, Service, Slots, StartRun,
 };
-use xtask::heavy_queue::store::{RunId, State};
+use xtask::heavy_queue::store::{self, RunId, State};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -243,6 +244,9 @@ struct Harness {
     config: Config,
     runner: Arc<FixtureRunner>,
     slots: Arc<FakeSlots>,
+    issuer: Arc<TestIssuer>,
+    /// Each holder's own session's credential.
+    creds: BTreeMap<String, Credential>,
     peer_uid: Option<u32>,
     status_every: Duration,
     _tmp: TempDir,
@@ -256,6 +260,8 @@ impl Harness {
         let main = root.join("main");
         fs::create_dir_all(&main).unwrap();
         let mut lanes = BTreeMap::new();
+        let issuer = Arc::new(TestIssuer::new());
+        let mut creds = BTreeMap::new();
         let mut holder_lines = String::new();
         let mut notice_tables = String::new();
         for holder in holders {
@@ -267,6 +273,8 @@ impl Harness {
                 "[notices.{holder}]\nsession = \"{holder}-session\"\ncard = \"lane-{holder}\"\n\n"
             ));
             lanes.insert(holder.to_string(), lane);
+            let session = format!("{holder}-requester");
+            creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
         }
         let text = format!(
             "disk = \"{disk}\"\n\
@@ -295,6 +303,8 @@ impl Harness {
             lanes,
             runner: Arc::new(FixtureRunner::default()),
             slots: Arc::new(FakeSlots::new(slots, config.state_dir.clone())),
+            issuer,
+            creds,
             config,
             peer_uid: None,
             status_every: protocol::STATUS_EVERY,
@@ -316,6 +326,7 @@ impl Harness {
             runner: Arc::clone(&self.runner) as Arc<dyn Runner>,
             slots: Arc::clone(&self.slots) as Arc<dyn Slots>,
             facts: Arc::new(FakeFacts { main, worktrees }),
+            issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
             peer_uid: self.peer_uid,
             status_every: self.status_every,
         }
@@ -350,8 +361,31 @@ impl Harness {
         Client::connect(&self.socket()).unwrap()
     }
 
+    /// The credential of the holder's own session.
+    fn cred(&self, holder: &str) -> Credential {
+        self.creds[holder].clone()
+    }
+
+    /// A second session, which shares the holder's folder, assigned `holder` by the issuer.
+    fn intruder(&self, session: &str, holder: &str) -> Credential {
+        self.issuer.issue(session, holder).unwrap()
+    }
+
     fn submit_op(&self, holder: &str, key: &str, argv: &[&str], env: &[(&str, &str)]) -> Op {
+        self.submit_op_as(&self.cred(holder), holder, key, argv, env)
+    }
+
+    /// A submit sent with `credential`, naming `holder` and its folder.
+    fn submit_op_as(
+        &self,
+        credential: &Credential,
+        holder: &str,
+        key: &str,
+        argv: &[&str],
+        env: &[(&str, &str)],
+    ) -> Op {
         Op::Submit {
+            credential: credential.clone(),
             holder: holder.into(),
             key: key.into(),
             checkout: self.lanes[holder].clone(),
@@ -369,28 +403,61 @@ impl Harness {
             .unwrap()
     }
 
+    /// The queue as the first holder's own session sees it.
     fn list(&self) -> ListView {
-        match self.client().call(&Op::List).unwrap() {
-            Reply::List { view } => view,
+        let first = self.creds.values().next().unwrap().clone();
+        self.list_as(&first)
+    }
+
+    fn list_as(&self, credential: &Credential) -> ListView {
+        let op = Op::List {
+            credential: credential.clone(),
+        };
+        match self.client().call(&op).unwrap() {
+            Reply::List { view } => *view,
             other => panic!("list gave {other:?}"),
         }
     }
 
-    /// A look at the holder's owed notices.
-    fn notices(&self, holder: &str) -> Vec<xtask::heavy_queue::outbox::Record> {
+    /// The notices file of run `id`, submitted under the store's current epoch.
+    fn notices_file(&self, id: RunId) -> PathBuf {
+        let epoch = store::read_epoch(&self.config.state_dir).unwrap();
+        self.config
+            .state_dir
+            .join("notices")
+            .join(format!("{epoch}-{id}.json"))
+    }
+
+    /// Waits on run `id` as the holder's own session.
+    fn wait(&self, holder: &str, id: RunId, timeout_secs: Option<u64>) -> Reply {
+        self.client()
+            .wait(&self.cred(holder), id, timeout_secs, |_| {})
+            .unwrap()
+    }
+
+    /// A look at the holder's owed notices, as its own session.
+    fn notices(&self, holder: &str) -> Vec<Record> {
         self.notices_by(&Op::Notices {
+            credential: self.cred(holder),
             holder: holder.into(),
         })
     }
 
-    /// The holder's client claiming its owed notices to write them.
-    fn claim(&self, holder: &str) -> Vec<xtask::heavy_queue::outbox::Record> {
+    /// The holder's own session claiming its owed notices to write them.
+    fn claim(&self, holder: &str) -> Vec<Record> {
         self.notices_by(&Op::NoticesClaim {
+            credential: self.cred(holder),
             holder: holder.into(),
         })
     }
 
-    fn notices_by(&self, op: &Op) -> Vec<xtask::heavy_queue::outbox::Record> {
+    /// A notice's event id in this service's store.
+    fn event(&self, id: RunId, kind: EventKind) -> EventId {
+        let epoch = store::read_epoch(&self.config.state_dir).unwrap();
+        EventId::of(&epoch, id, kind)
+    }
+
+    fn notices_by(&self, op: &Op) -> Vec<Record> {
         match self.client().call(op).unwrap() {
             Reply::Notices { records } => records,
             other => panic!("notices gave {other:?}"),
@@ -471,7 +538,7 @@ fn two_submits_with_one_slot_run_in_order_and_the_second_reuses_the_slot() {
     assert_eq!(h.slots.state.lock().unwrap().most_busy, 1);
 
     h.runner.finish(b, 0);
-    let end = h.client().wait(b, None, |_| {}).unwrap();
+    let end = h.wait("bo", b, None);
     assert_eq!(protocol::exit_code(&end), 0);
     assert!(h.slots.hold().is_none(), "the slot is free again");
 }
@@ -483,9 +550,10 @@ fn a_waiting_client_is_woken_by_the_run_ending() {
     h.runner.wait_starts(1);
 
     let socket = h.socket();
+    let cred = h.cred("ada");
     let waiter = thread::spawn(move || {
         let mut client = Client::connect(&socket).unwrap();
-        client.wait(a, None, |_| {}).unwrap()
+        client.wait(&cred, a, None, |_| {}).unwrap()
     });
     // Once the service counts the waiter, it is blocked on the service's condition variable.
     eventually("the client waits", || h.list().waiters == 1);
@@ -526,11 +594,13 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
     {
         let mut stream = UnixStream::connect(h.socket()).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
-        stream.write_all(b"{\"hello\":1}\n").unwrap();
+        let hello = format!("{{\"hello\":{}}}\n", protocol::VERSION);
+        stream.write_all(hello.as_bytes()).unwrap();
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         assert!(line.contains("\"hello\""), "{line}");
         let wait = serde_json::to_string(&Op::Wait {
+            credential: h.cred("ada"),
             id: a,
             timeout_secs: None,
         })
@@ -549,7 +619,7 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
     let (same, state, dedup) = submitted(again.call(&op).unwrap());
     assert_eq!((same, state, dedup), (a, State::Running, true));
     h.runner.finish(a, 0);
-    let end = again.wait(a, None, |_| {}).unwrap();
+    let end = again.wait(&h.cred("ada"), a, None, |_| {}).unwrap();
     assert_eq!(
         end,
         Reply::End {
@@ -559,7 +629,11 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
             reason: None,
         }
     );
-    match h.client().call(&Op::RunResult { id: a }).unwrap() {
+    let result = Op::RunResult {
+        credential: h.cred("ada"),
+        id: a,
+    };
+    match h.client().call(&result).unwrap() {
         Reply::RunResult { meta } => {
             assert_eq!((meta.state, meta.code), (State::Ok, Some(0)));
         }
@@ -594,7 +668,7 @@ fn a_second_submit_with_the_same_key_returns_the_same_id() {
     );
     assert_eq!(h.runner.wait_starts(1), vec![first]);
     h.runner.finish(first, 0);
-    let end = h.client().wait(first, None, |_| {}).unwrap();
+    let end = h.wait("ada", first, None);
     assert_eq!(protocol::exit_code(&end), 0);
     assert_eq!(h.runner.starts(), 1);
 
@@ -660,8 +734,8 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
     h.runner.wait_starts(2);
-    let ada_submitted = EventId::of(a, EventKind::Submitted);
-    let bo_submitted = EventId::of(b, EventKind::Submitted);
+    let ada_submitted = h.event(a, EventKind::Submitted);
+    let bo_submitted = h.event(b, EventKind::Submitted);
 
     let ada = h.notices("ada");
     assert_eq!(
@@ -673,17 +747,19 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
     let mut client = h.client();
     let stolen = client
         .call(&Op::NoticeAck {
+            credential: h.cred("bo"),
             event: ada_submitted.clone(),
             holder: "bo".into(),
             item: "entry-1".into(),
         })
         .unwrap();
     match &stolen {
-        Reply::Denied { reason } => assert!(reason.contains("belongs to holder"), "{reason}"),
+        Reply::Denied { reason } => assert!(reason.contains("no notice"), "{reason}"),
         other => panic!("bo acked ada's notice: {other:?}"),
     }
     let acked = client
         .call(&Op::NoticeAck {
+            credential: h.cred("ada"),
             event: ada_submitted.clone(),
             holder: "ada".into(),
             item: "entry-1".into(),
@@ -702,6 +778,7 @@ fn a_holder_lists_and_acks_only_its_own_notices() {
 
     let uncertain = client
         .call(&Op::NoticeUncertain {
+            credential: h.cred("bo"),
             event: bo_submitted.clone(),
             holder: "bo".into(),
             reason: "the board write timed out".into(),
@@ -728,7 +805,7 @@ fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     h.runner.wait_starts(1);
     h.runner.finish(a, 0);
-    let end = h.client().wait(a, None, |_| {}).unwrap();
+    let end = h.wait("ada", a, None);
     assert!(
         matches!(
             end,
@@ -740,8 +817,8 @@ fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
         "{end:?}"
     );
 
-    let ended = EventId::of(a, EventKind::Ended);
-    let maybe_sent = |records: &[xtask::heavy_queue::outbox::Record]| {
+    let ended = h.event(a, EventKind::Ended);
+    let maybe_sent = |records: &[Record]| {
         let record = records
             .iter()
             .find(|r| r.event.id == ended)
@@ -761,6 +838,7 @@ fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
     let acked = h
         .client()
         .call(&Op::NoticeAck {
+            credential: h.cred("ada"),
             event: ended.clone(),
             holder: "ada".into(),
             item: "entry-9".into(),
@@ -770,7 +848,7 @@ fn a_returned_wait_leaves_the_notice_pending_until_it_is_acked() {
     let left = h.notices("ada");
     assert_eq!(
         left.iter().map(|r| r.event.id.clone()).collect::<Vec<_>>(),
-        vec![EventId::of(a, EventKind::Submitted)],
+        vec![h.event(a, EventKind::Submitted)],
         "only the unacked submitted notice is still owed"
     );
 }
@@ -822,7 +900,8 @@ fn a_line_over_the_cap_gets_an_error_and_the_connection_closes() {
     let mut stream = UnixStream::connect(h.socket()).unwrap();
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
-    stream.write_all(b"{\"hello\":1}\n").unwrap();
+    let hello = format!("{{\"hello\":{}}}\n", protocol::VERSION);
+    stream.write_all(hello.as_bytes()).unwrap();
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     assert!(line.contains("\"hello\""), "{line}");
@@ -884,7 +963,7 @@ fn a_wait_that_runs_out_of_time_says_so_and_a_huge_timeout_is_no_deadline() {
     h.runner.wait_starts(1);
     h.wait_running(a);
 
-    let reply = h.client().wait(a, Some(1), |_| {}).unwrap();
+    let reply = h.wait("ada", a, Some(1));
     assert_eq!(
         reply,
         Reply::Timeout {
@@ -895,10 +974,11 @@ fn a_wait_that_runs_out_of_time_says_so_and_a_huge_timeout_is_no_deadline() {
     assert_eq!(protocol::exit_code(&reply), protocol::exit::TIMEOUT);
 
     let socket = h.socket();
+    let cred = h.cred("ada");
     let waiter = thread::spawn(move || {
         Client::connect(&socket)
             .unwrap()
-            .wait(a, Some(u64::MAX), |_| {})
+            .wait(&cred, a, Some(u64::MAX), |_| {})
             .unwrap()
     });
     eventually("the client waits", || h.list().waiters == 1);
@@ -916,12 +996,12 @@ fn a_wait_that_runs_out_of_time_says_so_and_a_huge_timeout_is_no_deadline() {
     );
 }
 
-/// The hold of each progress line a wait on `id` hears within one second.
-fn holds_heard(h: &Harness, id: RunId) -> Vec<Option<String>> {
+/// The hold of each progress line the holder's wait on `id` hears within one second.
+fn holds_heard(h: &Harness, holder: &str, id: RunId) -> Vec<Option<String>> {
     let mut holds = Vec::new();
     let reply = h
         .client()
-        .wait(id, Some(1), |progress| {
+        .wait(&h.cred(holder), id, Some(1), |progress| {
             if let Reply::Waiting { hold, .. } = progress {
                 holds.push(hold.clone());
             }
@@ -944,14 +1024,14 @@ fn a_queued_client_hears_why_its_run_waits() {
         h.list().hold.is_some_and(|hold| hold.contains("busy"))
     });
 
-    let heard = holds_heard(&h, b);
+    let heard = holds_heard(&h, "bo", b);
     assert!(
         heard
             .iter()
             .any(|hold| hold.as_deref().is_some_and(|hold| hold.contains("busy"))),
         "{heard:?}"
     );
-    let heard = holds_heard(&h, c);
+    let heard = holds_heard(&h, "cy", c);
     assert!(
         heard
             .iter()
@@ -998,7 +1078,7 @@ fn a_failed_slot_take_sends_the_run_back_to_the_queue_until_a_take_works() {
         assert_eq!(slots.takes.len(), 1);
     }
     h.runner.finish(a, 0);
-    let end = h.client().wait(a, None, |_| {}).unwrap();
+    let end = h.wait("ada", a, None);
     assert_eq!(protocol::exit_code(&end), 0);
     assert!(h.slots.hold().is_none(), "the slot is free again");
 }
@@ -1016,13 +1096,13 @@ fn a_run_whose_runner_lets_go_of_it_fails_and_frees_its_slot() {
     h.runner.wait_starts(1);
     h.wait_running(a);
     drop(h.runner.let_go(a));
-    assert_eq!(h.client().wait(a, None, |_| {}).unwrap(), dropped_end(a));
+    assert_eq!(h.wait("ada", a, None), dropped_end(a));
     assert!(h.slots.hold().is_none(), "the slot is free again");
 
     // Let go inside the runner's start, too.
     h.runner.misbehave(Misbehave::Drop);
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
-    assert_eq!(h.client().wait(b, None, |_| {}).unwrap(), dropped_end(b));
+    assert_eq!(h.wait("bo", b, None), dropped_end(b));
     assert!(h.slots.hold().is_none(), "the slot is free again");
 }
 
@@ -1032,7 +1112,7 @@ fn a_runner_that_panics_fails_its_run_and_the_queue_goes_on() {
     h.runner.misbehave(Misbehave::Panic);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     assert_eq!(
-        h.client().wait(a, None, |_| {}).unwrap(),
+        h.wait("ada", a, None),
         Reply::End {
             id: a,
             state: State::Failed,
@@ -1067,6 +1147,7 @@ fn a_restart_audits_the_run_the_last_service_left_live() {
 fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
     let h = Harness::new(&["ada"], 1).start(None);
     let child = Command::new(env!("CARGO_BIN_EXE_heavy"))
+        .env("HEAVY_CREDENTIAL", h.cred("ada").expose())
         .arg("--socket")
         .arg(h.socket())
         .args(["run", "--holder", "ada", "--key", "k1", "--checkout"])
@@ -1095,6 +1176,7 @@ fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
     let heavy = env!("CARGO_BIN_EXE_heavy");
     let tmp = tempfile::tempdir().unwrap();
     let none = Command::new(heavy)
+        .env("HEAVY_CREDENTIAL", "unchecked")
         .arg("--socket")
         .arg(tmp.path().join("sock"))
         .arg("list")
@@ -1105,5 +1187,308 @@ fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
     assert_eq!(usage.status.code(), Some(protocol::exit::USAGE));
     let serve = Command::new(heavy).arg("serve").output().unwrap();
     assert_eq!(serve.status.code(), Some(protocol::exit::ERROR));
-    assert!(String::from_utf8_lossy(&serve.stderr).contains("no runner"));
+    assert!(String::from_utf8_lossy(&serve.stderr).contains("no trusted issuer in this build"));
+}
+
+#[test]
+fn the_heavy_client_refuses_a_request_with_no_credential() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    for command in [
+        &[
+            "submit",
+            "--holder",
+            "ada",
+            "--key",
+            "k1",
+            "--checkout",
+            "/x",
+            "--",
+            "cargo",
+        ][..],
+        &["wait", "r1"],
+        &["result", "r1"],
+        &["list"],
+        &["notices", "--holder", "ada"],
+        &["notice-ack", "e", "--holder", "ada", "--item", "i"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_heavy"))
+            .env_remove("HEAVY_CREDENTIAL")
+            .arg("--socket")
+            .arg(h.socket())
+            .args(command)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(protocol::exit::ERROR),
+            "{command:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("no trusted issuer"),
+            "{command:?}: {stderr}"
+        );
+    }
+    assert!(
+        h.audit_events("identity-refused").is_empty(),
+        "nothing reached the service"
+    );
+    assert_eq!(h.runner.starts(), 0);
+}
+
+/// The reason of a denial; anything else fails the test.
+fn denied(reply: Reply, what: &str) -> String {
+    match reply {
+        Reply::Denied { reason } => reason,
+        other => panic!("{what} was not denied: {other:?}"),
+    }
+}
+
+#[test]
+fn a_second_session_claiming_the_same_holder_cannot_reach_the_first_sessions_run() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.wait_running(a);
+    let ada_submitted = h.event(a, EventKind::Submitted);
+    // Assigned bo, it names ada and ada's folder.
+    let bo = h.cred("bo");
+    // Assigned ada too, as a second session in the same folder.
+    let twin = h.intruder("ada-twin", "ada");
+
+    let call = |op: &Op| h.client().call(op).unwrap();
+    let reason = denied(
+        call(&h.submit_op_as(&bo, "ada", "k1", CHECK, &[])),
+        "bo's submit as ada",
+    );
+    assert!(reason.contains("not the credential's holder"), "{reason}");
+    let reason = denied(
+        call(&h.submit_op_as(&twin, "ada", "k1", CHECK, &[])),
+        "the twin's submit of ada's key",
+    );
+    assert!(reason.contains("did not submit"), "{reason}");
+    assert!(!reason.contains(&a.to_string()), "{reason}");
+    let reason = denied(
+        call(&h.submit_op_as(&twin, "ada", "k2", CHECK, &[])),
+        "the twin's second live run of ada",
+    );
+    assert!(reason.contains("already has a run"), "{reason}");
+    assert!(!reason.contains(&a.to_string()), "{reason}");
+
+    let missing = RunId(a.0 + 100);
+    for cred in [&bo, &twin] {
+        // Another session's run and a run that does not exist get one and the same denial.
+        for id in [a, missing] {
+            let result = Op::RunResult {
+                credential: cred.clone(),
+                id,
+            };
+            let reason = denied(call(&result), "a result of another session's run");
+            assert_eq!(reason, "no such run for this session");
+            let reply = h.client().wait(cred, id, Some(1), |_| {}).unwrap();
+            let reason = denied(reply, "a wait on another session's run");
+            assert_eq!(reason, "no such run for this session");
+        }
+    }
+
+    let as_bo = [
+        Op::Notices {
+            credential: bo.clone(),
+            holder: "ada".into(),
+        },
+        Op::NoticesClaim {
+            credential: bo.clone(),
+            holder: "ada".into(),
+        },
+        Op::NoticeAck {
+            credential: bo.clone(),
+            event: ada_submitted.clone(),
+            holder: "ada".into(),
+            item: "entry-1".into(),
+        },
+    ];
+    for op in &as_bo {
+        let reason = denied(call(op), "bo naming ada");
+        assert!(reason.contains("not the credential's holder"), "{reason}");
+    }
+    for op in [
+        Op::Notices {
+            credential: twin.clone(),
+            holder: "ada".into(),
+        },
+        Op::NoticesClaim {
+            credential: twin.clone(),
+            holder: "ada".into(),
+        },
+    ] {
+        assert!(h.notices_by(&op).is_empty(), "{op:?}");
+    }
+    let ack = Op::NoticeAck {
+        credential: twin.clone(),
+        event: ada_submitted.clone(),
+        holder: "ada".into(),
+        item: "entry-1".into(),
+    };
+    let reason = denied(call(&ack), "the twin's ack");
+    assert!(reason.contains("no notice"), "{reason}");
+    let uncertain = Op::NoticeUncertain {
+        credential: twin.clone(),
+        event: ada_submitted.clone(),
+        holder: "ada".into(),
+        reason: "made up".into(),
+    };
+    let reason = denied(call(&uncertain), "the twin's report");
+    assert!(reason.contains("no notice"), "{reason}");
+
+    // The first session's notice is as it was: owed, never handed out.
+    let owed = h.notices("ada");
+    assert_eq!(
+        owed.iter().map(|r| r.event.id.clone()).collect::<Vec<_>>(),
+        vec![ada_submitted]
+    );
+    assert!(!owed[0].maybe_sent);
+    assert!(matches!(owed[0].delivery, Delivery::Pending { .. }));
+    assert_eq!(h.runner.starts(), 1);
+    assert_eq!(h.list().waiters, 0);
+    assert!(!h.audit_events("access-denied").is_empty());
+    assert!(!h.audit_events("identity-refused").is_empty());
+    let audit = serde_json::to_string(&h.audit()).unwrap();
+    for cred in [h.cred("ada"), bo.clone(), twin.clone()] {
+        assert!(
+            !audit.contains(cred.expose()),
+            "the audit holds a credential"
+        );
+    }
+
+    h.runner.finish(a, 3);
+    assert_eq!(protocol::exit_code(&h.wait("ada", a, None)), 3);
+    // A list shows the twin and bo the queue, but not ada's result.
+    for cred in [&bo, &twin] {
+        let view = h.list_as(cred);
+        assert!(view.finished.is_empty(), "{view:?}");
+        assert!(
+            view.running
+                .iter()
+                .chain(&view.lost)
+                .all(|r| r.code.is_none() && r.reason.is_none()),
+            "{view:?}"
+        );
+    }
+    let own = h.list_as(&h.cred("ada"));
+    assert_eq!(ids(&own.finished), vec![a]);
+    assert_eq!(own.finished[0].code, Some(3));
+}
+
+#[test]
+fn a_wait_whose_credential_is_revoked_meanwhile_gets_a_denial_not_the_end() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    let cred = h.cred("ada");
+    let mut client = h.client();
+    let waiter = {
+        let cred = cred.clone();
+        thread::spawn(move || client.wait(&cred, a, None, |_| {}).unwrap())
+    };
+    eventually("the client waits", || h.list().waiters == 1);
+    h.issuer.revoke(&cred);
+    h.runner.finish(a, 0);
+    let reason = denied(
+        waiter.join().unwrap(),
+        "a wait whose credential was revoked",
+    );
+    assert!(reason.contains("revoked"), "{reason}");
+    assert_eq!(h.audit_events("identity-refused").len(), 1);
+}
+
+#[test]
+fn a_revoked_or_unknown_credential_is_refused_for_every_request() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    let cred = h.cred("ada");
+    h.issuer.revoke(&cred);
+    let ops = [
+        h.submit_op("ada", "k1", CHECK, &[]),
+        Op::RunResult {
+            credential: cred.clone(),
+            id: a,
+        },
+        Op::Notices {
+            credential: cred.clone(),
+            holder: "ada".into(),
+        },
+        Op::NoticesClaim {
+            credential: cred.clone(),
+            holder: "ada".into(),
+        },
+        Op::NoticeAck {
+            credential: cred.clone(),
+            event: h.event(a, EventKind::Submitted),
+            holder: "ada".into(),
+            item: "entry-1".into(),
+        },
+    ];
+    for op in &ops {
+        let reason = denied(
+            h.client().call(op).unwrap(),
+            "a revoked credential's request",
+        );
+        assert!(reason.contains("revoked"), "{op:?}: {reason}");
+    }
+    let reply = h.client().wait(&cred, a, Some(1), |_| {}).unwrap();
+    assert!(denied(reply, "a revoked wait").contains("revoked"));
+    let forged = Op::RunResult {
+        credential: Credential::new("forged"),
+        id: a,
+    };
+    let reason = denied(h.client().call(&forged).unwrap(), "a forged credential");
+    assert!(reason.contains("never issued"), "{reason}");
+    assert_eq!(h.audit_events("identity-refused").len(), ops.len() + 2);
+    assert_eq!(h.runner.starts(), 1);
+    h.runner.finish(a, 0);
+}
+
+#[test]
+fn a_broken_notices_file_is_listed_and_audited_and_other_runs_go_on() {
+    let mut h = Harness::new(&["ada", "bo"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.runner.finish(a, 0);
+    assert_eq!(protocol::exit_code(&h.wait("ada", a, None)), 0);
+    h.service.take().unwrap().stop();
+    let bad = h.notices_file(a);
+    let garbage = b"{ not json".to_vec();
+    fs::write(&bad, &garbage).unwrap();
+
+    let h = h.start(None);
+    let view = h.list();
+    assert_eq!(
+        view.broken_notices
+            .iter()
+            .map(|b| b.path.clone())
+            .collect::<Vec<_>>(),
+        vec![bad.clone()]
+    );
+    let audited = h.audit_events("notice-file-broken");
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0]["path"], bad.to_str().unwrap());
+
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(2), vec![a, b]);
+    h.runner.finish(b, 0);
+    assert_eq!(protocol::exit_code(&h.wait("bo", b, None)), 0);
+    let claimed: Vec<EventId> = h.claim("bo").into_iter().map(|r| r.event.id).collect();
+    assert_eq!(
+        claimed,
+        vec![
+            h.event(b, EventKind::Submitted),
+            h.event(b, EventKind::Ended)
+        ]
+    );
+    assert!(h.notices("ada").is_empty());
+
+    // Its pending work waits on disk as it was, and it is reported once.
+    assert_eq!(fs::read(&bad).unwrap(), garbage);
+    assert_eq!(h.audit_events("notice-file-broken").len(), 1);
 }

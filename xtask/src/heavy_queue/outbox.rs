@@ -6,12 +6,19 @@
 //! never from the request. The outbox knows nothing of slots or locks, so a notice that waits holds
 //! no build slot, and it needs no requester: a client that disconnects loses nothing.
 //!
-//! Layout under the config's `state_dir`: `notices/r<N>.json`, one file per run, outside the run
-//! folders, so a run the store sweeps keeps the notices it still owes. Writes go through the
-//! store's fsynced temp-and-rename. One service owns the outbox: [`Outbox::open`] holds an
-//! exclusive lock on `outbox.lock` for the outbox's life. Every time is unix seconds the caller
-//! passes in, so tests need no clock.
+//! Layout under the config's `state_dir`: `notices/<epoch>-r<N>.json`, one file per run and the
+//! store epoch it was submitted under, outside the run folders, so a run the store sweeps keeps the
+//! notices it still owes, and a run number used again after a counter reset gets a file of its own.
+//! Writes go through the store's fsynced temp-and-rename. One service owns the outbox:
+//! [`Outbox::open`] needs proof that a live store holds `serve.lock`, so it opens only through
+//! [`super::owned::open`], with the store, and it holds an exclusive lock on `outbox.lock` for
+//! the outbox's life. Every time is unix seconds the caller passes in, so tests need no clock.
+//!
+//! A notices file that cannot be read or parsed, or whose last write or removal failed, is set
+//! apart: it is listed by [`Outbox::broken`] with its path, left on disk as it is, and every other
+//! run's notices go on.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
@@ -22,7 +29,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::config::Config;
-use super::store::{Meta, RunId, private_dir, read_json, remove_temps, sync_dir, write_atomic};
+use super::store::{
+    Held, Meta, RunId, private_dir, read_json, remove_temps, sync_dir, write_atomic,
+};
 
 const NOTICES_DIR: &str = "notices";
 const OUTBOX_LOCK_FILE: &str = "outbox.lock";
@@ -44,15 +53,17 @@ impl EventKind {
     }
 }
 
-/// A notice's id. It comes from the run and the kind alone, so the same notice has the same id
-/// across retries and restarts, and an idempotent adapter can drop a repeat by it.
+/// A notice's id. It comes from the store epoch the run was submitted under, the run and the kind
+/// alone, so the same notice has the same id across retries and restarts, and an idempotent
+/// adapter can drop a repeat by it. The epoch changes whenever run numbers may start over, so a
+/// number used again never repeats an id, even after the older run's notices were pruned.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct EventId(pub String);
 
 impl EventId {
-    pub fn of(run: RunId, kind: EventKind) -> Self {
-        Self(format!("heavy-queue/{run}/{}", kind.as_str()))
+    pub fn of(epoch: &str, run: RunId, kind: EventKind) -> Self {
+        Self(format!("heavy-queue/{epoch}/{run}/{}", kind.as_str()))
     }
 }
 
@@ -120,16 +131,26 @@ pub struct Record {
     pub updated_at: u64,
 }
 
-/// `notices/r<N>.json`.
+/// `notices/<epoch>-r<N>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunNotices {
+    /// The store epoch the run was submitted under.
+    epoch: String,
     run: RunId,
     holder: String,
+    /// The session that submitted the run; only it may look at, claim or settle these notices.
+    requester: String,
     /// The run's `submitted_at`, so a store whose run counter was reset cannot match these
     /// notices to a newer run of the same number.
     submitted_at: u64,
     events: Vec<Record>,
+}
+
+impl RunNotices {
+    fn belongs_to(&self, holder: &str, session: &str) -> bool {
+        self.holder == holder && self.requester == session
+    }
 }
 
 /// What [`Outbox::reconcile`] did.
@@ -139,6 +160,25 @@ pub struct Reconciled {
     pub added: Vec<EventId>,
     /// Runs whose holder has no notice assignment in the config, so they get no notice.
     pub unassigned: Vec<RunId>,
+    /// Runs recorded with no submitting session or no store epoch, from before either was kept:
+    /// no session could claim a notice of theirs, so they get none.
+    pub unbound: Vec<RunId>,
+    /// Runs whose notices could not be recorded, with why; the other runs went on.
+    pub failed: Vec<(RunId, String)>,
+}
+
+/// A notices file the outbox cannot read or parse, or whose last write or removal failed. It
+/// stays on disk untouched, with whatever it still owes, until someone repairs or removes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Broken {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// The notices files as one listing found them.
+struct Scan {
+    good: Vec<RunNotices>,
+    broken: Vec<Broken>,
 }
 
 /// What one send did.
@@ -206,71 +246,153 @@ impl Backoff {
 
 pub struct Outbox {
     dir: PathBuf,
+    /// The store's current epoch, which the notices of every new run carry.
+    epoch: String,
+    /// Each notices file whose last write or removal failed, with why. A later success clears it;
+    /// a restart forgets it and reads the file afresh.
+    failing: BTreeMap<PathBuf, String>,
     /// The exclusive lock on `outbox.lock`; the kernel frees it when the outbox drops or the
     /// process dies.
     _lock: File,
 }
 
 impl Outbox {
-    /// Opens the outbox under `state_dir` and takes its lock. A send a stopped service left in
-    /// flight becomes uncertain; pending and uncertain notices stay as they were.
-    pub fn open(state_dir: &Path, now: u64) -> Result<Self> {
+    /// Opens the outbox beside the store `store` proves held, and takes its lock. A send a stopped
+    /// service left in flight becomes uncertain; pending and uncertain notices stay as they were.
+    pub(super) fn open(store: Held<'_>, now: u64) -> Result<Self> {
+        let state_dir = store.root();
         private_dir(state_dir)?;
         let lock = take_lock(state_dir)?;
         let dir = state_dir.join(NOTICES_DIR);
         private_dir(&dir)?;
         remove_temps(&dir)?;
-        let outbox = Self { dir, _lock: lock };
+        let mut outbox = Self {
+            dir,
+            epoch: store.epoch().to_string(),
+            failing: BTreeMap::new(),
+            _lock: lock,
+        };
         outbox.recover(now)?;
         Ok(outbox)
     }
 
-    fn path(&self, run: RunId) -> PathBuf {
-        self.dir.join(format!("{run}.json"))
+    /// The store's current epoch, which the notices of every new run carry.
+    pub fn epoch(&self) -> &str {
+        &self.epoch
     }
 
-    fn load(&self, run: RunId) -> Result<Option<RunNotices>> {
-        read_json(&self.path(run))
+    /// The folder the notices files are in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
-    fn save(&self, notices: &RunNotices) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(notices).context("cannot encode notices")?;
-        write_atomic(&self.path(notices.run), &bytes)
+    fn path(&self, epoch: &str, run: RunId) -> PathBuf {
+        self.dir.join(format!("{epoch}-{run}.json"))
     }
 
-    /// Every run's notices, oldest run first.
-    fn all(&self) -> Result<Vec<RunNotices>> {
-        let mut all = Vec::new();
+    fn load(&self, epoch: &str, run: RunId) -> Result<Option<RunNotices>> {
+        read_json(&self.path(epoch, run))
+    }
+
+    /// Writes `notices`, and keeps the file listed as failing until a write of it succeeds.
+    fn save(&mut self, notices: &RunNotices) -> Result<()> {
+        let path = self.path(&notices.epoch, notices.run);
+        let saved = serde_json::to_vec_pretty(notices)
+            .context("cannot encode notices")
+            .and_then(|bytes| write_atomic(&path, &bytes));
+        self.note(path, &saved);
+        saved
+    }
+
+    /// Records whether the last write or removal of `path` failed.
+    fn note(&mut self, path: PathBuf, done: &Result<()>) {
+        match done {
+            Ok(()) => {
+                self.failing.remove(&path);
+            }
+            Err(e) => {
+                self.failing.insert(path, format!("{e:#}"));
+            }
+        }
+    }
+
+    /// Every readable run's notices, oldest run first, and every notices file set apart. Fails only
+    /// when the folder itself cannot be listed.
+    fn scan(&self) -> Result<Scan> {
+        let mut scan = Scan {
+            good: Vec::new(),
+            broken: Vec::new(),
+        };
         for entry in fs::read_dir(&self.dir)
             .with_context(|| format!("cannot list {}", self.dir.display()))?
         {
-            let entry = entry?;
+            let entry = entry.with_context(|| format!("cannot list {}", self.dir.display()))?;
+            let path = entry.path();
+            // Any JSON file here is a notices file; one under an unexpected name is set apart.
             let is_notices = entry
                 .file_name()
                 .to_str()
-                .is_some_and(|n| n.starts_with('r') && n.ends_with(".json"));
-            if !is_notices || !entry.file_type()?.is_file() {
+                .is_some_and(|n| n.ends_with(".json"));
+            if !is_notices {
                 continue;
             }
-            if let Some(notices) = read_json::<RunNotices>(&entry.path())? {
-                if entry.path() != self.path(notices.run) {
-                    bail!(
-                        "{} holds the notices of {}",
-                        entry.path().display(),
-                        notices.run
-                    );
+            let broken = |error: String| Broken {
+                path: path.clone(),
+                error,
+            };
+            match entry.file_type() {
+                Ok(kind) if kind.is_file() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    scan.broken
+                        .push(broken(format!("cannot read its type: {e}")));
+                    continue;
                 }
-                all.push(notices);
+            }
+            match read_json::<RunNotices>(&path) {
+                Ok(Some(notices)) if path != self.path(&notices.epoch, notices.run) => {
+                    scan.broken.push(broken(format!(
+                        "it holds the notices of {} of epoch {}",
+                        notices.run, notices.epoch
+                    )));
+                }
+                Ok(Some(notices)) => scan.good.push(notices),
+                // Gone since the listing: a prune removed it.
+                Ok(None) => {}
+                Err(e) => scan.broken.push(broken(format!("{e:#}"))),
             }
         }
-        all.sort_by_key(|n| n.run);
-        Ok(all)
+        scan.good.sort_by_key(|n| n.run);
+        scan.broken.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(scan)
     }
 
-    fn recover(&self, now: u64) -> Result<()> {
+    /// Every readable run's notices, oldest run first; a broken file is passed over.
+    fn all(&self) -> Result<Vec<RunNotices>> {
+        Ok(self.scan()?.good)
+    }
+
+    /// The notices files set apart because they cannot be read or parsed, or because their last
+    /// write or removal failed, each with its path and why. Nothing here changes or removes them.
+    pub fn broken(&self) -> Result<Vec<Broken>> {
+        let mut broken = self.scan()?.broken;
+        for (path, error) in &self.failing {
+            if !broken.iter().any(|b| &b.path == path) {
+                broken.push(Broken {
+                    path: path.clone(),
+                    error: format!("its last write or removal failed: {error}"),
+                });
+            }
+        }
+        broken.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(broken)
+    }
+
+    /// A file whose write fails is listed as failing, and the other files go on.
+    fn recover(&mut self, now: u64) -> Result<()> {
         for mut notices in self.all()? {
             if settle_cut_off(&mut notices, now) {
-                self.save(&notices)?;
+                let _ = self.save(&notices);
             }
         }
         Ok(())
@@ -291,10 +413,16 @@ impl Outbox {
     /// Records the notices every run in `runs` owes and the outbox lacks: a submitted notice for
     /// each, and an ended notice for each finished one. A crash between the store's write and the
     /// enqueue loses no notice, so the service calls this right after it opens the store. A run
-    /// whose holder has no assignment is skipped and listed.
+    /// with no submitting session or no epoch, and a run whose holder has no assignment, is
+    /// skipped and listed. A run whose notices cannot be recorded, such as one whose notices file
+    /// is broken, is listed with why, its file left as it is, and the other runs go on.
     pub fn reconcile(&mut self, config: &Config, runs: &[Meta], now: u64) -> Result<Reconciled> {
         let mut done = Reconciled::default();
         for meta in runs {
+            if meta.session.is_none() || meta.epoch.is_none() {
+                done.unbound.push(meta.id);
+                continue;
+            }
             if !config.notices.contains_key(&meta.holder) {
                 done.unassigned.push(meta.id);
                 continue;
@@ -304,9 +432,13 @@ impl Outbox {
                 kinds.push(EventKind::Ended);
             }
             for kind in kinds {
-                let (id, added) = self.add(config, meta, kind, now)?;
-                if added {
-                    done.added.push(id);
+                match self.add(config, meta, kind, now) {
+                    Ok((id, true)) => done.added.push(id),
+                    Ok((_, false)) => {}
+                    Err(e) => {
+                        done.failed.push((meta.id, format!("{e:#}")));
+                        break;
+                    }
                 }
             }
         }
@@ -321,10 +453,18 @@ impl Outbox {
         kind: EventKind,
         now: u64,
     ) -> Result<(EventId, bool)> {
-        let id = EventId::of(meta.id, kind);
-        let mut notices = self.load(meta.id)?.unwrap_or_else(|| RunNotices {
+        let (Some(epoch), Some(session)) = (&meta.epoch, &meta.session) else {
+            bail!(
+                "run {} was recorded with no submitting session or no store epoch, so no \
+                 session could claim its notices",
+                meta.id
+            );
+        };
+        let mut notices = self.load(epoch, meta.id)?.unwrap_or_else(|| RunNotices {
+            epoch: epoch.clone(),
             run: meta.id,
             holder: meta.holder.clone(),
+            requester: session.clone(),
             submitted_at: meta.submitted_at,
             events: Vec::new(),
         });
@@ -345,9 +485,14 @@ impl Outbox {
                 meta.submitted_at
             );
         }
-        if notices.events.iter().any(|r| r.event.id == id) {
-            return Ok((id, false));
+        if &notices.requester != session {
+            bail!("the notices of {} belong to another session", meta.id);
         }
+        // By kind: a run has one notice of each kind, whatever form its stored id takes.
+        if let Some(held) = notices.events.iter().find(|r| r.event.kind == kind) {
+            return Ok((held.event.id.clone(), false));
+        }
+        let id = EventId::of(epoch, meta.id, kind);
         if kind == EventKind::Ended && !meta.state.is_finished() {
             bail!("run {} has not ended; it is {}", meta.id, meta.state);
         }
@@ -382,25 +527,26 @@ impl Outbox {
         Ok((id, true))
     }
 
-    /// Every notice the outbox holds, oldest run first, so a status view shows each one's state.
+    /// Every notice in a readable notices file, oldest run first, so a status view shows each one's
+    /// state.
     pub fn records(&self) -> Result<Vec<Record>> {
         Ok(self.all()?.into_iter().flat_map(|n| n.events).collect())
     }
 
+    /// The `kind` notice of run `run` of the store's current epoch.
     pub fn record(&self, run: RunId, kind: EventKind) -> Result<Option<Record>> {
-        let id = EventId::of(run, kind);
         Ok(self
-            .load(run)?
-            .and_then(|n| n.events.into_iter().find(|r| r.event.id == id)))
+            .load(&self.epoch, run)?
+            .and_then(|n| n.events.into_iter().find(|r| r.event.kind == kind)))
     }
 
-    /// The holder's notices still owed (pending or uncertain), oldest run first, as they stand. A
-    /// look changes nothing, so anyone may look without making a notice seem maybe sent.
-    pub fn owed(&self, holder: &str) -> Result<Vec<Record>> {
+    /// The notices still owed (pending or uncertain) of the holder's runs that `session`
+    /// submitted, oldest run first, as they stand. A look changes nothing.
+    pub fn owed(&self, holder: &str, session: &str) -> Result<Vec<Record>> {
         Ok(self
             .all()?
             .into_iter()
-            .filter(|notices| notices.holder == holder)
+            .filter(|notices| notices.belongs_to(holder, session))
             .flat_map(|notices| notices.events)
             .filter(|record| {
                 matches!(
@@ -411,59 +557,62 @@ impl Outbox {
             .collect())
     }
 
-    /// The holder's notices still owed (pending or uncertain), oldest run first, handed to its
-    /// client, which writes them to the board. The client may write a notice before it reports
-    /// back, so each pending notice handed out is marked as maybe sent: the record returned shows
-    /// the mark as it stood before this hand-out, and a pump never resends it through an adapter
-    /// that is not idempotent.
-    pub fn hand_out(&mut self, holder: &str, now: u64) -> Result<Vec<Record>> {
+    /// The notices still owed (pending or uncertain) of the holder's runs that `session`
+    /// submitted, oldest run first, handed to that session's client, which writes them to the
+    /// board. The client may write a notice before it reports back, so each pending notice handed
+    /// out is marked as maybe sent: the record returned shows the mark as it stood before this
+    /// hand-out, and a pump never resends it through an adapter that is not idempotent. A file
+    /// whose mark cannot be written hands out nothing and is listed as failing.
+    pub fn hand_out(&mut self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
         let mut out = Vec::new();
         for mut notices in self.all()? {
-            if notices.holder != holder {
+            if !notices.belongs_to(holder, session) {
                 continue;
             }
             let mut changed = settle_cut_off(&mut notices, now);
+            let mut handed = Vec::new();
             for record in &mut notices.events {
                 match record.delivery {
                     Delivery::Pending { .. } => {
-                        out.push(record.clone());
+                        handed.push(record.clone());
                         record.maybe_sent = true;
                         record.sends = record.sends.saturating_add(1);
                         record.updated_at = now;
                         changed = true;
                     }
-                    Delivery::Uncertain { .. } => out.push(record.clone()),
+                    Delivery::Uncertain { .. } => handed.push(record.clone()),
                     Delivery::Delivered { .. } | Delivery::Failed { .. } => {}
                 }
             }
-            if changed {
-                self.save(&notices)?;
+            if changed && self.save(&notices).is_err() {
+                continue;
             }
+            out.extend(handed);
         }
         Ok(out)
     }
 
-    /// Records what the holder's client says became of one of its own notices. Refused for another
-    /// holder's notice, for a delivered notice reported with another item, and for a delivered
-    /// notice reported uncertain. Returns the notice's delivery.
+    /// Records what the client of the session that submitted the run says became of one of its
+    /// notices. Refused for a delivered notice reported with another item, and for a delivered
+    /// notice reported uncertain. Another holder's or another session's notice gets the same
+    /// refusal as one that does not exist, so a refusal tells no one what others hold. Returns the
+    /// notice's delivery.
     pub fn report(
         &mut self,
         event: &EventId,
         holder: &str,
+        session: &str,
         report: ClientReport,
         now: u64,
     ) -> Result<Delivery> {
         for mut notices in self.all()? {
+            if !notices.belongs_to(holder, session) {
+                continue;
+            }
             let Some(i) = notices.events.iter().position(|r| &r.event.id == event) else {
                 continue;
             };
             let record = &mut notices.events[i];
-            if record.event.holder != holder {
-                bail!(
-                    "notice {event} belongs to holder {:?}, not {holder:?}",
-                    record.event.holder
-                );
-            }
             let next = match (&record.delivery, report) {
                 (Delivery::Delivered { item_id }, ClientReport::Delivered { item_id: new }) => {
                     if *item_id != new {
@@ -490,12 +639,14 @@ impl Outbox {
             self.save(&notices)?;
             return Ok(next);
         }
-        bail!("there is no notice {event}")
+        bail!("there is no notice {event} for this session")
     }
 
     /// Sends each due notice once (see [`is_due`]). Each send is marked in flight, durably, before
     /// it starts; a mark still set here, left by a send whose save failed or whose adapter
-    /// panicked, makes the notice uncertain first. Returns each notice sent with its new delivery.
+    /// panicked, makes the notice uncertain first. A file that cannot be written is listed as
+    /// failing and sends nothing more this pass; the other files go on. Returns each notice sent
+    /// with its new delivery.
     pub fn pump(
         &mut self,
         adapter: &mut dyn Adapter,
@@ -504,9 +655,9 @@ impl Outbox {
     ) -> Result<Vec<(EventId, Delivery)>> {
         let idempotent = adapter.idempotent_by_event_id();
         let mut sent = Vec::new();
-        for mut notices in self.all()? {
-            if settle_cut_off(&mut notices, now) {
-                self.save(&notices)?;
+        'files: for mut notices in self.all()? {
+            if settle_cut_off(&mut notices, now) && self.save(&notices).is_err() {
+                continue;
             }
             let due: Vec<usize> = notices
                 .events
@@ -518,14 +669,19 @@ impl Outbox {
             for i in due {
                 notices.events[i].in_flight = true;
                 notices.events[i].updated_at = now;
-                self.save(&notices)?;
+                if self.save(&notices).is_err() {
+                    continue 'files;
+                }
                 let outcome = adapter.deliver(&notices.events[i].event);
                 let record = &mut notices.events[i];
                 record.in_flight = false;
                 record.sends = record.sends.saturating_add(1);
                 settle(record, outcome, idempotent, backoff, now);
                 sent.push((record.event.id.clone(), record.delivery.clone()));
-                self.save(&notices)?;
+                // Unsaved, the in-flight mark on disk makes the notice uncertain at the next look.
+                if self.save(&notices).is_err() {
+                    continue 'files;
+                }
             }
         }
         Ok(sent)
@@ -534,7 +690,8 @@ impl Outbox {
     /// Removes the notices of each run whose every notice is delivered or failed and unchanged for
     /// `keep_secs`. A run with a pending or uncertain notice is always kept, and so is every run in
     /// `held`, the runs the store still holds: their settled notices are the proof that stops a
-    /// later enqueue or reconcile from sending them again.
+    /// later enqueue or reconcile from sending them again. A file that cannot be removed is listed
+    /// as failing, and the other files go on.
     pub fn prune(&mut self, now: u64, keep_secs: u64, held: &[RunId]) -> Result<Vec<RunId>> {
         let mut removed = Vec::new();
         for notices in self.all()? {
@@ -550,15 +707,18 @@ impl Outbox {
             if !settled {
                 continue;
             }
-            let path = self.path(notices.run);
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(e).with_context(|| format!("cannot remove {}", path.display()));
+            let path = self.path(&notices.epoch, notices.run);
+            let gone = match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => {
+                    Err(anyhow!(e).context(format!("cannot remove {}", path.display())))
                 }
+                _ => Ok(()),
+            };
+            let ok = gone.is_ok();
+            self.note(path, &gone);
+            if ok {
+                removed.push(notices.run);
             }
-            removed.push(notices.run);
         }
         if !removed.is_empty() {
             sync_dir(&self.dir)?;
@@ -797,6 +957,7 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use tempfile::TempDir;
@@ -804,6 +965,7 @@ mod tests {
     use super::fixture::{FixtureAdapter, Step};
     use super::*;
     use crate::heavy_queue::config::tests::GOOD;
+    use crate::heavy_queue::owned::{self, Owned};
     use crate::heavy_queue::request::Request;
     use crate::heavy_queue::store::{Change, Limits, RunSpec, State, Store, Submitted};
 
@@ -820,19 +982,25 @@ mod tests {
 
     fn fresh() -> (TempDir, Store, Outbox) {
         let dir = TempDir::new().unwrap();
-        let (store, _) = Store::open(&state_dir(&dir), T0).unwrap();
-        let outbox = Outbox::open(&state_dir(&dir), T0).unwrap();
+        let Owned { store, outbox, .. } = owned::open(&state_dir(&dir), T0).unwrap();
         (dir, store, outbox)
     }
 
-    fn reopen(dir: &TempDir, now: u64) -> Outbox {
-        Outbox::open(&state_dir(dir), now).unwrap()
+    /// The outbox opened again beside `store`, once the last one has dropped.
+    fn reopen(store: &Store, now: u64) -> Outbox {
+        Outbox::open(store.held(), now).unwrap()
+    }
+
+    /// The notices file of `meta`'s run.
+    fn file_of(outbox: &Outbox, meta: &Meta) -> PathBuf {
+        outbox.path(meta.epoch.as_deref().unwrap(), meta.id)
     }
 
     fn run(store: &mut Store, holder: &str, key: &str) -> Meta {
         let spec = RunSpec {
             holder: holder.into(),
             key: key.into(),
+            session: format!("{holder}-requester"),
             request_hash: format!("hash-{key}"),
             checkout: format!("/repo/lanes/wt-{holder}").into(),
             argv: vec!["cargo".into(), "test".into()],
@@ -867,13 +1035,20 @@ mod tests {
     }
 
     #[test]
-    fn the_event_id_comes_from_the_run_and_kind_alone() {
+    fn the_event_id_comes_from_the_epoch_the_run_and_the_kind_alone() {
         let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         let id = submitted(&mut outbox, &meta);
-        assert_eq!(id, EventId::of(meta.id, EventKind::Submitted));
-        assert_eq!(id.to_string(), format!("heavy-queue/{}/submitted", meta.id));
-        assert_ne!(id, EventId::of(meta.id, EventKind::Ended));
+        assert_eq!(outbox.epoch(), store.epoch());
+        assert_eq!(
+            id,
+            EventId::of(store.epoch(), meta.id, EventKind::Submitted)
+        );
+        assert_eq!(
+            id.to_string(),
+            format!("heavy-queue/{}/{}/submitted", store.epoch(), meta.id)
+        );
+        assert_ne!(id, EventId::of(store.epoch(), meta.id, EventKind::Ended));
         // A second enqueue keeps the one notice and its id.
         assert_eq!(submitted(&mut outbox, &meta), id);
         assert_eq!(outbox.records().unwrap().len(), 1);
@@ -881,11 +1056,11 @@ mod tests {
 
     #[test]
     fn the_event_id_is_stable_across_a_restart() {
-        let (dir, mut store, mut outbox) = fresh();
+        let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         let id = submitted(&mut outbox, &meta);
         drop(outbox);
-        let mut outbox = reopen(&dir, T0 + 1);
+        let mut outbox = reopen(&store, T0 + 1);
         let records = outbox.records().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].event.id, id);
@@ -906,7 +1081,7 @@ mod tests {
         assert_eq!(
             sent,
             [(
-                EventId::of(meta.id, EventKind::Submitted),
+                EventId::of(outbox.epoch(), meta.id, EventKind::Submitted),
                 delivered.clone()
             )]
         );
@@ -979,7 +1154,7 @@ mod tests {
         let id = outbox
             .enqueue(&config(), &ended, EventKind::Ended, T0)
             .unwrap();
-        assert_eq!(id, EventId::of(meta.id, EventKind::Ended));
+        assert_eq!(id, EventId::of(outbox.epoch(), meta.id, EventKind::Ended));
         let record = outbox.record(meta.id, EventKind::Ended).unwrap().unwrap();
         assert_eq!(record.event.body, format!("{} ended cancelled", meta.id));
     }
@@ -1199,7 +1374,7 @@ mod tests {
 
     #[test]
     fn a_restart_keeps_pending_and_uncertain_notices() {
-        let (dir, mut store, mut outbox) = fresh();
+        let (_dir, mut store, mut outbox) = fresh();
         let ada = run(&mut store, "ada", "k1");
         let bo = run(&mut store, "bo", "k1");
         submitted(&mut outbox, &ada);
@@ -1214,7 +1389,7 @@ mod tests {
         assert!(matches!(before[0].delivery, Delivery::Pending { .. }));
         assert!(matches!(before[1].delivery, Delivery::Uncertain { .. }));
         drop(outbox);
-        let mut outbox = reopen(&dir, T0 + 10);
+        let mut outbox = reopen(&store, T0 + 10);
         assert_eq!(outbox.records().unwrap(), before);
         // Pending goes on; uncertain stays without an idempotent adapter.
         let mut adapter = FixtureAdapter::new(false, []);
@@ -1329,13 +1504,11 @@ mod tests {
 
     #[test]
     fn a_send_is_marked_in_flight_on_disk_before_it_starts() {
-        let (dir, mut store, mut outbox) = fresh();
+        let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         submitted(&mut outbox, &meta);
         let mut peek = Peek {
-            path: state_dir(&dir)
-                .join(NOTICES_DIR)
-                .join(format!("{}.json", meta.id)),
+            path: file_of(&outbox, &meta),
             in_flight: Vec::new(),
         };
         outbox.pump(&mut peek, &backoff(), T0).unwrap();
@@ -1353,7 +1526,7 @@ mod tests {
         let meta = run(&mut store, "ada", "k1");
         submitted(&mut outbox, &meta);
         // As a failed save after the send, or a caught panic in the adapter, would leave it.
-        let mut notices = outbox.load(meta.id).unwrap().unwrap();
+        let mut notices = outbox.load(outbox.epoch(), meta.id).unwrap().unwrap();
         notices.events[0].in_flight = true;
         outbox.save(&notices).unwrap();
         let mut blind = FixtureAdapter::new(false, []);
@@ -1399,24 +1572,34 @@ mod tests {
     }
 
     #[test]
-    fn a_notices_file_under_another_runs_name_is_refused() {
+    fn a_notices_file_under_another_runs_name_is_set_apart() {
         let (dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         submitted(&mut outbox, &meta);
-        let notices = outbox.load(meta.id).unwrap().unwrap();
+        let notices = outbox.load(outbox.epoch(), meta.id).unwrap().unwrap();
         let bytes = serde_json::to_vec_pretty(&notices).unwrap();
-        write_atomic(&state_dir(&dir).join(NOTICES_DIR).join("r99.json"), &bytes).unwrap();
-        let err = outbox.records().unwrap_err();
-        assert!(err.to_string().contains("holds the notices of"), "{err}");
+        let stray = state_dir(&dir)
+            .join(NOTICES_DIR)
+            .join(format!("{}-r99.json", outbox.epoch()));
+        write_atomic(&stray, &bytes).unwrap();
+        assert_eq!(outbox.records().unwrap().len(), 1);
+        let broken = outbox.broken().unwrap();
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert_eq!(broken[0].path, stray);
+        assert!(
+            broken[0].error.contains("holds the notices of"),
+            "{broken:?}"
+        );
+        assert_eq!(fs::read(&stray).unwrap(), bytes);
     }
 
     #[test]
     fn opening_the_outbox_removes_temp_files() {
-        let (dir, _store, outbox) = fresh();
+        let (dir, store, outbox) = fresh();
         let temp = state_dir(&dir).join(NOTICES_DIR).join("r9.json.tmp");
         fs::write(&temp, b"{").unwrap();
         drop(outbox);
-        reopen(&dir, T0);
+        reopen(&store, T0);
         assert!(!temp.exists());
     }
 
@@ -1442,15 +1625,15 @@ mod tests {
 
     #[test]
     fn a_send_cut_off_by_a_stop_is_uncertain_after_restart() {
-        let (dir, mut store, mut outbox) = fresh();
+        let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         submitted(&mut outbox, &meta);
         // As a crash between the in-flight mark and the outcome would leave it.
-        let mut notices = outbox.load(meta.id).unwrap().unwrap();
+        let mut notices = outbox.load(outbox.epoch(), meta.id).unwrap().unwrap();
         notices.events[0].in_flight = true;
         outbox.save(&notices).unwrap();
         drop(outbox);
-        let mut outbox = reopen(&dir, T0 + 5);
+        let mut outbox = reopen(&store, T0 + 5);
         let record = outbox
             .record(meta.id, EventKind::Submitted)
             .unwrap()
@@ -1475,7 +1658,7 @@ mod tests {
 
     #[test]
     fn delivery_outlives_the_requester_and_the_runs_own_record() {
-        let (dir, mut store, mut outbox) = fresh();
+        let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         submitted(&mut outbox, &meta);
         let ended = store
@@ -1488,9 +1671,8 @@ mod tests {
         let later = T0 + 100 * HOUR;
         let swept = store.sweep(later, &Limits::default()).unwrap();
         assert_eq!(swept.runs, [meta.id]);
-        drop(store);
         drop(outbox);
-        let mut outbox = reopen(&dir, later);
+        let mut outbox = reopen(&store, later);
         let mut adapter = FixtureAdapter::new(false, []);
         let sent = outbox.pump(&mut adapter, &backoff(), later).unwrap();
         assert_eq!(sent.len(), 2);
@@ -1583,10 +1765,12 @@ mod tests {
             done,
             Reconciled {
                 added: vec![
-                    EventId::of(ada.id, EventKind::Submitted),
-                    EventId::of(bo.id, EventKind::Ended),
+                    EventId::of(outbox.epoch(), ada.id, EventKind::Submitted),
+                    EventId::of(outbox.epoch(), bo.id, EventKind::Ended),
                 ],
                 unassigned: Vec::new(),
+                unbound: Vec::new(),
+                failed: Vec::new(),
             }
         );
         assert_eq!(outbox.records().unwrap().len(), 3);
@@ -1608,9 +1792,273 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_notices_file_is_set_apart_and_the_other_runs_go_on() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let ada = run(&mut store, "ada", "k1");
+        let bo = run(&mut store, "bo", "k1");
+        submitted(&mut outbox, &ada);
+        submitted(&mut outbox, &bo);
+        let bad = file_of(&outbox, &bo);
+        let garbage = b"{\"run\": 2, \"holder\": \"bo\", cut off".to_vec();
+        fs::write(&bad, &garbage).unwrap();
+
+        // It neither stops an open nor goes unreported.
+        drop(outbox);
+        let mut outbox = reopen(&store, T0 + 1);
+        let broken = outbox.broken().unwrap();
+        assert_eq!(
+            broken.iter().map(|b| b.path.clone()).collect::<Vec<_>>(),
+            std::slice::from_ref(&bad)
+        );
+        assert_eq!(outbox.records().unwrap().len(), 1);
+
+        assert_eq!(outbox.owed("ada", "ada-requester").unwrap().len(), 1);
+        assert_eq!(
+            outbox
+                .hand_out("ada", "ada-requester", T0 + 1)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        store
+            .set_state(ada.id, State::Cancelled, Change::default(), T0 + 2)
+            .unwrap();
+        let runs = store.runs().unwrap();
+        let done = outbox.reconcile(&config(), &runs, T0 + 2).unwrap();
+        assert_eq!(
+            done.added,
+            [EventId::of(outbox.epoch(), ada.id, EventKind::Ended)]
+        );
+        assert_eq!(
+            done.failed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [bo.id]
+        );
+
+        let mut adapter = FixtureAdapter::new(true, []);
+        assert_eq!(
+            outbox.pump(&mut adapter, &backoff(), T0 + 2).unwrap().len(),
+            2
+        );
+        assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
+        assert_eq!(outbox.prune(T0 + 2 + HOUR, 3600, &[]).unwrap(), [ada.id]);
+
+        // Its pending work stays on disk as it was.
+        assert_eq!(fs::read(&bad).unwrap(), garbage);
+        assert_eq!(outbox.broken().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_run_number_used_again_after_a_counter_reset_gets_a_new_event_id() {
+        let (dir, mut store, mut outbox) = fresh();
+        let first = run(&mut store, "ada", "k1");
+        let first_id = submitted(&mut outbox, &first);
+        let mut adapter = FixtureAdapter::new(true, []);
+        outbox.pump(&mut adapter, &backoff(), T0).unwrap();
+        assert_eq!(outbox.prune(T0 + HOUR, 3600, &[]).unwrap(), [first.id]);
+        drop(store);
+        drop(outbox);
+        // The counter is lost and the old run is gone: run numbers start over.
+        fs::remove_file(state_dir(&dir).join("state").join("next_id")).unwrap();
+        fs::remove_dir_all(state_dir(&dir).join("runs").join(first.id.to_string())).unwrap();
+
+        let Owned {
+            mut store,
+            mut outbox,
+            ..
+        } = owned::open(&state_dir(&dir), T0 + HOUR).unwrap();
+        let again = run(&mut store, "ada", "k2");
+        assert_eq!(again.id, first.id);
+        let again_id = submitted(&mut outbox, &again);
+        assert_ne!(again_id, first_id);
+        outbox.pump(&mut adapter, &backoff(), T0 + HOUR).unwrap();
+        assert_eq!(
+            adapter.writes.len(),
+            2,
+            "a board that drops a repeat by event id still takes the new run's notice"
+        );
+    }
+
+    #[test]
+    fn only_the_submitting_session_looks_at_claims_or_settles_its_notices() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = run(&mut store, "ada", "k1");
+        let id = submitted(&mut outbox, &meta);
+        assert!(outbox.owed("ada", "intruder").unwrap().is_empty());
+        assert!(outbox.hand_out("ada", "intruder", T0).unwrap().is_empty());
+        let record = outbox
+            .record(meta.id, EventKind::Submitted)
+            .unwrap()
+            .unwrap();
+        assert!(!record.maybe_sent, "a refused claim marks nothing");
+        let item = || ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        let refusal = |event: &EventId| format!("there is no notice {event} for this session");
+        let err = outbox
+            .report(&id, "ada", "intruder", item(), T0)
+            .unwrap_err();
+        assert_eq!(err.to_string(), refusal(&id));
+        // Another holder's notice and one that does not exist get the same refusal.
+        let err = outbox
+            .report(&id, "bo", "ada-requester", item(), T0)
+            .unwrap_err();
+        assert_eq!(err.to_string(), refusal(&id));
+        let made_up = EventId::of(outbox.epoch(), RunId(99), EventKind::Submitted);
+        let err = outbox
+            .report(&made_up, "ada", "ada-requester", item(), T0)
+            .unwrap_err();
+        assert_eq!(err.to_string(), refusal(&made_up));
+        assert!(matches!(delivery(&outbox, &meta), Delivery::Pending { .. }));
+
+        assert_eq!(outbox.owed("ada", "ada-requester").unwrap().len(), 1);
+        let settled = outbox
+            .report(&id, "ada", "ada-requester", item(), T0)
+            .unwrap();
+        assert_eq!(
+            settled,
+            Delivery::Delivered {
+                item_id: "entry-1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_unreadable_notices_file_is_set_apart_untouched_and_the_other_runs_go_on() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let ada = run(&mut store, "ada", "k1");
+        let bo = run(&mut store, "bo", "k1");
+        submitted(&mut outbox, &ada);
+        submitted(&mut outbox, &bo);
+        let unreadable = file_of(&outbox, &bo);
+        let bytes = fs::read(&unreadable).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+        drop(outbox);
+        let mut outbox = reopen(&store, T0 + 1);
+        let broken = outbox.broken().unwrap();
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert_eq!(broken[0].path, unreadable);
+        assert!(broken[0].error.contains("cannot read"), "{broken:?}");
+        assert!(outbox.owed("bo", "bo-requester").unwrap().is_empty());
+        let mut adapter = FixtureAdapter::new(false, []);
+        assert_eq!(
+            outbox.pump(&mut adapter, &backoff(), T0 + 1).unwrap().len(),
+            1
+        );
+        assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
+        assert_eq!(outbox.prune(T0 + 1 + HOUR, 3600, &[]).unwrap(), [ada.id]);
+
+        // It is left as it was: same mode, same bytes.
+        let mode = fs::metadata(&unreadable).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o000);
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&unreadable).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_notices_file_that_cannot_be_written_is_listed_and_the_other_runs_go_on() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let ada = run(&mut store, "ada", "k1");
+        let bo = run(&mut store, "bo", "k1");
+        submitted(&mut outbox, &ada);
+        submitted(&mut outbox, &bo);
+        // A folder where a write's temp file goes makes every write of bo's file fail.
+        let blocked = file_of(&outbox, &bo);
+        let name = blocked.file_name().unwrap().to_string_lossy().into_owned();
+        let temp = blocked.with_file_name(format!("{name}.tmp"));
+        fs::create_dir(&temp).unwrap();
+
+        let mut adapter = FixtureAdapter::new(false, []);
+        let sent = outbox.pump(&mut adapter, &backoff(), T0).unwrap();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            adapter.writes.len(),
+            1,
+            "a notice whose mark cannot be written is not sent"
+        );
+        assert!(adapter.writes.iter().all(|w| w.session == "ada-session"));
+        let broken = outbox.broken().unwrap();
+        assert_eq!(
+            broken.iter().map(|b| b.path.clone()).collect::<Vec<_>>(),
+            std::slice::from_ref(&blocked)
+        );
+        assert!(
+            outbox
+                .hand_out("bo", "bo-requester", T0)
+                .unwrap()
+                .is_empty()
+        );
+        let record = outbox.record(bo.id, EventKind::Submitted).unwrap().unwrap();
+        assert!(!record.maybe_sent && matches!(record.delivery, Delivery::Pending { .. }));
+
+        fs::remove_dir(&temp).unwrap();
+        outbox.pump(&mut adapter, &backoff(), T0).unwrap();
+        assert!(matches!(delivery(&outbox, &bo), Delivery::Delivered { .. }));
+        assert!(outbox.broken().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_old_runs_owed_notices_do_not_block_a_new_run_of_the_same_number() {
+        let (dir, mut store, mut outbox) = fresh();
+        let first = run(&mut store, "ada", "k1");
+        let first_id = submitted(&mut outbox, &first);
+        drop(store);
+        drop(outbox);
+        // The counter is lost and the old run is gone, but its notice is still owed.
+        fs::remove_file(state_dir(&dir).join("state").join("next_id")).unwrap();
+        fs::remove_dir_all(state_dir(&dir).join("runs").join(first.id.to_string())).unwrap();
+
+        let Owned {
+            mut store,
+            mut outbox,
+            ..
+        } = owned::open(&state_dir(&dir), T0 + HOUR).unwrap();
+        let again = run(&mut store, "ada", "k2");
+        assert_eq!(again.id, first.id);
+        let runs = store.runs().unwrap();
+        let done = outbox.reconcile(&config(), &runs, T0 + HOUR).unwrap();
+        assert!(done.failed.is_empty(), "{done:?}");
+        let again_id = EventId::of(store.epoch(), again.id, EventKind::Submitted);
+        assert_eq!(done.added, std::slice::from_ref(&again_id));
+        let owed: Vec<EventId> = outbox
+            .owed("ada", "ada-requester")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.event.id)
+            .collect();
+        assert_eq!(owed.len(), 2, "{owed:?}");
+        assert!(
+            owed.contains(&first_id) && owed.contains(&again_id),
+            "{owed:?}"
+        );
+        assert!(outbox.broken().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_lists_a_run_with_no_session_or_epoch_and_makes_it_no_notice() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let ada = run(&mut store, "ada", "k1");
+        let bo = run(&mut store, "bo", "k1");
+        let mut no_session = ada.clone();
+        no_session.session = None;
+        let mut no_epoch = bo.clone();
+        no_epoch.epoch = None;
+        let runs = [no_session.clone(), no_epoch];
+        let done = outbox.reconcile(&config(), &runs, T0).unwrap();
+        assert_eq!(done.unbound, [ada.id, bo.id]);
+        assert!(done.added.is_empty() && done.failed.is_empty(), "{done:?}");
+        assert!(outbox.records().unwrap().is_empty());
+        let err = outbox
+            .enqueue(&config(), &no_session, EventKind::Submitted, T0)
+            .unwrap_err();
+        assert!(err.to_string().contains("no submitting session"), "{err}");
+    }
+
+    #[test]
     fn a_second_open_fails_while_the_first_outbox_lives() {
-        let (dir, _store, outbox) = fresh();
-        let Err(err) = Outbox::open(&state_dir(&dir), T0) else {
+        let (_dir, store, outbox) = fresh();
+        let Err(err) = Outbox::open(store.held(), T0) else {
             panic!("a second open succeeded");
         };
         assert!(
@@ -1619,6 +2067,6 @@ mod tests {
             "{err:#}"
         );
         drop(outbox);
-        reopen(&dir, T0);
+        reopen(&store, T0);
     }
 }
