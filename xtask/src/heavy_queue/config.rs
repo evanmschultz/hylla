@@ -188,12 +188,12 @@ impl Config {
 /// The folder names of a Cargo or rustup home, which no configured path may pass through.
 const TOOL_HOMES: [&str; 2] = [".cargo", ".rustup"];
 
-/// Whether `part` is `name` in any letter case, as a case-insensitive volume would open it.
+/// Whether `part` is `name` in any ASCII letter case, as a case-insensitive volume would open it.
 fn is_name(part: &std::ffi::OsStr, name: &str) -> bool {
     part.to_str().is_some_and(|p| p.eq_ignore_ascii_case(name))
 }
 
-/// The Cargo or rustup home folder name `path` passes through, if any, in any letter case.
+/// The Cargo or rustup home folder name `path` passes through, if any, in any ASCII letter case.
 pub fn tool_home_in(path: &Path) -> Option<&'static str> {
     path.components()
         .find_map(|c| TOOL_HOMES.into_iter().find(|h| is_name(c.as_os_str(), h)))
@@ -608,7 +608,6 @@ card = "lane-bo"
             // A case-insensitive volume opens these as the homes themselves.
             "/Users/u/.Cargo/bin/rustc",
             "/Users/u/.RUSTUP/bin/rustc",
-            "/Users/u/.rustup/Toolchains",
         ] {
             let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
             let err = Config::parse(&text).unwrap_err();
@@ -619,6 +618,10 @@ card = "lane-bo"
         let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.fixture_rustc.as_deref(), Some(Path::new(rustc)));
+        // So is one named in another ASCII case, as a case-insensitive volume opens it.
+        let rustc = "/Users/u/.rustup/TOOLCHAINS/1.99.0-aarch64-apple-darwin/bin/rustc";
+        let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
+        assert!(Config::parse(&text).is_ok(), "{rustc}");
         let text = with(
             r#"cargo = "/opt/cargo/bin/cargo""#,
             r#"cargo = "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo""#,

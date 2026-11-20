@@ -2857,6 +2857,7 @@ mod tests {
         assert_eq!(store.meta(id).unwrap().unwrap().state, State::Lost);
     }
 
+    // Assumes a non-root run: root ignores these permission bits.
     #[test]
     fn a_failed_key_record_write_leaves_no_run_behind() {
         let (dir, mut store) = fresh();

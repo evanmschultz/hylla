@@ -1175,6 +1175,14 @@ fn a_toolchain_in_a_cargo_or_rustup_home_is_refused_at_the_pin() {
     )
     .unwrap_err();
     assert!(err.contains("in a .cargo folder"), "{err}");
+    // A link outside any home that resolves into one is refused once made canonical.
+    let proxy = fake.layout.root.join(".cargo").join("bin").join("rustc");
+    fs::create_dir_all(proxy.parent().unwrap()).unwrap();
+    fs::copy(fake.toolchain.rustc(), &proxy).unwrap();
+    let link = fake.layout.root.join("rustc-link");
+    std::os::unix::fs::symlink(&proxy, &link).unwrap();
+    let err = Toolchain::pin(&link, &reviewed, &fake.layout).unwrap_err();
+    assert!(err.contains("in a .cargo folder"), "{err}");
     let moved = fake.layout.root.join(".rustup").join("tc");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::rename(&fake.toolchain.tc, &moved).unwrap();

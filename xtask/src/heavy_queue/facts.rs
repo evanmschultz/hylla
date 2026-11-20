@@ -896,6 +896,7 @@ mod tests {
     }
 
     /// Takes every permission from `dir` until the guard drops, so the temporary folder can go.
+    /// Assumes a non-root run: root ignores these permission bits.
     struct Unreadable(PathBuf);
 
     impl Unreadable {

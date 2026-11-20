@@ -88,6 +88,13 @@ fn pinned_rustc() -> PathBuf {
              (no rustup proxy); these fixture tests are required and never pass without it"
         )
     }));
+    if let Some(home) = personal_tool_state_in(&rustc) {
+        panic!(
+            "{RUSTC_VAR} {} lies in a {home} folder outside one installed toolchain; name the \
+             toolchain's own bin/rustc, never a proxy",
+            rustc.display()
+        );
+    }
     let rustc = rustc
         .canonicalize()
         .unwrap_or_else(|e| panic!("{RUSTC_VAR} {} cannot be resolved: {e}", rustc.display()));

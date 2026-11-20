@@ -2063,6 +2063,7 @@ mod tests {
     }
 
     #[test]
+    // Assumes a non-root run: root ignores these permission bits.
     fn an_unreadable_notices_file_is_set_apart_untouched_and_the_other_runs_go_on() {
         let (_dir, mut store, mut outbox) = fresh();
         let ada = run(&mut store, "ada", "k1");

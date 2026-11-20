@@ -41,8 +41,10 @@
 //! the submit check on them. A run that now fails the check, or whose start or jobs cap differ from
 //! what its submit admitted, ends cancelled with the reason before any write of its admission and
 //! before any slot is taken, and the runs behind it go on. That read runs with the service's lock
-//! let go, so a slow checkout stalls no other session; a read the queue changed under while it ran
-//! starts nothing, and the head as it is then is read again.
+//! let go, so a slow checkout stalls no other session's calls; a read the queue changed under while
+//! it ran starts nothing, and the head as it is then is read again. One scheduler thread makes the
+//! read, so a read stuck in the kernel (a stalled mount) still stops all admission and the
+//! scheduler's join at shutdown.
 //!
 //! Each admitted run gets its own folders under `state_dir` ([`RunHome`]): its `CARGO_HOME`, its
 //! `HOME` and its `TMPDIR`, named in the run's environment by the submit check. They are made
@@ -203,9 +205,10 @@ pub trait Slots: Send + Sync {
 }
 
 /// Reads what a submit check needs about a request's checkout. The dispatch recheck calls it again
-/// with the service's lock let go, so a slow read stalls no other session; a reader still starts no
-/// process, and the production reader opens every file without blocking and reads only regular
-/// files of bounded size.
+/// with the service's lock let go, so a slow read stalls no other session's calls, though it still
+/// stops admission, which one scheduler thread makes; a reader starts no process, and the
+/// production reader opens every file without blocking and reads only regular files of bounded
+/// size.
 pub trait FactsReader: Send + Sync {
     fn read(&self, config: &Config, request: &Request) -> Facts;
 }
@@ -1090,7 +1093,8 @@ impl Shared {
     /// to the runner, which the caller does outside the lock. A head that cannot be admitted and
     /// never will (its request lost, its admission failed part way) leaves the queue, so the runs
     /// behind it go on. The head's facts are read with the lock let go, so a slow checkout read
-    /// stalls no other session; the lock comes back before anything of the admission happens.
+    /// stalls no other session's calls, only admission; the lock comes back before anything of the
+    /// admission happens.
     fn admit_head<'a>(
         self: &'a Arc<Self>,
         mut inner: MutexGuard<'a, Inner>,
