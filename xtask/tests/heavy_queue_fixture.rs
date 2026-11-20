@@ -78,8 +78,9 @@ const PLANTED: &str = "hq-fixture: a planted cargo config was read";
 /// The variable that names the pinned rustc.
 const RUSTC_VAR: &str = "HQ_FIXTURE_RUSTC";
 
-/// The pinned rustc `HQ_FIXTURE_RUSTC` names: required, never searched for. It lies in no Cargo
-/// home and in no part of a rustup home but one installed toolchain.
+/// The pinned rustc `HQ_FIXTURE_RUSTC` names, made canonical before it is checked or run:
+/// required, never searched for. It lies in no Cargo home and in no part of a rustup home but one
+/// installed toolchain.
 fn pinned_rustc() -> PathBuf {
     let rustc = PathBuf::from(std::env::var_os(RUSTC_VAR).unwrap_or_else(|| {
         panic!(
@@ -87,6 +88,9 @@ fn pinned_rustc() -> PathBuf {
              (no rustup proxy); these fixture tests are required and never pass without it"
         )
     }));
+    let rustc = rustc
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("{RUSTC_VAR} {} cannot be resolved: {e}", rustc.display()));
     if let Some(home) = personal_tool_state_in(&rustc) {
         panic!(
             "{RUSTC_VAR} {} lies in a {home} folder outside one installed toolchain; name the \

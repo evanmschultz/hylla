@@ -385,7 +385,10 @@ fn token() -> u64 {
 #[derive(Debug, Clone, Copy)]
 pub struct LockOps {
     pub create_dir: fn(&Path) -> io::Result<()>,
-    /// Writes the whole text to a new file and makes it durable.
+    /// Writes the whole text to a new file and syncs that file, so a rename publishes it whole.
+    /// Publication is atomic; it is not crash-durable: neither the lock folder nor the lock root
+    /// is synced, so after a crash a new lock can vanish, or stand with no holder file until a
+    /// person clears it.
     pub write: fn(&Path, &[u8]) -> io::Result<()>,
     pub rename: fn(&Path, &Path) -> io::Result<()>,
     pub remove_file: fn(&Path) -> io::Result<()>,

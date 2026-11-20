@@ -231,6 +231,7 @@ fn a_lock_whose_line_changed_is_kept_until_a_reconcile_frees_it_by_its_line() {
     assert_eq!(fs::read_dir(&locks).unwrap().count(), 0, "no lock is left");
 }
 
+// Assumes a non-root run: root passes access(2) on a 0o500 folder, so no hold would set.
 #[test]
 fn a_lock_root_that_cannot_be_written_holds_with_its_reason_not_no_free_slot() {
     use std::os::unix::fs::PermissionsExt;

@@ -720,6 +720,7 @@ mod tests {
         );
     }
 
+    // Assumes a non-root run: root passes access(2) on a 0o500 folder, so no hold would set.
     #[test]
     fn a_lock_root_that_cannot_be_written_is_a_named_hold_not_a_busy_slot() {
         let p = place();
@@ -997,7 +998,7 @@ mod tests {
 
     /// A root this process may not search is named by the root check before any slot is read. The
     /// slot-read hold stays for an error a permission check does not see, which the fake probe
-    /// cannot make.
+    /// cannot make. Assumes a non-root run: root may search any folder, so no hold would set.
     #[test]
     fn an_unreadable_lock_root_holds_admission_as_one_that_cannot_be_written() {
         let p = place();

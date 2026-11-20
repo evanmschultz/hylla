@@ -422,7 +422,8 @@ impl Toolchain {
         check_digest(&self.cargo(), &self.cargo_sha256)
     }
 
-    /// Pins the toolchain of `rustc`, an absolute path that is never looked up through `PATH`:
+    /// Pins the toolchain of `rustc`, an absolute path that is never looked up through `PATH`
+    /// and is made canonical before any check or probe, so a link cannot run another binary:
     /// `rustc` must give the reviewed rustc digest before it runs; its sysroot must pass
     /// [`Toolchain::from_sysroot`]; then both binaries must report the pinned release. Every probe
     /// runs with a cleared environment and the layout's folders.
@@ -433,6 +434,9 @@ impl Toolchain {
                 rustc.display()
             ));
         }
+        // Both as written and as resolved, so neither a path nor a link into a home passes.
+        refuse_tool_home("the pinned rustc", rustc)?;
+        let rustc = &canonical(rustc)?;
         refuse_tool_home("the pinned rustc", rustc)?;
         check_digest(rustc, &reviewed.rustc)?;
         let sysroot = probe(rustc, &["--print", "sysroot"], layout, None)?;

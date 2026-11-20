@@ -9,10 +9,13 @@
 //! The service's own checks, in this order. Each heavy step goes through `cargo xtask heavy-run`.
 //!
 //! 1. `cargo test --locked -p xtask --lib heavy_queue` and
-//!    `cargo test --locked -p xtask --test heavy_queue_service`.
+//!    `cargo test --locked -p xtask --test heavy_queue_service`; then
+//!    `cargo clippy --locked -p xtask --test heavy_queue_fixture -- -D warnings`, which lints the
+//!    fixture target by name, since `--all-targets` leaves out a `test = false` target. It
+//!    needs no `HQ_FIXTURE_RUSTC`.
 //! 2. Preflight for the live fixture, before anything runs:
-//!    - `HQ_FIXTURE_RUSTC` is set to the exact installed 1.99.0 toolchain's own `bin/rustc`, a
-//!      regular file inside `.rustup/toolchains/<name>/`, never a rustup proxy and never searched
+//!    - `HQ_FIXTURE_RUSTC` is set to the exact installed 1.99.0 toolchain's own `bin/rustc`,
+//!      made canonical before it is checked or run: a regular file inside `.rustup/toolchains/<name>/`, never a rustup proxy and never searched
 //!      for; `"$HQ_FIXTURE_RUSTC" -vV` shows `release: 1.99.0`.
 //!    - `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` carry reviewed launcher digests when
 //!      a run is to count as reviewed; without them the test derives its own, which is fixture

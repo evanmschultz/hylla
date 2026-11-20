@@ -188,10 +188,15 @@ impl Config {
 /// The folder names of a Cargo or rustup home, which no configured path may pass through.
 const TOOL_HOMES: [&str; 2] = [".cargo", ".rustup"];
 
-/// The Cargo or rustup home folder name `path` passes through, if any.
+/// Whether `part` is `name` in any letter case, as a case-insensitive volume would open it.
+fn is_name(part: &std::ffi::OsStr, name: &str) -> bool {
+    part.to_str().is_some_and(|p| p.eq_ignore_ascii_case(name))
+}
+
+/// The Cargo or rustup home folder name `path` passes through, if any, in any letter case.
 pub fn tool_home_in(path: &Path) -> Option<&'static str> {
     path.components()
-        .find_map(|c| TOOL_HOMES.into_iter().find(|h| c.as_os_str() == *h))
+        .find_map(|c| TOOL_HOMES.into_iter().find(|h| is_name(c.as_os_str(), h)))
 }
 
 /// As [`tool_home_in`], except that a path inside one installed toolchain,
@@ -201,11 +206,11 @@ pub fn tool_home_in(path: &Path) -> Option<&'static str> {
 pub fn personal_tool_state_in(path: &Path) -> Option<&'static str> {
     let parts: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
     for (i, part) in parts.iter().enumerate() {
-        if *part == ".cargo" {
+        if is_name(part, ".cargo") {
             return Some(".cargo");
         }
-        if *part == ".rustup" {
-            let in_toolchain = parts.get(i + 1).is_some_and(|p| *p == "toolchains")
+        if is_name(part, ".rustup") {
+            let in_toolchain = parts.get(i + 1).is_some_and(|p| is_name(p, "toolchains"))
                 && parts.get(i + 2).is_some_and(|name| !name.is_empty());
             if !in_toolchain {
                 return Some(".rustup");
@@ -213,7 +218,7 @@ pub fn personal_tool_state_in(path: &Path) -> Option<&'static str> {
             // Inside one toolchain: a later home folder name still counts.
             return parts[i + 3..]
                 .iter()
-                .find_map(|p| TOOL_HOMES.into_iter().find(|h| p == h));
+                .find_map(|p| TOOL_HOMES.into_iter().find(|h| is_name(p, h)));
         }
     }
     None
@@ -600,6 +605,10 @@ card = "lane-bo"
             "/Users/u/.rustup/toolchains",
             "/Users/u/.rustup/settings.toml",
             "/Users/u/.rustup/toolchains/1.99.0-aarch64-apple-darwin/.cargo/bin/rustc",
+            // A case-insensitive volume opens these as the homes themselves.
+            "/Users/u/.Cargo/bin/rustc",
+            "/Users/u/.RUSTUP/bin/rustc",
+            "/Users/u/.rustup/Toolchains",
         ] {
             let text = format!("fixture_rustc = \"{rustc}\"\n{GOOD}");
             let err = Config::parse(&text).unwrap_err();
