@@ -5,12 +5,13 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,9 @@ use xtask::heavy_queue::store::{self, RunId, State};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 const PATIENCE: Duration = Duration::from_secs(10);
+/// The longest a client read may block, past the waits' own [`PATIENCE`], so a stuck service
+/// fails a test in seconds.
+const READ_LIMIT: Duration = Duration::from_secs(15);
 const DROPPED: &str = "the runner dropped the run without reporting its end";
 
 /// What the fixture runner does with the next start, instead of keeping its completion.
@@ -35,6 +39,8 @@ enum Misbehave {
     /// Returns ok and lets go of the completion.
     Drop,
     Panic,
+    /// Returns an error.
+    Refuse,
 }
 
 /// Starts nothing: records each start and keeps its completion until a test finishes the run.
@@ -63,6 +69,7 @@ impl Runner for FixtureRunner {
                 panic!("the fixture runner panics on {}", run.id);
             }
             Some(Misbehave::Drop) => Ok(()),
+            Some(Misbehave::Refuse) => Err("the spawn was refused".into()),
             None => {
                 state.live.insert(run.id, done);
                 Ok(())
@@ -106,15 +113,14 @@ impl FixtureRunner {
         self.state.lock().unwrap().starts.len()
     }
 
+    /// Ends a live run with `code`, its work affirmed gone.
     fn finish(&self, id: RunId, code: i32) {
-        let done = self
-            .state
-            .lock()
-            .unwrap()
-            .live
-            .remove(&id)
-            .unwrap_or_else(|| panic!("run {id} is not live"));
-        done.exited(code);
+        self.let_go(id).exited_released(code);
+    }
+
+    /// Ends a live run with `code`, its work not affirmed gone.
+    fn finish_held(&self, id: RunId, code: i32, reason: &str) {
+        self.let_go(id).exited_held(code, reason);
     }
 }
 
@@ -129,6 +135,8 @@ struct SlotState {
     slots: Vec<Option<String>>,
     takes: Vec<(usize, String)>,
     most_busy: usize,
+    /// The lock line of each release that freed a slot.
+    releases: Vec<String>,
     /// Each take fails while set.
     fail_takes: bool,
     /// The run's recorded state at each take, failed ones too.
@@ -142,6 +150,7 @@ impl FakeSlots {
                 slots: vec![None; count],
                 takes: Vec::new(),
                 most_busy: 0,
+                releases: Vec::new(),
                 fail_takes: false,
                 seen: Vec::new(),
             }),
@@ -204,6 +213,7 @@ impl Slots for FakeSlots {
             ));
         }
         state.slots[i] = None;
+        state.releases.push(line.to_string());
         Ok(())
     }
 }
@@ -358,7 +368,9 @@ impl Harness {
     }
 
     fn client(&self) -> Client {
-        Client::connect(&self.socket()).unwrap()
+        let client = Client::connect(&self.socket()).unwrap();
+        client.set_read_timeout(Some(READ_LIMIT)).unwrap();
+        client
     }
 
     /// The credential of the holder's own session.
@@ -428,8 +440,10 @@ impl Harness {
             .join(format!("{epoch}-{id}.json"))
     }
 
-    /// Waits on run `id` as the holder's own session.
+    /// Waits on run `id` as the holder's own session; with no timeout, within [`PATIENCE`], so a
+    /// run that never ends fails the test in seconds.
     fn wait(&self, holder: &str, id: RunId, timeout_secs: Option<u64>) -> Reply {
+        let timeout_secs = timeout_secs.or(Some(PATIENCE.as_secs()));
         self.client()
             .wait(&self.cred(holder), id, timeout_secs, |_| {})
             .unwrap()
@@ -508,6 +522,95 @@ fn ids(rows: &[protocol::RunRow]) -> Vec<RunId> {
     rows.iter().map(|r| r.id).collect()
 }
 
+/// What a thread of the test gives back, read within [`PATIENCE`].
+struct Bounded<T>(mpsc::Receiver<T>);
+
+impl<T> Bounded<T> {
+    fn join(self, what: &str) -> T {
+        self.0
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|e| panic!("{what} gave nothing within {PATIENCE:?}: {e}"))
+    }
+}
+
+fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Bounded<T> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    Bounded(rx)
+}
+
+/// The output of a child that must exit within [`PATIENCE`]; one that does not is killed.
+fn output_within(mut child: Child) -> Output {
+    let deadline = Instant::now() + PATIENCE;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the heavy client did not exit within {PATIENCE:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn run_within(command: &mut Command) -> Output {
+    output_within(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// A socket in front of the service for one client: it passes every byte on and keeps each line
+/// the client sends, so a test counts the client's requests.
+struct CountingProxy {
+    path: PathBuf,
+    sent: Arc<Mutex<Vec<String>>>,
+}
+
+impl CountingProxy {
+    fn start(h: &Harness) -> Self {
+        let path = h.root.join("proxy.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let service = h.socket();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sent);
+        thread::spawn(move || {
+            let Ok((client, _)) = listener.accept() else {
+                return;
+            };
+            let upstream = UnixStream::connect(&service).unwrap();
+            let mut to_service = upstream.try_clone().unwrap();
+            let mut to_client = client.try_clone().unwrap();
+            thread::spawn(move || {
+                let mut from_service = upstream;
+                let _ = io::copy(&mut from_service, &mut to_client);
+                let _ = to_client.shutdown(Shutdown::Both);
+            });
+            let mut from_client = BufReader::new(client);
+            let mut line = String::new();
+            while from_client.read_line(&mut line).unwrap_or(0) > 0 {
+                seen.lock().unwrap().push(line.clone());
+                if to_service.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+                line.clear();
+            }
+            let _ = to_service.shutdown(Shutdown::Both);
+        });
+        Self { path, sent }
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
 #[test]
 fn two_submits_with_one_slot_run_in_order_and_the_second_reuses_the_slot() {
     let h = Harness::new(&["ada", "bo"], 1).start(None);
@@ -541,6 +644,16 @@ fn two_submits_with_one_slot_run_in_order_and_the_second_reuses_the_slot() {
     let end = h.wait("bo", b, None);
     assert_eq!(protocol::exit_code(&end), 0);
     assert!(h.slots.hold().is_none(), "the slot is free again");
+    let released = h.slots.state.lock().unwrap().releases.clone();
+    assert_eq!(
+        released,
+        takes
+            .iter()
+            .map(|(_, line)| line.clone())
+            .collect::<Vec<_>>(),
+        "each confirmed end freed its own slot once"
+    );
+    assert!(h.list().held.is_empty());
 }
 
 #[test]
@@ -549,18 +662,23 @@ fn a_waiting_client_is_woken_by_the_run_ending() {
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
     h.runner.wait_starts(1);
 
-    let socket = h.socket();
+    let proxy = CountingProxy::start(&h);
+    let socket = proxy.path.clone();
     let cred = h.cred("ada");
-    let waiter = thread::spawn(move || {
+    let waiter = bounded(move || {
         let mut client = Client::connect(&socket).unwrap();
-        client.wait(&cred, a, None, |_| {}).unwrap()
+        client
+            .wait(&cred, a, Some(PATIENCE.as_secs()), |_| {})
+            .unwrap()
     });
     // Once the service counts the waiter, it is blocked on the service's condition variable.
     eventually("the client waits", || h.list().waiters == 1);
+    // A client that polled would send more requests meanwhile, at any plausible interval.
+    thread::sleep(Duration::from_secs(2));
     let finished = Instant::now();
     h.runner.finish(a, 3);
 
-    let end = waiter.join().unwrap();
+    let end = waiter.join("the woken wait");
     // Well under the 30 s status interval, which would also end a wait that nothing woke.
     assert!(
         finished.elapsed() < PATIENCE,
@@ -576,6 +694,20 @@ fn a_waiting_client_is_woken_by_the_run_ending() {
             reason: None,
         }
     );
+    let sent = proxy.sent();
+    assert_eq!(
+        sent.len(),
+        2,
+        "a hello and one wait, nothing more: {sent:?}"
+    );
+    assert!(sent[0].contains("\"hello\""), "{sent:?}");
+    assert!(
+        matches!(
+            protocol::parse::<Op>(sent[1].trim_end()),
+            Ok(Op::Wait { id, .. }) if id == a
+        ),
+        "{sent:?}"
+    );
     assert_eq!(protocol::exit_code(&end), 3);
     assert_eq!(
         protocol::end_line(a, State::Failed, 3),
@@ -585,7 +717,9 @@ fn a_waiting_client_is_woken_by_the_run_ending() {
 
 #[test]
 fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start() {
-    let h = Harness::new(&["ada"], 1).start(None);
+    let h = Harness::new(&["ada"], 1)
+        .status_every(Duration::from_millis(50))
+        .start(None);
     let op = h.submit_op("ada", "k1", CHECK, &[]);
     let (a, _, _) = submitted(h.client().call(&op).unwrap());
     h.runner.wait_starts(1);
@@ -593,6 +727,7 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
     // A raw client starts a wait and then goes away mid-run.
     {
         let mut stream = UnixStream::connect(h.socket()).unwrap();
+        stream.set_read_timeout(Some(READ_LIMIT)).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let hello = format!("{{\"hello\":{}}}\n", protocol::VERSION);
         stream.write_all(hello.as_bytes()).unwrap();
@@ -608,6 +743,8 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
         stream.write_all(format!("{wait}\n").as_bytes()).unwrap();
         eventually("the raw client waits", || h.list().waiters == 1);
     }
+    // The next progress line finds the client gone, and the wait ends.
+    eventually("the dropped client's wait ends", || h.list().waiters == 0);
     eventually("the run is recorded as running", || {
         h.list()
             .running
@@ -619,7 +756,9 @@ fn a_client_that_drops_mid_run_reconnects_to_the_same_run_with_no_second_start()
     let (same, state, dedup) = submitted(again.call(&op).unwrap());
     assert_eq!((same, state, dedup), (a, State::Running, true));
     h.runner.finish(a, 0);
-    let end = again.wait(&h.cred("ada"), a, None, |_| {}).unwrap();
+    let end = again
+        .wait(&h.cred("ada"), a, Some(PATIENCE.as_secs()), |_| {})
+        .unwrap();
     assert_eq!(
         end,
         Reply::End {
@@ -975,7 +1114,7 @@ fn a_wait_that_runs_out_of_time_says_so_and_a_huge_timeout_is_no_deadline() {
 
     let socket = h.socket();
     let cred = h.cred("ada");
-    let waiter = thread::spawn(move || {
+    let waiter = bounded(move || {
         Client::connect(&socket)
             .unwrap()
             .wait(&cred, a, Some(u64::MAX), |_| {})
@@ -983,7 +1122,7 @@ fn a_wait_that_runs_out_of_time_says_so_and_a_huge_timeout_is_no_deadline() {
     });
     eventually("the client waits", || h.list().waiters == 1);
     h.runner.finish(a, 0);
-    let end = waiter.join().unwrap();
+    let end = waiter.join("the wait with a huge timeout");
     assert!(
         matches!(
             end,
@@ -1047,45 +1186,64 @@ fn a_queued_client_hears_why_its_run_waits() {
 }
 
 #[test]
-fn a_failed_slot_take_sends_the_run_back_to_the_queue_until_a_take_works() {
-    let h = Harness::new(&["ada"], 1).start(None);
+fn a_failed_slot_take_ends_the_run_and_keeps_its_claim_until_freed_by_hand() {
+    let mut h = Harness::new(&["ada", "bo"], 1).start(None);
     h.slots.state.lock().unwrap().fail_takes = true;
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
-    eventually("the head is held for the failed take", || {
-        h.list()
-            .hold
-            .is_some_and(|hold| hold.contains("taking a slot failed"))
-    });
+    match h.wait("ada", a, None) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+        } if id == a => assert!(reason.contains("taking a slot failed"), "{reason}"),
+        other => panic!("the failed take did not end the wait: {other:?}"),
+    }
+    // A failed take may have left its lock in place: nothing affirms the slot is free.
     let view = h.list();
-    assert_eq!(ids(&view.queued), vec![a]);
-    assert_eq!(view.queued[0].state, State::Queued);
-    assert!(view.running.is_empty());
-    assert_eq!(h.runner.starts(), 0);
-
-    h.slots.state.lock().unwrap().fail_takes = false;
-    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    assert_eq!(ids(&view.held), vec![a], "{view:?}");
+    assert!(
+        view.held[0]
+            .held
+            .as_deref()
+            .is_some_and(|why| why.contains("may be left in place")),
+        "{view:?}"
+    );
+    assert!(
+        view.queued.is_empty() && view.running.is_empty(),
+        "{view:?}"
+    );
+    assert_eq!(h.audit_events("admission-failed").len(), 1);
     {
         let slots = h.slots.state.lock().unwrap();
-        assert!(slots.seen.len() >= 2, "{:?}", slots.seen);
-        assert!(
-            slots
-                .seen
-                .iter()
-                .all(|state| state.as_deref() == Some("admitting")),
-            "admitting is recorded before every take: {:?}",
-            slots.seen
+        assert_eq!(
+            slots.seen,
+            vec![Some("admitting".to_string())],
+            "admitting is recorded before the take"
         );
-        assert_eq!(slots.takes.len(), 1);
+        assert!(slots.takes.is_empty() && slots.releases.is_empty());
     }
-    h.runner.finish(a, 0);
-    let end = h.wait("ada", a, None);
-    assert_eq!(protocol::exit_code(&end), 0);
-    assert!(h.slots.hold().is_none(), "the slot is free again");
+
+    // The queue goes on once takes work; the failed run never starts.
+    h.slots.state.lock().unwrap().fail_takes = false;
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![b]);
+    h.runner.finish(b, 0);
+    assert_eq!(protocol::exit_code(&h.wait("bo", b, None)), 0);
+    assert!(h.slots.hold().is_none(), "the confirmed end freed its slot");
+
+    h.service.take().unwrap().stop();
+    let h = h.start(None);
+    let leftovers = h.audit_events("leftover");
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert_eq!(leftovers[0]["id"], a.to_string());
+    assert_eq!(ids(&h.list().held), vec![a]);
+    assert_eq!(h.runner.starts(), 1);
 }
 
 #[test]
-fn a_run_whose_runner_lets_go_of_it_fails_and_frees_its_slot() {
-    let h = Harness::new(&["ada", "bo"], 1).start(None);
+fn a_run_whose_runner_lets_go_of_it_ends_its_wait_and_keeps_its_slot_held() {
+    let h = Harness::new(&["ada", "bo", "cy"], 2).start(None);
     let dropped_end = |id| Reply::End {
         id,
         state: State::Failed,
@@ -1097,32 +1255,115 @@ fn a_run_whose_runner_lets_go_of_it_fails_and_frees_its_slot() {
     h.wait_running(a);
     drop(h.runner.let_go(a));
     assert_eq!(h.wait("ada", a, None), dropped_end(a));
-    assert!(h.slots.hold().is_none(), "the slot is free again");
 
     // Let go inside the runner's start, too.
     h.runner.misbehave(Misbehave::Drop);
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
     assert_eq!(h.wait("bo", b, None), dropped_end(b));
-    assert!(h.slots.hold().is_none(), "the slot is free again");
+
+    // Nothing affirmed that either run's work is gone, so neither slot is freed.
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    let view = h.list();
+    assert_eq!(ids(&view.held), vec![a, b], "{view:?}");
+    assert!(
+        view.held.iter().all(|r| r.held.as_deref() == Some(DROPPED)),
+        "{view:?}"
+    );
+    let (c, _, _) = submitted(h.submit("cy", "k1", CHECK, &[]));
+    eventually("the third run is held for the busy slots", || {
+        h.list().hold.is_some_and(|hold| hold.contains("busy"))
+    });
+    assert_eq!(ids(&h.list().queued), vec![c]);
+    assert_eq!(h.runner.starts(), 2);
 }
 
 #[test]
-fn a_runner_that_panics_fails_its_run_and_the_queue_goes_on() {
-    let h = Harness::new(&["ada", "bo"], 1).start(None);
+fn a_runner_that_panics_ends_its_wait_keeps_its_slot_and_the_queue_goes_on() {
+    let h = Harness::new(&["ada", "bo"], 2).start(None);
     h.runner.misbehave(Misbehave::Panic);
     let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let panicked = "start failed: the runner panicked";
     assert_eq!(
         h.wait("ada", a, None),
         Reply::End {
             id: a,
             state: State::Failed,
             code: None,
-            reason: Some("start failed: the runner panicked".into()),
+            reason: Some(panicked.into()),
         }
     );
     let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
     assert_eq!(h.runner.wait_starts(2), vec![a, b]);
+    let view = h.list();
+    assert_eq!(ids(&view.held), vec![a], "{view:?}");
+    assert_eq!(view.held[0].held.as_deref(), Some(panicked));
+    let takes = h.slots.state.lock().unwrap().takes.clone();
+    assert_eq!(
+        takes.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+        vec![0, 1],
+        "the second run took the other slot"
+    );
+
     h.runner.finish(b, 0);
+    assert_eq!(protocol::exit_code(&h.wait("bo", b, None)), 0);
+    let releases = h.slots.state.lock().unwrap().releases.clone();
+    assert_eq!(
+        releases,
+        vec![takes[1].1.clone()],
+        "only the confirmed end freed its slot"
+    );
+}
+
+#[test]
+fn a_start_error_ends_the_wait_and_keeps_the_slot_held() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    h.runner.misbehave(Misbehave::Refuse);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    let refused = "start failed: the spawn was refused";
+    assert_eq!(
+        h.wait("ada", a, None),
+        Reply::End {
+            id: a,
+            state: State::Failed,
+            code: None,
+            reason: Some(refused.into()),
+        }
+    );
+    let view = h.list();
+    assert_eq!(ids(&view.held), vec![a], "{view:?}");
+    assert_eq!(view.held[0].held.as_deref(), Some(refused));
+    assert!(h.slots.hold().is_some(), "the one slot stays held");
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+const MAY_LIVE: &str = "the process group may still have members";
+
+#[test]
+fn an_exit_the_runner_cannot_confirm_reports_its_code_and_keeps_the_slot_held() {
+    let h = Harness::new(&["ada", "bo"], 1).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    h.runner.wait_starts(1);
+    h.wait_running(a);
+    h.runner.finish_held(a, 0, MAY_LIVE);
+    assert_eq!(
+        h.wait("ada", a, None),
+        Reply::End {
+            id: a,
+            state: State::Ok,
+            code: Some(0),
+            reason: None,
+        }
+    );
+    let (b, _, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    eventually("the next run is held for the kept slot", || {
+        h.list().hold.is_some_and(|hold| hold.contains("busy"))
+    });
+    let view = h.list();
+    assert_eq!(ids(&view.queued), vec![b]);
+    assert_eq!(ids(&view.held), vec![a]);
+    assert_eq!(view.held[0].held.as_deref(), Some(MAY_LIVE));
+    assert_eq!(h.runner.starts(), 1);
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
 }
 
 #[test]
@@ -1161,7 +1402,7 @@ fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
         .unwrap();
     let a = h.runner.wait_starts(1)[0];
     h.runner.finish(a, 3);
-    let out = child.wait_with_output().unwrap();
+    let out = output_within(child);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert_eq!(
@@ -1175,17 +1416,23 @@ fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
 fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
     let heavy = env!("CARGO_BIN_EXE_heavy");
     let tmp = tempfile::tempdir().unwrap();
-    let none = Command::new(heavy)
-        .env("HEAVY_CREDENTIAL", "unchecked")
-        .arg("--socket")
-        .arg(tmp.path().join("sock"))
-        .arg("list")
-        .output()
-        .unwrap();
+    let none = run_within(
+        Command::new(heavy)
+            .env("HEAVY_CREDENTIAL", "unchecked")
+            .arg("--socket")
+            .arg(tmp.path().join("sock"))
+            .arg("list"),
+    );
     assert_eq!(none.status.code(), Some(protocol::exit::NO_SERVICE));
-    let usage = Command::new(heavy).output().unwrap();
+    let usage = run_within(&mut Command::new(heavy));
     assert_eq!(usage.status.code(), Some(protocol::exit::USAGE));
-    let serve = Command::new(heavy).arg("serve").output().unwrap();
+    // This build's serve refuses before it reads a config, a socket or any state.
+    let serve = run_within(
+        Command::new(heavy)
+            .arg("--socket")
+            .arg(tmp.path().join("serve-sock"))
+            .arg("serve"),
+    );
     assert_eq!(serve.status.code(), Some(protocol::exit::ERROR));
     assert!(String::from_utf8_lossy(&serve.stderr).contains("no trusted issuer in this build"));
 }
@@ -1211,13 +1458,13 @@ fn the_heavy_client_refuses_a_request_with_no_credential() {
         &["notices", "--holder", "ada"],
         &["notice-ack", "e", "--holder", "ada", "--item", "i"],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_heavy"))
-            .env_remove("HEAVY_CREDENTIAL")
-            .arg("--socket")
-            .arg(h.socket())
-            .args(command)
-            .output()
-            .unwrap();
+        let out = run_within(
+            Command::new(env!("CARGO_BIN_EXE_heavy"))
+                .env_remove("HEAVY_CREDENTIAL")
+                .arg("--socket")
+                .arg(h.socket())
+                .args(command),
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             out.status.code(),
@@ -1388,13 +1635,17 @@ fn a_wait_whose_credential_is_revoked_meanwhile_gets_a_denial_not_the_end() {
     let mut client = h.client();
     let waiter = {
         let cred = cred.clone();
-        thread::spawn(move || client.wait(&cred, a, None, |_| {}).unwrap())
+        bounded(move || {
+            client
+                .wait(&cred, a, Some(PATIENCE.as_secs()), |_| {})
+                .unwrap()
+        })
     };
     eventually("the client waits", || h.list().waiters == 1);
     h.issuer.revoke(&cred);
     h.runner.finish(a, 0);
     let reason = denied(
-        waiter.join().unwrap(),
+        waiter.join("the revoked wait"),
         "a wait whose credential was revoked",
     );
     assert!(reason.contains("revoked"), "{reason}");

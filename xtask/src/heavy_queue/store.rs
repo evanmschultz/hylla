@@ -217,6 +217,10 @@ pub struct Meta {
     /// The exact holder line written into the slot's lock, which alone may release it.
     pub lock_line: Option<String>,
     pub lock_released_at: Option<u64>,
+    /// Why the slot lock is kept after the run's end: nothing affirmed that no work of the run
+    /// remains. The lock stays open until [`Store::mark_released`] records it free.
+    #[serde(default)]
+    pub held: Option<String>,
     pub child_pid: Option<i32>,
     pub pgid: Option<i32>,
     /// The child's start time as read from the process table, to tell a reused pid apart.
@@ -249,6 +253,7 @@ impl Meta {
             slot: None,
             lock_line: None,
             lock_released_at: None,
+            held: None,
             child_pid: None,
             pgid: None,
             child_start_time: None,
@@ -265,6 +270,7 @@ impl Meta {
     pub fn lock_open(&self) -> bool {
         self.lock_released_at.is_none()
             && (self.lock_line.is_some()
+                || self.held.is_some()
                 || self.state == State::Admitting
                 || self.interrupted == Some(State::Admitting))
     }
@@ -279,6 +285,7 @@ impl Meta {
         self.slot = None;
         self.lock_line = None;
         self.lock_released_at = None;
+        self.held = None;
     }
 }
 
@@ -341,6 +348,8 @@ pub struct Change {
     pub child_start_time: Option<u64>,
     pub code: Option<i32>,
     pub reason: Option<String>,
+    /// Keeps the slot lock past the run's end, with why: see [`Meta::held`].
+    pub held: Option<String>,
 }
 
 impl Change {
@@ -353,6 +362,7 @@ impl Change {
             child_start_time,
             code,
             reason,
+            held,
         } = self;
         if slot.is_some() {
             meta.slot = slot;
@@ -374,6 +384,9 @@ impl Change {
         }
         if reason.is_some() {
             meta.reason = reason;
+        }
+        if held.is_some() {
+            meta.held = held;
         }
     }
 }
@@ -465,6 +478,29 @@ pub struct Store {
     /// public path.
     #[cfg(test)]
     crash_after: Option<CrashPoint>,
+    /// Chosen writes of state changes that each fail once, so tests reach a partial write through
+    /// the public path.
+    #[cfg(test)]
+    fail_write: Vec<FailWrite>,
+}
+
+/// Which write of a state change fails: meta's or the key record's.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteStep {
+    Meta,
+    KeyRecord,
+}
+
+/// The write [`Store::set_state`] fails once, instead of writing it.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FailWrite {
+    /// The state the change moves the run into.
+    pub(crate) into: State,
+    /// Whether the change records a slot lock line.
+    pub(crate) lock_line: bool,
+    pub(crate) step: WriteStep,
 }
 
 /// A step of submit's write order a test may stop after.
@@ -540,6 +576,8 @@ impl Store {
                 _serve_lock: serve_lock,
                 #[cfg(test)]
                 crash_after: None,
+                #[cfg(test)]
+                fail_write: Vec::new(),
             },
             replaced_epoch: settled.replaced,
         })
@@ -740,12 +778,13 @@ impl Store {
         Ok(runs)
     }
 
-    /// The holder's run that is not finished, if any.
-    pub fn active_run(&self, holder: &str) -> Result<Option<RunId>> {
+    /// The holder's run that is not finished, if any, passing over each run `ended` names: a run
+    /// that ended though its end could not be recorded.
+    pub fn active_run(&self, holder: &str, ended: impl Fn(RunId) -> bool) -> Result<Option<RunId>> {
         Ok(self
             .runs()?
             .into_iter()
-            .find(|m| m.holder == holder && !m.state.is_finished())
+            .find(|m| m.holder == holder && !m.state.is_finished() && !ended(m.id))
             .map(|m| m.id))
     }
 
@@ -767,10 +806,13 @@ impl Store {
 
     /// Moves a run to `state` and fills in `change`, then rewrites meta and its key record.
     /// Entering running stamps the start time; entering a finished state stamps the end time.
-    /// A move back to queued, into admitting from another state, or from admitting to a finished
-    /// state is refused while the run's slot lock is open: the caller frees the lock and calls
-    /// [`Store::mark_released`] first.
+    /// A move back to queued or into admitting from another state is refused while the run's slot
+    /// lock is open: the caller frees the lock and calls [`Store::mark_released`] first. So is a
+    /// move from admitting to a finished state, unless the change or meta says why the lock is
+    /// kept ([`Change::held`]), which keeps it in recovery's leftovers.
     pub fn set_state(&mut self, id: RunId, state: State, change: Change, now: u64) -> Result<Meta> {
+        #[cfg(test)]
+        let point = (state, change.lock_line.is_some());
         let mut meta = self
             .meta(id)?
             .ok_or_else(|| anyhow!("run {id} has no meta"))?;
@@ -780,8 +822,11 @@ impl Store {
         let drops_slot =
             state == State::Queued || (state == State::Admitting && meta.state != State::Admitting);
         // An admission may hold a slot lock whose line meta has not recorded yet; ending the run
-        // there would leave that lock out of recovery's leftovers.
-        let ends_admission = meta.state == State::Admitting && state.is_finished();
+        // there with no held reason would leave that lock out of recovery's leftovers.
+        let ends_admission = meta.state == State::Admitting
+            && state.is_finished()
+            && change.held.is_none()
+            && meta.held.is_none();
         if (drops_slot || ends_admission) && meta.lock_open() {
             bail!(
                 "run {id} cannot go from {} to {state} while its slot lock is open; \
@@ -810,8 +855,45 @@ impl Store {
         if state.is_finished() {
             meta.ended_at = Some(now);
         }
+        #[cfg(test)]
+        self.fail_if_chosen(point, WriteStep::Meta)?;
         self.write_meta(&meta)?;
+        #[cfg(test)]
+        self.fail_if_chosen(point, WriteStep::KeyRecord)?;
         self.sync_key(&meta, now, true)?;
+        Ok(meta)
+    }
+
+    /// Makes the next [`Store::set_state`] write that `at` names fail, once. Each call adds
+    /// one such failure.
+    #[cfg(test)]
+    pub(crate) fn fail_next_write(&mut self, at: FailWrite) {
+        self.fail_write.push(at);
+    }
+
+    #[cfg(test)]
+    fn fail_if_chosen(&mut self, (into, lock_line): (State, bool), step: WriteStep) -> Result<()> {
+        let at = FailWrite {
+            into,
+            lock_line,
+            step,
+        };
+        if let Some(chosen) = self.fail_write.iter().position(|chosen| *chosen == at) {
+            self.fail_write.remove(chosen);
+            bail!("test write failure at {at:?}");
+        }
+        Ok(())
+    }
+
+    /// Keeps a finished run's slot lock open with `reason` as why, when its lock is not yet free.
+    pub fn hold_lock(&mut self, id: RunId, reason: String) -> Result<Meta> {
+        let mut meta = self
+            .meta(id)?
+            .ok_or_else(|| anyhow!("run {id} has no meta"))?;
+        if meta.lock_released_at.is_none() {
+            meta.held = Some(reason);
+            self.write_meta(&meta)?;
+        }
         Ok(meta)
     }
 
@@ -1377,8 +1459,8 @@ mod tests {
     fn a_submit_writes_meta_and_key_record_as_queued() {
         let (_dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
-        assert_eq!(store.active_run("ada").unwrap(), Some(id));
-        assert_eq!(store.active_run("bo").unwrap(), None);
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), Some(id));
+        assert_eq!(store.active_run("bo", |_| false).unwrap(), None);
         let meta = store.meta(id).unwrap().unwrap();
         assert_eq!(meta.state, State::Queued);
         assert_eq!(meta.holder, "ada");
@@ -1398,7 +1480,7 @@ mod tests {
             }
         );
         drive(&mut store, id, "ada", State::Running, T0);
-        assert_eq!(store.active_run("ada").unwrap(), Some(id));
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), Some(id));
     }
 
     #[test]
@@ -1674,7 +1756,7 @@ mod tests {
         for meta in store.runs().unwrap() {
             assert!(meta.state.is_finished(), "{} is {}", meta.id, meta.state);
         }
-        assert_eq!(store.active_run("ada").unwrap(), None);
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), None);
     }
 
     /// A resubmit of the crashed key answers from its key record when one survived, and otherwise
@@ -1938,7 +2020,11 @@ mod tests {
             assert!(meta.state.is_finished(), "{} is {}", meta.id, meta.state);
         }
         for holder in holders {
-            assert_eq!(store.active_run(holder).unwrap(), None, "{holder}");
+            assert_eq!(
+                store.active_run(holder, |_| false).unwrap(),
+                None,
+                "{holder}"
+            );
         }
         for leftover in &leftovers {
             let state = store.meta(leftover.id).unwrap().unwrap().state;
@@ -2536,7 +2622,7 @@ mod tests {
         assert!(matches!(err, SubmitError::Store(_)), "{err:?}");
         assert!(!store.run_dir(RunId(1)).exists());
         assert!(store.runs().unwrap().is_empty());
-        assert_eq!(store.active_run("ada").unwrap(), None);
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), None);
         assert_eq!(store.key_record("ada", "k1").unwrap(), None);
         assert_eq!(new_run(&mut store, "ada", "k1"), RunId(2));
     }
@@ -2677,5 +2763,120 @@ mod tests {
         assert!(err.to_string().contains("r9 has no meta"), "{err}");
         let err = store.mark_released(RunId(9), T0).unwrap_err();
         assert!(err.to_string().contains("r9 has no meta"), "{err}");
+    }
+    #[test]
+    fn a_chosen_write_fails_once_and_the_other_write_of_that_change_is_not_made() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        store
+            .set_state(id, State::Admitting, Change::default(), T0)
+            .unwrap();
+        let with_line = || Change {
+            slot: Some("/locks/fable-heavy-1.lock".into()),
+            lock_line: Some(lock_line(id, "ada")),
+            ..Change::default()
+        };
+
+        store.fail_next_write(FailWrite {
+            into: State::Admitting,
+            lock_line: true,
+            step: WriteStep::Meta,
+        });
+        let err = store
+            .set_state(id, State::Admitting, with_line(), T0)
+            .unwrap_err();
+        assert!(err.to_string().contains("test write failure"), "{err}");
+        assert_eq!(store.meta(id).unwrap().unwrap().lock_line, None);
+        store
+            .set_state(id, State::Admitting, with_line(), T0)
+            .unwrap();
+
+        store.fail_next_write(FailWrite {
+            into: State::Spawning,
+            lock_line: false,
+            step: WriteStep::KeyRecord,
+        });
+        store
+            .set_state(id, State::Spawning, Change::default(), T0)
+            .unwrap_err();
+        assert_eq!(store.meta(id).unwrap().unwrap().state, State::Spawning);
+        let record = store.key_record("ada", "k1").unwrap().unwrap();
+        assert_eq!(
+            record.state,
+            State::Admitting,
+            "the key record was not written"
+        );
+        // Fired once: the next write of the same change goes through.
+        store
+            .set_state(id, State::Running, Change::default(), T0)
+            .unwrap();
+        assert_eq!(
+            store.key_record("ada", "k1").unwrap().unwrap().state,
+            State::Running
+        );
+    }
+
+    #[test]
+    fn an_admission_ended_with_its_lock_held_stays_a_leftover_until_released() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        drive(&mut store, id, "ada", State::Admitting, T0);
+        let refused = store.set_state(
+            id,
+            State::Cancelled,
+            Change {
+                reason: Some("admission failed".into()),
+                ..Change::default()
+            },
+            T0,
+        );
+        assert!(refused.is_err(), "an open lock needs a held reason");
+        let meta = store
+            .set_state(
+                id,
+                State::Cancelled,
+                Change {
+                    reason: Some("admission failed".into()),
+                    held: Some("nothing affirmed the slot is unused".into()),
+                    ..Change::default()
+                },
+                T0,
+            )
+            .unwrap();
+        assert!(meta.lock_open());
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), None);
+        drop(store);
+
+        let (mut store, leftovers) = reopen(&dir, T0 + 100 * HOUR);
+        assert_eq!(leftovers.iter().map(|l| l.id).collect::<Vec<_>>(), vec![id]);
+        let swept = store.sweep(T0 + 100 * HOUR, &Limits::default()).unwrap();
+        assert!(!swept.runs.contains(&id), "a held run's record stays");
+        store.mark_released(id, T0 + 100 * HOUR).unwrap();
+        drop(store);
+        let (_store, leftovers) = reopen(&dir, T0 + 100 * HOUR);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn a_finished_runs_lock_is_held_with_a_reason_until_it_is_released() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        drive(&mut store, id, "ada", State::Running, T0);
+        store
+            .set_state(
+                id,
+                State::Ok,
+                Change {
+                    code: Some(0),
+                    ..Change::default()
+                },
+                T0,
+            )
+            .unwrap();
+        let meta = store.hold_lock(id, "the release failed".into()).unwrap();
+        assert_eq!(meta.held.as_deref(), Some("the release failed"));
+        assert!(meta.lock_open());
+        store.mark_released(id, T0).unwrap();
+        assert!(!store.meta(id).unwrap().unwrap().lock_open());
     }
 }

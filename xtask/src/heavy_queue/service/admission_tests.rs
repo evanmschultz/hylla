@@ -1,0 +1,653 @@
+//! An admission whose store write fails part way, at each side of the lock-line write and of the
+//! spawning write, through the store's test-only write seam: the run ends for its client, its
+//! slot claim is kept and accounted for across a restart, it never starts, nothing is released
+//! twice, the failure is audited once, and another holder's run goes on in the other slot. A
+//! write that fails before any slot is taken ends the run with no claim and stalls nothing. An end
+//! the store cannot record still reaches its client and frees its holder. A run whose admitted
+//! request the service lost ends cancelled, with an audit line and an ended notice.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+use super::*;
+use crate::heavy_queue::identity::TestIssuer;
+use crate::heavy_queue::protocol::Client;
+use crate::heavy_queue::store::{FailWrite, WriteStep};
+
+const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
+const PATIENCE: Duration = Duration::from_secs(10);
+/// The longest a client read may block, past the waits' own [`PATIENCE`], so a stuck service
+/// fails a test in seconds.
+const READ_LIMIT: Duration = Duration::from_secs(15);
+
+/// Starts nothing: records each start and keeps its completion until the test ends the run.
+#[derive(Default)]
+struct KeepRunner {
+    starts: Mutex<Vec<RunId>>,
+    live: Mutex<HashMap<RunId, Completion>>,
+}
+
+impl Runner for KeepRunner {
+    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), String> {
+        self.starts.lock().unwrap().push(run.id);
+        self.live.lock().unwrap().insert(run.id, done);
+        Ok(())
+    }
+}
+
+impl KeepRunner {
+    fn starts(&self) -> Vec<RunId> {
+        self.starts.lock().unwrap().clone()
+    }
+
+    fn finish(&self, id: RunId) {
+        let done = self.live.lock().unwrap().remove(&id);
+        let done = done.unwrap_or_else(|| panic!("run {id} is not live"));
+        done.exited_released(0);
+    }
+}
+
+/// Two slots that are only names, with every take and release recorded.
+#[derive(Default)]
+struct TwoSlots {
+    state: Mutex<SlotState>,
+}
+
+#[derive(Default)]
+struct SlotState {
+    held: [Option<String>; 2],
+    takes: Vec<(usize, String)>,
+    releases: Vec<String>,
+    /// The next take finds no free slot, though one is.
+    none_once: bool,
+}
+
+fn slot_path(i: usize) -> PathBuf {
+    PathBuf::from(format!("/fake-slot-{i}"))
+}
+
+impl Slots for TwoSlots {
+    fn hold(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .held
+            .iter()
+            .all(Option::is_some)
+            .then(|| "all 2 slots busy".to_string())
+    }
+
+    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, String> {
+        let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.none_once) {
+            return Ok(None);
+        }
+        let Some(i) = state.held.iter().position(Option::is_none) else {
+            return Ok(None);
+        };
+        let line = format!("{holder} pid=1");
+        state.held[i] = Some(line.clone());
+        state.takes.push((i, line.clone()));
+        Ok(Some((slot_path(i), line)))
+    }
+
+    fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        let i = state
+            .held
+            .iter()
+            .position(|held| held.as_deref() == Some(line))
+            .ok_or_else(|| format!("no slot holds {line:?}"))?;
+        if slot != slot_path(i) {
+            return Err(format!("{line:?} is in slot {i}, not {}", slot.display()));
+        }
+        state.held[i] = None;
+        state.releases.push(line.to_string());
+        Ok(())
+    }
+}
+
+/// Every lane is a worktree with its own build folder.
+struct LaneFacts {
+    main: PathBuf,
+    worktrees: Vec<PathBuf>,
+}
+
+impl FactsReader for LaneFacts {
+    fn read(&self, config: &Config, request: &Request) -> Facts {
+        let checkout = request.checkout.canonicalize().ok();
+        let build_folder = checkout.as_ref().and_then(|c| c.file_name()).map(|name| {
+            config
+                .disk
+                .join(format!("hylla-build-{}", name.to_string_lossy()))
+        });
+        let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
+        Facts {
+            main_checkout: self.main.clone(),
+            checkout,
+            worktrees: self.worktrees.clone(),
+            gate_marked: false,
+            build_folder,
+            build_folder_is_dir,
+            jobs_capped: true,
+            service_env: vec![("LANG".into(), "C".into())],
+        }
+    }
+}
+
+// Fields drop in order: the service stops before its temporary folder goes.
+struct Harness {
+    service: Option<Service>,
+    root: PathBuf,
+    lanes: BTreeMap<String, PathBuf>,
+    config: Config,
+    runner: Arc<KeepRunner>,
+    slots: Arc<TwoSlots>,
+    issuer: Arc<TestIssuer>,
+    creds: BTreeMap<String, Credential>,
+    _tmp: TempDir,
+}
+
+impl Harness {
+    fn start(holders: &[&str]) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let disk = root.join("disk");
+        fs::create_dir_all(root.join("main")).unwrap();
+        let issuer = Arc::new(TestIssuer::new());
+        let mut lanes = BTreeMap::new();
+        let mut creds = BTreeMap::new();
+        let mut holder_lines = String::new();
+        let mut notice_tables = String::new();
+        for holder in holders {
+            let lane = root.join("lanes").join(format!("wt-{holder}"));
+            fs::create_dir_all(&lane).unwrap();
+            fs::create_dir_all(disk.join(format!("hylla-build-wt-{holder}"))).unwrap();
+            holder_lines.push_str(&format!("{holder} = \"{}\"\n", lane.display()));
+            notice_tables.push_str(&format!(
+                "[notices.{holder}]\nsession = \"{holder}-session\"\ncard = \"lane-{holder}\"\n\n"
+            ));
+            lanes.insert(holder.to_string(), lane);
+            let session = format!("{holder}-requester");
+            creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
+        }
+        let text = format!(
+            "disk = \"{disk}\"\n\
+             floor_gib = 25\n\
+             gate_marker = \"{root}/gate-e2e-running\"\n\
+             state_dir = \"{root}/state\"\n\
+             path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
+             cargo = \"{root}/no-such-cargo\"\n\
+             node_bin = \"{root}/no-such-node-bin\"\n\
+             ci_jobs = [\"lint\"]\n\n\
+             [holders]\n{holder_lines}\n{notice_tables}",
+            disk = disk.display(),
+            root = root.display(),
+        );
+        let config = Config::parse(&text).unwrap();
+        let mut h = Self {
+            service: None,
+            root,
+            lanes,
+            config,
+            runner: Arc::new(KeepRunner::default()),
+            slots: Arc::new(TwoSlots::default()),
+            issuer,
+            creds,
+            _tmp: tmp,
+        };
+        h.serve();
+        h
+    }
+
+    fn parts(&self) -> Parts {
+        let main = self.root.join("main");
+        let mut worktrees: Vec<PathBuf> = self.lanes.values().cloned().collect();
+        worktrees.push(main.clone());
+        Parts {
+            config: self.config.clone(),
+            runner: Arc::clone(&self.runner) as Arc<dyn Runner>,
+            slots: Arc::clone(&self.slots) as Arc<dyn Slots>,
+            facts: Arc::new(LaneFacts { main, worktrees }),
+            issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
+            peer_uid: None,
+            status_every: protocol::STATUS_EVERY,
+        }
+    }
+
+    fn serve(&mut self) {
+        // A stopped service's connection threads may hold its store for a moment after the stop.
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match start(self.parts()) {
+                Ok(service) => {
+                    self.service = Some(service);
+                    return;
+                }
+                Err(e) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the service never started: {e:#}"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    fn restart(&mut self) {
+        self.service.take().unwrap().stop();
+        self.serve();
+    }
+
+    /// Fails one chosen write of the running service's store.
+    fn fail_next_write(&self, at: FailWrite) {
+        let service = self.service.as_ref().unwrap();
+        service.shared.lock().store.fail_next_write(at);
+    }
+
+    fn client(&self) -> Client {
+        let client = Client::connect(self.service.as_ref().unwrap().socket()).unwrap();
+        client.set_read_timeout(Some(READ_LIMIT)).unwrap();
+        client
+    }
+
+    fn submit(&self, holder: &str, key: &str) -> RunId {
+        let op = Op::Submit {
+            credential: self.creds[holder].clone(),
+            holder: holder.into(),
+            key: key.into(),
+            checkout: self.lanes[holder].clone(),
+            argv: CHECK.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+        };
+        match self.client().call(&op).unwrap() {
+            Reply::Submitted { id, .. } => id,
+            other => panic!("not submitted: {other:?}"),
+        }
+    }
+
+    /// The run's end, within a bound so a run that never ends fails the test in seconds.
+    fn wait(&self, holder: &str, id: RunId) -> Reply {
+        self.client()
+            .wait(&self.creds[holder], id, Some(PATIENCE.as_secs()), |_| {})
+            .unwrap()
+    }
+
+    fn list(&self) -> ListView {
+        let op = Op::List {
+            credential: self.creds.values().next().unwrap().clone(),
+        };
+        match self.client().call(&op).unwrap() {
+            Reply::List { view } => *view,
+            other => panic!("list gave {other:?}"),
+        }
+    }
+
+    fn audit_events(&self, event: &str, id: RunId) -> usize {
+        let text = fs::read_to_string(self.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
+        text.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["event"] == event && line["id"] == id.to_string())
+            .count()
+    }
+
+    fn wait_starts(&self, n: usize) -> Vec<RunId> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let starts = self.runner.starts();
+            if starts.len() >= n {
+                return starts;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{n} starts never came; got {starts:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn held_ids(view: &ListView) -> Vec<RunId> {
+    view.held.iter().map(|r| r.id).collect()
+}
+
+/// One failure point, then a restart on the same folder.
+fn a_partial_write_keeps_one_claim(at: FailWrite) {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.fail_next_write(at);
+    let a = h.submit("ada", "k1");
+    match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+        } if id == a => {
+            assert!(reason.starts_with("admission failed: "), "{at:?}: {reason}");
+            assert!(reason.contains("test write failure"), "{at:?}: {reason}");
+        }
+        other => panic!("{at:?}: the failed admission did not end its wait: {other:?}"),
+    }
+    let a_line = {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.takes.len(), 1, "{at:?}: {:?}", slots.takes);
+        assert_eq!(slots.takes[0].0, 0);
+        assert!(slots.releases.is_empty(), "{at:?}: {:?}", slots.releases);
+        slots.takes[0].1.clone()
+    };
+    assert!(a_line.starts_with(&format!("ada run={a} ")), "{a_line}");
+    assert_eq!(h.audit_events("admission-failed", a), 1, "{at:?}");
+    let view = h.list();
+    assert_eq!(held_ids(&view), vec![a], "{at:?}: {view:?}");
+    assert_eq!(view.held[0].slot, Some(slot_path(0)));
+    assert!(
+        view.held[0]
+            .held
+            .as_deref()
+            .is_some_and(|why| why.contains("kept")),
+        "{at:?}: {view:?}"
+    );
+    assert!(
+        view.queued.is_empty() && view.running.is_empty(),
+        "{view:?}"
+    );
+
+    // The failed head left the queue: another holder's run takes the other slot.
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(1), vec![b], "{at:?}");
+    h.runner.finish(b);
+    assert!(matches!(
+        h.wait("bo", b),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+
+    h.restart();
+    assert_eq!(
+        h.audit_events("leftover", a),
+        1,
+        "{at:?}: one claim accounted for"
+    );
+    assert_eq!(
+        h.audit_events("admission-failed", a),
+        1,
+        "{at:?}: audited once"
+    );
+    assert_eq!(held_ids(&h.list()), vec![a], "{at:?}");
+
+    let b2 = h.submit("bo", "k2");
+    assert_eq!(
+        h.wait_starts(2),
+        vec![b, b2],
+        "{at:?}: no second start of {a}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(
+            slots.takes.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 1, 1],
+            "{at:?}"
+        );
+        assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()), "{at:?}");
+        assert!(
+            !slots.releases.contains(&a_line),
+            "{at:?}: {a}'s slot was released: {:?}",
+            slots.releases
+        );
+    }
+    h.runner.finish(b2);
+    assert!(matches!(
+        h.wait("bo", b2),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+    assert_eq!(h.slots.state.lock().unwrap().releases.len(), 2, "{at:?}");
+}
+
+#[test]
+fn a_failed_meta_write_of_the_lock_line_keeps_one_claim() {
+    a_partial_write_keeps_one_claim(FailWrite {
+        into: State::Admitting,
+        lock_line: true,
+        step: WriteStep::Meta,
+    });
+}
+
+#[test]
+fn a_failed_key_write_of_the_lock_line_keeps_one_claim() {
+    a_partial_write_keeps_one_claim(FailWrite {
+        into: State::Admitting,
+        lock_line: true,
+        step: WriteStep::KeyRecord,
+    });
+}
+
+#[test]
+fn a_failed_meta_write_of_spawning_keeps_one_claim() {
+    a_partial_write_keeps_one_claim(FailWrite {
+        into: State::Spawning,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+}
+
+#[test]
+fn a_failed_key_write_of_spawning_keeps_one_claim() {
+    a_partial_write_keeps_one_claim(FailWrite {
+        into: State::Spawning,
+        lock_line: false,
+        step: WriteStep::KeyRecord,
+    });
+}
+
+/// A write that fails before any slot is taken, then a restart on the same folder.
+fn a_failed_write_before_a_take_ends_the_run_with_no_claim(at: FailWrite, none_first: bool) {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().none_once = none_first;
+    h.fail_next_write(at);
+    let a = h.submit("ada", "k1");
+    match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+        } if id == a => {
+            assert!(reason.starts_with("admission failed: "), "{at:?}: {reason}");
+            assert!(reason.contains("test write failure"), "{at:?}: {reason}");
+        }
+        other => panic!("{at:?}: the failed admission did not end its wait: {other:?}"),
+    }
+    assert!(h.slots.state.lock().unwrap().takes.is_empty(), "{at:?}");
+    assert_eq!(h.audit_events("admission-failed", a), 1, "{at:?}");
+    let view = h.list();
+    assert!(view.held.is_empty(), "{at:?}: no claim is kept: {view:?}");
+    assert!(
+        view.queued.is_empty() && view.running.is_empty(),
+        "{at:?}: {view:?}"
+    );
+
+    // Nothing behind the failed head stalls.
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(1), vec![b], "{at:?}");
+    h.runner.finish(b);
+    assert!(matches!(
+        h.wait("bo", b),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+
+    h.restart();
+    assert_eq!(
+        h.audit_events("leftover", a),
+        0,
+        "{at:?}: no claim to account for"
+    );
+    assert_eq!(
+        h.audit_events("admission-failed", a),
+        1,
+        "{at:?}: audited once"
+    );
+    let a2 = h.submit("ada", "k2");
+    assert_eq!(h.wait_starts(2), vec![b, a2], "{at:?}: no start of {a}");
+    h.runner.finish(a2);
+    assert!(matches!(
+        h.wait("ada", a2),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.takes.len(), 2, "{at:?}: {:?}", slots.takes);
+    assert_eq!(slots.releases.len(), 2, "{at:?}: each take freed once");
+    assert!(slots.held.iter().all(Option::is_none), "{at:?}");
+}
+
+#[test]
+fn a_failed_meta_write_of_admitting_ends_the_run_with_no_claim() {
+    a_failed_write_before_a_take_ends_the_run_with_no_claim(
+        FailWrite {
+            into: State::Admitting,
+            lock_line: false,
+            step: WriteStep::Meta,
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_failed_key_write_of_admitting_ends_the_run_with_no_claim() {
+    a_failed_write_before_a_take_ends_the_run_with_no_claim(
+        FailWrite {
+            into: State::Admitting,
+            lock_line: false,
+            step: WriteStep::KeyRecord,
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_failed_meta_write_back_to_the_queue_ends_the_run_with_no_claim() {
+    a_failed_write_before_a_take_ends_the_run_with_no_claim(
+        FailWrite {
+            into: State::Queued,
+            lock_line: false,
+            step: WriteStep::Meta,
+        },
+        true,
+    );
+}
+
+#[test]
+fn a_failed_key_write_back_to_the_queue_ends_the_run_with_no_claim() {
+    a_failed_write_before_a_take_ends_the_run_with_no_claim(
+        FailWrite {
+            into: State::Queued,
+            lock_line: false,
+            step: WriteStep::KeyRecord,
+        },
+        true,
+    );
+}
+
+#[test]
+fn an_admission_whose_failure_cannot_be_recorded_still_ends_and_frees_its_holder() {
+    let mut h = Harness::start(&["ada"]);
+    h.fail_next_write(FailWrite {
+        into: State::Spawning,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    // The cancelled record of the failed admission carries its lock line.
+    h.fail_next_write(FailWrite {
+        into: State::Cancelled,
+        lock_line: true,
+        step: WriteStep::Meta,
+    });
+    let a = h.submit("ada", "k1");
+    match h.wait("ada", a) {
+        Reply::End {
+            id,
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+        } if id == a => assert!(reason.starts_with("admission failed: "), "{reason}"),
+        other => panic!("the unrecorded end did not end the wait: {other:?}"),
+    }
+    let a_line = h.slots.state.lock().unwrap().takes[0].1.clone();
+    assert_eq!(h.audit_events("admission-failed", a), 1);
+    let view = h.list();
+    assert_eq!(held_ids(&view), vec![a], "{view:?}");
+    assert!(view.running.is_empty(), "{view:?}");
+
+    // The holder is free for its next run, which takes the other slot.
+    let a2 = h.submit("ada", "k2");
+    assert_eq!(h.wait_starts(1), vec![a2]);
+    h.runner.finish(a2);
+    assert!(matches!(
+        h.wait("ada", a2),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+
+    h.restart();
+    assert_eq!(h.audit_events("leftover", a), 1, "one claim accounted for");
+    assert_eq!(held_ids(&h.list()), vec![a]);
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()));
+    assert!(!slots.releases.contains(&a_line), "{:?}", slots.releases);
+    assert_eq!(slots.releases.len(), 1);
+}
+
+#[test]
+fn a_run_whose_request_the_service_lost_is_cancelled_with_an_ended_notice() {
+    let h = Harness::start(&["ada"]);
+    // Both slots busy, so the run stays queued while its admitted request goes.
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let a = h.submit("ada", "k1");
+    h.service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .admitted
+        .remove(&a)
+        .expect("the queued run's request");
+    h.slots.state.lock().unwrap().held = [None, None];
+
+    match h.wait("ada", a) {
+        Reply::End {
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, LOST_START),
+        other => panic!("the run was not cancelled: {other:?}"),
+    }
+    assert_eq!(h.audit_events("ended", a), 1);
+    let epoch = crate::heavy_queue::store::read_epoch(&h.config.state_dir).unwrap();
+    let ended = EventId::of(&epoch, a, EventKind::Ended);
+    let op = Op::Notices {
+        credential: h.creds["ada"].clone(),
+        holder: "ada".into(),
+    };
+    let records = match h.client().call(&op).unwrap() {
+        Reply::Notices { records } => records,
+        other => panic!("notices gave {other:?}"),
+    };
+    assert!(records.iter().any(|r| r.event.id == ended), "{records:?}");
+    assert!(h.runner.starts().is_empty());
+    assert!(h.slots.state.lock().unwrap().takes.is_empty());
+}

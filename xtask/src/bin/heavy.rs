@@ -473,6 +473,7 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
             ("running", &view.running),
             ("queued", &view.queued),
             ("lost", &view.lost),
+            ("held", &view.held),
             ("finished", &view.finished),
         ] {
             println!("{title}: {}", rows.len());
@@ -509,6 +510,9 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
         }
         if let Some(reason) = &row.reason {
             line.push_str(&format!(" ({reason})"));
+        }
+        if let Some(held) = &row.held {
+            line.push_str(&format!(" slot held: {held}"));
         }
         line
     }

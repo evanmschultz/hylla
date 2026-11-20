@@ -23,7 +23,7 @@ use super::outbox::{Broken, Delivery, EventId, Record};
 use super::store::{Meta, RunId, State};
 
 /// The protocol version a hello names.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The longest line either side accepts, newline excluded.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long the service waits for each line a client sends.
@@ -186,6 +186,10 @@ pub struct ListView {
     pub queued: Vec<RunRow>,
     /// Runs a restart found live whose slot lock is not yet free.
     pub lost: Vec<RunRow>,
+    /// Ended runs whose slot is kept because nothing affirmed that their work is gone; each
+    /// row says why.
+    #[serde(default)]
+    pub held: Vec<RunRow>,
     /// The latest finished runs of the asking session, newest first.
     pub finished: Vec<RunRow>,
     /// Notices files the outbox set apart because it cannot read them; what they owe waits on
@@ -209,6 +213,9 @@ pub struct RunRow {
     pub code: Option<i32>,
     /// Only for the session that submitted the run.
     pub reason: Option<String>,
+    /// Why the run's slot is kept past its end, while it is.
+    #[serde(default)]
+    pub held: Option<String>,
 }
 
 impl RunRow {
@@ -226,6 +233,7 @@ impl RunRow {
             argv: meta.argv.clone(),
             code: meta.code.filter(|_| own),
             reason: meta.reason.clone().filter(|_| own),
+            held: meta.held.clone().filter(|_| meta.lock_open()),
         }
     }
 }
@@ -370,6 +378,13 @@ impl Client {
                 "expected a hello, got {other:?}"
             ))),
         }
+    }
+
+    /// Bounds each read of a reply, for a caller that must not block on a stuck service; `None`,
+    /// the default after the hello, waits as long as a run takes. A read past the bound fails as
+    /// [`ClientError::Gone`].
+    pub fn set_read_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.reader.get_ref().set_read_timeout(limit)
     }
 
     fn send<T: Serialize>(&mut self, value: &T) -> Result<(), ClientError> {

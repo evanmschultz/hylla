@@ -60,6 +60,8 @@ const ITEM_MAX: usize = 200;
 const REASON_MAX: usize = 1000;
 /// The end a run gets when its runner lets its [`Completion`] go without a report.
 const DROPPED: &str = "the runner dropped the run without reporting its end";
+/// The end of a queued run whose admitted request the service no longer has.
+const LOST_START: &str = "the service lost what the run starts";
 /// The one denial for a run that is missing or another session's, so it tells nothing of either.
 const NO_SUCH_RUN: &str = "no such run for this session";
 
@@ -75,7 +77,8 @@ pub struct StartRun {
 }
 
 /// Starts admitted runs. `start` returns once the run is under way, and the run reports its end
-/// through `done`, from any thread. An error means nothing started.
+/// through `done`, from any thread. An error, like a panic, ends the run for its client, but its
+/// slot stays held: the service cannot tell what the runner did before it failed.
 pub trait Runner: Send + Sync {
     fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), String>;
 }
@@ -85,7 +88,8 @@ pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
     fn hold(&self) -> Option<String>;
     /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
-    /// slot and the exact line written into its lock, or `None` when none is free.
+    /// slot and the exact line written into its lock, or `None` when none is free and nothing was
+    /// taken. An error may have left a lock in place, so the run's claim is then kept.
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, String>;
     /// Frees `slot` only if its lock still carries `line`.
     fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String>;
@@ -112,13 +116,38 @@ pub struct Parts {
 }
 
 /// How a run ended, as its runner reports it.
-enum End {
+enum Outcome {
     Exit(i32),
     Failed(String),
 }
 
+/// What becomes of a run's slot at its end. The outcome never decides it: only affirmative
+/// evidence that no work of the run remains frees the slot.
+enum SlotEnd {
+    Released,
+    /// Kept, with why.
+    Held(String),
+}
+
+struct End {
+    outcome: Outcome,
+    slot: SlotEnd,
+}
+
+impl End {
+    /// An end nobody can vouch for: the run's client hears it, and its slot stays held with the
+    /// same reason.
+    fn unconfirmed(reason: String) -> Self {
+        Self {
+            outcome: Outcome::Failed(reason.clone()),
+            slot: SlotEnd::Held(reason),
+        }
+    }
+}
+
 /// A started run's way to report its end. Reporting twice changes nothing. Dropped without a
-/// report while the service runs, it ends the run as failed, so the slot is freed.
+/// report while the service runs, it ends the run as failed and keeps its slot held, since
+/// nothing affirmed that the run's work is gone.
 pub struct Completion {
     shared: Arc<Shared>,
     id: RunId,
@@ -130,16 +159,36 @@ impl Completion {
         self.id
     }
 
-    /// The run's program exited with `code`: ok for 0, failed for any other.
-    pub fn exited(mut self, code: i32) {
-        self.reported = true;
-        self.shared.end(self.id, End::Exit(code));
+    /// The run's program exited with `code` (ok for 0, failed for any other), and the runner has
+    /// affirmative evidence that no work of the run remains, so its slot is freed.
+    pub fn exited_released(self, code: i32) {
+        self.report(Outcome::Exit(code), SlotEnd::Released);
     }
 
-    /// The run ended without an exit code of its own.
-    pub fn failed(mut self, reason: impl Into<String>) {
+    /// The run's program exited with `code`, but the runner cannot affirm that no work of the run
+    /// remains: the slot stays held, with `reason` as why, until it is freed by hand.
+    pub fn exited_held(self, code: i32, reason: impl Into<String>) {
+        self.report(Outcome::Exit(code), SlotEnd::Held(reason.into()));
+    }
+
+    /// The run ended without an exit code of its own, and no work of the run remains.
+    pub fn failed_released(self, reason: impl Into<String>) {
+        self.report(Outcome::Failed(reason.into()), SlotEnd::Released);
+    }
+
+    /// The run ended without an exit code of its own, and the runner cannot affirm that no work
+    /// of the run remains: the slot stays held with the same reason.
+    pub fn failed_held(self, reason: impl Into<String>) {
+        self.report_end(End::unconfirmed(reason.into()));
+    }
+
+    fn report(self, outcome: Outcome, slot: SlotEnd) {
+        self.report_end(End { outcome, slot });
+    }
+
+    fn report_end(mut self, end: End) {
         self.reported = true;
-        self.shared.end(self.id, End::Failed(reason.into()));
+        self.shared.end(self.id, end);
     }
 }
 
@@ -162,7 +211,7 @@ impl Drop for Completion {
                 return;
             }
         }
-        self.shared.end(self.id, End::Failed(DROPPED.into()));
+        self.shared.end(self.id, End::unconfirmed(DROPPED.into()));
     }
 }
 
@@ -304,6 +353,7 @@ pub fn start(parts: Parts) -> Result<Service> {
             queue: VecDeque::new(),
             admitted: HashMap::new(),
             hold: None,
+            unrecorded: HashMap::new(),
             waiters: 0,
             broken_seen,
         }),
@@ -380,9 +430,49 @@ struct Inner {
     admitted: HashMap<RunId, Admitted>,
     /// Why the queue's head last could not start.
     hold: Option<String>,
+    /// Runs whose end the store could not record. Each client still hears its end, and the run's
+    /// meta, still live, comes back from the next start's recovery as a leftover with its claim.
+    unrecorded: HashMap<RunId, Unrecorded>,
     waiters: usize,
     /// The broken notices files already reported to the audit log.
     broken_seen: HashSet<PathBuf>,
+}
+
+/// An end its client hears though the store could not record it.
+struct Unrecorded {
+    state: State,
+    code: Option<i32>,
+    reason: Option<String>,
+}
+
+impl Unrecorded {
+    fn reply(&self, id: RunId) -> Reply {
+        Reply::End {
+            id,
+            state: self.state,
+            code: self.code,
+            reason: self.reason.clone(),
+        }
+    }
+}
+
+/// What a failed admission may hold.
+enum Claim {
+    /// No lock of the run's was taken.
+    Nothing,
+    /// A slot take failed, so a lock of the run's may be left in place; with the take's error.
+    Unknown(String),
+    /// The slot and the lock line the take returned.
+    Taken(PathBuf, String),
+}
+
+/// What one try at the queue's head came to.
+enum Admission {
+    Start(Box<(StartRun, Completion)>),
+    /// Nothing starts now.
+    Idle,
+    /// The head left the queue; the next one may start.
+    Next,
 }
 
 /// One served connection.
@@ -540,7 +630,11 @@ impl Shared {
         if let Some(reply) = self.dedup(&inner, request, &principal, &hash, &fields)? {
             return Ok(reply);
         }
-        if let Some(active) = inner.store.active_run(&request.holder)? {
+        // A run whose end went unrecorded has ended for its holder.
+        let active = inner
+            .store
+            .active_run(&request.holder, |id| inner.unrecorded.contains_key(&id))?;
+        if let Some(active) = active {
             // Another session's run is not named.
             let own = inner
                 .store
@@ -669,55 +763,71 @@ impl Shared {
         Reply::Denied { reason }
     }
 
-    /// Admits the queue's head when nothing holds it and a slot is free: admitting is recorded
-    /// before the slot is taken, the slot and its lock line after, then spawning. Returns the run
-    /// to hand to the runner, which the caller does outside the lock.
-    fn admit_head(self: &Arc<Self>, inner: &mut Inner) -> Result<Option<(StartRun, Completion)>> {
+    /// Admits the queue's head when nothing holds it and a slot is free. Returns the run to hand
+    /// to the runner, which the caller does outside the lock. A head that cannot be admitted and
+    /// never will (its request lost, its admission failed part way) leaves the queue, so the runs
+    /// behind it go on.
+    fn admit_head(self: &Arc<Self>, inner: &mut Inner) -> Option<(StartRun, Completion)> {
+        loop {
+            match self.try_admit(inner) {
+                Admission::Start(start) => return Some(*start),
+                Admission::Idle => return None,
+                Admission::Next => {}
+            }
+        }
+    }
+
+    /// One try at the head: admitting is recorded before the slot is taken, the slot and its lock
+    /// line after, then spawning. A failed write or a failed take ends the head's admission
+    /// at once, so a failure is audited once and never blocks the runs behind it. A claim the run
+    /// may hold is kept: never freed here, so no lock is released twice or left unaccounted for.
+    fn try_admit(self: &Arc<Self>, inner: &mut Inner) -> Admission {
         let Some(&id) = inner.queue.front() else {
             inner.hold = None;
-            return Ok(None);
+            return Admission::Idle;
         };
         if let Some(reason) = self.slots.hold() {
             self.set_hold(inner, id, reason);
-            return Ok(None);
+            return Admission::Idle;
         }
         let Some(admitted) = inner.admitted.get(&id).cloned() else {
             inner.queue.pop_front();
-            inner.store.set_state(
-                id,
-                State::Cancelled,
-                Change {
-                    reason: Some("the service lost what the run starts".into()),
-                    ..Change::default()
-                },
-                unix_now(),
-            )?;
-            self.changed.notify_all();
-            return Ok(None);
+            self.cancel_lost(inner, id);
+            return Admission::Next;
         };
         let now = unix_now();
-        // A tick that failed part way may have left the head admitting with a slot lock: that
-        // lock is freed before another is taken.
-        if let Some(reason) = self.undo_admission(inner, id, now)? {
-            self.set_hold(inner, id, reason);
-            return Ok(None);
-        }
-        let meta = inner
+        let meta = match inner
             .store
-            .set_state(id, State::Admitting, Change::default(), now)?;
+            .set_state(id, State::Admitting, Change::default(), now)
+        {
+            Ok(meta) => meta,
+            Err(e) => {
+                self.fail_admission(inner, id, Claim::Nothing, &e, now);
+                return Admission::Next;
+            }
+        };
         let (slot, line) = match self.slots.take(&id.lock_holder(&meta.holder)) {
             Ok(Some(taken)) => taken,
-            other => {
-                let reason = match other {
-                    Err(e) => format!("taking a slot failed: {e}"),
-                    _ => "no free slot".to_string(),
-                };
-                inner.store.mark_released(id, now)?;
-                inner
-                    .store
-                    .set_state(id, State::Queued, Change::default(), now)?;
-                self.set_hold(inner, id, reason);
-                return Ok(None);
+            Ok(None) => {
+                // The take says nothing was taken, so no lock of this run is open.
+                let undone = inner.store.mark_released(id, now).and_then(|()| {
+                    inner
+                        .store
+                        .set_state(id, State::Queued, Change::default(), now)
+                });
+                if let Err(e) = undone {
+                    self.fail_admission(inner, id, Claim::Nothing, &e, now);
+                    return Admission::Next;
+                }
+                self.set_hold(inner, id, "no free slot".to_string());
+                return Admission::Idle;
+            }
+            // A failed take may have left its lock in place, so the claim is kept.
+            Err(e) => {
+                let e = anyhow!("taking a slot failed: {e}");
+                let claim = Claim::Unknown(format!("{e:#}"));
+                self.fail_admission(inner, id, claim, &e, now);
+                return Admission::Next;
             }
         };
         let recorded = inner.store.set_state(
@@ -731,8 +841,8 @@ impl Shared {
             now,
         );
         if let Err(e) = recorded {
-            self.release_slot(id, &slot, &line);
-            return Err(e);
+            self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
+            return Admission::Next;
         }
         self.audit.write(
             "admitted",
@@ -747,10 +857,8 @@ impl Shared {
             .store
             .set_state(id, State::Spawning, Change::default(), now)
         {
-            if let Err(undo) = self.undo_admission(inner, id, now) {
-                self.error(&format!("undoing the admission of {id}"), &undo);
-            }
-            return Err(e);
+            self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
+            return Admission::Next;
         }
         inner.queue.pop_front();
         inner.admitted.remove(&id);
@@ -767,32 +875,150 @@ impl Shared {
             id,
             reported: false,
         };
-        Ok(Some((run, done)))
+        Admission::Start(Box::new((run, done)))
     }
 
-    /// Sends a run left admitting back to queued, freeing the slot lock its meta records first.
-    /// Returns why it cannot yet, when that lock will not free.
-    fn undo_admission(&self, inner: &mut Inner, id: RunId, now: u64) -> Result<Option<String>> {
-        let Some(meta) = inner.store.meta(id)? else {
-            return Ok(None);
+    /// Takes the head, whose admission failed, out of the queue and ends it cancelled. A run
+    /// that took no lock is recorded free; any other keeps its claim with why, and with the slot
+    /// and line it took when it has them. The failure is audited once. Should that record fail
+    /// too, the client still hears the end, and the run's meta, still live, comes back from the
+    /// next start's recovery as a leftover.
+    fn fail_admission(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        claim: Claim,
+        error: &anyhow::Error,
+        now: u64,
+    ) {
+        inner.queue.pop_front();
+        inner.admitted.remove(&id);
+        inner.hold = None;
+        let error = format!("{error:#}");
+        let reason = format!("admission failed: {error}");
+        let (slot, line, held) = match claim {
+            Claim::Nothing => (None, None, None),
+            Claim::Unknown(why) => (
+                None,
+                None,
+                Some(format!(
+                    "{why}; a lock of {id} may be left in place, so the claim is kept until it \
+                     is freed by hand"
+                )),
+            ),
+            Claim::Taken(slot, line) => (
+                Some(slot),
+                Some(line),
+                Some(format!(
+                    "the admission of {id} failed after its slot was taken; the slot is kept \
+                     until it is freed by hand"
+                )),
+            ),
         };
-        if meta.state != State::Admitting {
-            return Ok(None);
+        let freed = if held.is_none() {
+            inner.store.mark_released(id, now)
+        } else {
+            Ok(())
+        };
+        let ended = freed.and_then(|()| {
+            inner.store.set_state(
+                id,
+                State::Cancelled,
+                Change {
+                    slot: slot.clone(),
+                    lock_line: line.clone(),
+                    reason: Some(reason.clone()),
+                    held: held.clone(),
+                    ..Change::default()
+                },
+                now,
+            )
+        });
+        let mut fields = json!({
+            "id": id.to_string(),
+            "slot": slot.as_ref().map(|s| s.to_string_lossy()),
+            "lock_line": line,
+            "held": held,
+            "error": error,
+            "recorded": ended.is_ok(),
+        });
+        if let Err(e) = &ended {
+            fields = with(&fields, json!({ "record_error": format!("{e:#}") }));
         }
-        if meta.lock_open() {
-            if let (Some(slot), Some(line)) = (&meta.slot, &meta.lock_line)
-                && !self.release_slot(id, slot, line)
-            {
-                return Ok(Some(format!(
-                    "the slot lock an earlier admission of {id} took is not free yet"
-                )));
+        self.audit.write("admission-failed", fields);
+        match ended {
+            Ok(meta) => self.record_end(inner, &meta, now),
+            Err(_) => {
+                inner.unrecorded.insert(
+                    id,
+                    Unrecorded {
+                        state: State::Cancelled,
+                        code: None,
+                        reason: Some(reason),
+                    },
+                );
             }
-            inner.store.mark_released(id, now)?;
         }
-        inner
-            .store
-            .set_state(id, State::Queued, Change::default(), now)?;
-        Ok(None)
+        self.changed.notify_all();
+    }
+
+    /// Cancels a queued run whose admitted request the service no longer has.
+    fn cancel_lost(&self, inner: &mut Inner, id: RunId) {
+        let now = unix_now();
+        let cancelled = inner.store.set_state(
+            id,
+            State::Cancelled,
+            Change {
+                reason: Some(LOST_START.into()),
+                ..Change::default()
+            },
+            now,
+        );
+        match cancelled {
+            Ok(meta) => self.record_end(inner, &meta, now),
+            Err(e) => {
+                let reason = Some(LOST_START.to_string());
+                self.unrecorded_end(inner, id, State::Cancelled, None, reason, &e);
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// Ends run `id` for its client though the store could not record the end, and audits it once.
+    /// Nothing is released: the run's meta keeps its claim for the next start's recovery.
+    fn unrecorded_end(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        state: State,
+        code: Option<i32>,
+        reason: Option<String>,
+        error: &anyhow::Error,
+    ) {
+        let error = format!("{error:#}");
+        self.audit.write(
+            "end-unrecorded",
+            json!({
+                "id": id.to_string(),
+                "state": state.as_str(),
+                "code": code,
+                "reason": reason,
+                "error": error,
+            }),
+        );
+        let note = format!("the service could not record this end: {error}");
+        let reason = Some(match reason {
+            Some(reason) => format!("{reason}; {note}"),
+            None => note,
+        });
+        inner.unrecorded.insert(
+            id,
+            Unrecorded {
+                state,
+                code,
+                reason,
+            },
+        );
     }
 
     fn set_hold(&self, inner: &mut Inner, id: RunId, reason: String) {
@@ -803,22 +1029,19 @@ impl Shared {
         }
     }
 
-    fn release_slot(&self, id: RunId, slot: &Path, line: &str) -> bool {
-        match self.slots.release(slot, line) {
-            Ok(()) => true,
-            Err(e) => {
-                self.audit.write(
-                    "release-failed",
-                    json!({
-                        "id": id.to_string(),
-                        "slot": slot.to_string_lossy(),
-                        "lock_line": line,
-                        "error": e,
-                    }),
-                );
-                false
-            }
-        }
+    /// Frees `slot` if its lock still carries `line`; a failure is audited and returned.
+    fn release_slot(&self, id: RunId, slot: &Path, line: &str) -> std::result::Result<(), String> {
+        self.slots.release(slot, line).inspect_err(|e| {
+            self.audit.write(
+                "release-failed",
+                json!({
+                    "id": id.to_string(),
+                    "slot": slot.to_string_lossy(),
+                    "lock_line": line,
+                    "error": e,
+                }),
+            );
+        })
     }
 
     /// Records what the runner's start did.
@@ -844,8 +1067,13 @@ impl Shared {
                 Ok(_) => {}
                 Err(e) => self.error("reading a started run", &e),
             },
+            // An error may come after the runner did something, so the slot stays held.
             Err(reason) => {
-                self.end_locked(inner, id, End::Failed(format!("start failed: {reason}")));
+                self.end_locked(
+                    inner,
+                    id,
+                    End::unconfirmed(format!("start failed: {reason}")),
+                );
             }
         }
     }
@@ -856,56 +1084,102 @@ impl Shared {
     }
 
     fn end_locked(&self, inner: &mut Inner, id: RunId, end: End) {
-        if let Err(e) = self.try_end(inner, id, end) {
-            self.error(&format!("ending run {id}"), &e);
-        }
+        self.try_end(inner, id, end);
         self.changed.notify_all();
     }
 
-    /// Records the end, frees the slot by its exact line, records the ended notice and sweeps.
-    fn try_end(&self, inner: &mut Inner, id: RunId, end: End) -> Result<()> {
+    /// Records the end; frees the slot by its exact line only when the end says no work remains,
+    /// and otherwise records why the slot is held; then records the ended notice and sweeps. An end
+    /// the store cannot record still reaches its client, and frees nothing.
+    fn try_end(&self, inner: &mut Inner, id: RunId, end: End) {
         let now = unix_now();
-        let meta = inner
-            .store
-            .meta(id)?
-            .ok_or_else(|| anyhow!("run {id} has no meta"))?;
-        if meta.state.is_finished() {
-            return Ok(());
+        let End {
+            outcome,
+            slot: slot_end,
+        } = end;
+        let (state, code, reason) = match outcome {
+            Outcome::Exit(0) => (State::Ok, Some(0), None),
+            Outcome::Exit(code) => (State::Failed, Some(code), None),
+            Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
+        };
+        let held = match &slot_end {
+            SlotEnd::Released => None,
+            SlotEnd::Held(reason) => Some(reason.clone()),
+        };
+        let meta = match inner.store.meta(id) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => {
+                self.error(
+                    &format!("ending run {id}"),
+                    &anyhow!("run {id} has no meta"),
+                );
+                return;
+            }
+            Err(e) => {
+                self.unrecorded_end(inner, id, state, code, reason, &e);
+                return;
+            }
+        };
+        if meta.state.is_finished() || inner.unrecorded.contains_key(&id) {
+            return;
         }
-        if meta.state == State::Spawning && matches!(end, End::Exit(_)) {
+        let ran = if meta.state == State::Spawning && code.is_some() {
             inner
                 .store
-                .set_state(id, State::Running, Change::default(), now)?;
-        }
-        let (state, change) = match end {
-            End::Exit(0) => (
-                State::Ok,
-                Change {
-                    code: Some(0),
-                    ..Change::default()
-                },
-            ),
-            End::Exit(code) => (
-                State::Failed,
-                Change {
-                    code: Some(code),
-                    ..Change::default()
-                },
-            ),
-            End::Failed(reason) => (
-                State::Failed,
-                Change {
-                    reason: Some(reason),
-                    ..Change::default()
-                },
-            ),
+                .set_state(id, State::Running, Change::default(), now)
+                .map(drop)
+        } else {
+            Ok(())
         };
-        let meta = inner.store.set_state(id, state, change, now)?;
-        if let (Some(slot), Some(line)) = (&meta.slot, &meta.lock_line)
-            && self.release_slot(id, slot, line)
+        let change = Change {
+            code,
+            reason: reason.clone(),
+            held,
+            ..Change::default()
+        };
+        let recorded = ran.and_then(|()| inner.store.set_state(id, state, change, now));
+        let mut meta = match recorded {
+            Ok(meta) => meta,
+            Err(e) => match inner.store.meta(id) {
+                // Only the key record's write failed: meta holds the end, which stands.
+                Ok(Some(meta)) if meta.state.is_finished() => {
+                    self.error(&format!("recording the end of run {id}"), &e);
+                    meta
+                }
+                _ => {
+                    self.unrecorded_end(inner, id, state, code, reason, &e);
+                    return;
+                }
+            },
+        };
+        if let SlotEnd::Released = slot_end
+            && let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone())
         {
-            inner.store.mark_released(id, now)?;
+            match self.release_slot(id, &slot, &line) {
+                Ok(()) => match inner.store.mark_released(id, now) {
+                    Ok(()) => meta.lock_released_at = Some(now),
+                    // The lock is free but meta says open, so the next start lists a leftover
+                    // whose lock is already gone: a claim too many, never one too few.
+                    Err(e) => self.error(&format!("recording the release of run {id}"), &e),
+                },
+                Err(e) => {
+                    let why = format!("releasing the slot failed: {e}");
+                    match inner.store.hold_lock(id, why.clone()) {
+                        Ok(held) => meta = held,
+                        Err(e) => {
+                            self.error(&format!("recording why run {id} keeps its slot"), &e);
+                            meta.held = Some(why);
+                        }
+                    }
+                }
+            }
         }
+        self.record_end(inner, &meta, now);
+    }
+
+    /// Audits a run's end, records its ended notice and sweeps.
+    fn record_end(&self, inner: &mut Inner, meta: &Meta, now: u64) {
+        let id = meta.id;
         self.audit.write(
             "ended",
             json!({
@@ -914,12 +1188,13 @@ impl Shared {
                 "state": meta.state.as_str(),
                 "code": meta.code,
                 "reason": meta.reason,
+                "held": meta.held.as_ref().filter(|_| meta.lock_open()),
                 "duration_secs": meta.started_at.map(|s| now.saturating_sub(s)),
             }),
         );
         if let Err(e) = inner
             .outbox
-            .enqueue(&self.config, &meta, EventKind::Ended, now)
+            .enqueue(&self.config, meta, EventKind::Ended, now)
         {
             self.audit.write(
                 "notice-error",
@@ -927,7 +1202,6 @@ impl Shared {
             );
         }
         self.sweep(inner, now);
-        Ok(())
     }
 
     fn sweep(&self, inner: &mut Inner, now: u64) {
@@ -991,6 +1265,9 @@ impl Shared {
             };
             if meta.state.is_finished() {
                 break Some(end_reply(&meta));
+            }
+            if let Some(end) = inner.unrecorded.get(&id) {
+                break Some(end.reply(id));
             }
             if self.stopping.load(Ordering::SeqCst) {
                 break None;
@@ -1063,23 +1340,35 @@ impl Shared {
         }
     }
 
-    /// The queue as it stands. Every live run shows, so the queue's order and the slots in use are
-    /// plain; a run's exit code and reason show only to the session that submitted it, and the
-    /// finished runs listed are that session's own.
+    /// The queue as it stands. Every live run, and every ended run whose slot is still held, shows,
+    /// so the queue's order and the slots in use are plain; a run's exit code and reason show only
+    /// to the session that submitted it, and the finished runs listed are that session's own.
     fn list(&self, principal: &Principal) -> Result<Reply> {
         let inner = self.lock();
         let now = unix_now();
         let runs = inner.store.runs()?;
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
         let row = |meta: &Meta| RunRow::of(meta, now, meta.owned_by(&principal.session_id));
+        let unrecorded = |m: &Meta| inner.unrecorded.contains_key(&m.id);
         let running = runs
             .iter()
-            .filter(|m| matches!(m.state, State::Admitting | State::Spawning | State::Running))
+            .filter(|m| {
+                matches!(m.state, State::Admitting | State::Spawning | State::Running)
+                    && !unrecorded(m)
+            })
             .map(row)
             .collect();
         let lost = runs
             .iter()
             .filter(|m| m.state == State::Lost && m.lock_released_at.is_none())
+            .map(row)
+            .collect();
+        let held = runs
+            .iter()
+            .filter(|m| {
+                let kept = m.state.is_finished() && m.state != State::Lost && m.lock_open();
+                kept || unrecorded(m)
+            })
             .map(row)
             .collect();
         let queued = inner
@@ -1113,6 +1402,7 @@ impl Shared {
                 running,
                 queued,
                 lost,
+                held,
                 finished,
                 broken_notices,
             }),
@@ -1200,32 +1490,27 @@ fn schedule(shared: &Arc<Shared>) {
         if shared.stopping.load(Ordering::SeqCst) {
             return;
         }
-        match shared.admit_head(&mut inner) {
-            Ok(Some((run, done))) => {
-                drop(inner);
-                let id = run.id;
-                *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, false));
-                // Outside the lock: the runner may report the end before it returns. A runner that
-                // panics fails its run and leaves the scheduler running.
-                let started =
-                    panic::catch_unwind(AssertUnwindSafe(|| shared.runner.start(run, done)))
-                        .unwrap_or_else(|_| Err("the runner panicked".into()));
-                let dropped = shared
-                    .starting
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
-                    .is_some_and(|(_, dropped)| dropped);
-                inner = shared.lock();
-                if dropped && started.is_ok() {
-                    shared.end_locked(&mut inner, id, End::Failed(DROPPED.into()));
-                } else {
-                    shared.after_start(&mut inner, id, started);
-                }
-                continue;
+        if let Some((run, done)) = shared.admit_head(&mut inner) {
+            drop(inner);
+            let id = run.id;
+            *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, false));
+            // Outside the lock: the runner may report the end before it returns. A runner that
+            // panics fails its run, keeps its slot held and leaves the scheduler running.
+            let started = panic::catch_unwind(AssertUnwindSafe(|| shared.runner.start(run, done)))
+                .unwrap_or_else(|_| Err("the runner panicked".into()));
+            let dropped = shared
+                .starting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .is_some_and(|(_, dropped)| dropped);
+            inner = shared.lock();
+            if dropped && started.is_ok() {
+                shared.end_locked(&mut inner, id, End::unconfirmed(DROPPED.into()));
+            } else {
+                shared.after_start(&mut inner, id, started);
             }
-            Ok(None) => {}
-            Err(e) => shared.error("admitting the queue's head", &e),
+            continue;
         }
         inner = shared
             .changed
@@ -1579,10 +1864,6 @@ fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// `getsockopt` level and option for a local socket's peer pid, from `<sys/un.h>`.
-const SOL_LOCAL: libc::c_int = 0;
-const LOCAL_PEERPID: libc::c_int = 0x002;
-
 /// The peer's effective uid, and its pid when the kernel gives it.
 fn peer_ids(stream: &UnixStream) -> io::Result<(u32, Option<i32>)> {
     let fd = stream.as_raw_fd();
@@ -1597,8 +1878,8 @@ fn peer_ids(stream: &UnixStream) -> io::Result<(u32, Option<i32>)> {
     let rc = unsafe {
         libc::getsockopt(
             fd,
-            SOL_LOCAL,
-            LOCAL_PEERPID,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
             (&raw mut pid).cast(),
             &mut len,
         )
@@ -1650,6 +1931,10 @@ impl Audit {
         file.write_all(bytes)
     }
 }
+
+// The admission's partial-write failures, through the store's test-only write seam.
+#[cfg(test)]
+mod admission_tests;
 
 #[cfg(test)]
 mod tests {
