@@ -152,6 +152,9 @@ impl Config {
                 ));
             }
         }
+        // A `Path` compares by components, so a `.` part or a doubled or trailing slash hides no
+        // duplicate. The filesystem is not read here: the facts reader refuses holders whose
+        // paths resolve to one canonical folder.
         let mut seen: BTreeMap<&Path, &str> = BTreeMap::new();
         for (holder, checkout) in &self.holders {
             if !valid_holder(holder) {
@@ -681,5 +684,30 @@ card = "lane-bo"
         ))
         .unwrap_err();
         assert!(err.contains("both"), "{err}");
+    }
+
+    #[test]
+    fn two_holders_bound_to_spellings_of_one_worktree_are_refused() {
+        for spelling in [
+            "/repo/lanes/./wt-ada",
+            "/repo/lanes/wt-ada/",
+            "/repo//lanes/wt-ada",
+            "/repo/lanes/wt-ada/.",
+        ] {
+            let err = Config::parse(&with(
+                r#"bo = "/repo/lanes/wt-bo""#,
+                &format!("bo = {spelling:?}"),
+            ))
+            .unwrap_err();
+            assert!(err.contains("both \"ada\" and \"bo\""), "{spelling}: {err}");
+        }
+        // A different folder is no duplicate.
+        assert!(
+            Config::parse(&with(
+                r#"bo = "/repo/lanes/wt-bo""#,
+                r#"bo = "/repo/lanes/wt-ada2""#,
+            ))
+            .is_ok()
+        );
     }
 }

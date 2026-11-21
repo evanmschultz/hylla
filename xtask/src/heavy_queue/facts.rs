@@ -20,9 +20,11 @@
 //! configured path resolves to itself: its canonical path is that spelling, compared by components.
 //! A path configured through a link, which a writer with the service user's rights could point at
 //! another lane, registers nothing, and every request of that holder gets the one reason an unbound
-//! checkout gets, so operators configure canonical lane paths. Registration reads each holder's
-//! `.git`; beyond that, none of another checkout's run inputs are read: only the requesting
-//! holder's own bound checkout has them read.
+//! checkout gets, so operators configure canonical lane paths. Two or more holders whose checkouts
+//! resolve to one canonical folder are each refused the same way and register nothing, with an
+//! operator detail naming that folder and the other holders; every other holder is read as before.
+//! Registration reads each holder's `.git`; beyond that, none of another checkout's run inputs are
+//! read: only the requesting holder's own bound checkout has them read.
 //!
 //! A holder's `.git` is that holder's evidence alone. A read of it refused by a read budget (more
 //! nested folders than one walk holds open, more symbolic links than one read follows, more bytes
@@ -319,13 +321,21 @@ impl FactsReader for GitFactsReader {
             .as_ref()
             .map_or_else(|| self.main.clone(), |main| main.canonical.clone());
         // A holder's checkout is a root only when its configured path resolves to itself
-        // ([`holder_root`]): a removed lane, or one configured through a link, names nothing. The
-        // requesting holder's own root is kept from the same one resolution.
+        // ([`holder_root`]) and no other holder's resolves to the same folder
+        // ([`refuse_shared_roots`]): a removed lane, one configured through a link, or one two
+        // holders share names nothing. The requesting holder's own root is kept from the same one
+        // resolution.
+        let resolved = refuse_shared_roots(
+            config
+                .holders
+                .iter()
+                .map(|(holder, path)| (holder.as_str(), holder_root(path)))
+                .collect(),
+        );
         let mut bound = Err("is not in the config's [holders]".to_string());
         let mut holders: Vec<Authorized> = Vec::new();
-        for (holder, path) in &config.holders {
-            let root = holder_root(path);
-            if *holder == request.holder {
+        for (holder, root) in resolved {
+            if holder == request.holder {
                 bound = root
                     .as_ref()
                     .map(|own| own.canonical.clone())
@@ -465,6 +475,52 @@ fn holder_root(path: &Path) -> Result<Authorized, String> {
         ));
     }
     Ok(root)
+}
+
+/// `resolved`, each holder's [`holder_root`], with every root two or more holders share refused
+/// for each of them. Each holder needs its own worktree, and a shared one would let one holder's
+/// requests run in the lane another holder's work is in, so none of them is a root: none registers
+/// anything, and every request of any of them gets the reason an unbound checkout gets. The error names
+/// the shared canonical path and the other holders, for the operator alone; it completes "the
+/// configured path for holder X". Every other holder's root is kept as it was.
+fn refuse_shared_roots(
+    resolved: Vec<(&str, Result<Authorized, String>)>,
+) -> Vec<(&str, Result<Authorized, String>)> {
+    let roots: Vec<(&str, Option<PathBuf>)> = resolved
+        .iter()
+        .map(|(holder, root)| {
+            let canonical = root.as_ref().ok().map(|root| root.canonical.clone());
+            (*holder, canonical)
+        })
+        .collect();
+    resolved
+        .into_iter()
+        .enumerate()
+        .map(|(i, (holder, root))| {
+            let Some(own) = &roots[i].1 else {
+                return (holder, root);
+            };
+            let others: Vec<String> = roots
+                .iter()
+                .enumerate()
+                .filter(|(j, (_, other))| *j != i && other.as_ref() == Some(own))
+                .map(|(_, (other, _))| format!("{other:?}"))
+                .collect();
+            if others.is_empty() {
+                return (holder, root);
+            }
+            let named = match others.as_slice() {
+                [one] => format!("holder {one}"),
+                more => format!("holders {}", more.join(", ")),
+            };
+            let why = format!(
+                "shares its canonical checkout {} with {named}; each holder needs its own \
+                 worktree",
+                own.display()
+            );
+            (holder, Err(why))
+        })
+        .collect()
 }
 
 /// A folder the operator names: the main checkout, a holder's checkout or the common git folder.
@@ -4341,6 +4397,95 @@ mod tests {
         // Configured canonically, the lane is the holder's own again.
         t.config.holders.insert("ada".into(), ada.clone());
         assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn holders_whose_checkouts_resolve_to_one_canonical_folder_are_each_refused_as_unbound() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let cy = t.lane("cy");
+        let mut cy_alone = t.read("cy", &cy);
+        let cy_denied = t.check("cy", &cy).unwrap_err();
+        assert_eq!(cy_denied.reason, unqualified());
+        assert!(t.only_unqualified("ada", &ada));
+        // A `.` part names the same components, so this spelling resolves to itself and passes
+        // [`holder_root`]; [`Config::parse`] refuses it beside ada's, so the config is built here.
+        let twin = t.root.join("lanes").join(".").join("wt-ada");
+        assert_ne!(twin.as_os_str(), ada.as_os_str());
+        // Read while ada is still validly bound, so this is the ordinary unbound reason.
+        let unknown = t.lane_path("gone");
+        let none = t.check("ada", &unknown).unwrap_err();
+        assert_eq!(
+            none.detail.as_deref(),
+            Some("it is none of the service's checkouts")
+        );
+        t.config.holders.insert("bo".into(), twin.clone());
+        for (holder, other, path) in [("ada", "bo", &ada), ("bo", "ada", &twin)] {
+            let facts = t.read(holder, path);
+            assert_eq!(
+                facts.bound,
+                Err(format!(
+                    "shares its canonical checkout {} with holder {other:?}; each holder needs \
+                     its own worktree",
+                    ada.display()
+                )),
+                "{holder}"
+            );
+            assert!(
+                !facts.worktrees.contains(&ada),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            assert_eq!(facts.checkout, None, "{holder}");
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+            assert_eq!(facts.job, Err(NO_WORKTREE.to_string()));
+            assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+            let denied = t.check(holder, path).unwrap_err();
+            // The reason echoes the path and holder the request wrote, so each is compared with
+            // those taken out.
+            assert_eq!(
+                denied
+                    .reason
+                    .replace(&path.display().to_string(), "PATH")
+                    .replace(&echo(holder), "HOLDER"),
+                none.reason
+                    .replace(&unknown.display().to_string(), "PATH")
+                    .replace(&echo("ada"), "HOLDER"),
+            );
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(detail.contains("shares its canonical checkout"), "{detail}");
+            assert!(detail.contains(&ada.display().to_string()), "{detail}");
+            assert!(detail.contains(&echo(other)), "{detail}");
+        }
+        // A third spelling of the same lane names every other holder that shares it.
+        t.config.holders.insert("di".into(), ada.join("."));
+        assert_eq!(
+            t.read("ada", &ada).bound,
+            Err(format!(
+                "shares its canonical checkout {} with holders \"bo\", \"di\"; each holder needs \
+                 its own worktree",
+                ada.display()
+            ))
+        );
+        assert_eq!(
+            t.read("di", &ada.join(".")).bound,
+            Err(format!(
+                "shares its canonical checkout {} with holders \"ada\", \"bo\"; each holder needs \
+                 its own worktree",
+                ada.display()
+            ))
+        );
+        t.config.holders.remove("di");
+        // Cy hears what it heard alone; only ada's lane has left the registered worktrees.
+        cy_alone.worktrees.retain(|tree| tree != &ada);
+        assert_eq!(t.read("cy", &cy), cy_alone);
+        assert_eq!(t.check("cy", &cy).unwrap_err(), cy_denied);
+        // With bo bound to a lane of its own, both are eligible again.
+        let bo = t.lane("bo");
+        assert!(t.only_unqualified("ada", &ada));
+        assert!(t.only_unqualified("bo", &bo));
+        assert!(t.only_unqualified("cy", &cy));
+        assert!(t.read("cy", &cy).worktrees.contains(&ada));
     }
 
     #[test]
