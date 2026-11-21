@@ -40,6 +40,10 @@
 //! driver library, same-user immutability or Ghostty timing. `heavy serve-fixture` (`demo`)
 //! shows the same fixture job through a private service from the command line, and no more.
 
+// Fixture proof only: the live acceptance of `heavy serve-fixture` under orch's outer
+// reservation; it reads process start times and free space through macOS-only modules.
+#[cfg(target_os = "macos")]
+pub mod acceptance;
 pub mod config;
 // Fixture proof only: `heavy serve-fixture`, one private service with no socket, one in-memory
 // requester and the fixture runner's fixed job, beside the macOS-only service.
