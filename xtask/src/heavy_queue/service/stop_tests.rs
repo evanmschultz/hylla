@@ -1,9 +1,10 @@
 //! A private service's stop and the scheduler's start decision, taken under one lock, over the
 //! admission tests' harness: once a stop has begun no new start begins, a stop waits for a start
 //! decision under way and names the start it decided, and a start in flight when the stop's bound
-//! runs out leaves the stop unresolved, naming that run, every later stop too. Each has its
-//! control: the same setup with no stop starts the run, and a stop with nothing in flight ends
-//! clean.
+//! runs out leaves the stop unresolved, naming that run, every later stop too, as does a stop that
+//! cannot take the lock within its bound while a take holds it, naming the run whose take it is.
+//! Each has its control: the same setup with no stop starts the run, a stop with nothing in flight
+//! ends clean, and a stop whose lock frees within its bound ends clean.
 
 use std::sync::mpsc;
 
@@ -282,4 +283,137 @@ fn a_start_in_flight_when_the_stop_times_out_leaves_the_stop_unresolved_and_name
         assert!(Instant::now() < deadline, "the scheduler never ended");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// A private service whose take holds under the service's lock until the test lets it go, and
+/// whose start hands the test the run, then holds too; nothing keeps the run's completion. The
+/// gates are the first field, so they drop first and a failing assert lets the fakes go before
+/// the service stops.
+struct HeldTakeAndStart {
+    fakes: LetGo,
+    service: PrivateService,
+    take_began: mpsc::Receiver<()>,
+    start_began: mpsc::Receiver<RunId>,
+    slots: Arc<HeldTake>,
+}
+
+fn held_take_and_start(h: &Harness) -> HeldTakeAndStart {
+    let (take_began_tx, take_began) = mpsc::channel();
+    let (take_go, take_go_rx) = mpsc::channel();
+    let slots = Arc::new(HeldTake {
+        busy: AtomicBool::new(true),
+        began: Mutex::new(take_began_tx),
+        go: Mutex::new(take_go_rx),
+    });
+    let (start_began_tx, start_began) = mpsc::channel();
+    let (start_go, start_go_rx) = mpsc::channel();
+    let mut parts = h.parts();
+    parts.slots = Arc::clone(&slots) as Arc<dyn Slots>;
+    parts.runner = Arc::new(HeldStart {
+        began: Mutex::new(start_began_tx),
+        go: Mutex::new(start_go_rx),
+        then: None,
+    });
+    let service = start_private(parts).unwrap();
+    let fakes = LetGo {
+        take: Some(take_go),
+        start: Some(start_go),
+        stopper: None,
+    };
+    HeldTakeAndStart {
+        fakes,
+        service,
+        take_began,
+        start_began,
+        slots,
+    }
+}
+
+/// Waits, within a bound, until only the service holds its shared state: the scheduler and the
+/// stop's lock thread have ended.
+fn wait_for_threads_to_end(service: &PrivateService) {
+    let deadline = Instant::now() + PATIENCE;
+    while Arc::strong_count(&service.shared) > 1 {
+        assert!(Instant::now() < deadline, "a service thread never ended");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_stop_whose_lock_a_held_take_keeps_returns_within_its_limit_unresolved() {
+    let h = Harness::unstarted(&["ada", "bo"]);
+    let mut held = held_take_and_start(&h);
+    // Submitted while the head is held, so no connection waits on the lock the take keeps; b
+    // queues behind a and must never start once the stop has begun.
+    let a = submit(&held.service, &h, "ada", "k1");
+    let b = submit(&held.service, &h, "bo", "k1");
+    held.slots.busy.store(false, Ordering::SeqCst);
+    held.take_began.recv_timeout(PATIENCE).unwrap();
+
+    let limit = Duration::from_millis(100);
+    let began = Instant::now();
+    let err = held.service.stop(limit).unwrap_err();
+    let took = began.elapsed();
+    assert!(
+        took < limit + Duration::from_secs(1),
+        "the stop took {took:?} with a limit of {limit:?}"
+    );
+    assert!(
+        err.contains("did not take the service's lock")
+            && err.contains(&format!("the start of {a} was in flight")),
+        "{err}"
+    );
+    assert_eq!(
+        held.service.stop(PATIENCE).unwrap_err(),
+        err,
+        "a later stop confirms nothing more"
+    );
+
+    // The take decided before the stop goes on to its start, as the error named.
+    held.fakes.take.take().unwrap().send(()).unwrap();
+    assert_eq!(held.start_began.recv_timeout(PATIENCE).unwrap(), a);
+    held.fakes.start.take().unwrap().send(()).unwrap();
+    wait_for_threads_to_end(&held.service);
+    // The scheduler has ended, so a take or a start of b would have been seen by now.
+    assert!(
+        held.take_began.try_recv().is_err(),
+        "{b} was taken after the stop"
+    );
+    assert!(
+        held.start_began.try_recv().is_err(),
+        "{b} started after the stop"
+    );
+}
+
+#[test]
+fn a_stop_whose_lock_frees_within_its_limit_ends_clean() {
+    let h = Harness::unstarted(&["ada"]);
+    let mut held = held_take_and_start(&h);
+    let a = submit(&held.service, &h, "ada", "k1");
+    held.slots.busy.store(false, Ordering::SeqCst);
+    held.take_began.recv_timeout(PATIENCE).unwrap();
+
+    let HeldTakeAndStart {
+        fakes,
+        service,
+        start_began,
+        ..
+    } = &mut held;
+    let (stopped_tx, stopped) = mpsc::channel();
+    // A failing assert ends the scope only once the stop returns, within its own limit.
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = stopped_tx.send(service.stop(PATIENCE));
+        });
+        assert!(
+            stopped.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the stop returned while the take held the service's lock"
+        );
+        fakes.take.take().unwrap().send(()).unwrap();
+        assert_eq!(start_began.recv_timeout(PATIENCE).unwrap(), a);
+        fakes.start.take().unwrap().send(()).unwrap();
+        assert_eq!(stopped.recv_timeout(PATIENCE).unwrap(), Ok(()));
+    });
+    held.service.stop(PATIENCE).unwrap();
+    wait_for_threads_to_end(&held.service);
 }

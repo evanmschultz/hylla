@@ -28,12 +28,13 @@
 //! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
 //! then denied and every list shows why, so a dead scheduler never accepts a run it will not start.
 //!
-//! A stop and the scheduler's start decision are taken under the service's one lock: the stop
-//! sets its flag there, and the admission checks that flag and the scheduler marks the run it will
-//! hand to the runner there, before the lock is let go. So once a stop has begun no new start
+//! The scheduler's start decision is taken under the service's one lock: the admission checks the
+//! stop flag and marks the run it will hand to the runner in flight as one step, before its take.
+//! A stop sets that flag no later than it takes the lock, so once a stop has begun no new start
 //! begins, and a start decided before it is in flight, named by the stop. A private service's
 //! stop that times out with a start in flight says so and names the run, since its child and its
-//! reap are not yet accounted for; nothing may then claim a completed stop.
+//! reap are not yet accounted for; nothing may then claim a completed stop. Its stop takes the lock
+//! within its bound too: a lock not taken in time leaves the stop unresolved in the same way.
 //!
 //! A runner's start that fails is uncertain unless the runner affirms that it attempted no spawn
 //! ([`StartError::SpawnNotAttempted`]), as when its dispatch check fails. An uncertain start, a
@@ -97,7 +98,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -654,7 +655,42 @@ fn signal_stop(shared: &Shared) -> Option<RunId> {
     in_flight(shared)
 }
 
-/// The run the scheduler is handing to the runner now, if any.
+/// [`signal_stop`] within `limit`, or why the service's lock was not taken in time.
+fn signal_stop_within(
+    shared: &Arc<Shared>,
+    limit: Duration,
+) -> std::result::Result<Option<RunId>, String> {
+    // Unlocked: an admission checks this and marks its start in flight as one step, so it is named.
+    shared.stopping.store(true, Ordering::SeqCst);
+    // std Mutex has no timed lock, so a helper takes it; late, it only re-signals, then ends.
+    let (tx, rx) = mpsc::channel();
+    let helper = Arc::clone(shared);
+    let spawned = thread::Builder::new()
+        .name("heavy-stop".into())
+        .spawn(move || {
+            let _ = tx.send(signal_stop(&helper));
+        });
+    if let Err(e) = spawned {
+        return Err(format!(
+            "the stop did not take the service's lock: it could not start the thread that takes \
+             it ({e})"
+        ));
+    }
+    match rx.recv_timeout(limit) {
+        Ok(decided) => Ok(decided),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "the stop did not take the service's lock within {}s",
+            limit.as_secs_f64()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(
+            "the stop did not take the service's lock: the thread that takes it ended with no \
+             result"
+                .into(),
+        ),
+    }
+}
+
+/// The run the scheduler is admitting or handing to the runner now, if any.
 fn in_flight(shared: &Shared) -> Option<RunId> {
     shared
         .starting
@@ -780,24 +816,43 @@ impl PrivateService {
         self.shared.lock().store.runs()
     }
 
-    /// Ends every wait without an end line and joins the scheduler within `limit`. The stop is
-    /// taken under the lock the scheduler decides each start under, so once it begins no new start
-    /// begins. An error says the scheduler panicked or did not end in time. A scheduler that did
-    /// not end is let go unjoined, so dropping the service does not wait on it either, and when a
-    /// start was in flight then, the error names that run: its child and its reap are unresolved,
-    /// since the runner may still be spawning it. A second stop gives the first one's error again,
-    /// or does nothing after a confirmed stop. Runs already handed to the runner are the runner's,
-    /// connection threads are their owner's to join, and the store stays open for
-    /// [`PrivateService::run_meta`] until the service drops.
+    /// Ends every wait without an end line and joins the scheduler within `limit`. The stop sets
+    /// the flag the scheduler checks before each start, then takes the lock within `limit`
+    /// ([`signal_stop_within`]), so once it begins no new start begins. An error says the
+    /// scheduler panicked or did not end in time, or that the lock was not taken in time. A
+    /// scheduler that did not end, or whose lock was not taken, is let go unjoined, so dropping the
+    /// service does not wait on it either, and when a start was in flight then, the error names
+    /// that run: its child and its reap are unresolved, since the runner may still be spawning it.
+    /// A second stop gives the first one's error again, or does nothing after a confirmed stop.
+    /// Runs already handed to the runner are the runner's, connection threads are their owner's to
+    /// join, and the store stays open for [`PrivateService::run_meta`] until the service drops.
     pub fn stop(&mut self, limit: Duration) -> std::result::Result<(), String> {
         if let Some(why) = &self.unconfirmed {
             return Err(why.clone());
         }
-        let decided = signal_stop(&self.shared);
+        if self.scheduler.is_none() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + limit;
+        let decided = match signal_stop_within(&self.shared, limit) {
+            Ok(decided) => decided,
+            Err(lock) => {
+                // Let go unjoined, as at the bound below, so the drop does not wait on it.
+                drop(self.scheduler.take());
+                let why = match in_flight(&self.shared) {
+                    Some(id) => format!(
+                        "{lock} while the start of {id} was in flight, so {id}'s child and its \
+                         reap are unresolved"
+                    ),
+                    None => format!("{lock}, so the scheduler's end is unconfirmed"),
+                };
+                self.unconfirmed = Some(why.clone());
+                return Err(why);
+            }
+        };
         let Some(scheduler) = self.scheduler.take() else {
             return Ok(());
         };
-        let deadline = Instant::now() + limit;
         while !scheduler.is_finished() {
             if Instant::now() >= deadline {
                 let secs = limit.as_secs_f64();
@@ -823,6 +878,10 @@ impl PrivateService {
 
 impl Drop for PrivateService {
     fn drop(&mut self) {
+        // An unconfirmed stop has set the flag already, and the lock may still be held.
+        if self.unconfirmed.is_some() {
+            return;
+        }
         let _ = stop_scheduler(&self.shared, self.scheduler.take());
     }
 }
@@ -861,7 +920,8 @@ struct Shared {
     issuer: Arc<dyn Issuer>,
     peer_uid: u32,
     status_every: Duration,
-    /// The run the scheduler is handing to the runner, and what its completion saw meanwhile.
+    /// The run the scheduler is admitting or handing to the runner, and what its completion saw
+    /// meanwhile.
     starting: Mutex<Option<Starting>>,
     inner: Mutex<Inner>,
     /// Signalled on every submit and every run state change.
@@ -1424,10 +1484,18 @@ impl Shared {
             inner = self.lock();
             match self.try_admit(&mut inner, read, facts) {
                 Admission::Start(start) => return (inner, Some(*start)),
-                Admission::Idle => return (inner, None),
-                Admission::Next => {}
+                Admission::Idle => {
+                    self.unmark_start();
+                    return (inner, None);
+                }
+                Admission::Next => self.unmark_start(),
             }
         }
+    }
+
+    /// Clears the in-flight mark [`Shared::try_admit`] sets, for a try that started nothing.
+    fn unmark_start(&self) {
+        *self.starting.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// The head and what its facts read needs, when nothing holds it and its request is kept.
@@ -1486,8 +1554,15 @@ impl Shared {
             queued,
             generation,
         } = read;
-        if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
-            return Admission::Idle;
+        {
+            // One step under the start mark's lock: a stop that sets the flag unlocked and then
+            // reads the mark either finds this run marked or was seen by this check.
+            let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
+                return Admission::Idle;
+            }
+            // The caller clears it after a try that starts nothing.
+            *starting = Some(Starting::new(id));
         }
         let current = inner.generation == generation
             && inner.queue.front() == Some(&id)
@@ -2611,9 +2686,8 @@ fn schedule(shared: &Arc<Shared>) {
         inner = guard;
         if let Some((run, done)) = admitted {
             let id = run.id;
-            // Under the service's lock, where the admission checked the stop, so a stop either
-            // came first and no start was decided, or finds this start in flight.
-            *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some(Starting::new(id));
+            // The admission marked this start in flight where it checked the stop, so a stop
+            // either came first and no start was decided, or finds this start in flight.
             drop(inner);
             // Outside the lock: the runner may report the end before it returns. A runner that
             // panics fails its run, keeps its slot held and leaves the scheduler running.
