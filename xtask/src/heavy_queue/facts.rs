@@ -38,9 +38,11 @@
 //! between the working directory and the checkout, the toolchain files). An open of a holder's
 //! folder the system refuses for lack of resources refuses the whole scan as unavailable, as
 //! resolution does; any other failed open unbinds that holder alone, and the holders sharing its
-//! canonical path are still refused with it. Aliases a fixture cannot make
-//! (a firmlink, the same volume mounted twice) are tested only through injected identities, never
-//! through a real alias.
+//! canonical path are still refused with it. A failed open supplies no handle identity, and no
+//! separate path lookup stands in for one: so when two holders name one folder by different
+//! canonical paths (a firmlink, the same volume mounted twice) and one of their opens fails, the
+//! other is not refused by identity. Aliases a fixture cannot make are tested only through
+//! injected identities, never through a real alias.
 //!
 //! A holder's `.git` is that holder's evidence alone. A read of it refused by a read budget (more
 //! nested folders than one walk holds open, more symbolic links than one read follows, more bytes
@@ -658,7 +660,8 @@ fn refuse_shared_roots(resolved: Vec<(&str, Held)>) -> Vec<(&str, Result<Authori
 /// then the detail names that path and those holders; otherwise when another's handle has the same
 /// device and inode under a different canonical path (a firmlink, a second mount of one volume),
 /// and then the detail says the match was by device and inode. A holder without a handle matches by
-/// canonical path only. Every holder of such a group is refused. Kept apart from any file system so
+/// canonical path only: a failed open supplies no identity, so an alias whose open failed leaves
+/// its partner unrefused by identity. Every holder of a group found is refused. Kept apart from any file system so
 /// a test can give two canonical paths one identity: a real alias is not made by the tests, so that
 /// case is tested only through injected identities.
 fn ambiguous_groups(holders: &[(&str, &Path, Option<Identity>)]) -> Vec<Option<String>> {
