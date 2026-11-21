@@ -382,6 +382,12 @@ impl Client {
     /// Connects to `socket` and exchanges the hello.
     pub fn connect(socket: &Path) -> Result<Self, ClientError> {
         let stream = UnixStream::connect(socket).map_err(ClientError::NoService)?;
+        Self::over(stream)
+    }
+
+    /// Exchanges the hello over `stream`, a connection to the service already made, such as one
+    /// end of a socket pair whose other end a private service serves.
+    pub fn over(stream: UnixStream) -> Result<Self, ClientError> {
         let writer = stream.try_clone().map_err(ClientError::NoService)?;
         stream
             .set_read_timeout(Some(HANDSHAKE))

@@ -88,6 +88,13 @@ impl Config {
         Ok(config)
     }
 
+    /// Runs [`Config::parse`]'s checks on a config built in code, such as the one
+    /// `heavy serve-fixture` makes for its own folders.
+    pub(super) fn checked(self) -> Result<Self, String> {
+        self.validate()?;
+        Ok(self)
+    }
+
     fn validate(&self) -> Result<(), String> {
         for (key, path) in [
             ("disk", &self.disk),
@@ -241,13 +248,13 @@ pub fn personal_tool_state_in(path: &Path) -> Option<&'static str> {
 }
 
 /// A path value is non-empty, absolute, has no `..` part and lies in no Cargo or rustup home.
-fn check_path(key: &str, path: &Path) -> Result<(), String> {
+pub(super) fn check_path(key: &str, path: &Path) -> Result<(), String> {
     check_path_with(key, path, tool_home_in)
 }
 
 /// As [`check_path`], but a path inside one installed toolchain passes
 /// ([`personal_tool_state_in`]).
-fn check_tool_path(key: &str, path: &Path) -> Result<(), String> {
+pub(super) fn check_tool_path(key: &str, path: &Path) -> Result<(), String> {
     check_path_with(key, path, personal_tool_state_in)
 }
 

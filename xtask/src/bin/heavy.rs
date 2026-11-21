@@ -1,12 +1,17 @@
 //! `heavy`: the heavy queue's thin client. It sends one request over the service's socket and
 //! turns the reply into output and an exit code; it decides nothing itself.
 //!
-//! Every command but `serve` sends the requester's credential, read from `HEAVY_CREDENTIAL`. The
-//! environment hides it no better than an argument from this user's own processes (`ps -E` shows
-//! it on macOS), and every caller here is this user; a production issuer must choose a private
-//! delivery, such as an inherited file descriptor or an owner-only file. This build has no trusted
-//! issuer, so nothing issues a credential, those commands refuse to run without one, and `serve`
-//! refuses to start.
+//! Every command but `serve` and `serve-fixture` sends the requester's credential, read from
+//! `HEAVY_CREDENTIAL`. The environment hides it no better than an argument from this user's own
+//! processes (`ps -E` shows it on macOS), and every caller here is this user; a production issuer
+//! must choose a private delivery, such as an inherited file descriptor or an owner-only file. This
+//! build has no trusted issuer, so nothing issues a credential, those commands refuse to run
+//! without one, and `serve` refuses to start.
+//!
+//! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
+//! one process it runs a private service with no socket, one in-memory requester and the fixture
+//! runner's fixed offline job, then stops it ([`xtask::heavy_queue::demo`]). Its exit codes are
+//! its own: 0 for a passed run and a confirmed stop, 64 for a config refused, 1 for anything else.
 //!
 //! Exit codes: a run's own code for an ok or failed run; 70 for a run that ended without one; 69
 //! for no service, or a service gone before the end; 75 for a result of a run not yet finished; 77
@@ -31,6 +36,7 @@ mod cli {
     use std::path::PathBuf;
     use std::process::ExitCode;
 
+    use xtask::heavy_queue::demo;
     use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
     use xtask::heavy_queue::protocol::{self, Client, ListView, Op, Reply, RunRow, exit};
@@ -45,6 +51,7 @@ mod cli {
 
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
   serve
+  serve-fixture --config <toml>     (no --socket; see serve-fixture --help)
   submit --holder <h> --key <k> --checkout <abs> [--env K=V]... -- <program> [args...]
   run    --holder <h> --key <k> --checkout <abs> [--env K=V]... [--timeout S] [--json] -- <program> [args...]
   wait   <id> [--timeout S] [--json]
@@ -53,7 +60,54 @@ mod cli {
   notices --holder <h> [--claim]
   notice-ack <event id> --holder <h> --item <board entry id>
   notice-uncertain <event id> --holder <h> --reason <text>
-Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
+Every command but serve and serve-fixture needs the requester's credential in HEAVY_CREDENTIAL.";
+
+    const SERVE_FIXTURE_HELP: &str = "\
+usage: heavy serve-fixture --config <toml>
+
+Fixture proof only. Runs one private heavy queue service in this process: no socket, no
+listener, no credential file, no board delivery and no repository job. One requester inside
+this process, with a credential minted in memory, submits the fixture runner's fixed offline
+job (a cargo build of the dependency-free hq-fixture package), reconnects over a fresh private
+connection to read that run's result, and the service is stopped. Plain heavy serve still
+refuses to start.
+
+The config takes exactly these keys, each required; any other key is refused by name:
+  state_root            an existing folder; a fresh owner-only hq-demo-<random> folder is made
+                        in it for this run's state, checkout and fixture
+  lock_root             the folder of the slot locks fable-heavy-1.lock and fable-heavy-2.lock,
+                        on the build volume
+  disk                  the mounted build volume; the empty folder hylla-build-hq-demo-<random>
+                        is made on it for the run's worktree and removed at the end
+  floor_gib             free space on disk below which nothing is admitted
+  gate_marker           the gate's marker; nothing is admitted while it exists
+  fixture_rustc         the pinned 1.99.0 toolchain's own bin/rustc
+  fixture_rustc_sha256  the reviewed SHA-256 of that rustc
+  fixture_cargo_sha256  the reviewed SHA-256 of the cargo beside it
+state_root, lock_root and disk must be canonical paths of [A-Za-z0-9/_.-] only, and no folder
+above state_root may hold a .cargo config: the fixture refuses one.
+
+Admission is the real one: the gate's marker, the mounted volume, the lock root on it and the
+floor. Under heavy-run, give lock_root a folder of your own on the volume, so this run takes no
+second real slot and never waits on its own.
+
+stdout, in order: serve-fixture: ready; serve-fixture: submitted <id>; serve-fixture: result
+<id> <state> exit <code>; serve-fixture: starts <n>; the run's output tail, each line after
+serve-fixture: | ; and serve-fixture: stopped, only once the run's child is reaped, every
+worker joined, the slot recorded free and the fresh folder and build folder removed. stderr
+names the fresh folder at the start, and what remains when a stop is not confirmed.
+
+Exit codes: 0 only for an ok run with exit 0, one start, the fixture's own Compiling line and
+a confirmed stop; 64 for a config that cannot be read or is refused; 1 for anything else. A
+stop that is not confirmed keeps the fresh folder and the build folder; a failed run with a
+clean stop keeps the fresh folder as its evidence.
+
+Interruption: no signal is handled. Ctrl-C (SIGINT) ends the command at once, with no stop and
+no cleanup. The fixture build runs in its own process group, so it gets no SIGINT; it may run
+on, or end when it next writes to its closed output. The fresh folder, the build folder and any
+slot lock the run took stay. Recover by hand: once no process of the run remains (the run's
+runs/<id>/meta.json in the fresh folder's state names the child and the slot), remove the lock's
+holder file and then its folder, as cargo xtask heavy-run --help says, then both folders.";
 
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -102,9 +156,9 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
 
     /// Runs one command; `Err` stops it before the service.
     fn run(args: &[String]) -> Result<i32, Stop> {
-        let (socket, args) = match args {
-            [flag, path, rest @ ..] if flag == "--socket" => (PathBuf::from(path), rest),
-            _ => (PathBuf::from(DEFAULT_SOCKET), args),
+        let (socket, args, socket_named) = match args {
+            [flag, path, rest @ ..] if flag == "--socket" => (PathBuf::from(path), rest, true),
+            _ => (PathBuf::from(DEFAULT_SOCKET), args, false),
         };
         let Some((command, rest)) = args.split_first() else {
             return Err("no command".into());
@@ -113,6 +167,21 @@ Every command but serve needs the requester's credential in HEAVY_CREDENTIAL.";
             "serve" => {
                 eprintln!("heavy: serve: no trusted issuer in this build");
                 Ok(exit::ERROR)
+            }
+            "serve-fixture" => {
+                if socket_named {
+                    return Err("serve-fixture uses no socket; it takes no --socket".into());
+                }
+                match rest {
+                    [help] if help == "--help" => {
+                        println!("{SERVE_FIXTURE_HELP}");
+                        Ok(0)
+                    }
+                    [flag, config] if flag == "--config" => {
+                        Ok(demo::serve_fixture(std::path::Path::new(config)))
+                    }
+                    _ => Err("serve-fixture takes --config <toml>, or --help".into()),
+                }
             }
             "submit" => {
                 let submit = parse_submit(rest)?;

@@ -2,6 +2,10 @@
 //! connection, one FIFO queue and a scheduler that hands each admitted run to a [`Runner`] once a
 //! slot is free.
 //!
+//! [`start_private`] makes the same service with no socket and no listener: its owner hands it
+//! one end of a socket pair per connection ([`PrivateService::serve_stream`]) and keeps the other,
+//! so only that process reaches it. `heavy serve-fixture` runs one this way.
+//!
 //! The service opens the run store first, which takes `serve.lock`, so only one service binds
 //! the socket and a socket file left behind is stale. Only a peer of the service's own uid is
 //! served. Neither the peer's uid nor a holder name proves who asks: every request carries a
@@ -516,9 +520,9 @@ impl Drop for Service {
 }
 
 /// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
-/// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
-/// owner-only, and starts the accept loop and the scheduler.
-pub fn start(parts: Parts) -> Result<Service> {
+/// notices a crash may have left unrecorded, reports any notices file set apart, removes the run
+/// folders no open claim keeps, and makes the state a service runs on. It starts no thread.
+fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
     let Parts {
         config,
         runner,
@@ -598,22 +602,7 @@ pub fn start(parts: Parts) -> Result<Service> {
         }
     }
 
-    let socket = state_dir.join(SOCKET_FILE);
-    // This service holds serve.lock, so a socket file here is a dead service's.
-    match fs::remove_file(&socket) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e).with_context(|| format!("cannot remove {}", socket.display()));
-        }
-    }
-    let listener =
-        UnixListener::bind(&socket).with_context(|| format!("cannot bind {}", socket.display()))?;
-    // The state folder is owner-only, so nobody else reaches the socket before this.
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("cannot make {} owner-only", socket.display()))?;
-
-    let shared = Arc::new(Shared {
+    Ok(Arc::new(Shared {
         config,
         runner,
         slots,
@@ -639,14 +628,60 @@ pub fn start(parts: Parts) -> Result<Service> {
         scheduler_up: AtomicBool::new(true),
         scheduler_stop: Mutex::new(None),
         audit,
-    });
-    let scheduler = {
-        let shared = Arc::clone(&shared);
-        thread::Builder::new()
-            .name("heavy-scheduler".into())
-            .spawn(move || schedule(&shared))
-            .context("cannot start the scheduler thread")?
-    };
+    }))
+}
+
+/// Starts the scheduler thread.
+fn spawn_scheduler(shared: &Arc<Shared>) -> Result<JoinHandle<()>> {
+    let shared = Arc::clone(shared);
+    thread::Builder::new()
+        .name("heavy-scheduler".into())
+        .spawn(move || schedule(&shared))
+        .context("cannot start the scheduler thread")
+}
+
+/// Tells the scheduler and every waiter to stop.
+fn signal_stop(shared: &Shared) {
+    shared.stopping.store(true, Ordering::SeqCst);
+    // Under the lock, so no waiter checks the flag and then misses this wake-up.
+    let _inner = shared.lock();
+    shared.changed.notify_all();
+}
+
+/// Stops the scheduler and joins it: a scheduler that panicked is an error.
+fn stop_scheduler(
+    shared: &Shared,
+    scheduler: Option<JoinHandle<()>>,
+) -> std::result::Result<(), String> {
+    signal_stop(shared);
+    match scheduler {
+        Some(scheduler) => scheduler
+            .join()
+            .map_err(|_| "the scheduler thread panicked".to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
+/// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
+/// owner-only, and starts the scheduler and the accept loop.
+pub fn start(parts: Parts) -> Result<Service> {
+    let shared = open_shared(parts)?;
+    let socket = shared.config.state_dir.join(SOCKET_FILE);
+    // This service holds serve.lock, so a socket file here is a dead service's.
+    match fs::remove_file(&socket) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot remove {}", socket.display()));
+        }
+    }
+    let listener =
+        UnixListener::bind(&socket).with_context(|| format!("cannot bind {}", socket.display()))?;
+    // The state folder is owner-only, so nobody else reaches the socket before this.
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("cannot make {} owner-only", socket.display()))?;
+    let scheduler = spawn_scheduler(&shared)?;
     let accept = {
         let shared = Arc::clone(&shared);
         thread::Builder::new()
@@ -656,12 +691,7 @@ pub fn start(parts: Parts) -> Result<Service> {
     let accept = match accept {
         Ok(accept) => accept,
         Err(e) => {
-            shared.stopping.store(true, Ordering::SeqCst);
-            {
-                let _inner = shared.lock();
-                shared.changed.notify_all();
-            }
-            let _ = scheduler.join();
+            let _ = stop_scheduler(&shared, Some(scheduler));
             let _ = fs::remove_file(&socket);
             return Err(e).context("cannot start the accept thread");
         }
@@ -675,6 +705,93 @@ pub fn start(parts: Parts) -> Result<Service> {
         accept: Some(accept),
         scheduler: Some(scheduler),
     })
+}
+
+/// A service with no socket and no listener: it serves only the connected streams its owner hands
+/// it ([`PrivateService::serve_stream`]), each one end of a socket pair whose other end the owner
+/// keeps, so no other process can reach it. Dropping it stops it.
+pub struct PrivateService {
+    shared: Arc<Shared>,
+    scheduler: Option<JoinHandle<()>>,
+}
+
+/// Opens the state as [`start`] does, then starts the scheduler; nothing is bound and no listener
+/// runs.
+pub fn start_private(parts: Parts) -> Result<PrivateService> {
+    let shared = open_shared(parts)?;
+    let scheduler = spawn_scheduler(&shared)?;
+    shared.audit.write(
+        "serving",
+        json!({ "pid": std::process::id(), "private": true }),
+    );
+    Ok(PrivateService {
+        shared,
+        scheduler: Some(scheduler),
+    })
+}
+
+impl PrivateService {
+    /// Serves `stream` on its own thread, as the accept loop serves a connection, and returns that
+    /// thread. The owner made `stream` as one end of a socket pair and holds the other, so the
+    /// peer is this process: the peer is recorded as this process and its uid, not read from the
+    /// kernel.
+    pub fn serve_stream(&self, stream: UnixStream) -> io::Result<JoinHandle<()>> {
+        let shared = Arc::clone(&self.shared);
+        let peer_pid = i32::try_from(std::process::id()).ok();
+        thread::Builder::new()
+            .name("heavy-conn".into())
+            .spawn(move || {
+                let peer_uid = shared.peer_uid;
+                serve_session(&shared, stream, peer_uid, peer_pid);
+            })
+    }
+
+    /// Run `id`'s record as the store holds it now.
+    pub fn run_meta(&self, id: RunId) -> Result<Option<Meta>> {
+        self.shared.lock().store.meta(id)
+    }
+
+    /// Where run `id`'s merged output goes.
+    pub fn output_path(&self, id: RunId) -> PathBuf {
+        self.shared.lock().store.output_path(id)
+    }
+
+    /// Every run in the store, oldest id first.
+    pub fn runs(&self) -> Result<Vec<Meta>> {
+        self.shared.lock().store.runs()
+    }
+
+    /// Ends every wait without an end line and joins the scheduler within `limit`, so no run
+    /// starts after it; an error says the scheduler panicked or did not end in time. A scheduler
+    /// that did not end is let go unjoined, so dropping the service does not wait on it either. A
+    /// second stop does nothing. Runs already handed to the runner are the runner's, connection
+    /// threads are their owner's to join, and the store stays open for
+    /// [`PrivateService::run_meta`] until the service drops.
+    pub fn stop(&mut self, limit: Duration) -> std::result::Result<(), String> {
+        signal_stop(&self.shared);
+        let Some(scheduler) = self.scheduler.take() else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + limit;
+        while !scheduler.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the scheduler thread did not end within {}s",
+                    limit.as_secs()
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        scheduler
+            .join()
+            .map_err(|_| "the scheduler thread panicked".to_string())
+    }
+}
+
+impl Drop for PrivateService {
+    fn drop(&mut self) {
+        let _ = stop_scheduler(&self.shared, self.scheduler.take());
+    }
 }
 
 /// What a run's completion did while the runner's start was under way, which decides whether a
@@ -2533,6 +2650,12 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream) {
         );
         return;
     }
+    serve_session(shared, stream, peer_uid, peer_pid);
+}
+
+/// Serves one connection whose peer is known: the hello, then one request at a time until the
+/// peer closes its end.
+fn serve_session(shared: &Arc<Shared>, stream: UnixStream, peer_uid: u32, peer_pid: Option<i32>) {
     if stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err() {
         return;
     }

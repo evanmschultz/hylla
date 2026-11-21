@@ -5,7 +5,9 @@
 //!
 //! This build has no production issuer, so `heavy serve` refuses to start and no live service
 //! exists to ask. Nothing public here mints a credential an issuer accepts: tests bring their own
-//! issuer, outside the shipping library.
+//! issuer, outside the shipping library. The one issuer the library holds is private to
+//! `heavy serve-fixture` (`demo`): it accepts only the one credential it minted in memory for its
+//! own in-process requester, and its service has no socket, so no other process can present it.
 
 use std::fmt;
 

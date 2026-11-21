@@ -26,11 +26,22 @@
 //!    sets `test = false` in `xtask/Cargo.toml`, so no default test run or product gate selects
 //!    it. All six cases are required: the result must read 6 passed, 0 ignored. With
 //!    `HQ_FIXTURE_RUSTC` unset each case fails and says why; none passes without it.
+//! 4. `cargo clippy --locked -p xtask --test heavy_serve_fixture -- -D warnings`, then
+//!    `cargo test --locked -p xtask --test heavy_serve_fixture -- --nocapture`, by name, with
+//!    `HQ_FIXTURE_RUSTC` as above and `HQ_FIXTURE_VOLUME` naming the mounted build volume: it runs
+//!    the built `heavy serve-fixture` (`demo`) with an owned lock root and state folder in a
+//!    temporary folder on that volume, under the real admission checks. That target sets
+//!    `test = false` too; all three cases are required.
 //!
 //! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
-//! driver library, same-user immutability or Ghostty timing.
+//! driver library, same-user immutability or Ghostty timing. `heavy serve-fixture` (`demo`)
+//! shows the same fixture job through a private service from the command line, and no more.
 
 pub mod config;
+// Fixture proof only: `heavy serve-fixture`, one private service with no socket, one in-memory
+// requester and the fixture runner's fixed job, beside the macOS-only service.
+#[cfg(target_os = "macos")]
+pub mod demo;
 // The production facts reader implements the macOS-only service's trait.
 #[cfg(target_os = "macos")]
 pub mod facts;

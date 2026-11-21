@@ -195,7 +195,8 @@
 //! with the fixed reason.
 //!
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
-//! service exists, so only tests construct it.
+//! service exists. Tests construct it, and so does `heavy serve-fixture` (`demo`), fixture-only,
+//! for a private service with no socket over the worktree it makes itself.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};

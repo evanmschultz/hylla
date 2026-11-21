@@ -16,6 +16,14 @@ name = "heavy_queue_fixture"
 path = "tests/heavy_queue_fixture.rs"
 test = false
 
+# `heavy serve-fixture` run as an operator runs it: it needs `HQ_FIXTURE_RUSTC` and
+# `HQ_FIXTURE_VOLUME`, so no default test run selects it; it runs by name (see
+# `src/heavy_queue/mod.rs`, "Verification").
+[[test]]
+name = "heavy_serve_fixture"
+path = "tests/heavy_serve_fixture.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 # The constitution document's typed, exact parse (`deny_unknown_fields`); already in the workspace graph.
