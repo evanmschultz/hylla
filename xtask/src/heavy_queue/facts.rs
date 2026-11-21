@@ -26,14 +26,19 @@
 //!
 //! A holder's `.git` is that holder's evidence alone. A read of it refused by a read budget (more
 //! nested folders than one walk holds open, more symbolic links than one read follows, more bytes
-//! than one read takes) or by any other refusal of that one file leaves that holder unproven: it is
-//! not registered, so its requests are refused as a missing registration is, and only its own
-//! denial's operator detail names which refusal it was. Every other requester's facts, reasons and
-//! details stay as they are. A missing `.git`, or one that names no admin folder or another one,
-//! is plainly not registered, with no diagnostic. What all holders share (the common folder, its
-//! `worktrees` listing and its bounds, an admin folder's `gitdir` and `commondir`, the recheck
-//! of the held folders, and the bare layout's main checkout) still refuses the whole scan when it
-//! cannot be trusted. No limit is changed by this.
+//! than one read takes) or by any other refusal of that one file, save a lack of system
+//! resources, leaves that holder unproven: it is not registered, so its requests are refused as
+//! a missing registration is, and only its own denial's operator detail names which refusal it
+//! was. Every other requester's facts, reasons and details stay as they are. A missing `.git`,
+//! or one that names no admin folder or another one, is plainly not registered, with no
+//! diagnostic. What all holders share (the common folder, its `worktrees` listing and its bounds,
+//! an admin folder's `gitdir` and `commondir`, the recheck of the held folders, and the bare
+//! layout's main checkout) still refuses the whole scan when it cannot be trusted. So does a read
+//! of a holder's `.git` that the system refuses for lack of resources (`EMFILE`, `ENFILE`,
+//! `ENOMEM`): that says nothing about the holder, so the scan is reported unavailable. In the bare
+//! layout, main's own `.git` left unproven by any refusal refuses the whole scan, since main's
+//! registration is every holder's evidence. The holder-local depth, link and byte limits are as
+//! above.
 //!
 //! Limit: the metadata files inside the authorized roots are mutable inputs owned by the same
 //! user as the service. A writer with that user's rights can register or unregister a holder's
@@ -782,12 +787,32 @@ struct Admin {
 /// read of a holder's `.git` holds at once ([`registered`]), apart from the admin handles above.
 /// When `limits.walk`, another read budget, or any other refusal of that one read leaves a
 /// holder's `.git` unproven, the holder goes to [`Scan::unproven`] and nothing else is refused;
-/// its admin folder still counts in the final check.
+/// its admin folder still counts in the final check. A read the system refuses for lack of
+/// resources refuses the whole scan instead ([`scan_unavailable`]).
 fn registrations<'a>(
     listed: &File,
     common: &Authorized,
     checkouts: &[&'a Authorized],
     limits: ScanLimits,
+) -> Result<Scan<'a>, String> {
+    registrations_with(
+        listed,
+        common,
+        checkouts,
+        limits,
+        &read_bounded_string_within,
+    )
+}
+
+/// [`registrations`], reading each holder's `.git` with `read_dot_git`. Production passes
+/// [`read_bounded_string_within`]; a test passes a read that fails with an injected error, so the
+/// system's resource errors are checked without exhausting anything.
+fn registrations_with<'a>(
+    listed: &File,
+    common: &Authorized,
+    checkouts: &[&'a Authorized],
+    limits: ScanLimits,
+    read_dot_git: &DotGitRead,
 ) -> Result<Scan<'a>, String> {
     let root = Root::common(&common.canonical);
     let listed_at = opened_path(listed).map_err(|e| {
@@ -832,7 +857,7 @@ fn registrations<'a>(
             shown,
             folder,
         };
-        match registered(&admin, checkouts, limits.walk)? {
+        match registered(&admin, checkouts, limits.walk, read_dot_git)? {
             Registration::Registered(tree) => entries.push((admin, tree)),
             Registration::NotRegistered => unused.push(admin.folder),
             Registration::HolderUnproven { tree, why } => {
@@ -964,17 +989,22 @@ fn owner_of(file: &File) -> io::Result<libc::uid_t> {
 /// it proves nothing either way. The read holds at most `walk` folder handles at once, follows at
 /// most [`LINKS_MAX`] links and takes at most [`READ_MAX`] bytes; a refusal by one of these
 /// budgets ([`ReadLimit`]) or by any other check of that one file (a second name, not a regular
-/// file, a link out of the checkout, not UTF-8, an error of the system) concerns that holder
-/// alone. The diagnostic ([`unproven_dot_git`]) names only that `.git`'s path in the operator's
-/// configured checkout and which refusal it was, so the operator tells it from a missing pointer.
+/// file, a link out of the checkout, not UTF-8, an error of the system other than a lack of
+/// resources) concerns that holder alone. The diagnostic ([`unproven_dot_git`]) names only that
+/// `.git`'s path in the operator's configured checkout and which refusal it was, so the operator
+/// tells it from a missing pointer.
 ///
 /// An error, which refuses the whole scan: a `gitdir` that cannot be read, a link there among
 /// them, naming only its path inside the common folder. That file is evidence every holder's
-/// registration shares.
+/// registration shares. A read of the checkout's `.git` the system refuses for lack of resources
+/// ([`scan_unavailable`]) is an error too: it proves nothing about that holder, so the text
+/// ([`no_resources`]) says the scan is unavailable. `read_dot_git` reads that `.git`
+/// ([`registrations_with`]).
 fn registered<'a>(
     admin: &Admin,
     checkouts: &[&'a Authorized],
     walk: usize,
+    read_dot_git: &DotGitRead,
 ) -> Result<Registration<'a>, String> {
     let admins = &admin.paths;
     let gitdir = admin.shown.join("gitdir");
@@ -996,9 +1026,10 @@ fn registered<'a>(
         return Ok(Registration::NotRegistered);
     };
     let dot_git = tree.given.join(".git");
-    let back = match read_bounded_string_within(&dot_git, Root::worktree(&tree.given), walk) {
+    let back = match read_dot_git(&dot_git, Root::worktree(&tree.given), walk) {
         Ok(back) => back,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Registration::NotRegistered),
+        Err(e) if scan_unavailable(&e) => return Err(no_resources(&dot_git, &e)),
         Err(e) => {
             return Ok(Registration::HolderUnproven {
                 tree,
@@ -1048,6 +1079,38 @@ fn unproven_dot_git(dot_git: &Path, e: &io::Error, walk: usize) -> String {
         None => format!("{shown} cannot be read ({e}), so no registration is proven"),
     };
     cut_to(&text, UNREADABLE_ENTRY_MAX)
+}
+
+/// How a registration scan reads a holder's `.git`: its path, the checkout it lies in, and the
+/// walk's folder handle bound. Production reads with [`read_bounded_string_within`].
+type DotGitRead = dyn for<'p, 'r> Fn(&'p Path, Root<'r>, usize) -> io::Result<String>;
+
+/// Whether the system refused a read for lack of resources (`EMFILE`, `ENFILE`, `ENOMEM`), which
+/// says nothing about the file read, so a registration scan that meets it is unavailable.
+fn scan_unavailable(e: &io::Error) -> bool {
+    resource_name(e).is_some()
+}
+
+/// The name of the resource error `e` is, when it is one ([`scan_unavailable`]).
+fn resource_name(e: &io::Error) -> Option<&'static str> {
+    match e.raw_os_error()? {
+        libc::EMFILE => Some("EMFILE"),
+        libc::ENFILE => Some("ENFILE"),
+        libc::ENOMEM => Some("ENOMEM"),
+        _ => None,
+    }
+}
+
+/// The refusal of a whole registration scan whose read of the holder's `.git` at `dot_git`, in
+/// the operator's configured checkout, the system refused for lack of resources
+/// ([`scan_unavailable`]). It names that path and the error's name, for the operator alone.
+fn no_resources(dot_git: &Path, e: &io::Error) -> String {
+    format!(
+        "{} cannot be read, the system lacking the resources ({}), so the registration scan is \
+         unavailable and no registration is proven",
+        dot_git.display(),
+        resource_name(e).unwrap_or("a resource error")
+    )
 }
 
 /// The main checkout's held admin folder `admin` has a `commondir`, read from its handle
@@ -1744,14 +1807,21 @@ fn look_inside<T>(
 
 /// `root`'s folder, canonical: the one folder a walk starts from.
 fn resolved(root: Root<'_>) -> io::Result<PathBuf> {
-    let dir = root
-        .dir
-        .canonicalize()
-        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))?;
+    let dir = root.dir.canonicalize().map_err(|e| unresolved(root, e))?;
     if root.pinned && dir != root.dir {
         return Err(leaves_root(root));
     }
     Ok(dir)
+}
+
+/// Why `root` cannot be resolved. A resource error ([`scan_unavailable`]) keeps its errno, so
+/// the scan reports it unavailable rather than blaming the holder whose checkout was resolved.
+fn unresolved(root: Root<'_>, e: io::Error) -> io::Error {
+    if scan_unavailable(&e) {
+        e
+    } else {
+        io::Error::other(format!("{} cannot be resolved ({e})", root.name))
+    }
 }
 
 /// An open handle on `dir`, the canonical `root`, once the path the system holds for it
@@ -3542,6 +3612,38 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_layouts_main_dot_git_left_unproven_refuses_every_requester_until_restored() {
+        let mut t = bare_tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        assert!(t.only_unqualified("ada", &ada));
+        // A second name leaves main's `.git` unproven, a refusal that would concern a holder alone;
+        // in the bare layout main's registration is every holder's evidence.
+        let dot_git = t.main.join(".git");
+        let second = t.main.join("second-dot-git");
+        fs::hard_link(&dot_git, &second).unwrap();
+        let unproven = format!(
+            "{} cannot be read (it has more than one link",
+            dot_git.display()
+        );
+        let no_main = format!("so {} is no main checkout", t.main.display());
+        for (holder, lane) in [("ada", &ada), ("bo", &bo)] {
+            let detail = t.denied_unread(holder, lane);
+            assert!(detail.contains(&unproven), "{holder}: {detail}");
+            assert!(
+                detail.contains("no registration is proven"),
+                "{holder}: {detail}"
+            );
+            assert!(detail.contains(&no_main), "{holder}: {detail}");
+            assert!(!detail.contains("second-dot-git"), "{holder}: {detail}");
+        }
+        // Restored, the refusal clears.
+        fs::remove_file(&second).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+        assert!(t.only_unqualified("bo", &bo));
+    }
+
+    #[test]
     fn an_outside_tree_and_admin_folder_that_name_each_other_are_not_counted_whatever_lies_there() {
         let mut t = tree();
         let ada = t.lane("ada");
@@ -3712,9 +3814,19 @@ mod tests {
         checkouts: &[Authorized],
         limits: ScanLimits,
     ) -> Result<Scanned, String> {
+        scanned_with(common, checkouts, limits, &read_bounded_string_within)
+    }
+
+    /// [`scanned_within`], reading each holder's `.git` with `read_dot_git`.
+    fn scanned_with(
+        common: &Authorized,
+        checkouts: &[Authorized],
+        limits: ScanLimits,
+        read_dot_git: &DotGitRead,
+    ) -> Result<Scanned, String> {
         let checkouts: Vec<&Authorized> = checkouts.iter().collect();
         let listed = listed_worktrees(common);
-        let scan = registrations(&listed, common, &checkouts, limits)?;
+        let scan = registrations_with(&listed, common, &checkouts, limits, read_dot_git)?;
         let mut held: Vec<PathBuf> = scan
             .entries
             .into_iter()
@@ -4700,6 +4812,106 @@ mod tests {
         assert_eq!(
             scanned_within(&common, &checkouts, limits),
             Ok((both, Vec::new()))
+        );
+    }
+
+    /// A read of `.git` that fails at `at` with `error()` and reads every other path as production
+    /// does, so a test meets the system's errors without making them.
+    fn failing_at(
+        at: PathBuf,
+        error: impl Fn() -> io::Error,
+    ) -> impl Fn(&Path, Root<'_>, usize) -> io::Result<String> {
+        move |path: &Path, root: Root<'_>, handles: usize| {
+            if path == at.as_path() {
+                Err(error())
+            } else {
+                read_bounded_string_within(path, root, handles)
+            }
+        }
+    }
+
+    #[test]
+    fn a_holders_dot_git_read_short_of_system_resources_makes_the_whole_scan_unavailable() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
+        let dot_git = bo.join(".git");
+        let shown = dot_git.display().to_string();
+        for (errno, name) in [
+            (libc::EMFILE, "EMFILE"),
+            (libc::ENFILE, "ENFILE"),
+            (libc::ENOMEM, "ENOMEM"),
+        ] {
+            let e = io::Error::from_raw_os_error(errno);
+            assert!(scan_unavailable(&e), "{name}");
+            let read = failing_at(dot_git.clone(), move || io::Error::from_raw_os_error(errno));
+            // Not bo unproven with ada registered alone: the whole scan is refused.
+            let why = scanned_with(&common, &checkouts, SCAN_LIMITS, &read).unwrap_err();
+            assert_eq!(why, no_resources(&dot_git, &e), "{name}");
+            assert!(why.contains(&shown), "{name}: {why}");
+            assert!(why.contains(name), "{name}: {why}");
+            assert!(
+                why.contains("the registration scan is unavailable"),
+                "{name}: {why}"
+            );
+        }
+        // Without an injected error, both register.
+        assert_eq!(
+            scanned_within(&common, &checkouts, SCAN_LIMITS),
+            Ok((vec![ada, bo], Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_resource_error_resolving_a_root_keeps_its_errno_and_any_other_is_wrapped() {
+        let root = Root::checkout(Path::new("/nowhere"));
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            let e = unresolved(root, io::Error::from_raw_os_error(errno));
+            assert_eq!(e.raw_os_error(), Some(errno));
+            assert!(scan_unavailable(&e));
+        }
+        let e = unresolved(root, io::Error::from_raw_os_error(libc::EACCES));
+        assert_eq!(e.raw_os_error(), None);
+        assert!(!scan_unavailable(&e));
+        assert!(
+            e.to_string()
+                .starts_with("the checkout cannot be resolved ("),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn an_injected_holder_local_dot_git_error_leaves_that_holder_unproven_and_the_other_registered()
+    {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
+        let dot_git = bo.join(".git");
+        type MakeError = fn() -> io::Error;
+        let errors: [(&str, MakeError); 2] = [
+            ("the walk bound", walk_too_deep),
+            ("EACCES", || io::Error::from_raw_os_error(libc::EACCES)),
+        ];
+        for (name, error) in errors {
+            let e = error();
+            assert!(!scan_unavailable(&e), "{name}");
+            let read = failing_at(dot_git.clone(), error);
+            assert_eq!(
+                scanned_with(&common, &checkouts, SCAN_LIMITS, &read),
+                Ok((
+                    vec![ada.clone()],
+                    vec![(bo.clone(), unproven_dot_git(&dot_git, &e, WALK_HANDLES_MAX))]
+                )),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            scanned_within(&common, &checkouts, SCAN_LIMITS),
+            Ok((vec![ada, bo], Vec::new()))
         );
     }
 
