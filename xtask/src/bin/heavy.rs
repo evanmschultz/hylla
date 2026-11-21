@@ -1,17 +1,23 @@
 //! `heavy`: the heavy queue's thin client. It sends one request over the service's socket and
 //! turns the reply into output and an exit code; it decides nothing itself.
 //!
-//! Every command but `serve` and `serve-fixture` sends the requester's credential, read from
-//! `HEAVY_CREDENTIAL`. The environment hides it no better than an argument from this user's own
-//! processes (`ps -E` shows it on macOS), and every caller here is this user; a production issuer
-//! must choose a private delivery, such as an inherited file descriptor or an owner-only file. This
-//! build has no trusted issuer, so nothing issues a credential, those commands refuse to run
-//! without one, and `serve` refuses to start.
+//! Every command but `serve`, `serve-fixture` and `accept` sends the requester's credential,
+//! read from `HEAVY_CREDENTIAL`. The environment hides it no better than an argument from this
+//! user's own processes (`ps -E` shows it on macOS), and every caller here is this user; a
+//! production issuer must choose a private delivery, such as an inherited file descriptor or an
+//! owner-only file. This build has no trusted issuer, so nothing issues a credential, those
+//! commands refuse to run without one, and `serve` refuses to start.
 //!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
 //! runner's fixed offline job, then stops it ([`xtask::heavy_queue::demo`]). Its exit codes are
 //! its own: 0 for a passed run and a confirmed stop, 64 for a config refused, 1 for anything else.
+//!
+//! `accept --reservation <slot folder> --line <holder line>` is the operator's live acceptance of
+//! `serve-fixture` under orch's reservation ([`xtask::heavy_queue::acceptance::run_accept`]): it
+//! runs only as the pinned install orch made, takes its pins from that install, only reads the
+//! reservation and prints one final line. Its exit codes are its own: 0 for COMPLETED, 1 for
+//! UNRESOLVED, 64 for REFUSED.
 //!
 //! Exit codes: a run's own code for an ok or failed run; 70 for a run that ended without one; 69
 //! for no service, or a service gone before the end; 75 for a result of a run not yet finished; 77
@@ -36,6 +42,7 @@ mod cli {
     use std::path::PathBuf;
     use std::process::ExitCode;
 
+    use xtask::heavy_queue::acceptance::{self, AcceptArgs, AcceptEnd};
     use xtask::heavy_queue::demo;
     use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
@@ -52,6 +59,9 @@ mod cli {
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
   serve
   serve-fixture --config <toml>     (no --socket; see serve-fixture --help)
+  accept --reservation <slot folder> --line <holder line>
+                                    (no --socket; orch's live acceptance of serve-fixture under
+                                    a reservation it holds; see accept --help)
   submit --holder <h> --key <k> --checkout <abs> [--env K=V]... -- <program> [args...]
   run    --holder <h> --key <k> --checkout <abs> [--env K=V]... [--timeout S] [--json] -- <program> [args...]
   wait   <id> [--timeout S] [--json]
@@ -60,7 +70,8 @@ mod cli {
   notices --holder <h> [--claim]
   notice-ack <event id> --holder <h> --item <board entry id>
   notice-uncertain <event id> --holder <h> --reason <text>
-Every command but serve and serve-fixture needs the requester's credential in HEAVY_CREDENTIAL.";
+Every command but serve, serve-fixture and accept needs the requester's credential in
+HEAVY_CREDENTIAL.";
 
     const SERVE_FIXTURE_HELP: &str = "\
 usage: heavy serve-fixture --config <toml>
@@ -114,6 +125,39 @@ they are, and tell orch the demo's run ID (printed after 'submitted') and the fr
 path (printed on stderr at start). Only orch releases a shared builder lock by hand, after
 proving the exact run, its child's identity and its end, and that the lock still holds this
 run's exact line; what cannot be proved stays held.";
+
+    const ACCEPT_HELP: &str = "\
+usage: heavy accept --reservation <slot folder> --line <holder line>
+
+The operator's live acceptance of serve-fixture: it runs heavy serve-fixture once, under the
+real admission checks, beside a builder slot orch holds, and checks what it did and left.
+
+Orch prepares everything first. Orch takes one builder slot by hand: --reservation is that slot's
+folder, exactly /Volumes/HyllaBuild/<fable-heavy-1.lock or fable-heavy-2.lock>, and --line is the
+exact line its holder file reads. Orch installs this heavy as
+/Volumes/HyllaBuild/hq-operator/<its SHA-256>/heavy, with pins.toml beside it; run that path.
+The command takes no other flag, hash or config, and refuses anything else by name.
+
+It only reads the reservation: it never writes, renames or removes it, on any exit. The slot
+stays held for orch on every exit, completed or not. Everything the run makes goes in one
+evidence folder on the volume, hq-serve-fixture-<16 hex digits of the line's SHA-256>.
+
+stdout's last line is the result, with its exit code:
+  heavy accept: COMPLETED; tell orch <evidence folder>     exit 0
+      serve-fixture passed every check and its work was removed; the folder keeps only its
+      records. Tell orch the folder: orch reads it, releases the slot and removes the folder.
+  heavy accept: UNRESOLVED; tell orch <evidence folder>    exit 1
+      the run is not shown completed; each reason is on stderr before this line, and the folder
+      keeps everything. Touch nothing and tell orch the folder.
+  heavy accept: REFUSED: <why>; nothing was made           exit 64
+      a check failed before anything was made: an argument, this binary's install or pins, the
+      build volume, the reservation, the gate's marker, free space, the pinned toolchain, or an
+      evidence folder of this line already there.
+
+Interruption: no signal is handled. Ctrl-C is not a clean stop: it ends this command at once,
+with no record of the outcome, while serve-fixture runs on in its own process group. Touch
+nothing, not the slot, the evidence folder or the build folder, and tell orch the evidence
+folder's path (on stderr at the start).";
 
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -188,6 +232,28 @@ run's exact line; what cannot be proved stays held.";
                     }
                     _ => Err("serve-fixture takes --config <toml>, or --help".into()),
                 }
+            }
+            "accept" => {
+                let end = if socket_named {
+                    AcceptEnd::Refused("accept uses no socket; it takes no --socket".into())
+                } else {
+                    match acceptance::parse_accept(rest) {
+                        Ok(AcceptArgs::Help) => {
+                            println!("{ACCEPT_HELP}");
+                            return Ok(0);
+                        }
+                        Ok(AcceptArgs::Run { reservation, line }) => {
+                            acceptance::run_accept(reservation, line)
+                        }
+                        Err(why) => AcceptEnd::Refused(why),
+                    }
+                };
+                let code = acceptance::report(
+                    &end,
+                    &mut std::io::stdout().lock(),
+                    &mut std::io::stderr().lock(),
+                );
+                Ok(code)
             }
             "submit" => {
                 let submit = parse_submit(rest)?;

@@ -41,7 +41,8 @@
 //! shows the same fixture job through a private service from the command line, and no more.
 
 // Fixture proof only: the live acceptance of `heavy serve-fixture` under orch's outer
-// reservation; it reads process start times and free space through macOS-only modules.
+// reservation, run by `heavy accept` and the `heavy_serve_fixture` target; it reads process start
+// times and free space through macOS-only modules.
 #[cfg(target_os = "macos")]
 pub mod acceptance;
 pub mod config;

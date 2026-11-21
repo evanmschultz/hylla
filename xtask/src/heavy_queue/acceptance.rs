@@ -1,16 +1,27 @@
 //! **Fixture proof only.** The live acceptance of `heavy serve-fixture` as an operator runs it:
 //! the built `heavy` binary with a config of its own, a private service with no socket, one
 //! in-memory requester and the fixture runner's fixed offline job, under the real admission
-//! checks. It lives in the library so its checks and records have one home that the live case of
-//! the `heavy_serve_fixture` test target calls; it takes plain values and reads no variable. The
-//! cases that check those checks and records alone are unit tests at the end of this file; the
-//! cases that run the built `heavy` stay in that target.
+//! checks. It lives in the library so its checks and records have one home for both of its
+//! callers: the operator entry `heavy accept` ([`run_accept`]) and the live case of the
+//! `heavy_serve_fixture` test target ([`run_live`]). It takes plain values and reads no
+//! variable. The cases that check those checks and records alone are unit tests at the end of this
+//! file; the cases that run the built `heavy` stay in that target.
+//!
+//! # The operator entry
+//!
+//! `heavy accept` chooses its pins itself and takes none from the operator. The binary it runs is
+//! its own: its canonical path must be exactly `<INSTALL_ROOT>/<64 hex digits>/heavy`, and the
+//! SHA-256 of its bytes must be that folder's name. Its pins come only from `pins.toml` in that
+//! folder, which orch writes: exactly `fixture_rustc`, `fixture_rustc_sha256` and
+//! `fixture_cargo_sha256`, each required. A missing file or key is a refusal, never a digest the
+//! run measures itself. Its volume is [`BUILD_VOLUME`], whose canonical path must be itself. It
+//! then takes the same path as the test target's live case, and prints one final line.
 //!
 //! # The outer reservation
 //!
 //! Orch takes one real builder slot by hand before the live run and names it: the reservation is
 //! that slot's folder, exactly `<volume>/<one of heavy_run::LOCK_DIRS>`, and the line is the one
-//! its holder file carries. [`run_live`] refuses any other path, either value missing, and a
+//! its holder file carries. The live run refuses any other path, either value missing, and a
 //! holder file that does not read exactly that line (with at most one trailing newline), before it
 //! makes anything, and reads the holder again right before the first thing is made. It only reads
 //! the reservation: every write, link and remove here goes through [`Scratch`], which refuses any
@@ -30,8 +41,8 @@
 //! whole (a temp file, fsync, a hard link into place that fails on a name already there, the temp
 //! name removed, then a fsync of the folder) and never written over:
 //!
-//! - `intent.json`, before the launch: the reservation, the line, the calling test's pid and start
-//!   time, the config path and the planned state root;
+//! - `intent.json`, before the launch: the reservation, the line, the caller (`heavy accept` or
+//!   `test`) and its pid and start time, the config path and the planned state root;
 //! - `identity.json`, after the spawn: heavy's pid and its start time from `proc_pidinfo`. A
 //!   death between the spawn and this record leaves the run uncertain, never "not started";
 //! - `heavy-reap.json`, as soon as the wait on heavy returns its end and before any of its output
@@ -63,14 +74,17 @@
 //! releases the reservation and removes the folder. An unresolved run keeps everything.
 //!
 //! The pinned rustc is the exact installed 1.99.0 toolchain's own `bin/rustc`, never a rustup
-//! proxy. The reviewed digests are the ones given when set, else the run computes them from the
-//! binaries it chose, and is then its own reviewer.
+//! proxy. Under `heavy accept` the reviewed digests are orch's pins, required, and the run never
+//! computes them. Under the test target they are the ones given when set, else the run computes
+//! them from the binaries it chose, and is then its own reviewer: fixture evidence only.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -108,6 +122,24 @@ const IDENTITY: &str = "identity.json";
 const HEAVY_REAP: &str = "heavy-reap.json";
 /// The outcome record's name.
 const OUTCOME: &str = "outcome.json";
+/// Where orch installs the pinned `heavy` that `heavy accept` runs from: each install is
+/// `<INSTALL_ROOT>/<the SHA-256 of its bytes>/heavy`.
+pub const INSTALL_ROOT: &str = "/Volumes/HyllaBuild/hq-operator";
+/// The binary's name in its install folder.
+const INSTALLED_NAME: &str = "heavy";
+/// The pins file orch writes beside the installed binary.
+pub const PINS_FILE: &str = "pins.toml";
+/// Exactly the keys of [`PINS_FILE`], each required.
+const PIN_KEYS: [&str; 3] = [
+    "fixture_rustc",
+    "fixture_rustc_sha256",
+    "fixture_cargo_sha256",
+];
+/// `heavy accept`'s exit codes: a completed run, an unresolved one, and a refusal before
+/// anything was made.
+pub const ACCEPT_COMPLETED: i32 = 0;
+pub const ACCEPT_UNRESOLVED: i32 = 1;
+pub const ACCEPT_REFUSED: i32 = 64;
 /// The longest the live run waits on one serve-fixture run; past it, it keeps everything and
 /// records the run unresolved.
 /// Above the demo's own worst case within its limits (three probes, the lock file's cargo, the
@@ -166,7 +198,7 @@ impl Scratch {
                         .is_some_and(|r| candidate.starts_with(r));
                 if under {
                     return Err(format!(
-                        "{} lies at or under the reservation {}, which this test never changes",
+                        "{} lies at or under the reservation {}, which this run never changes",
                         path.display(),
                         root.display()
                     ));
@@ -179,8 +211,19 @@ impl Scratch {
     /// Makes the folder `dir`, then fsyncs its parent so the new entry lasts a crash; one
     /// already there is an error.
     fn create_dir(&self, dir: &Path) -> Result<(), String> {
+        self.make_dir(dir)?;
+        self.sync_parent(dir)
+    }
+
+    /// Makes the folder `dir` alone; one already there is an error, and on any error nothing
+    /// was made.
+    fn make_dir(&self, dir: &Path) -> Result<(), String> {
         self.check(dir)?;
-        fs::create_dir(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        fs::create_dir(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))
+    }
+
+    /// Fsyncs the parent of `dir`, so its entry lasts a crash.
+    fn sync_parent(&self, dir: &Path) -> Result<(), String> {
         let parent = dir
             .parent()
             .ok_or_else(|| format!("{} has no parent folder", dir.display()))?;
@@ -326,7 +369,7 @@ impl Drop for KeepOnPanic {
         let outcome = json!({
             "record": "outcome",
             "outcome": "unresolved",
-            "reasons": ["the case panicked"],
+            "reasons": ["the run panicked"],
         });
         let published = publish_record(
             &self.scratch,
@@ -341,12 +384,42 @@ impl Drop for KeepOnPanic {
             eprintln!("the outcome record after the panic: {e}");
         }
         eprintln!(
-            "keeping {} on disk: the case panicked, so its run is unresolved; the reservation \
+            "keeping {} on disk: the run panicked, so it is unresolved; the reservation \
              stays held for orch",
             self.evidence.display()
         );
     }
 }
+
+/// Who runs the live run: its name in the intent record, and the name each refusal gives each
+/// input, so a refusal names what that caller can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Caller {
+    /// The intent record's `caller`.
+    name: &'static str,
+    /// What names the reservation's slot folder.
+    reservation: &'static str,
+    /// What names the line its holder file carries.
+    line: &'static str,
+    /// What names the pinned rustc.
+    rustc: &'static str,
+}
+
+/// The `heavy_serve_fixture` test target, which reads the variables.
+const TEST_CALLER: Caller = Caller {
+    name: "test",
+    reservation: RESERVATION_VAR,
+    line: LINE_VAR,
+    rustc: RUSTC_VAR,
+};
+
+/// `heavy accept`, which takes two flags and reads the rustc from orch's pins.
+const ACCEPT_CALLER: Caller = Caller {
+    name: "heavy accept",
+    reservation: "--reservation",
+    line: "--line",
+    rustc: "fixture_rustc in pins.toml",
+};
 
 /// The outer reservation orch took by hand: its folder and the line its holder file carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,25 +428,33 @@ struct Reservation {
     dir: PathBuf,
     /// The line its holder file carries.
     line: String,
+    /// What named the line, for the refusals.
+    line_name: &'static str,
 }
 
-/// The reservation `dir` and `line` name, as the variables give them: `dir` exactly
+/// The reservation `dir` and `line` name, as `caller` gives them: `dir` exactly
 /// `<volume>/<one of LOCK_DIRS>`, and `line` one non-empty line.
 fn reservation_of(
+    caller: &Caller,
     volume: &Path,
     dir: Option<OsString>,
     line: Option<OsString>,
 ) -> Result<Reservation, String> {
+    let Caller {
+        reservation: reservation_name,
+        line: line_name,
+        ..
+    } = *caller;
     let dir = PathBuf::from(dir.ok_or_else(|| {
         format!(
-            "{RESERVATION_VAR} is not set: name the slot folder orch took by hand, exactly \
-             {}/<one of {LOCK_DIRS:?}>; this case never runs without it",
+            "{reservation_name} is not set: name the slot folder orch took by hand, exactly \
+             {}/<one of {LOCK_DIRS:?}>; the run never starts without it",
             volume.display()
         )
     })?);
     if !LOCK_DIRS.iter().any(|name| dir == volume.join(name)) {
         return Err(format!(
-            "{RESERVATION_VAR} {} is not exactly {}/<one of {LOCK_DIRS:?}>",
+            "{reservation_name} {} is not exactly {}/<one of {LOCK_DIRS:?}>",
             dir.display(),
             volume.display()
         ));
@@ -381,16 +462,20 @@ fn reservation_of(
     let line = line
         .ok_or_else(|| {
             format!(
-                "{LINE_VAR} is not set: name the line the reservation's holder file carries; \
-                 this case never runs without it"
+                "{line_name} is not set: name the line the reservation's holder file carries; \
+                 the run never starts without it"
             )
         })?
         .into_string()
-        .map_err(|_| format!("{LINE_VAR} is not UTF-8"))?;
+        .map_err(|_| format!("{line_name} is not UTF-8"))?;
     if line.is_empty() || line.contains(['\n', '\r', '\0']) {
-        return Err(format!("{LINE_VAR} is not one non-empty line"));
+        return Err(format!("{line_name} is not one non-empty line"));
     }
-    Ok(Reservation { dir, line })
+    Ok(Reservation {
+        dir,
+        line,
+        line_name,
+    })
 }
 
 /// The reservation is a folder, not a link, whose holder file reads exactly its line, with at most
@@ -408,8 +493,9 @@ fn check_holder(reservation: &Reservation) -> Result<(), String> {
     let found = text.strip_suffix('\n').unwrap_or(&text);
     if found != reservation.line {
         return Err(format!(
-            "the holder file {} reads {found:?}, not {LINE_VAR}",
-            holder.display()
+            "the holder file {} reads {found:?}, not {}",
+            holder.display(),
+            reservation.line_name
         ));
     }
     Ok(())
@@ -472,21 +558,21 @@ fn preflight(volume: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The pinned rustc `rustc` names, as [`RUSTC_VAR`] gives it, made canonical, in no Cargo home
-/// and in no part of a rustup home but one installed toolchain.
-fn pinned_rustc(rustc: Option<OsString>) -> Result<PathBuf, String> {
+/// The pinned rustc `rustc` names, as `name` gives it, made canonical, in no Cargo home and in
+/// no part of a rustup home but one installed toolchain.
+fn pinned_rustc(name: &str, rustc: Option<OsString>) -> Result<PathBuf, String> {
     let rustc = PathBuf::from(rustc.ok_or_else(|| {
         format!(
-            "{RUSTC_VAR} is not set: name the exact installed 1.99.0 toolchain's bin/rustc \
-             (no rustup proxy); this case is required and never passes without it"
+            "{name} is not set: name the exact installed 1.99.0 toolchain's bin/rustc \
+             (no rustup proxy); the run requires it and never starts without it"
         )
     })?);
     let rustc = rustc
         .canonicalize()
-        .map_err(|e| format!("{RUSTC_VAR} {} cannot be resolved: {e}", rustc.display()))?;
+        .map_err(|e| format!("{name} {} cannot be resolved: {e}", rustc.display()))?;
     if let Some(home) = personal_tool_state_in(&rustc) {
         return Err(format!(
-            "{RUSTC_VAR} {} lies in a {home} folder outside one installed toolchain",
+            "{name} {} lies in a {home} folder outside one installed toolchain",
             rustc.display()
         ));
     }
@@ -529,6 +615,57 @@ fn reviewed_digest(var: &str, given: Option<String>, binary: &Path) -> Result<St
         Some(digest) if valid_sha256(&digest) => Ok(digest),
         Some(_) => Err(format!("{var} is not 64 lowercase hex digits")),
         None => sha256_file(binary),
+    }
+}
+
+/// Where the run's reviewed digests come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reviewed {
+    /// The test target's: each given when set, else measured from the binary the run chose, so
+    /// the run is then its own reviewer.
+    GivenOrMeasured {
+        rustc: Option<String>,
+        cargo: Option<String>,
+    },
+    /// `heavy accept`'s: orch's pins, each required and never measured in its place.
+    Required { rustc: String, cargo: String },
+}
+
+impl Reviewed {
+    /// The reviewed digest of the pinned rustc `binary`; under [`Reviewed::Required`] it is the
+    /// pin itself, which [`pinned_cargo`] then checks the binary against.
+    fn rustc(&self, binary: &Path) -> Result<String, String> {
+        match self {
+            Self::GivenOrMeasured { rustc, .. } => {
+                reviewed_digest(RUSTC_SHA256_VAR, rustc.clone(), binary)
+            }
+            Self::Required { rustc, .. } => required_digest("fixture_rustc_sha256", rustc),
+        }
+    }
+
+    /// The reviewed digest of the cargo `binary`; under [`Reviewed::Required`] the pin, and the
+    /// binary's bytes must give it before anything is made.
+    fn cargo(&self, binary: &Path) -> Result<String, String> {
+        match self {
+            Self::GivenOrMeasured { cargo, .. } => {
+                reviewed_digest(CARGO_SHA256_VAR, cargo.clone(), binary)
+            }
+            Self::Required { cargo, .. } => {
+                let digest = required_digest("fixture_cargo_sha256", cargo)?;
+                check_digest(binary, &digest)?;
+                Ok(digest)
+            }
+        }
+    }
+}
+
+/// The required digest `given` from the pin `name`: it is never computed here, so a binary that
+/// differs from the pin is refused, never taken as its own reviewer.
+fn required_digest(name: &str, given: &str) -> Result<String, String> {
+    if valid_sha256(given) {
+        Ok(given.to_string())
+    } else {
+        Err(format!("{name} is not 64 lowercase hex digits"))
     }
 }
 
@@ -884,7 +1021,10 @@ fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<Strin
 /// The live run's own folders and records.
 struct Live {
     scratch: Scratch,
+    caller: Caller,
     heavy: PathBuf,
+    /// The SHA-256 the bytes of `heavy` must still give right before the spawn, when pinned.
+    heavy_sha256: Option<String>,
     volume: PathBuf,
     reservation: Reservation,
     correlation: String,
@@ -942,20 +1082,19 @@ impl Live {
             reasons.push(format!("not launched: the config: {e}"));
             return false;
         }
-        let test_pid = std::process::id();
-        let test_start = i32::try_from(test_pid)
-            .map_err(|_| format!("the test's pid {test_pid} is out of range"))
+        let caller_pid = std::process::id();
+        let caller_start = i32::try_from(caller_pid)
+            .map_err(|_| format!("the caller's pid {caller_pid} is out of range"))
             .and_then(process_start_time);
-        let intent = json!({
-            "record": "intent",
-            "reservation": self.reservation.dir.display().to_string(),
-            "line": self.reservation.line,
-            "test_pid": test_pid,
-            "test_start_time": test_start.as_ref().ok(),
-            "config": config.display().to_string(),
-            "state_root": self.state_root().display().to_string(),
-        });
-        let intended = test_start.and_then(|_| self.record(INTENT, intent));
+        let intent = intent_record(
+            &self.caller,
+            &self.reservation,
+            caller_pid,
+            caller_start.as_ref().ok(),
+            &config,
+            &self.state_root(),
+        );
+        let intended = caller_start.and_then(|_| self.record(INTENT, intent));
         if let Err(e) = intended {
             reasons.push(format!("not launched: the intent record: {e}"));
             return false;
@@ -965,6 +1104,13 @@ impl Live {
             OsStr::new("--config"),
             config.as_os_str(),
         ];
+        // A pinned heavy is hashed again here, so a file replaced since its first check never runs.
+        if let Some(pinned) = &self.heavy_sha256
+            && let Err(e) = check_digest(&self.heavy, pinned)
+        {
+            reasons.push(format!("not launched: {e}"));
+            return false;
+        }
         let mut child = match spawn_heavy(&self.scratch, &self.heavy, &self.evidence, &args) {
             Ok(child) => child,
             Err(e) => {
@@ -1060,6 +1206,28 @@ impl Live {
     }
 }
 
+/// The intent record: the reservation, the line, which caller runs the run and its pid and start
+/// time, the config and the planned state root.
+fn intent_record(
+    caller: &Caller,
+    reservation: &Reservation,
+    caller_pid: u32,
+    caller_start: Option<&u64>,
+    config: &Path,
+    state_root: &Path,
+) -> Value {
+    json!({
+        "record": "intent",
+        "reservation": reservation.dir.display().to_string(),
+        "line": reservation.line,
+        "caller": caller.name,
+        "caller_pid": caller_pid,
+        "caller_start_time": caller_start,
+        "config": config.display().to_string(),
+        "state_root": state_root.display().to_string(),
+    })
+}
+
 /// What the live run takes, as plain values: the caller reads the variables.
 pub struct LiveInputs {
     /// The built `heavy` binary.
@@ -1092,8 +1260,9 @@ pub enum Outcome {
     },
 }
 
-/// The live run: every check before anything is made, then the run in its evidence folder. An
-/// error is a refusal before anything was made; the reservation is only ever read.
+/// The live run as the test target runs it: every check before anything is made, then the run in
+/// its evidence folder. An error is a refusal before anything was made; the reservation is only
+/// ever read.
 pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
     let LiveInputs {
         heavy,
@@ -1104,16 +1273,68 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
         rustc_sha256,
         cargo_sha256,
     } = inputs;
-    let reservation = reservation_of(&volume, reservation, line)?;
+    run_checked(
+        LiveRun {
+            caller: TEST_CALLER,
+            heavy,
+            heavy_sha256: None,
+            volume,
+            reservation,
+            line,
+            rustc,
+            reviewed: Reviewed::GivenOrMeasured {
+                rustc: rustc_sha256,
+                cargo: cargo_sha256,
+            },
+        },
+        &Cell::new(false),
+    )
+}
+
+/// One live run's inputs, from either caller.
+struct LiveRun {
+    caller: Caller,
+    /// The `heavy` binary the run spawns.
+    heavy: PathBuf,
+    /// The SHA-256 its bytes must give right before the spawn, when it is pinned.
+    heavy_sha256: Option<String>,
+    /// The mounted build volume, by its canonical path.
+    volume: PathBuf,
+    reservation: Option<OsString>,
+    line: Option<OsString>,
+    rustc: Option<OsString>,
+    reviewed: Reviewed,
+}
+
+/// The evidence folder of the run whose line has `correlation`.
+fn evidence_folder(volume: &Path, correlation: &str) -> PathBuf {
+    volume.join(format!("{EVIDENCE_PREFIX}{correlation}"))
+}
+
+/// The one run path of both callers: every check before anything is made, then the run in its
+/// evidence folder. An error is a refusal before anything was made; the reservation is only ever
+/// read. `made` turns true once the evidence folder exists.
+fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
+    let LiveRun {
+        caller,
+        heavy,
+        heavy_sha256,
+        volume,
+        reservation,
+        line,
+        rustc,
+        reviewed,
+    } = run;
+    let reservation = reservation_of(&caller, &volume, reservation, line)?;
     check_holder(&reservation).map_err(|e| format!("{e}; nothing was made"))?;
     preflight(&volume)?;
-    let rustc = pinned_rustc(rustc)?;
-    let rustc_digest = reviewed_digest(RUSTC_SHA256_VAR, rustc_sha256, &rustc)?;
+    let rustc = pinned_rustc(caller.rustc, rustc)?;
+    let rustc_digest = reviewed.rustc(&rustc)?;
     let cargo = pinned_cargo(&rustc, &rustc_digest)?;
-    let cargo_digest = reviewed_digest(CARGO_SHA256_VAR, cargo_sha256, &cargo)?;
+    let cargo_digest = reviewed.cargo(&cargo)?;
 
     let correlation = correlation(&reservation.line);
-    let evidence = volume.join(format!("{EVIDENCE_PREFIX}{correlation}"));
+    let evidence = evidence_folder(&volume, &correlation);
     // Every real slot, the reservation among them.
     let scratch = Scratch::refusing(real_slots(Some(&volume), Some(&reservation.dir)));
     if !scratch.refused.contains(&reservation.dir) {
@@ -1125,18 +1346,32 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
     // Read again after the digest work, right before the first thing is made.
     check_holder(&reservation).map_err(|e| format!("{e}; nothing was made"))?;
     preflight(&volume)?;
-    scratch.create_dir(&evidence).map_err(|e| {
+    scratch.make_dir(&evidence).map_err(|e| {
         format!("{e}; a folder of this line's run exists or cannot be made, so nothing was made")
     })?;
+    made.set(true);
+    if let Err(e) = scratch.sync_parent(&evidence) {
+        return Ok(Outcome::Unresolved {
+            evidence,
+            reasons: vec![format!(
+                "not launched: the evidence folder was made, but {e}"
+            )],
+        });
+    }
     let _kept = KeepOnPanic {
         scratch: scratch.clone(),
         evidence: evidence.clone(),
         correlation: correlation.clone(),
     };
-    eprintln!("serve-fixture case: evidence folder {}", evidence.display());
+    eprintln!(
+        "serve-fixture acceptance: evidence folder {}",
+        evidence.display()
+    );
     let live = Live {
         scratch,
+        caller,
         heavy,
+        heavy_sha256,
         volume,
         reservation,
         correlation,
@@ -1167,7 +1402,7 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
     let shown = live.evidence.display();
     if reasons.is_empty() {
         eprintln!(
-            "serve-fixture case: completed; {shown} keeps only its records, for orch to read \
+            "serve-fixture acceptance: completed; {shown} keeps only its records, for orch to read \
              before it releases the reservation and removes the folder"
         );
         return Ok(Outcome::Completed);
@@ -1176,6 +1411,341 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
         evidence: live.evidence.clone(),
         reasons,
     })
+}
+
+/// orch's pins for `heavy accept`, read from [`PINS_FILE`] beside the installed binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pins {
+    /// The pinned 1.99.0 toolchain's own `bin/rustc`, an absolute path.
+    pub fixture_rustc: PathBuf,
+    /// The reviewed SHA-256 of that rustc.
+    pub fixture_rustc_sha256: String,
+    /// The reviewed SHA-256 of the cargo beside it.
+    pub fixture_cargo_sha256: String,
+}
+
+/// Parses a pins file: exactly [`PIN_KEYS`], each a required string; any other key is refused by
+/// name, `fixture_rustc` must be absolute and each digest 64 lowercase hex digits.
+pub fn parse_pins(text: &str) -> Result<Pins, String> {
+    let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+        format!(
+            "{PINS_FILE} cannot be parsed ({})",
+            e.to_string().trim_end()
+        )
+    })?;
+    for key in table.keys() {
+        if !PIN_KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "{PINS_FILE} has `{key}`, which is not a pin; it takes only {}",
+                PIN_KEYS.join(", ")
+            ));
+        }
+    }
+    let text_of = |key: &str| match table.get(key) {
+        Some(toml::Value::String(value)) => Ok(value.clone()),
+        Some(_) => Err(format!("{PINS_FILE} `{key}` is not a string")),
+        None => Err(format!(
+            "{PINS_FILE} has no `{key}`; every pin is required, and none is measured in its place"
+        )),
+    };
+    let digest = |key: &str| -> Result<String, String> {
+        let value = text_of(key)?;
+        if valid_sha256(&value) {
+            Ok(value)
+        } else {
+            Err(format!(
+                "{PINS_FILE} `{key}` {value:?} is not 64 lowercase hex digits"
+            ))
+        }
+    };
+    let fixture_rustc = PathBuf::from(text_of("fixture_rustc")?);
+    if !fixture_rustc.is_absolute() {
+        return Err(format!(
+            "{PINS_FILE} `fixture_rustc` {} is not an absolute path",
+            fixture_rustc.display()
+        ));
+    }
+    Ok(Pins {
+        fixture_rustc,
+        fixture_rustc_sha256: digest("fixture_rustc_sha256")?,
+        fixture_cargo_sha256: digest("fixture_cargo_sha256")?,
+    })
+}
+
+/// The pins in `folder`'s [`PINS_FILE`]; a file that cannot be read is a refusal, never a pin
+/// measured in its place.
+fn read_pins(folder: &Path) -> Result<Pins, String> {
+    let path = folder.join(PINS_FILE);
+    // A link could carry pins from outside the pinned folder.
+    let kind = fs::symlink_metadata(&path).map_err(|e| {
+        format!(
+            "the pins file {} cannot be read: {e}; orch writes it, and no pin is measured in its \
+             place",
+            path.display()
+        )
+    })?;
+    if !kind.file_type().is_file() {
+        return Err(format!(
+            "the pins file {} is not a regular file; orch writes it in the pinned folder",
+            path.display()
+        ));
+    }
+    let text = fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "the pins file {} cannot be read: {e}; orch writes it, and no pin is measured in its \
+             place",
+            path.display()
+        )
+    })?;
+    parse_pins(&text)
+}
+
+/// The install folder of `exe`, a canonical path: exactly `<root>/<64 hex digits>/heavy`, and
+/// `digest` of its bytes must be that folder's name.
+fn pinned_folder(
+    exe: &Path,
+    root: &Path,
+    digest: &dyn Fn(&Path) -> Result<String, String>,
+) -> Result<PathBuf, String> {
+    let shown = exe.display();
+    let folder = exe
+        .parent()
+        .filter(|_| exe.file_name() == Some(OsStr::new(INSTALLED_NAME)))
+        .ok_or_else(|| format!("this heavy {shown} is not named {INSTALLED_NAME}"))?;
+    if folder.parent() != Some(root) {
+        return Err(format!(
+            "this heavy {shown} is not installed in a folder of {}",
+            root.display()
+        ));
+    }
+    let name = folder
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| valid_sha256(name))
+        .ok_or_else(|| {
+            format!("this heavy {shown} is not in a folder named by 64 lowercase hex digits")
+        })?;
+    let found = digest(exe)?;
+    if found != name {
+        return Err(format!(
+            "this heavy {shown} has SHA-256 {found}, not its folder's {name}"
+        ));
+    }
+    Ok(folder.to_path_buf())
+}
+
+/// `volume` when its canonical path is itself.
+fn canonical_volume(volume: &Path) -> Result<PathBuf, String> {
+    let found = volume.canonicalize().map_err(|e| {
+        format!(
+            "the build volume {} cannot be resolved: {e}",
+            volume.display()
+        )
+    })?;
+    if found != volume {
+        return Err(format!(
+            "the build volume {} resolves to {}, not itself",
+            volume.display(),
+            found.display()
+        ));
+    }
+    Ok(found)
+}
+
+/// What `heavy accept` was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcceptArgs {
+    /// `--help` alone.
+    Help,
+    /// `--reservation <slot folder> --line <holder line>`, in either order.
+    Run {
+        reservation: OsString,
+        line: OsString,
+    },
+}
+
+/// Parses `heavy accept`'s arguments: `--help` alone, or each of `--reservation` and `--line`
+/// once with its value. Anything else is refused by name.
+pub fn parse_accept(args: &[String]) -> Result<AcceptArgs, String> {
+    if let [help] = args
+        && help == "--help"
+    {
+        return Ok(AcceptArgs::Help);
+    }
+    let mut reservation = None;
+    let mut line = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--reservation" => &mut reservation,
+            "--line" => &mut line,
+            other => {
+                return Err(format!(
+                    "unknown flag {other:?}; accept takes only --reservation <slot folder> \
+                     --line <holder line>, or --help"
+                ));
+            }
+        };
+        let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
+        if slot.is_some() {
+            return Err(format!("{arg} is given twice"));
+        }
+        *slot = Some(OsString::from(value));
+    }
+    Ok(AcceptArgs::Run {
+        reservation: reservation.ok_or("--reservation is required")?,
+        line: line.ok_or("--line is required")?,
+    })
+}
+
+/// How `heavy accept` ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcceptEnd {
+    /// The run completed; its evidence folder keeps only its records.
+    Completed { evidence: PathBuf },
+    /// The run is not shown completed; its evidence folder keeps everything.
+    Unresolved {
+        evidence: PathBuf,
+        reasons: Vec<String>,
+    },
+    /// Refused before anything was made.
+    Refused(String),
+}
+
+/// Writes `end`'s one final line to `out`, after each reason of an unresolved run on `err`, and
+/// gives the exit code.
+pub fn report(end: &AcceptEnd, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    // A failed write to a closed terminal cannot be reported anywhere better; the exit code still
+    // tells the outcome.
+    match end {
+        AcceptEnd::Completed { evidence } => {
+            let _ = writeln!(
+                out,
+                "heavy accept: COMPLETED; tell orch {}",
+                evidence.display()
+            );
+            ACCEPT_COMPLETED
+        }
+        AcceptEnd::Unresolved { evidence, reasons } => {
+            for reason in reasons {
+                let _ = writeln!(err, "heavy accept: {reason}");
+            }
+            let _ = err.flush();
+            let _ = writeln!(
+                out,
+                "heavy accept: UNRESOLVED; tell orch {}",
+                evidence.display()
+            );
+            ACCEPT_UNRESOLVED
+        }
+        AcceptEnd::Refused(why) => {
+            let why = why
+                .strip_suffix("; nothing was made")
+                .or_else(|| why.strip_suffix(", so nothing was made"))
+                .unwrap_or(why);
+            // A tool's error can span lines; the result stays one line.
+            let why = why
+                .split(['\n', '\r'])
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = writeln!(out, "heavy accept: REFUSED: {why}; nothing was made");
+            ACCEPT_REFUSED
+        }
+    }
+}
+
+/// What `heavy accept` reads of its surroundings, so its checks run on stand-ins.
+struct AcceptEnv<'a> {
+    /// This process's own executable, canonical.
+    exe: Result<PathBuf, String>,
+    /// Where pinned installs live.
+    install_root: &'a Path,
+    /// The build volume.
+    volume: &'a Path,
+    /// The SHA-256 of a file's bytes.
+    digest: &'a dyn Fn(&Path) -> Result<String, String>,
+}
+
+/// `heavy accept`'s own checks: its pinned executable, orch's pins and the canonical volume. The
+/// run's plan, or a refusal before anything is made.
+fn accept_plan(
+    env: &AcceptEnv<'_>,
+    reservation: OsString,
+    line: OsString,
+) -> Result<LiveRun, String> {
+    let exe = env.exe.clone()?;
+    let folder = pinned_folder(&exe, env.install_root, env.digest)?;
+    let heavy_sha256 = folder
+        .file_name()
+        .and_then(OsStr::to_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("the install folder {} has no name", folder.display()))?;
+    let pins = read_pins(&folder)?;
+    let volume = canonical_volume(env.volume)?;
+    Ok(LiveRun {
+        caller: ACCEPT_CALLER,
+        heavy: exe,
+        heavy_sha256: Some(heavy_sha256),
+        volume,
+        reservation: Some(reservation),
+        line: Some(line),
+        rustc: Some(pins.fixture_rustc.into_os_string()),
+        reviewed: Reviewed::Required {
+            rustc: pins.fixture_rustc_sha256,
+            cargo: pins.fixture_cargo_sha256,
+        },
+    })
+}
+
+/// `heavy accept` under `env`: its own checks, then the one run path.
+fn accept_with(env: &AcceptEnv<'_>, reservation: OsString, line: OsString) -> AcceptEnd {
+    let correlated = line.to_str().map(correlation);
+    let plan = match accept_plan(env, reservation, line) {
+        Ok(plan) => plan,
+        Err(why) => return AcceptEnd::Refused(why),
+    };
+    // A line that is not UTF-8 is refused by the run before anything is made; the volume stands
+    // in only so that no end is left without a folder to name.
+    let evidence = correlated.map_or_else(
+        || plan.volume.clone(),
+        |c| evidence_folder(&plan.volume, &c),
+    );
+    let made = Cell::new(false);
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| run_checked(plan, &made)));
+    match ran {
+        Ok(Err(why)) => AcceptEnd::Refused(why),
+        Ok(Ok(Outcome::Completed)) => AcceptEnd::Completed { evidence },
+        Ok(Ok(Outcome::Unresolved { evidence, reasons })) => {
+            AcceptEnd::Unresolved { evidence, reasons }
+        }
+        Err(_) if !made.get() => {
+            AcceptEnd::Refused("the run panicked before anything was made".into())
+        }
+        Err(_) => AcceptEnd::Unresolved {
+            evidence,
+            reasons: vec![
+                "the run panicked after its evidence folder was made; its outcome record says so"
+                    .into(),
+            ],
+        },
+    }
+}
+
+/// `heavy accept`: the pinned `heavy` this process is, orch's pins beside it, the build volume,
+/// then the same run as [`run_live`]. The reservation is only ever read, on every path.
+pub fn run_accept(reservation: OsString, line: OsString) -> AcceptEnd {
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|e| format!("this heavy's own path cannot be read: {e}"));
+    let env = AcceptEnv {
+        exe,
+        install_root: Path::new(INSTALL_ROOT),
+        volume: Path::new(BUILD_VOLUME),
+        digest: &sha256_file,
+    };
+    accept_with(&env, reservation, line)
 }
 
 #[cfg(test)]
@@ -1244,6 +1814,7 @@ mod tests {
             Reservation {
                 dir,
                 line: line.strip_suffix('\n').unwrap_or(line).to_string(),
+                line_name: LINE_VAR,
             },
         )
     }
@@ -1315,7 +1886,7 @@ mod tests {
         let line = || Some(OsString::from("orch pid=1 token=00000000000000aa"));
         let slot = |name: &str| Some(volume.join(name).into_os_string());
         for name in LOCK_DIRS {
-            let found = reservation_of(volume, slot(name), line()).unwrap();
+            let found = reservation_of(&TEST_CALLER, volume, slot(name), line()).unwrap();
             assert_eq!(found.dir, volume.join(name));
         }
         for dir in [
@@ -1326,14 +1897,14 @@ mod tests {
             Some(OsString::from(LOCK_DIRS[0])),
         ] {
             assert!(
-                reservation_of(volume, dir.clone(), line()).is_err(),
+                reservation_of(&TEST_CALLER, volume, dir.clone(), line()).is_err(),
                 "{dir:?}"
             );
         }
         for bad in [None, Some(""), Some("a\nb"), Some("a\n")] {
             let bad = bad.map(OsString::from);
             assert!(
-                reservation_of(volume, slot(LOCK_DIRS[1]), bad.clone()).is_err(),
+                reservation_of(&TEST_CALLER, volume, slot(LOCK_DIRS[1]), bad.clone()).is_err(),
                 "{bad:?}"
             );
         }
@@ -1358,6 +1929,7 @@ mod tests {
             Reservation {
                 dir,
                 line: reservation.line.clone(),
+                line_name: LINE_VAR,
             }
         };
         check_holder(&holding("bare", b"orch pid=1 token=00000000000000aa")).unwrap();
@@ -1589,5 +2161,319 @@ mod tests {
                 .any(|why| why.contains("pid 300") && why.contains("no start")),
             "{open:?}"
         );
+    }
+
+    #[test]
+    fn accept_takes_exactly_a_reservation_and_a_line_and_refuses_an_unknown_flag_by_name() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let run = AcceptArgs::Run {
+            reservation: OsString::from("/Volumes/V/fable-heavy-1.lock"),
+            line: OsString::from("orch pid=1"),
+        };
+        let given = args(&[
+            "--reservation",
+            "/Volumes/V/fable-heavy-1.lock",
+            "--line",
+            "orch pid=1",
+        ]);
+        assert_eq!(parse_accept(&given).unwrap(), run);
+        let swapped = args(&[
+            "--line",
+            "orch pid=1",
+            "--reservation",
+            "/Volumes/V/fable-heavy-1.lock",
+        ]);
+        assert_eq!(parse_accept(&swapped).unwrap(), run);
+        assert_eq!(parse_accept(&args(&["--help"])).unwrap(), AcceptArgs::Help);
+
+        let unknown = parse_accept(&args(&[
+            "--reservation",
+            "/r",
+            "--line",
+            "l",
+            "--hash",
+            "x",
+        ]));
+        let unknown = unknown.unwrap_err();
+        assert!(unknown.contains("unknown flag \"--hash\""), "{unknown}");
+        let help_and_more = parse_accept(&args(&["--help", "--line", "l"])).unwrap_err();
+        assert!(help_and_more.contains("\"--help\""), "{help_and_more}");
+        for (bad, why) in [
+            (args(&[]), "--reservation is required"),
+            (args(&["--reservation", "/r"]), "--line is required"),
+            (args(&["--line", "l"]), "--reservation is required"),
+            (args(&["--reservation"]), "--reservation needs a value"),
+            (
+                args(&["--line", "a", "--line", "b", "--reservation", "/r"]),
+                "--line is given twice",
+            ),
+        ] {
+            let err = parse_accept(&bad).unwrap_err();
+            assert!(err.contains(why), "{bad:?}: {err}");
+        }
+    }
+
+    /// A pins file with every key, `rustc` as the rustc path.
+    fn pins_text(rustc: &str) -> String {
+        format!(
+            "fixture_rustc = \"{rustc}\"\nfixture_rustc_sha256 = \"{}\"\nfixture_cargo_sha256 = \"{}\"\n",
+            "a".repeat(64),
+            "b".repeat(64)
+        )
+    }
+
+    #[test]
+    fn the_pins_file_takes_exactly_its_three_keys_each_required_and_well_formed() {
+        let pins = parse_pins(&pins_text("/opt/tc/bin/rustc")).unwrap();
+        assert_eq!(
+            pins,
+            Pins {
+                fixture_rustc: PathBuf::from("/opt/tc/bin/rustc"),
+                fixture_rustc_sha256: "a".repeat(64),
+                fixture_cargo_sha256: "b".repeat(64),
+            }
+        );
+        let full = pins_text("/opt/tc/bin/rustc");
+        for key in PIN_KEYS {
+            let missing: String = full
+                .lines()
+                .filter(|l| !l.starts_with(&format!("{key} ")))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let err = parse_pins(&missing).unwrap_err();
+            assert!(err.contains(&format!("has no `{key}`")), "{err}");
+        }
+        let extra = format!("{full}fixture_cargo = \"/opt/tc/bin/cargo\"\n");
+        let err = parse_pins(&extra).unwrap_err();
+        assert!(err.contains("`fixture_cargo`"), "{err}");
+        let upper = full.replace(&"a".repeat(64), &"A".repeat(64));
+        let err = parse_pins(&upper).unwrap_err();
+        assert!(err.contains("`fixture_rustc_sha256`"), "{err}");
+        let short = full.replace(&"b".repeat(64), &"b".repeat(63));
+        let err = parse_pins(&short).unwrap_err();
+        assert!(err.contains("`fixture_cargo_sha256`"), "{err}");
+        let err = parse_pins(&pins_text("tc/bin/rustc")).unwrap_err();
+        assert!(err.contains("not an absolute path"), "{err}");
+        let err = parse_pins(&full.replace(&format!("\"{}\"", "b".repeat(64)), "7")).unwrap_err();
+        assert!(err.contains("is not a string"), "{err}");
+    }
+
+    #[test]
+    fn the_executable_must_be_heavy_in_a_folder_of_the_install_root_named_by_its_digest() {
+        let root = Path::new(INSTALL_ROOT);
+        let hex = "c".repeat(64);
+        let exe = root.join(&hex).join("heavy");
+        let same = |_: &Path| -> Result<String, String> { Ok("c".repeat(64)) };
+        // Control: the pinned install gives its folder.
+        assert_eq!(pinned_folder(&exe, root, &same).unwrap(), root.join(&hex));
+
+        let elsewhere = Path::new("/Volumes/HyllaBuild/other")
+            .join(&hex)
+            .join("heavy");
+        let err = pinned_folder(&elsewhere, root, &same).unwrap_err();
+        assert!(err.contains("is not installed in a folder of"), "{err}");
+        let deeper = root.join("x").join(&hex).join("heavy");
+        assert!(pinned_folder(&deeper, root, &same).is_err());
+
+        let other = |_: &Path| -> Result<String, String> { Ok("d".repeat(64)) };
+        let err = pinned_folder(&exe, root, &other).unwrap_err();
+        assert!(
+            err.contains(&format!("has SHA-256 {}", "d".repeat(64))),
+            "{err}"
+        );
+
+        let renamed = root.join(&hex).join("heavy-old");
+        assert!(pinned_folder(&renamed, root, &same).is_err());
+        let unnamed = root.join("latest").join("heavy");
+        assert!(pinned_folder(&unnamed, root, &same).is_err());
+        let unread = |_: &Path| -> Result<String, String> { Err("cannot read".to_string()) };
+        assert!(pinned_folder(&exe, root, &unread).is_err());
+    }
+
+    /// A stand-in install in `scratch`: `<root>/<digest>/heavy` with stand-in bytes, and the
+    /// pins file `pins` beside it when given. Gives the root and the binary.
+    fn stand_in_install(scratch: &TestDirs, pins: Option<&str>) -> (PathBuf, PathBuf) {
+        let root = scratch.path.join("hq-operator");
+        scratch.guard.create_dir(&root).unwrap();
+        let bytes = b"a stand-in heavy";
+        let hex: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let folder = root.join(hex);
+        scratch.guard.create_dir(&folder).unwrap();
+        scratch.guard.publish(&folder, "heavy", bytes).unwrap();
+        if let Some(pins) = pins {
+            scratch
+                .guard
+                .publish(&folder, PINS_FILE, pins.as_bytes())
+                .unwrap();
+        }
+        (root, folder.join("heavy"))
+    }
+
+    #[test]
+    fn a_missing_pin_is_a_refusal_and_never_a_digest_measured_in_its_place() {
+        let scratch = TestDirs::new().unwrap();
+        let check = |pins: Option<&str>, why: &str| {
+            let case = TestDirs::new().unwrap();
+            let (root, exe) = stand_in_install(&case, pins);
+            let env = AcceptEnv {
+                exe: Ok(exe.clone()),
+                install_root: &root,
+                volume: &scratch.path,
+                digest: &sha256_file,
+            };
+            let end = accept_with(&env, OsString::from("/r"), OsString::from("orch pid=1"));
+            let AcceptEnd::Refused(err) = end else {
+                panic!("{end:?}");
+            };
+            assert!(err.contains(why), "{err}");
+            // Nothing was made beside the install.
+            let mut names = vec!["heavy".to_string()];
+            names.extend(pins.map(|_| PINS_FILE.to_string()));
+            names.sort();
+            assert_eq!(names_in(exe.parent().unwrap()).unwrap(), names);
+        };
+        check(None, "the pins file");
+        let full = pins_text("/opt/tc/bin/rustc");
+        let no_cargo: String = full
+            .lines()
+            .filter(|l| !l.starts_with("fixture_cargo_sha256"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        check(Some(&no_cargo), "none is measured in its place");
+
+        // The required path never computes its own expected value: a pinned rustc digest is
+        // given back with no binary read, and a cargo whose bytes differ from its pin is refused.
+        let binary = scratch.path.join("tool");
+        scratch
+            .guard
+            .publish(&scratch.path, "tool", b"tool")
+            .unwrap();
+        let required = Reviewed::Required {
+            rustc: "a".repeat(64),
+            cargo: "b".repeat(64),
+        };
+        assert_eq!(
+            required.rustc(&scratch.path.join("absent")).unwrap(),
+            "a".repeat(64)
+        );
+        let err = required.cargo(&binary).unwrap_err();
+        assert!(err.contains("does not match its reviewed digest"), "{err}");
+        // Control: the test target's path measures a digest it was not given.
+        let measured = Reviewed::GivenOrMeasured {
+            rustc: None,
+            cargo: None,
+        };
+        assert_eq!(
+            measured.cargo(&binary).unwrap(),
+            sha256_file(&binary).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_volume_must_be_its_own_canonical_path() {
+        let scratch = TestDirs::new().unwrap();
+        assert_eq!(canonical_volume(&scratch.path).unwrap(), scratch.path);
+        let link = scratch.path.join("link");
+        scratch.guard.symlink(&scratch.path, &link).unwrap();
+        let err = canonical_volume(&link).unwrap_err();
+        assert!(err.contains("not itself"), "{err}");
+        assert!(canonical_volume(&scratch.path.join("absent")).is_err());
+
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let env = AcceptEnv {
+            exe: Ok(exe),
+            install_root: &root,
+            volume: &link,
+            digest: &sha256_file,
+        };
+        let end = accept_with(&env, OsString::from("/r"), OsString::from("orch pid=1"));
+        assert!(
+            matches!(&end, AcceptEnd::Refused(why) if why.contains("not itself")),
+            "{end:?}"
+        );
+    }
+
+    #[test]
+    fn accept_prints_one_final_line_for_each_end_with_its_exit_code() {
+        let shown = |end: &AcceptEnd| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = report(end, &mut out, &mut err);
+            (
+                code,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
+        };
+        let evidence = PathBuf::from("/Volumes/HyllaBuild/hq-serve-fixture-0123456789abcdef");
+        let (code, out, err) = shown(&AcceptEnd::Completed {
+            evidence: evidence.clone(),
+        });
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "heavy accept: COMPLETED; tell orch /Volumes/HyllaBuild/hq-serve-fixture-0123456789abcdef\n"
+        );
+        assert_eq!(err, "");
+
+        let (code, out, err) = shown(&AcceptEnd::Unresolved {
+            evidence,
+            reasons: vec!["first".into(), "second".into()],
+        });
+        assert_eq!(code, 1);
+        assert_eq!(
+            out,
+            "heavy accept: UNRESOLVED; tell orch /Volumes/HyllaBuild/hq-serve-fixture-0123456789abcdef\n"
+        );
+        assert_eq!(err, "heavy accept: first\nheavy accept: second\n");
+
+        for why in ["the gate runs", "the gate runs; nothing was made"] {
+            let (code, out, err) = shown(&AcceptEnd::Refused(why.into()));
+            assert_eq!(code, 64);
+            assert_eq!(
+                out,
+                "heavy accept: REFUSED: the gate runs; nothing was made\n"
+            );
+            assert_eq!(err, "");
+        }
+        let (code, out, _) = shown(&AcceptEnd::Refused(
+            "a parse error\n  |\n1 | x\n^\r\n; nothing was made".into(),
+        ));
+        assert_eq!(code, 64);
+        assert_eq!(
+            out,
+            "heavy accept: REFUSED: a parse error | 1 | x ^; nothing was made\n"
+        );
+    }
+
+    #[test]
+    fn the_intent_record_names_its_caller_and_the_callers_pid_and_start_time() {
+        let reservation = Reservation {
+            dir: PathBuf::from("/Volumes/V/fable-heavy-1.lock"),
+            line: "orch pid=1".into(),
+            line_name: "--line",
+        };
+        for (caller, name) in [(ACCEPT_CALLER, "heavy accept"), (TEST_CALLER, "test")] {
+            let intent = intent_record(
+                &caller,
+                &reservation,
+                41,
+                Some(&7),
+                Path::new("/e/serve-fixture.toml"),
+                Path::new("/e/state-root"),
+            );
+            assert_eq!(intent["record"], "intent");
+            assert_eq!(intent["caller"], name);
+            assert_eq!(intent["caller_pid"], 41);
+            assert_eq!(intent["caller_start_time"], 7);
+            assert_eq!(intent["reservation"], "/Volumes/V/fable-heavy-1.lock");
+            assert_eq!(intent["line"], "orch pid=1");
+            assert_eq!(intent["config"], "/e/serve-fixture.toml");
+            assert_eq!(intent["state_root"], "/e/state-root");
+            assert_eq!(intent.get("test_pid"), None);
+            assert_eq!(intent.get("test_start_time"), None);
+        }
     }
 }
