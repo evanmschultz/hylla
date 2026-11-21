@@ -140,9 +140,24 @@
 //! checkout, the common git folder, the build volume) is opened by its path, so a folder above it
 //! swapped for a link in that moment opens an outside folder before the handle check refuses it. A
 //! holder's checkout is opened by its path once per read too, under the same check. A held
-//! checkout moved after that open is still read from the folder its handle holds: the handle
-//! proves continuity with the folder opened, not that the folder is still where the operator named
-//! it. Nothing here proves who the requester is. A
+//! checkout moved after that open is still read from the folder its handle holds, never from
+//! whatever now stands at its path: the handle proves continuity with the folder opened, not that
+//! the folder is still where the operator named it. So, last, once the requesting holder's run
+//! inputs have all been read from its handle, the read checks that handle once more: the path the
+//! system holds for it (`F_GETPATH`) must equal the holder's canonical path, compared by
+//! components, and its device and inode (fstat(2)) must be those taken when it was opened (both
+//! come from fstat(2) on the same handle, so that second comparison fails only for an injected
+//! identity; it cannot detect a folder put at the path, which the handle never sees). When
+//! either differs, or cannot be read, the requester is refused as an unbound checkout is, with an
+//! operator detail naming the configured path and, when it is known, where the held folder now
+//! stands; the requester's reason names only the checkout as the request wrote it. The folder at
+//! the configured path is never reopened or read in its place. A lack of system resources there
+//! makes the scan unavailable, as elsewhere. Every other holder is untouched. That check is
+//! evidence for its own moment only: it does not bind a later process start to the folder checked,
+//! since a writer with the service user's rights can move the folder just after it. A reader that
+//! qualifies a repository job must therefore start the run in the verified folder itself (from its
+//! handle, for example by `fchdir(2)`), which this reader does not do; no repository job starts
+//! here. Nothing here proves who the requester is. A
 //! folder the walk already holds, renamed out of its root by a writer with the service user's
 //! rights, lets the next names be looked up there. And everything inside the roots is a mutable
 //! input owned by that same user: such a writer may change it between two looks.
@@ -359,6 +374,19 @@ impl GitFactsReader {
         resolve: &Resolve,
         open: &OpenRoot<'_>,
     ) -> Facts {
+        self.read_placing(config, request, resolve, open, &held_place)
+    }
+
+    /// [`GitFactsReader::read_opening`], taking the requester's retained handle's place with
+    /// `place` for the last check ([`in_place`]).
+    fn read_placing(
+        &self,
+        config: &Config,
+        request: &Request,
+        resolve: &Resolve,
+        open: &OpenRoot<'_>,
+        place: &Place<'_>,
+    ) -> Facts {
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
         let main = match Authorized::of(&self.main) {
@@ -421,6 +449,7 @@ impl GitFactsReader {
         let mut bound = Err("is not in the config's [holders]".to_string());
         // The requesting holder's own retained handle: its run inputs are read from it.
         let mut own_held: Option<Arc<File>> = None;
+        let mut own_identity: Option<Identity> = None;
         let mut holders: Vec<Authorized> = Vec::new();
         for (holder, root) in resolved {
             if holder == request.holder {
@@ -429,6 +458,7 @@ impl GitFactsReader {
                     .map(|own| own.canonical.clone())
                     .map_err(Clone::clone);
                 own_held = root.as_ref().ok().and_then(|own| own.held.clone());
+                own_identity = root.as_ref().ok().and_then(|own| own.identity);
             }
             if let Ok(root) = root {
                 holders.push(root);
@@ -470,7 +500,7 @@ impl GitFactsReader {
         // request names authorizes no read by itself.
         let authorized = ours.filter(|root| worktrees.contains(root));
         // A cargo run starts in the checkout itself; the argv check refuses every other program.
-        let job = match ours {
+        let mut job = match ours {
             None => Err(NO_WORKTREE.to_string()),
             Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env))
                 .map_err(|why| outside(&mut unreadable, why)),
@@ -508,6 +538,26 @@ impl GitFactsReader {
                 }
             }
         };
+        // Last, after every run input was read from the retained handle: the folder that handle
+        // holds must still stand at the holder's canonical path. Only the requester's own handle
+        // is checked, so another holder's lane never changes what this requester hears.
+        let verdict = match (own_held.as_deref(), bound.as_ref()) {
+            (Some(held), Ok(own)) => Some((in_place(held, own, own_identity, place), own.clone())),
+            _ => None,
+        };
+        if let Some((verdict, own)) = verdict {
+            match verdict {
+                Ok(()) => {}
+                Err(Unverified::Short(e)) => {
+                    unreadable.push(no_resources_verifying(&request.holder, &own, &e));
+                    job = Err(UNVERIFIED.to_string());
+                }
+                Err(Unverified::Not(why)) => {
+                    bound = Err(why);
+                    job = Err(UNVERIFIED.to_string());
+                }
+            }
+        }
         Facts {
             main_checkout,
             checkout,
@@ -589,14 +639,80 @@ impl std::fmt::Display for HolderRootError {
 }
 
 /// `root`, a holder's checkout from [`holder_root`], with its folder opened once by `open` and
-/// kept as [`Authorized::held`], and the device and inode fstat(2) gives for that same handle.
-/// The identity comes from the handle every later read walks from, never from a separate look at
-/// the path.
-fn hold(mut root: Authorized, open: &OpenRoot<'_>) -> io::Result<(Authorized, Identity)> {
+/// kept as [`Authorized::held`], and the device and inode fstat(2) gives for that same handle
+/// kept as [`Authorized::identity`]. The identity comes from the handle every later read walks
+/// from, never from a separate look at the path.
+fn hold(mut root: Authorized, open: &OpenRoot<'_>) -> io::Result<Authorized> {
     let file = open(&root.canonical)?;
     let meta = file.metadata()?;
     root.held = Some(Arc::new(file));
-    Ok((root, (meta.dev(), meta.ino())))
+    root.identity = Some((meta.dev(), meta.ino()));
+    Ok(root)
+}
+
+/// How the last check reads where a retained handle's folder stands now: the path the system
+/// holds for it and its device and inode. Production reads with [`held_place`]; a test moves the
+/// folder or injects an error at this step.
+type Place<'a> = dyn Fn(&File) -> io::Result<(PathBuf, Identity)> + 'a;
+
+/// The path the system holds for `held` ([`opened_path`]) and the device and inode fstat(2)
+/// gives for that same handle.
+fn held_place(held: &File) -> io::Result<(PathBuf, Identity)> {
+    let path = opened_path(held)?;
+    let meta = held.metadata()?;
+    Ok((path, (meta.dev(), meta.ino())))
+}
+
+/// Why the requester's retained checkout is not verified at its canonical path ([`in_place`]).
+enum Unverified {
+    /// The system lacked the resources to tell ([`scan_unavailable`]): nothing about the holder.
+    Short(io::Error),
+    /// For the operator alone; it completes "the configured path X for holder Y".
+    Not(String),
+}
+
+/// What the requester's job facts hold when its retained checkout is not verified at its
+/// configured place: no run may start from them.
+const UNVERIFIED: &str = "the checkout could no longer be verified at its configured place";
+
+/// Whether `held`, the requester's retained checkout, still stands at its canonical path `own`
+/// with the device and inode `identity` taken when it was opened. Only the handle is looked at:
+/// the path is never reopened, so whatever now stands there is never read in its place. A pass is
+/// evidence for this moment only and binds no later start to this folder.
+fn in_place(
+    held: &File,
+    own: &Path,
+    identity: Option<Identity>,
+    place: &Place<'_>,
+) -> Result<(), Unverified> {
+    let (now, id) = place(held).map_err(|e| {
+        if scan_unavailable(&e) {
+            Unverified::Short(e)
+        } else {
+            Unverified::Not(format!(
+                "could no longer be verified at its configured place: the folder held for this \
+                 read gives no path or identity ({e}); nothing at that path is read in its place"
+            ))
+        }
+    })?;
+    if !now.components().eq(own.components()) {
+        return Err(Unverified::Not(format!(
+            "could no longer be verified at its configured place: the folder held for this read \
+             has moved and now stands at {}; nothing at that path is read in its place",
+            now.display()
+        )));
+    }
+    // Both identities come from fstat(2) on this same handle, so in a real read they always
+    // match: only the path comparison above detects a move, and this comparison fails only for
+    // an injected identity. It guards no same-path replacement, which the held handle never sees.
+    if identity != Some(id) {
+        return Err(Unverified::Not(
+            "could no longer be verified at its configured place: the folder held for this read \
+             no longer shows the device and inode taken when it was opened"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// A held folder's device and inode, from fstat(2) on its handle.
@@ -612,8 +728,9 @@ fn open_holder_root(dir: &Path) -> io::Result<File> {
 /// by [`hold`] failed, and why it is no root.
 type Unheld = (Option<PathBuf>, String);
 
-/// A holder whose root was resolved and opened, with that handle's identity, or why not.
-type Held = Result<(Authorized, Identity), Unheld>;
+/// A holder whose root was resolved and opened, its handle's identity in
+/// [`Authorized::identity`], or why not.
+type Held = Result<Authorized, Unheld>;
 
 /// `resolved`, each holder's [`holder_root`] held by [`hold`], with every holder of an
 /// ambiguous group ([`ambiguous_groups`]) refused. A holder whose open failed still counts in its
@@ -628,7 +745,7 @@ fn refuse_shared_roots(resolved: Vec<(&str, Held)>) -> Vec<(&str, Result<Authori
         .iter()
         .enumerate()
         .filter_map(|(i, (holder, root))| match root {
-            Ok((root, id)) => Some((i, *holder, root.canonical.as_path(), Some(*id))),
+            Ok(root) => Some((i, *holder, root.canonical.as_path(), root.identity)),
             Err((Some(canonical), _)) => Some((i, *holder, canonical.as_path(), None)),
             Err((None, _)) => None,
         })
@@ -648,7 +765,7 @@ fn refuse_shared_roots(resolved: Vec<(&str, Held)>) -> Vec<(&str, Result<Authori
         .zip(refused)
         .map(|((holder, root), why)| match (root, why) {
             (Ok(_), Some(why)) => (holder, Err(why)),
-            (Ok((root, _)), None) => (holder, Ok(root)),
+            (Ok(root), None) => (holder, Ok(root)),
             (Err((_, why)), _) => (holder, Err(why)),
         })
         .collect()
@@ -723,6 +840,8 @@ struct Authorized {
     /// read under that checkout in the same read walks from it. `None` for every other root,
     /// which each read opens by its path.
     held: Option<Arc<File>>,
+    /// The device and inode fstat(2) gave for [`Authorized::held`] when it was opened.
+    identity: Option<Identity>,
 }
 
 impl Authorized {
@@ -740,6 +859,7 @@ impl Authorized {
             canonical: given.canonicalize()?,
             given: lexical(given),
             held: None,
+            identity: None,
         })
     }
 
@@ -889,6 +1009,7 @@ fn worktrees(
                 given: git.clone(),
                 canonical: main.canonical.join(".git"),
                 held: None,
+                identity: None,
             };
             if setting.is_some_and(|named| named.canonical != common.canonical) {
                 return Err(format!(
@@ -1381,6 +1502,19 @@ fn no_resources_opening(holder: &str, path: &Path, e: &io::Error) -> String {
     scan_short_of(
         &format!(
             "the configured path {} for holder {holder:?} cannot be opened as a folder",
+            path.display()
+        ),
+        e,
+    )
+}
+
+/// The refusal of a whole registration scan whose last check of `holder`'s retained checkout, at
+/// its canonical `path`, the system refused for lack of resources ([`scan_unavailable`]). It
+/// names that path, the holder and the error's name, for the operator alone.
+fn no_resources_verifying(holder: &str, path: &Path, e: &io::Error) -> String {
+    scan_short_of(
+        &format!(
+            "the retained checkout {} of holder {holder:?} cannot be verified at that place",
             path.display()
         ),
         e,
@@ -5671,7 +5805,13 @@ mod tests {
             .reader()
             .read_opening(&t.config, &request, &Authorized::of, &open);
         assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
-        assert_eq!(facts.bound, Ok(ada.clone()));
+        // The handle holds the decoy, which stands at another path, so the last check unbinds ada
+        // once her run inputs were read from it.
+        let why = facts
+            .bound
+            .clone()
+            .expect_err("the decoy is not at ada's configured path");
+        assert!(why.contains(&decoy.display().to_string()), "{why}");
         assert!(facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
         assert!(facts.worktrees.contains(&bo), "{:?}", facts.worktrees);
         assert!(facts.gate_marked);
@@ -5706,6 +5846,197 @@ mod tests {
         let by_path = Root::checkout(&root);
         assert_eq!(read_bounded(&path, by_path).unwrap(), b"second");
         assert_eq!(kind_inside(&marker, by_path).unwrap(), None);
+    }
+
+    /// Moves ada's held lane to `moved` and makes a replacement at her configured path `lane`
+    /// that alone holds a gate marker and a cap of 4, so a fact read from it would show.
+    fn replace_lane(t: &Tree, lane: &Path, moved: &Path) {
+        fs::rename(lane, moved).unwrap();
+        fs::create_dir_all(lane.join(".cargo")).unwrap();
+        fs::create_dir_all(lane.join(".hylla")).unwrap();
+        fs::copy(moved.join(".git"), lane.join(".git")).unwrap();
+        fs::write(lane.join(CARGO_CONFIG), TRACKED).unwrap();
+        t.cargo_build(
+            lane,
+            &format!(
+                "[build]\ntarget-dir = \"{}\"\njobs = 4\n",
+                t.folder("ada").display()
+            ),
+        );
+        fs::write(lane.join(GATE_CHECKOUT), "").unwrap();
+    }
+
+    #[test]
+    fn a_requesters_checkout_moved_after_its_open_is_refused_and_its_replacement_not_adopted() {
+        // Ordered: ada's folder is opened, then, in the moved cases, moved and replaced at her
+        // path, either before her run inputs are read (just after her open) or after them (at the
+        // last check). `None` is the control: the same hooks move nothing, and ada reaches her
+        // usual outcome. Ada reads first, bo second.
+        for moving in [None, Some(false), Some(true)] {
+            let mut t = tree();
+            let ada = t.lane("ada");
+            let bo = t.lane("bo");
+            let moved = t.root.join("moved-ada");
+            let open = |path: &Path| -> io::Result<File> {
+                let file = open_holder_root(path)?;
+                if moving == Some(false) && path == ada && !moved.exists() {
+                    replace_lane(&t, &ada, &moved);
+                }
+                Ok(file)
+            };
+            let place = |held: &File| -> io::Result<(PathBuf, Identity)> {
+                if moving == Some(true) && !moved.exists() && opened_path(held)? == ada {
+                    replace_lane(&t, &ada, &moved);
+                }
+                held_place(held)
+            };
+            let decide = |holder: &str, lane: &Path| {
+                let request = request_for(holder, lane);
+                let facts =
+                    t.reader()
+                        .read_placing(&t.config, &request, &Authorized::of, &open, &place);
+                let decision = request::check(&t.config, &request, &facts);
+                (request, facts, decision)
+            };
+            let (request, facts, decision) = decide("ada", &ada);
+            let Some(after_reads) = moving else {
+                assert!(!moved.exists());
+                assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+                assert_eq!(facts.bound, Ok(ada.clone()));
+                assert!(facts.job.is_ok(), "{:?}", facts.job.as_ref().err());
+                assert_eq!(decision.unwrap_err().reason, unqualified());
+                let (_, facts, decision) = decide("bo", &bo);
+                assert_eq!(facts.bound, Ok(bo.clone()));
+                assert_eq!(decision.unwrap_err().reason, unqualified());
+                continue;
+            };
+            assert!(moved.exists(), "{after_reads}");
+            assert!(
+                facts.unreadable.is_empty(),
+                "{after_reads}: {:?}",
+                facts.unreadable
+            );
+            // Nothing comes from the replacement: no gate marker, and the held folder's cap.
+            assert!(!facts.gate_marked, "{after_reads}");
+            assert_eq!(
+                facts.config_jobs.as_ref().map(|cap| cap.jobs),
+                Ok(6),
+                "{after_reads}"
+            );
+            assert_eq!(facts.job, Err(UNVERIFIED.to_string()), "{after_reads}");
+            let denied = decision.unwrap_err();
+            assert_eq!(
+                denied.reason,
+                format!(
+                    "checkout {} is not the worktree the service binds to holder {}",
+                    request::echo_path(&request.checkout),
+                    echo("ada")
+                ),
+                "{after_reads}"
+            );
+            // The new place reaches the operator alone.
+            let shown_moved = moved.display().to_string();
+            assert!(!denied.reason.contains(&shown_moved), "{}", denied.reason);
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(
+                detail.contains(&format!("the configured path {} for holder", ada.display())),
+                "{after_reads}: {detail}"
+            );
+            assert!(detail.contains("has moved"), "{after_reads}: {detail}");
+            assert!(detail.contains(&shown_moved), "{after_reads}: {detail}");
+            // Bo, whose folder never moved, is untouched.
+            let (_, facts, decision) = decide("bo", &bo);
+            assert!(
+                facts.unreadable.is_empty(),
+                "{after_reads}: {:?}",
+                facts.unreadable
+            );
+            assert_eq!(facts.bound, Ok(bo.clone()), "{after_reads}");
+            assert_eq!(decision.unwrap_err().reason, unqualified(), "{after_reads}");
+        }
+    }
+
+    /// Takes a handle's place as [`held_place`] does, save for the handle on `at`, whose place the
+    /// system refuses with `errno`.
+    fn placing_failing_at(
+        at: PathBuf,
+        errno: i32,
+    ) -> impl Fn(&File) -> io::Result<(PathBuf, Identity)> {
+        move |held: &File| -> io::Result<(PathBuf, Identity)> {
+            if opened_path(held)? == at {
+                Err(io::Error::from_raw_os_error(errno))
+            } else {
+                held_place(held)
+            }
+        }
+    }
+
+    #[test]
+    fn a_last_check_short_of_resources_is_unavailable_and_other_failures_unbind_the_requester() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let decide = |holder: &str, lane: &Path, place: &Place<'_>| {
+            let request = request_for(holder, lane);
+            let facts = t.reader().read_placing(
+                &t.config,
+                &request,
+                &Authorized::of,
+                &open_holder_root,
+                place,
+            );
+            let decision = request::check(&t.config, &request, &facts);
+            (facts, decision)
+        };
+        let e = io::Error::from_raw_os_error(libc::ENOMEM);
+        let short: &Place<'_> = &placing_failing_at(ada.clone(), libc::ENOMEM);
+        let (facts, decision) = decide("ada", &ada, short);
+        assert_eq!(
+            facts.unreadable,
+            vec![no_resources_verifying("ada", &ada, &e)]
+        );
+        // Unverified job facts are never usable, even beside the refusal `unreadable` gives.
+        assert_eq!(facts.job, Err(UNVERIFIED.to_string()));
+        let denied = decision.unwrap_err();
+        assert_eq!(denied.reason, UNREADABLE_FACTS);
+        let detail = denied.detail.expect("the operator hears the cause");
+        assert!(detail.contains("ENOMEM"), "{detail}");
+        // Only the requester's own handle is checked, so bo is untouched.
+        let (facts, decision) = decide("bo", &bo, short);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(decision.unwrap_err().reason, unqualified());
+        // Any other failure, or another identity, unbinds ada alone.
+        let failing: &Place<'_> = &placing_failing_at(ada.clone(), libc::EBADF);
+        let other_identity = |held: &File| -> io::Result<(PathBuf, Identity)> {
+            let (path, (dev, ino)) = held_place(held)?;
+            Ok((
+                path.clone(),
+                if path == ada {
+                    (dev, ino + 1)
+                } else {
+                    (dev, ino)
+                },
+            ))
+        };
+        for (place, why) in [
+            (failing, "gives no path or identity"),
+            (&other_identity as &Place<'_>, "device and inode"),
+        ] {
+            let (facts, decision) = decide("ada", &ada, place);
+            assert!(facts.unreadable.is_empty(), "{why}: {:?}", facts.unreadable);
+            let bound = facts.bound.clone().expect_err(why);
+            assert!(bound.contains(why), "{bound}");
+            let denied = decision.unwrap_err();
+            assert!(
+                denied
+                    .reason
+                    .contains("is not the worktree the service binds to holder"),
+                "{why}: {denied:?}"
+            );
+            let (facts, decision) = decide("bo", &bo, place);
+            assert_eq!(facts.bound, Ok(bo.clone()), "{why}");
+            assert_eq!(decision.unwrap_err().reason, unqualified(), "{why}");
+        }
     }
 
     /// Opens as [`open_holder_root`] does, save at `at`, whose open the system refuses with
