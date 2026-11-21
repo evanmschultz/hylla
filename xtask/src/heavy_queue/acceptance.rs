@@ -437,9 +437,11 @@ impl Drop for KeepOnPanic {
         if let Err(e) = published
             && !e.ends_with("already exists")
         {
-            eprintln!("the outcome record after the panic: {e}");
+            let _ = writeln!(std::io::stderr(), "the outcome record after the panic: {e}");
         }
-        eprintln!(
+        // A failed write to stderr is ignored here: a panic while already panicking aborts.
+        let _ = writeln!(
+            std::io::stderr(),
             "keeping {} on disk: the run panicked, so it is unresolved; the reservation \
              stays held for orch",
             self.evidence.display()
@@ -1351,7 +1353,10 @@ impl Live {
                 return true;
             }
         };
-        eprintln!("heavy pid {pid} ended {status}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "heavy pid {pid} ended {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
         if status.code() != Some(0) {
             reasons.push(format!(
                 "serve-fixture ended {status}, not exit 0; its output is in heavy.stdout and \
@@ -1552,14 +1557,22 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
         correlation: correlation.clone(),
     };
     if let Err(e) = scratch.sync_parent(&evidence) {
-        return Ok(Outcome::Unresolved {
-            evidence,
-            reasons: vec![format!(
-                "not launched: the evidence folder was made, but {e}"
-            )],
+        let reason = format!("not launched: the evidence folder was made, but {e}");
+        // The folder may already be on disk, so it carries its own outcome for orch to read.
+        let outcome = json!({
+            "record": "outcome",
+            "outcome": "unresolved",
+            "launched": false,
+            "reasons": [reason],
         });
+        let mut reasons = vec![reason];
+        if let Err(e) = publish_record(&scratch, &evidence, &correlation, OUTCOME, outcome) {
+            reasons.push(format!("the outcome record: {e}"));
+        }
+        return Ok(Outcome::Unresolved { evidence, reasons });
     }
-    eprintln!(
+    let _ = writeln!(
+        std::io::stderr(),
         "serve-fixture acceptance: evidence folder {}",
         evidence.display()
     );
@@ -1597,7 +1610,8 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
     }
     let shown = live.evidence.display();
     if reasons.is_empty() {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "serve-fixture acceptance: completed; {shown} keeps only its records, for orch to read \
              before it releases the reservation and removes the folder"
         );
@@ -2076,11 +2090,19 @@ mod tests {
     impl Drop for TestDirs {
         fn drop(&mut self) {
             if thread::panicking() {
-                eprintln!("keeping {}: the case failed", self.path.display());
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "keeping {}: the case failed",
+                    self.path.display()
+                );
                 return;
             }
             if let Err(e) = self.guard.remove_tree(&self.path) {
-                eprintln!("cannot remove {}: {e}", self.path.display());
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "cannot remove {}: {e}",
+                    self.path.display()
+                );
             }
         }
     }
@@ -2845,14 +2867,44 @@ mod tests {
         scratch.guard.create_dir(&volume).unwrap();
         let dir = volume.join(LOCK_DIRS[0]);
         scratch.guard.create_dir(&dir).unwrap();
-        scratch.guard.mkfifo(&dir.join(HOLDER_FILE)).unwrap();
-        // A read that opened the FIFO and waited for a writer would never return.
-        let err = check_holder(&Reservation {
+        let fifo = dir.join(HOLDER_FILE);
+        scratch.guard.mkfifo(&fifo).unwrap();
+        let reservation = Reservation {
             dir,
             line: "orch pid=1 token=00000000000000aa".into(),
             line_name: LINE_VAR,
-        })
-        .unwrap_err();
+        };
+        // On a thread with a limit, so a check that waits on the FIFO fails the case, not hangs it.
+        // A check that opens the FIFO without waiting also gives "is not a regular file" after the
+        // open, so this case proves no wait, not that the FIFO is never opened.
+        let (sent, got) = std::sync::mpsc::channel();
+        let checker = thread::spawn(move || {
+            let _ = sent.send(check_holder(&reservation));
+        });
+        let result = match got.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => {
+                // A writer held open for a moment frees a reader waiting in open, and closing it
+                // ends a reader waiting in read. The join waits only when the thread has answered,
+                // so a check stuck anywhere else still fails the case; its process exit ends it.
+                const WAITED: &str = "the check waited on the FIFO holder file for 5 seconds";
+                let Ok(writer) = OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo)
+                else {
+                    panic!("{WAITED}");
+                };
+                thread::sleep(Duration::from_millis(200));
+                drop(writer);
+                if got.recv_timeout(Duration::from_secs(5)).is_ok() {
+                    let _ = checker.join();
+                }
+                panic!("{WAITED}");
+            }
+        };
+        checker.join().unwrap();
+        let err = result.unwrap_err();
         assert!(err.contains("is not a regular file"), "{err}");
     }
 
