@@ -139,25 +139,34 @@
 //! Limits of every walk: they hold for a tree that stays still. Each root (the checkout, the main
 //! checkout, the common git folder, the build volume) is opened by its path, so a folder above it
 //! swapped for a link in that moment opens an outside folder before the handle check refuses it. A
-//! holder's checkout is opened by its path once per read too, under the same check. A held
-//! checkout moved after that open is still read from the folder its handle holds, never from
-//! whatever now stands at its path: the handle proves continuity with the folder opened, not that
-//! the folder is still where the operator named it. So, last, once the requesting holder's run
-//! inputs have all been read from its handle, the read checks that handle once more: the path the
-//! system holds for it (`F_GETPATH`) must equal the holder's canonical path, compared by
-//! components, and its device and inode (fstat(2)) must be those taken when it was opened (both
-//! come from fstat(2) on the same handle, so that second comparison fails only for an injected
-//! identity; it cannot detect a folder put at the path, which the handle never sees). When
-//! either differs, or cannot be read, the requester is refused as an unbound checkout is, with an
-//! operator detail naming the configured path and, when it is known, where the held folder now
-//! stands; the requester's reason names only the checkout as the request wrote it. The folder at
-//! the configured path is never reopened or read in its place. A lack of system resources there
-//! makes the scan unavailable, as elsewhere. Every other holder is untouched. That check is
-//! evidence for its own moment only: it does not bind a later process start to the folder checked,
-//! since a writer with the service user's rights can move the folder just after it. A reader that
-//! qualifies a repository job must therefore start the run in the verified folder itself (from its
-//! handle, for example by `fchdir(2)`), which this reader does not do; no repository job starts
-//! here. Nothing here proves who the requester is. A
+//! holder's checkout is opened by its path once per read too, under the same check, and so is the
+//! folder above it, its parent, which the read keeps as a second handle with the checkout's last
+//! name; it is never looked up by path again in that read. A failed open of the parent counts as a
+//! failed open of the checkout: a lack of resources makes the scan unavailable, any other failure
+//! unbinds that holder alone. A held checkout moved after that open is still read from the folder
+//! its handle holds, never from whatever now stands at its path: the handle proves continuity with
+//! the folder opened, not that the folder is still where the operator named it. So, last, once the
+//! requesting holder's run inputs have all been read from its handle, the read checks that handle
+//! once more: the path the system holds for it (`F_GETPATH`) must equal the holder's canonical
+//! path, compared by components, and its device and inode (fstat(2)) must be those taken when it
+//! was opened (both come from fstat(2) on the same handle, so that comparison fails only for an
+//! injected identity). Then the checkout's name is looked at in the held parent without following
+//! a link (`fstatat(2)` with `AT_SYMLINK_NOFOLLOW`): it must be a folder with the device and inode
+//! taken when the checkout was opened. That look does not depend on what `F_GETPATH` reports, so a
+//! folder removed or moved away and another folder or a link put at its name is refused even if
+//! the system still reports the old path for the held handle. The look covers the last name only:
+//! a folder above the parent swapped away leaves the held parent holding the original name, and
+//! that case is refused by the `F_GETPATH` comparison on the held checkout. The entry is only
+//! looked at, never opened, read or adopted. When anything differs, nothing stands at the name, or
+//! it cannot be read, the requester is refused as an unbound checkout is, with no usable job, and
+//! an operator detail naming the configured path and, when it is known, where the held folder now
+//! stands; the requester's reason names only the checkout as the request wrote it. A lack of
+//! system resources at either look makes the scan unavailable, as elsewhere. Every other holder is
+//! untouched. That check is evidence for its own moment only: it does not bind a later process
+//! start to the folder checked, since a writer with the service user's rights can move the folder
+//! just after it. A reader that qualifies a repository job must therefore start the run in the
+//! verified folder itself (from its handle, for example by `fchdir(2)`), which this reader does
+//! not do; no repository job starts here. Nothing here proves who the requester is. A
 //! folder the walk already holds, renamed out of its root by a writer with the service user's
 //! rights, lets the next names be looked up there. And everything inside the roots is a mutable
 //! input owned by that same user: such a writer may change it between two looks.
@@ -387,6 +396,44 @@ impl GitFactsReader {
         open: &OpenRoot<'_>,
         place: &Place<'_>,
     ) -> Facts {
+        self.read_checking(config, request, resolve, open, place, &entry_at)
+    }
+
+    /// [`GitFactsReader::read_placing`], looking at the requester's configured name in its held
+    /// parent with `entry` for the last check ([`in_place`]).
+    fn read_checking(
+        &self,
+        config: &Config,
+        request: &Request,
+        resolve: &Resolve,
+        open: &OpenRoot<'_>,
+        place: &Place<'_>,
+        entry: &Entry<'_>,
+    ) -> Facts {
+        self.read_holding(
+            config,
+            request,
+            resolve,
+            open,
+            &open_checkout_parent,
+            place,
+            entry,
+        )
+    }
+
+    /// [`GitFactsReader::read_checking`], opening the folder above each resolved holder checkout
+    /// with `open_parent` ([`hold`]).
+    #[allow(clippy::too_many_arguments)]
+    fn read_holding(
+        &self,
+        config: &Config,
+        request: &Request,
+        resolve: &Resolve,
+        open: &OpenRoot<'_>,
+        open_parent: &OpenParent<'_>,
+        place: &Place<'_>,
+        entry: &Entry<'_>,
+    ) -> Facts {
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
         let main = match Authorized::of(&self.main) {
@@ -421,9 +468,16 @@ impl GitFactsReader {
                             // A failed open keeps the canonical path, so the holder still counts
                             // in its canonical-path group.
                             let canonical = root.canonical.clone();
-                            hold(root, open).map_err(|e| {
-                                if scan_unavailable(&e) {
-                                    short.push(no_resources_opening(holder, path, &e));
+                            hold(root, open, open_parent).map_err(|e| {
+                                if scan_unavailable(e.error()) {
+                                    short.push(match &e {
+                                        HoldError::Checkout(e) => {
+                                            no_resources_opening(holder, path, e)
+                                        }
+                                        HoldError::Parent(above, e) => {
+                                            no_resources_opening_parent(holder, path, above, e)
+                                        }
+                                    });
                                 }
                                 (
                                     Some(canonical),
@@ -447,9 +501,9 @@ impl GitFactsReader {
         let scan_short = !short.is_empty();
         unreadable.extend(short);
         let mut bound = Err("is not in the config's [holders]".to_string());
-        // The requesting holder's own retained handle: its run inputs are read from it.
-        let mut own_held: Option<Arc<File>> = None;
-        let mut own_identity: Option<Identity> = None;
+        // The requesting holder's own root, with its retained handles: its run inputs are read
+        // from them.
+        let mut own_root: Option<Authorized> = None;
         let mut holders: Vec<Authorized> = Vec::new();
         for (holder, root) in resolved {
             if holder == request.holder {
@@ -457,13 +511,13 @@ impl GitFactsReader {
                     .as_ref()
                     .map(|own| own.canonical.clone())
                     .map_err(Clone::clone);
-                own_held = root.as_ref().ok().and_then(|own| own.held.clone());
-                own_identity = root.as_ref().ok().and_then(|own| own.identity);
+                own_root = root.as_ref().ok().cloned();
             }
             if let Ok(root) = root {
                 holders.push(root);
             }
         }
+        let own_held = own_root.as_ref().and_then(|own| own.held.clone());
         let (worktrees, holder_unproven) = match main.as_ref().filter(|_| !scan_short) {
             None => (Vec::new(), None),
             Some(main) => match worktrees(main, &holders, config.git_common_dir.as_deref()) {
@@ -539,17 +593,17 @@ impl GitFactsReader {
             }
         };
         // Last, after every run input was read from the retained handle: the folder that handle
-        // holds must still stand at the holder's canonical path. Only the requester's own handle
-        // is checked, so another holder's lane never changes what this requester hears.
-        let verdict = match (own_held.as_deref(), bound.as_ref()) {
-            (Some(held), Ok(own)) => Some((in_place(held, own, own_identity, place), own.clone())),
-            _ => None,
-        };
-        if let Some((verdict, own)) = verdict {
-            match verdict {
+        // holds must still stand at the holder's canonical path, and still be what its name there
+        // names. Only the requester's own handle is checked, so another holder's lane never
+        // changes what this requester hears.
+        if let Some(own) = own_root
+            .as_ref()
+            .filter(|own| own.held.is_some() && bound.is_ok())
+        {
+            match in_place(own, place, entry) {
                 Ok(()) => {}
                 Err(Unverified::Short(e)) => {
-                    unreadable.push(no_resources_verifying(&request.holder, &own, &e));
+                    unreadable.push(no_resources_verifying(&request.holder, &own.canonical, &e));
                     job = Err(UNVERIFIED.to_string());
                 }
                 Err(Unverified::Not(why)) => {
@@ -641,12 +695,31 @@ impl std::fmt::Display for HolderRootError {
 /// `root`, a holder's checkout from [`holder_root`], with its folder opened once by `open` and
 /// kept as [`Authorized::held`], and the device and inode fstat(2) gives for that same handle
 /// kept as [`Authorized::identity`]. The identity comes from the handle every later read walks
-/// from, never from a separate look at the path.
-fn hold(mut root: Authorized, open: &OpenRoot<'_>) -> io::Result<Authorized> {
-    let file = open(&root.canonical)?;
-    let meta = file.metadata()?;
+/// from, never from a separate look at the path. The folder above the checkout is opened once
+/// too, by its path under the same check as a root's ([`open_root`]), and kept as
+/// [`Authorized::parent`] with the checkout's last name, so the last check looks at that name
+/// from this handle and never by path. `open_parent` opens that folder, given the checkout. A
+/// failure keeps its errno and says which of the two folders failed ([`HoldError`]).
+fn hold(
+    mut root: Authorized,
+    open: &OpenRoot<'_>,
+    open_parent: &OpenParent<'_>,
+) -> Result<Authorized, HoldError> {
+    let file = open(&root.canonical).map_err(HoldError::Checkout)?;
+    let meta = file.metadata().map_err(HoldError::Checkout)?;
+    let (Some(above), Some(name)) = (root.canonical.parent(), root.canonical.file_name()) else {
+        return Err(HoldError::Checkout(io::Error::new(
+            ErrorKind::InvalidInput,
+            "the checkout has no folder above it",
+        )));
+    };
+    let name = name.to_os_string();
+    let parent =
+        open_parent(&root.canonical).map_err(|e| HoldError::Parent(above.to_path_buf(), e))?;
     root.held = Some(Arc::new(file));
     root.identity = Some((meta.dev(), meta.ino()));
+    root.parent = Some(Arc::new(parent));
+    root.name = Some(name);
     Ok(root)
 }
 
@@ -675,16 +748,27 @@ enum Unverified {
 /// configured place: no run may start from them.
 const UNVERIFIED: &str = "the checkout could no longer be verified at its configured place";
 
-/// Whether `held`, the requester's retained checkout, still stands at its canonical path `own`
-/// with the device and inode `identity` taken when it was opened. Only the handle is looked at:
-/// the path is never reopened, so whatever now stands there is never read in its place. A pass is
-/// evidence for this moment only and binds no later start to this folder.
-fn in_place(
-    held: &File,
-    own: &Path,
-    identity: Option<Identity>,
-    place: &Place<'_>,
-) -> Result<(), Unverified> {
+/// Whether `root`, the requester's retained checkout, still stands at its canonical path with the
+/// device and inode taken when it was opened, and whether its last name in its held parent
+/// ([`Authorized::parent`]) still names that folder. The handle is checked first, then the name is
+/// looked at from the parent handle by `entry` without following a link: it must be a folder
+/// with that device and inode. Missing, not a folder, another folder or a failed look refuses; a
+/// lack of resources is [`Unverified::Short`]. The path is never reopened and the entry never
+/// opened, so whatever now stands there is never read or adopted in its place. A pass is evidence
+/// for this moment only and binds no later start to this folder.
+fn in_place(root: &Authorized, place: &Place<'_>, entry: &Entry<'_>) -> Result<(), Unverified> {
+    let (Some(held), Some(parent), Some(name)) = (
+        root.held.as_deref(),
+        root.parent.as_deref(),
+        root.name.as_deref(),
+    ) else {
+        return Err(Unverified::Not(
+            "could no longer be verified at its configured place: no folder handle was held for \
+             it in this read"
+                .to_string(),
+        ));
+    };
+    let (own, identity) = (root.canonical.as_path(), root.identity);
     let (now, id) = place(held).map_err(|e| {
         if scan_unavailable(&e) {
             Unverified::Short(e)
@@ -703,8 +787,8 @@ fn in_place(
         )));
     }
     // Both identities come from fstat(2) on this same handle, so in a real read they always
-    // match: only the path comparison above detects a move, and this comparison fails only for
-    // an injected identity. It guards no same-path replacement, which the held handle never sees.
+    // match and this comparison fails only for an injected identity. The entry look below is
+    // what sees a folder put at the path.
     if identity != Some(id) {
         return Err(Unverified::Not(
             "could no longer be verified at its configured place: the folder held for this read \
@@ -712,7 +796,47 @@ fn in_place(
                 .to_string(),
         ));
     }
-    Ok(())
+    let not = |what: String| {
+        Unverified::Not(format!(
+            "could no longer be verified at its configured place: {what}; nothing at that path is \
+             read in its place"
+        ))
+    };
+    match entry(parent, name) {
+        Err(e) if scan_unavailable(&e) => Err(Unverified::Short(e)),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            Err(not("nothing stands at that path now".to_string()))
+        }
+        Err(e) => Err(not(format!(
+            "what stands at that path cannot be looked at ({e})"
+        ))),
+        Ok((kind, _)) if kind != libc::S_IFDIR => Err(not(
+            "what stands at that path now is no folder, and a link there is not followed"
+                .to_string(),
+        )),
+        Ok((_, at_name)) if Some(at_name) != identity => Err(not(
+            "another folder, by device and inode, stands at that path now".to_string(),
+        )),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// How the last check looks at a held checkout's last name in its held parent folder, without
+/// following a link: the file type bits and the device and inode of what stands there. Production
+/// looks with [`entry_at`]; a test injects an identity or an error at this step.
+type Entry<'a> = dyn Fn(&File, &OsStr) -> io::Result<(libc::mode_t, Identity)> + 'a;
+
+/// What stands at `name` in the folder `parent` holds, by `fstatat(2)` with
+/// `AT_SYMLINK_NOFOLLOW`: its file type bits and its device and inode, taken as
+/// [`MetadataExt::dev`] and [`MetadataExt::ino`] take them. Nothing there is opened or read.
+fn entry_at(parent: &File, name: &OsStr) -> io::Result<(libc::mode_t, Identity)> {
+    let c_name = CString::new(name.as_bytes())
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+    let stat = stat_at(parent.as_raw_fd(), &c_name)?;
+    // The field types differ by platform; these casts match the ones `MetadataExt` makes.
+    #[allow(clippy::unnecessary_cast)]
+    let identity = (stat.st_dev as u64, stat.st_ino as u64);
+    Ok((stat.st_mode & libc::S_IFMT, identity))
 }
 
 /// A held folder's device and inode, from fstat(2) on its handle.
@@ -722,6 +846,57 @@ type Identity = (u64, u64);
 /// the handle's path is `dir` itself refuses a folder above it swapped for a link.
 fn open_holder_root(dir: &Path) -> io::Result<File> {
     open_root(Root::checkout(dir), dir)
+}
+
+/// How a read opens the folder above a holder's canonical checkout, given that checkout, as the
+/// parent handle it keeps ([`hold`]). Production opens with [`open_checkout_parent`]; a test
+/// injects an error at this step.
+type OpenParent<'a> = dyn Fn(&Path) -> io::Result<File> + 'a;
+
+/// The production open of the folder above the canonical checkout `checkout`: [`open_root`]
+/// under the same check as a root's, so the handle's path must be that folder itself.
+fn open_checkout_parent(checkout: &Path) -> io::Result<File> {
+    let above = checkout.parent().ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            "the checkout has no folder above it",
+        )
+    })?;
+    open_root(Root::checkout_parent(above), above)
+}
+
+/// Which open failed when [`hold`] holds no handle, each with its error unchanged, so a lack of
+/// resources keeps its errno ([`scan_unavailable`]) and the operator hears which folder lacked it.
+enum HoldError {
+    /// The checkout itself could not be opened, or its handle gave no identity.
+    Checkout(io::Error),
+    /// The folder above the checkout, this one, could not be opened.
+    Parent(PathBuf, io::Error),
+}
+
+impl HoldError {
+    /// The error of the open that failed.
+    fn error(&self) -> &io::Error {
+        match self {
+            Self::Checkout(e) | Self::Parent(_, e) => e,
+        }
+    }
+}
+
+/// For the operator alone; it completes "cannot be opened as a folder (...)".
+impl std::fmt::Display for HoldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Checkout(e) => write!(f, "{e}"),
+            Self::Parent(above, e) => {
+                write!(
+                    f,
+                    "the folder above it, {}, cannot be opened: {e}",
+                    above.display()
+                )
+            }
+        }
+    }
 }
 
 /// A holder that is no root: the canonical checkout [`holder_root`] accepted, when only the open
@@ -842,6 +1017,11 @@ struct Authorized {
     held: Option<Arc<File>>,
     /// The device and inode fstat(2) gave for [`Authorized::held`] when it was opened.
     identity: Option<Identity>,
+    /// For a holder's checkout, the handle on the folder above it, opened once with
+    /// [`Authorized::held`] ([`hold`]): the last check looks at [`Authorized::name`] from it.
+    parent: Option<Arc<File>>,
+    /// For a holder's checkout, its last name in [`Authorized::parent`].
+    name: Option<OsString>,
 }
 
 impl Authorized {
@@ -860,6 +1040,8 @@ impl Authorized {
             given: lexical(given),
             held: None,
             identity: None,
+            parent: None,
+            name: None,
         })
     }
 
@@ -1010,6 +1192,8 @@ fn worktrees(
                 canonical: main.canonical.join(".git"),
                 held: None,
                 identity: None,
+                parent: None,
+                name: None,
             };
             if setting.is_some_and(|named| named.canonical != common.canonical) {
                 return Err(format!(
@@ -1508,6 +1692,21 @@ fn no_resources_opening(holder: &str, path: &Path, e: &io::Error) -> String {
     )
 }
 
+/// The refusal of a whole registration scan whose open of the folder `above` `holder`'s resolved
+/// checkout, at its configured `path`, the system refused for lack of resources
+/// ([`scan_unavailable`]). It names both folders, the holder and the error's name, for the
+/// operator alone.
+fn no_resources_opening_parent(holder: &str, path: &Path, above: &Path, e: &io::Error) -> String {
+    scan_short_of(
+        &format!(
+            "the folder {} above the configured path {} for holder {holder:?} cannot be opened",
+            above.display(),
+            path.display()
+        ),
+        e,
+    )
+}
+
 /// The refusal of a whole registration scan whose last check of `holder`'s retained checkout, at
 /// its canonical `path`, the system refused for lack of resources ([`scan_unavailable`]). It
 /// names that path, the holder and the error's name, for the operator alone.
@@ -1872,6 +2071,18 @@ impl<'a> Root<'a> {
             dir,
             name: "the checkout",
             relative: true,
+            pinned: false,
+            held: None,
+        }
+    }
+
+    /// The folder above a holder's checkout, held only so the last check can look at the
+    /// checkout's name in it ([`hold`]).
+    fn checkout_parent(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the folder above a holder's checkout",
+            relative: false,
             pinned: false,
             held: None,
         }
@@ -2577,6 +2788,11 @@ fn not_regular() -> io::Error {
 
 /// The file type bits of `name` in the folder `at`, not following a link.
 fn kind_at(at: RawFd, name: &CStr) -> io::Result<libc::mode_t> {
+    Ok(stat_at(at, name)?.st_mode & libc::S_IFMT)
+}
+
+/// The status of `name` in the folder `at`, not following a link.
+fn stat_at(at: RawFd, name: &CStr) -> io::Result<libc::stat> {
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `name` is NUL-terminated, `stat` has room for one `struct stat`, and `at` stays
     // open for the call.
@@ -2592,8 +2808,7 @@ fn kind_at(at: RawFd, name: &CStr) -> io::Result<libc::mode_t> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: fstatat returned 0, so it filled `stat`.
-    let stat = unsafe { stat.assume_init() };
-    Ok(stat.st_mode & libc::S_IFMT)
+    Ok(unsafe { stat.assume_init() })
 }
 
 /// The target text of the link `name` in the folder `at`. Nothing the target names is looked up.
@@ -6037,6 +6252,237 @@ mod tests {
             assert_eq!(facts.bound, Ok(bo.clone()), "{why}");
             assert_eq!(decision.unwrap_err().reason, unqualified(), "{why}");
         }
+    }
+
+    /// What stands at ada's configured name when the last check looks: her lane as she left it,
+    /// or her lane moved away and, at its name, nothing, a new folder, or a link to the moved lane.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum AtName {
+        Unchanged,
+        Missing,
+        NewFolder,
+        LinkToMoved,
+    }
+
+    #[test]
+    fn the_last_check_refuses_a_requester_whose_name_no_longer_names_its_held_folder() {
+        // Ordered: ada's folder and the folder above it are opened, her run inputs are read from
+        // her handle, and then, at the last check, her configured name is changed. The handle's
+        // place is taken either as the system reports it, or as her configured path, which is
+        // what `F_GETPATH` would give were it still to report the old path for a removed folder.
+        // The look at her name in the held parent does not depend on `F_GETPATH`, so every
+        // change is refused under both. `Unchanged` is the control: ada reaches her usual
+        // outcome. Ada reads first, bo second, in a fresh tree for each case.
+        for at_name in [
+            AtName::Unchanged,
+            AtName::Missing,
+            AtName::NewFolder,
+            AtName::LinkToMoved,
+        ] {
+            for old_path in [false, true] {
+                let case = format!("{at_name:?}, old path {old_path}");
+                let mut t = tree();
+                let ada = t.lane("ada");
+                let bo = t.lane("bo");
+                let moved = t.root.join("moved-ada");
+                let place = |held: &File| -> io::Result<(PathBuf, Identity)> {
+                    let (path, id) = held_place(held)?;
+                    if path != ada || at_name == AtName::Unchanged {
+                        return Ok((path, id));
+                    }
+                    fs::rename(&ada, &moved)?;
+                    match at_name {
+                        AtName::NewFolder => fs::create_dir(&ada)?,
+                        AtName::LinkToMoved => std::os::unix::fs::symlink(&moved, &ada)?,
+                        AtName::Unchanged | AtName::Missing => {}
+                    }
+                    let (now, id) = held_place(held)?;
+                    Ok((if old_path { ada.clone() } else { now }, id))
+                };
+                let decide = |holder: &str, lane: &Path| {
+                    let request = request_for(holder, lane);
+                    let facts = t.reader().read_placing(
+                        &t.config,
+                        &request,
+                        &Authorized::of,
+                        &open_holder_root,
+                        &place,
+                    );
+                    let decision = request::check(&t.config, &request, &facts);
+                    (request, facts, decision)
+                };
+                let (request, facts, decision) = decide("ada", &ada);
+                assert!(
+                    facts.unreadable.is_empty(),
+                    "{case}: {:?}",
+                    facts.unreadable
+                );
+                if at_name == AtName::Unchanged {
+                    assert_eq!(facts.bound, Ok(ada.clone()), "{case}");
+                    assert!(facts.job.is_ok(), "{case}: {:?}", facts.job.as_ref().err());
+                    assert_eq!(decision.unwrap_err().reason, unqualified(), "{case}");
+                } else {
+                    assert!(facts.bound.is_err(), "{case}");
+                    assert_eq!(facts.job, Err(UNVERIFIED.to_string()), "{case}");
+                    assert_eq!(
+                        decision.unwrap_err().reason,
+                        format!(
+                            "checkout {} is not the worktree the service binds to holder {}",
+                            request::echo_path(&request.checkout),
+                            echo("ada")
+                        ),
+                        "{case}"
+                    );
+                }
+                // Bo, whose name was never touched, is untouched.
+                let (_, facts, decision) = decide("bo", &bo);
+                assert!(
+                    facts.unreadable.is_empty(),
+                    "{case}: {:?}",
+                    facts.unreadable
+                );
+                assert_eq!(facts.bound, Ok(bo.clone()), "{case}");
+                assert_eq!(decision.unwrap_err().reason, unqualified(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_injected_name_identity_unbinds_the_requester_and_a_resource_error_is_unavailable() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let ada_name = ada.file_name().unwrap().to_os_string();
+        let decide = |holder: &str, lane: &Path, entry: &Entry<'_>| {
+            let request = request_for(holder, lane);
+            let facts = t.reader().read_checking(
+                &t.config,
+                &request,
+                &Authorized::of,
+                &open_holder_root,
+                &held_place,
+                entry,
+            );
+            let decision = request::check(&t.config, &request, &facts);
+            (request, facts, decision)
+        };
+        let other_identity =
+            |parent: &File, name: &OsStr| -> io::Result<(libc::mode_t, Identity)> {
+                let (kind, (dev, ino)) = entry_at(parent, name)?;
+                Ok((
+                    kind,
+                    if name == ada_name {
+                        (dev, ino + 1)
+                    } else {
+                        (dev, ino)
+                    },
+                ))
+            };
+        let short = |parent: &File, name: &OsStr| -> io::Result<(libc::mode_t, Identity)> {
+            if name == ada_name {
+                Err(io::Error::from_raw_os_error(libc::ENOMEM))
+            } else {
+                entry_at(parent, name)
+            }
+        };
+        // Control: the production look gives ada her usual outcome.
+        let (_, facts, decision) = decide("ada", &ada, &entry_at);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.bound, Ok(ada.clone()));
+        assert_eq!(decision.unwrap_err().reason, unqualified());
+        // Another identity at her name unbinds her, with no usable job.
+        let (request, facts, decision) = decide("ada", &ada, &other_identity);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(facts.bound.is_err());
+        assert_eq!(facts.job, Err(UNVERIFIED.to_string()));
+        assert_eq!(
+            decision.unwrap_err().reason,
+            format!(
+                "checkout {} is not the worktree the service binds to holder {}",
+                request::echo_path(&request.checkout),
+                echo("ada")
+            )
+        );
+        // A lack of resources at the look makes the scan unavailable, with no usable job.
+        let e = io::Error::from_raw_os_error(libc::ENOMEM);
+        let (_, facts, decision) = decide("ada", &ada, &short);
+        assert_eq!(
+            facts.unreadable,
+            vec![no_resources_verifying("ada", &ada, &e)]
+        );
+        assert_eq!(facts.job, Err(UNVERIFIED.to_string()));
+        assert_eq!(decision.unwrap_err().reason, UNREADABLE_FACTS);
+        // Only the requester's own name is looked at, so bo is untouched under each.
+        for entry in [&other_identity as &Entry<'_>, &short] {
+            let (_, facts, decision) = decide("bo", &bo, entry);
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+            assert_eq!(facts.bound, Ok(bo.clone()));
+            assert_eq!(decision.unwrap_err().reason, unqualified());
+        }
+    }
+
+    #[test]
+    fn a_parent_open_short_of_resources_refuses_the_scan_other_errors_unbind_that_holder() {
+        // Ada and bo share the folder above their lanes, so the injected open fails by the
+        // checkout it is asked for, ada's, and opens bo's as production does.
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let above = ada.parent().unwrap().to_path_buf();
+        let decide = |holder: &str, lane: &Path, open_parent: &OpenParent<'_>| {
+            let request = request_for(holder, lane);
+            let facts = t.reader().read_holding(
+                &t.config,
+                &request,
+                &Authorized::of,
+                &open_holder_root,
+                open_parent,
+                &held_place,
+                &entry_at,
+            );
+            let decision = request::check(&t.config, &request, &facts);
+            (facts, decision)
+        };
+        let failing_at_ada = |errno: i32| {
+            let ada = ada.clone();
+            move |checkout: &Path| {
+                if checkout == ada {
+                    Err(io::Error::from_raw_os_error(errno))
+                } else {
+                    open_checkout_parent(checkout)
+                }
+            }
+        };
+        // A lack of resources makes the scan unavailable, for ada and bo alike.
+        let e = io::Error::from_raw_os_error(libc::ENOMEM);
+        let expected = no_resources_opening_parent("ada", &ada, &above, &e);
+        let short = failing_at_ada(libc::ENOMEM);
+        for (holder, lane) in [("ada", ada.as_path()), ("bo", bo.as_path())] {
+            let (facts, decision) = decide(holder, lane, &short);
+            assert_eq!(
+                facts.unreadable,
+                std::slice::from_ref(&expected),
+                "{holder}"
+            );
+            assert_eq!(decision.unwrap_err().reason, UNREADABLE_FACTS, "{holder}");
+        }
+        // Any other failure unbinds ada alone, naming the folder above her lane.
+        let denied = failing_at_ada(libc::EACCES);
+        let (facts, decision) = decide("ada", &ada, &denied);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        let why = facts.bound.unwrap_err();
+        assert!(why.contains("the folder above it"), "{why}");
+        assert!(!facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        assert!(
+            decision
+                .unwrap_err()
+                .reason
+                .contains("is not the worktree the service binds to holder"),
+        );
+        let (facts, decision) = decide("bo", &bo, &denied);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.bound, Ok(bo.clone()));
+        assert_eq!(decision.unwrap_err().reason, unqualified());
     }
 
     /// Opens as [`open_holder_root`] does, save at `at`, whose open the system refuses with
