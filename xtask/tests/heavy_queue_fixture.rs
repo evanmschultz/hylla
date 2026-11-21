@@ -903,10 +903,11 @@ fn a_cargo_config_planted_before_dispatch_fails_the_run_with_nothing_spawned() {
     assert!(meta["started_at"].is_null(), "{meta}");
     assert!(meta["held"].is_null(), "{meta}");
     assert_eq!(meta["evidence"]["kind"], "spawn-not-attempted", "{meta}");
+    // The proof keeps the runner's cause for the operator; no requester view reads it.
     assert!(
         meta["evidence"]["why"]
             .as_str()
-            .is_some_and(|why| why == SPAWN_NOT_ATTEMPTED),
+            .is_some_and(|why| why.contains(CHECK_CARGO_CONFIG) && why.contains(&planted_path)),
         "{meta}"
     );
     assert_eq!(meta["evidence"]["lock_line"], meta["lock_line"], "{meta}");
