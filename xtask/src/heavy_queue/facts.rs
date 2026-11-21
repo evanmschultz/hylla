@@ -16,7 +16,8 @@
 //! pointer names outside the roots is looked up. The main checkout counts too, as `git worktree
 //! list` names it; in the bare layout it must itself be confirmed so, and its admin folder's
 //! `commondir` must name the common folder. The request's checkout is matched in memory against
-//! the main and holder checkouts and never looked up: any other path has no facts read.
+//! the main and holder checkouts and never looked up. Only the requesting holder's own bound
+//! checkout has its files read; any other path has none read.
 //!
 //! Limit: the metadata files inside the authorized roots are mutable inputs owned by the same
 //! user as the service. A writer with that user's rights can register or unregister a holder's
@@ -115,7 +116,7 @@ use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -306,11 +307,20 @@ impl FactsReader for GitFactsReader {
             .chain(&holders)
             .find(|root| root.names(&request.checkout))
             .map(|root| root.canonical.clone());
+        // Only the requesting holder's own bound checkout has its files read: what lies in
+        // another holder's lane must not change what this requester hears.
+        let own = config
+            .holders
+            .get(&request.holder)
+            .and_then(|bound| Authorized::of(bound).ok());
+        let ours = checkout
+            .as_ref()
+            .filter(|root| own.as_ref().is_some_and(|own| own.canonical == **root));
         // The checkout's own files are read only once git names it a worktree: a folder the
         // request names authorizes no read by itself.
-        let authorized = checkout.as_ref().filter(|root| worktrees.contains(root));
+        let authorized = ours.filter(|root| worktrees.contains(root));
         // A cargo run starts in the checkout itself; the argv check refuses every other program.
-        let job = match &checkout {
+        let job = match ours {
             None => Err(NO_WORKTREE.to_string()),
             Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env))
                 .map_err(|why| outside(&mut unreadable, why)),
@@ -480,6 +490,13 @@ fn pointed(bases: &[PathBuf], text: &str) -> Vec<PathBuf> {
 /// Each refusal names an operator's root or a metadata file inside one, never a pointer's text,
 /// and reads alike whether a path a pointer names exists or not.
 ///
+/// Selection holds every folder by its handle: the main checkout's `.git` is looked at and opened
+/// from the main checkout's handle, `worktrees` from the common folder's, neither through a link,
+/// and each handle must stand at the canonical path it was selected for ([`child_inside`]). The
+/// admin folders are listed from the `worktrees` handle itself ([`folders_in`]). A `.git` or
+/// `worktrees` that is a link is refused, so a folder outside the roots never becomes the common
+/// folder or its list, and the refusal reaches only the operator's audit log.
+///
 /// Limit: the metadata inside the operator's roots is a mutable input. Whoever writes there as the
 /// same user can still register a holder's checkout or drop one, though never add a root.
 fn worktrees(
@@ -489,17 +506,23 @@ fn worktrees(
 ) -> Result<Vec<PathBuf>, String> {
     let no_main = |why: String| format!("{why}, so {} is no main checkout", main.given.display());
     let git = main.given.join(".git");
-    let kind = match fs::symlink_metadata(&git) {
-        Ok(meta) => meta.file_type(),
-        Err(e) => return Err(format!("{} cannot be read ({e})", git.display())),
+    let main_root = Root::main_checkout(&main.given);
+    let main_handle = open_root(main_root, &main.canonical)
+        .map_err(|e| format!("{} cannot be read ({e})", main.given.display()))?;
+    // `.git` is looked at and opened from the main checkout's own handle, never by its path: a
+    // link swapped in there names no folder of the operator's.
+    let dot_git = child_inside(&main_handle, &main.canonical, main_root, ".git")
+        .map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
+    let (bare, git_folder) = match dot_git {
+        Child::Folder(folder) => (false, Some(folder)),
+        Child::Regular => (true, None),
+        Child::Other => {
+            return Err(no_main(format!(
+                "{} is neither a folder nor a file",
+                git.display()
+            )));
+        }
     };
-    if !kind.is_dir() && !kind.is_file() {
-        return Err(no_main(format!(
-            "{} is neither a folder nor a file",
-            git.display()
-        )));
-    }
-    let bare = kind.is_file();
     let setting = common_setting
         .map(|dir| {
             Authorized::of(dir).map_err(|e| {
@@ -520,8 +543,11 @@ fn worktrees(
             )));
         }
         setting => {
-            let common = Authorized::of(&git)
-                .map_err(|e| format!("{} cannot be resolved ({e})", git.display()))?;
+            // The folder [`child_inside`] opened, at the path the system holds for its handle.
+            let common = Authorized {
+                given: git.clone(),
+                canonical: main.canonical.join(".git"),
+            };
             if setting.is_some_and(|named| named.canonical != common.canonical) {
                 return Err(format!(
                     "the config's git_common_dir is not {}, the main checkout's git folder",
@@ -531,6 +557,14 @@ fn worktrees(
             common
         }
     };
+    let common_root = Root::common(&common.canonical);
+    // The ordinary layout keeps the `.git` handle it selected; the bare layout opens the
+    // operator's folder and holds it to the same check of the handle's path.
+    let common_handle = match git_folder {
+        Some(folder) => folder,
+        None => open_root(common_root, &common.canonical)
+            .map_err(|e| format!("{} cannot be read ({e})", common.given.display()))?,
+    };
     let mut checkouts: Vec<&Authorized> = holders.iter().collect();
     let mut found = Vec::new();
     if bare {
@@ -538,27 +572,28 @@ fn worktrees(
     } else {
         found.push(main.canonical.clone());
     }
-    let admin_root = common.given.join("worktrees");
-    // The admin folders are listed only when `worktrees` is a folder of the common folder itself.
-    let entries = match fs::symlink_metadata(&admin_root) {
-        Ok(meta) if meta.is_dir() => Some(
-            fs::read_dir(&admin_root)
-                .map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?,
-        ),
+    let admin_root = common.canonical.join("worktrees");
+    // The admin folders are listed from the handle on `worktrees` itself, opened from the common
+    // folder's handle without following a link, so what is listed is that folder of the common
+    // folder and no other.
+    let listed = child_inside(&common_handle, &common.canonical, common_root, "worktrees");
+    let admin_folder = match listed {
+        Ok(Child::Folder(folder)) => Some(folder),
         Ok(_) => return Err(format!("{} is not a folder", admin_root.display())),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{} cannot be read ({e})", admin_root.display())),
     };
+    let names = match &admin_folder {
+        None => Vec::new(),
+        Some(folder) => folders_in(folder)
+            .map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?,
+    };
     let mut main_admin = None;
-    for entry in entries.into_iter().flatten() {
-        let entry = entry.map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?;
-        let admins = common.joined(Path::new("worktrees").join(entry.file_name()));
-        let kind = entry
-            .file_type()
-            .map_err(|e| format!("{} cannot be read ({e})", admins[0].display()))?;
-        if !kind.is_dir() {
-            continue;
-        }
+    for name in names {
+        let admins = common.joined(Path::new("worktrees").join(name));
+        // Each admin folder's files are read by [`read_bounded`] under the common folder: that
+        // walk starts from a handle it holds to the same check, at the canonical path selected
+        // above, and confines the file it opens to that folder.
         let Some(tree) = registered(&admins, &common, &checkouts)? else {
             continue;
         };
@@ -594,8 +629,8 @@ fn registered<'a>(
     common: &Authorized,
     checkouts: &[&'a Authorized],
 ) -> Result<Option<&'a Authorized>, String> {
-    let gitdir = admins[0].join("gitdir");
-    let text = match read_bounded_string(&gitdir, Root::common(&common.given)) {
+    let gitdir = admins[1].join("gitdir");
+    let text = match read_bounded_string(&gitdir, Root::common(&common.canonical)) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} cannot be read ({e})", gitdir.display())),
@@ -624,8 +659,8 @@ fn registered<'a>(
 /// The main checkout's admin folder `admins` (both spellings) has a `commondir` that names the
 /// common folder, compared in memory. The reason names the file, never its text.
 fn check_commondir(admins: &[PathBuf; 2], common: &Authorized) -> Result<(), String> {
-    let file = admins[0].join("commondir");
-    let text = match read_bounded_string(&file, Root::common(&common.given)) {
+    let file = admins[1].join("commondir");
+    let text = match read_bounded_string(&file, Root::common(&common.canonical)) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(format!("{} is missing", file.display()));
@@ -933,6 +968,9 @@ fn unparsed(shown: &str, text: &str, at: Option<usize>) -> String {
 struct Root<'a> {
     dir: &'a Path,
     name: &'static str,
+    /// `dir` is the canonical path selected once per read, and must still resolve to itself: a
+    /// folder there swapped for a link since is no longer the folder selected.
+    pinned: bool,
     /// A reason names a file under this folder by its path inside it: the checkout's reasons
     /// reach the requester. Every other folder's reach only the operator's audit log, whole.
     relative: bool,
@@ -944,6 +982,7 @@ impl<'a> Root<'a> {
             dir,
             name: "the checkout",
             relative: true,
+            pinned: false,
         }
     }
 
@@ -952,14 +991,17 @@ impl<'a> Root<'a> {
             dir,
             name: "the main checkout",
             relative: false,
+            pinned: false,
         }
     }
 
+    /// The common git folder, at the canonical path [`worktrees`] selected for this read.
     fn common(dir: &'a Path) -> Self {
         Self {
             dir,
             name: "the repository's common git folder",
             relative: false,
+            pinned: true,
         }
     }
 
@@ -968,6 +1010,7 @@ impl<'a> Root<'a> {
             dir,
             name: "the worktree",
             relative: false,
+            pinned: false,
         }
     }
 
@@ -978,6 +1021,7 @@ impl<'a> Root<'a> {
             dir,
             name: "the build volume",
             relative: false,
+            pinned: false,
         }
     }
 
@@ -1136,9 +1180,132 @@ fn look_inside<T>(
 
 /// `root`'s folder, canonical: the one folder a walk starts from.
 fn resolved(root: Root<'_>) -> io::Result<PathBuf> {
-    root.dir
+    let dir = root
+        .dir
         .canonicalize()
-        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))
+        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))?;
+    if root.pinned && dir != root.dir {
+        return Err(leaves_root(root));
+    }
+    Ok(dir)
+}
+
+/// An open handle on `dir`, the canonical `root`, once the path the system holds for it
+/// ([`opened_path`]) is `dir` itself: a folder above `root` swapped for a link after `dir` was
+/// resolved would otherwise move every look from the handle outside.
+fn open_root(root: Root<'_>, dir: &Path) -> io::Result<File> {
+    let base = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir)?;
+    if opened_path(&base)? != dir {
+        return Err(leaves_root(root));
+    }
+    Ok(base)
+}
+
+/// What stands at one name directly in a held folder, as [`child_inside`] reports it.
+#[derive(Debug)]
+enum Child {
+    /// A folder, opened, its handle standing at the folder's own path.
+    Folder(File),
+    Regular,
+    /// A link, FIFO, socket, device or other special file.
+    Other,
+}
+
+/// What stands at `name` directly in the folder `at` holds, whose path is `at_path`, looked at
+/// without following a link. A folder is opened from `at` with `O_NOFOLLOW` and kept only when
+/// the path the system holds for its handle is `at_path/name`, the same check as a root's
+/// ([`open_root`]). A missing name is [`ErrorKind::NotFound`].
+fn child_inside(at: &File, at_path: &Path, root: Root<'_>, name: &str) -> io::Result<Child> {
+    let c_name = CString::new(name)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+    match kind_at(at.as_raw_fd(), &c_name)? {
+        libc::S_IFDIR => {
+            let flags = libc::O_RDONLY
+                | libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | libc::O_NONBLOCK
+                | libc::O_NOCTTY
+                | libc::O_DIRECTORY;
+            let folder = File::from(open_at(at.as_raw_fd(), &c_name, flags)?);
+            if opened_path(&folder)? != at_path.join(name) {
+                return Err(leaves_root(root));
+            }
+            Ok(Child::Folder(folder))
+        }
+        libc::S_IFREG => Ok(Child::Regular),
+        _ => Ok(Child::Other),
+    }
+}
+
+/// The names of the folders directly in the folder `folder` holds, `.` and `..` left out. The
+/// names are listed from that very handle ([`names_in`]) and each is looked at from it without
+/// following a link, so a link there is no folder. A name gone since the listing is skipped.
+fn folders_in(folder: &File) -> io::Result<Vec<OsString>> {
+    let mut folders = Vec::new();
+    for name in names_in(folder)? {
+        let c_name = CString::new(name.clone().into_vec())
+            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+        match kind_at(folder.as_raw_fd(), &c_name) {
+            Ok(libc::S_IFDIR) => folders.push(name),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(folders)
+}
+
+/// Every name in the folder `folder` holds, `.` and `..` left out, read from that handle through
+/// fdopendir(3) and readdir(3). The duplicate shares the handle's read position, so the listing
+/// starts where the handle stands: each handle here is fresh and listed once.
+fn names_in(folder: &File) -> io::Result<Vec<OsString>> {
+    // fdopendir takes over the descriptor it gets, so it gets a duplicate and `folder` stays
+    // owned here.
+    let fd = folder.try_clone()?.into_raw_fd();
+    // SAFETY: `fd` is an open descriptor that nothing else owns.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        let e = io::Error::last_os_error();
+        // SAFETY: fdopendir failed, so `fd` is still owned here and closed once.
+        unsafe { libc::close(fd) };
+        return Err(e);
+    }
+    let stream = Stream(stream);
+    let mut names = Vec::new();
+    loop {
+        // readdir gives null both at the end and on an error; only errno tells them apart.
+        // SAFETY: __error gives this thread's errno location.
+        unsafe { *libc::__error() = 0 };
+        // SAFETY: `stream.0` stays an open stream until `stream` drops.
+        let entry = unsafe { libc::readdir(stream.0) };
+        if entry.is_null() {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(0) => Ok(names),
+                _ => Err(e),
+            };
+        }
+        // SAFETY: readdir returned an entry whose `d_name` is NUL-terminated and stays valid
+        // until the next readdir on this stream.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+        if name != b"." && name != b".." {
+            names.push(OsString::from_vec(name.to_vec()));
+        }
+    }
+}
+
+/// A directory stream fdopendir(3) opened, closed when it drops.
+struct Stream(*mut libc::DIR);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: the stream is open and is closed only here, once; closedir closes its
+        // descriptor too.
+        unsafe { libc::closedir(self.0) };
+    }
 }
 
 /// A walk of a path, one name at a time, from an open handle on `dir`, the canonical `root`. It
@@ -1167,15 +1334,7 @@ impl<'a> Walk<'a> {
     /// anything is opened.
     fn start(path: &Path, root: Root<'a>, dir: &'a Path) -> io::Result<Self> {
         let rel = under(path, root, dir).ok_or_else(|| leaves_root(root))?;
-        let base = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(dir)?;
-        // A folder above `root` swapped for a link after `dir` was resolved would move the whole
-        // walk outside; the handle must name `dir` itself before any name is looked up from it.
-        if opened_path(&base)? != dir {
-            return Err(leaves_root(root));
-        }
+        let base = open_root(root, dir)?;
         Ok(Self {
             root,
             dir,
@@ -2484,7 +2643,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unresolved_checkout_reads_no_cap() {
+    fn a_checkout_no_root_names_reads_no_cap() {
         let mut t = tree();
         let ada = t.lane("ada");
         let gone = t.lane_path("gone");
@@ -2569,7 +2728,7 @@ mod tests {
     const MARKER: &str = "hq_marker_5f1e";
 
     #[test]
-    fn a_checkout_config_linked_to_a_file_outside_the_checkout_is_refused_unread() {
+    fn a_checkout_config_linked_to_a_file_outside_the_checkout_is_refused_with_none_of_its_text() {
         let mut t = tree();
         let ada = t.lane("ada");
         let outside = t.root.join("outside.toml");
@@ -2603,7 +2762,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_config_hard_linked_to_a_file_outside_the_checkout_is_refused_unread() {
+    fn a_checkout_config_hard_linked_outside_the_checkout_is_refused_with_none_of_its_text() {
         let mut t = tree();
         let ada = t.lane("ada");
         let outside = t.root.join("outside.toml");
@@ -2631,7 +2790,7 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_git_does_not_name_has_no_file_read() {
+    fn a_checkout_git_does_not_name_gets_no_cap_and_none_of_its_config_text() {
         let mut t = tree();
         t.lane("ada");
         let stray = t.root.join("stray");
@@ -2695,7 +2854,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_gitdir_linked_outside_the_common_git_folder_is_refused_unread() {
+    fn a_worktree_gitdir_linked_outside_the_common_git_folder_is_refused_to_the_operator_alone() {
         let mut t = tree();
         let ada = t.lane("ada");
         let gitdir = t.admin("ada").join("gitdir");
@@ -2716,7 +2875,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_layouts_commondir_linked_outside_the_common_git_folder_is_refused_unread() {
+    fn a_bare_layouts_commondir_linked_outside_the_common_git_folder_is_refused_to_the_operator() {
         let mut t = bare_tree();
         let ada = t.lane("ada");
         let commondir = t.admin_root.join("main").join("commondir");
@@ -2744,7 +2903,7 @@ mod tests {
     }
 
     #[test]
-    fn an_outside_tree_and_admin_folder_that_name_each_other_are_never_counted_or_read() {
+    fn an_outside_tree_and_admin_folder_that_name_each_other_are_not_counted_whatever_lies_there() {
         let mut t = tree();
         let ada = t.lane("ada");
         let before = t.read("ada", &ada);
@@ -2757,14 +2916,128 @@ mod tests {
         let consistent = t.read("ada", &ada);
         assert_eq!(consistent.worktrees, [ada.clone(), t.main.clone()]);
         assert_eq!(consistent, before, "metadata nominates no root of its own");
-        // A lookup in the tree would now fail with the system's error, and with the tree gone it
-        // would find nothing: the facts are the same, so it is never looked at.
+        // The facts read alike whether the tree is locked, gone or present.
         {
             let _guard = Unreadable::new(&outside);
             assert_eq!(t.read("ada", &ada), before);
         }
         fs::remove_dir_all(&outside).unwrap();
         assert_eq!(t.read("ada", &ada), before);
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    /// A link that stays at `worktrees` through the read. A link swapped in after the folder is
+    /// opened is the case of [`a_listing_names_the_folders_its_handle_holds_after_a_link_takes_its_path`].
+    #[test]
+    fn a_common_worktrees_folder_linked_outside_registers_no_holder_and_tells_only_the_operator() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        assert!(t.only_unqualified("ada", &ada));
+        // The outside folder holds ada's admin entry as git wrote it, consistent both ways when
+        // read through the link.
+        let outside = t.root.join("outside-worktrees");
+        fs::rename(&t.admin_root, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &t.admin_root).unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(!facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        let why = facts.unreadable.join("; ");
+        assert!(why.contains("is not a folder"), "{why}");
+        let detail = t.denied_unread("ada", &ada);
+        assert!(
+            detail.contains(&t.admin_root.display().to_string()),
+            "{detail}"
+        );
+        assert!(!detail.contains("outside-worktrees"), "{detail}");
+        let told = t.denied("ada", &ada);
+        assert!(!told.contains("worktrees"), "{told}");
+        fs::remove_file(&t.admin_root).unwrap();
+        fs::rename(&outside, &t.admin_root).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    /// A link that stays at the main checkout's `.git` through the read; the held handle a swap
+    /// after the open would leave in use is the case of
+    /// [`a_listing_names_the_folders_its_handle_holds_after_a_link_takes_its_path`].
+    #[test]
+    fn a_main_git_folder_linked_outside_is_refused_as_the_common_folder() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        assert!(t.only_unqualified("ada", &ada));
+        // The outside folder is the whole git folder, ada's admin entry in it.
+        let outside = t.root.join("outside-git");
+        let dot_git = t.main.join(".git");
+        fs::rename(&dot_git, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &dot_git).unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(facts.worktrees.is_empty(), "{:?}", facts.worktrees);
+        let detail = t.denied_unread("ada", &ada);
+        assert!(detail.contains("neither a folder nor a file"), "{detail}");
+        assert!(detail.contains("no main checkout"), "{detail}");
+        assert!(!detail.contains("outside-git"), "{detail}");
+        // A git_common_dir naming the outside folder makes it no common folder either.
+        t.config.git_common_dir = Some(outside.clone());
+        let detail = t.denied_unread("ada", &ada);
+        assert!(detail.contains("neither a folder nor a file"), "{detail}");
+        t.config.git_common_dir = None;
+        fs::remove_file(&dot_git).unwrap();
+        fs::rename(&outside, &dot_git).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_listing_names_the_folders_its_handle_holds_after_a_link_takes_its_path() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let common = base.join("common");
+        fs::create_dir_all(common.join("worktrees").join("wt-ada")).unwrap();
+        fs::create_dir_all(base.join("outside").join("wt-eve")).unwrap();
+        let root = Root::common(&common);
+        let handle = open_root(root, &common).unwrap();
+        let Child::Folder(listed) = child_inside(&handle, &common, root, "worktrees").unwrap()
+        else {
+            panic!("worktrees is a folder");
+        };
+        // In a fixed order, no race: the folder moves away and a link to the outside folder
+        // takes its path before the listing runs.
+        fs::rename(common.join("worktrees"), base.join("moved")).unwrap();
+        std::os::unix::fs::symlink(base.join("outside"), common.join("worktrees")).unwrap();
+        assert_eq!(folders_in(&listed).unwrap(), [OsString::from("wt-ada")]);
+        // Selected again, the link at that name is no folder.
+        assert!(matches!(
+            child_inside(&handle, &common, root, "worktrees").unwrap(),
+            Child::Other
+        ));
+    }
+
+    #[test]
+    fn another_holders_checkout_has_none_of_its_files_read_and_is_refused_as_an_unknown_path() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let unknown = t.lane_path("gone");
+        // Bo's `.hylla` linked out makes bo's own request unreadable.
+        link_out(&bo, ".hylla", &t.root.join("outside").join("hylla"));
+        assert!(!t.read("bo", &bo).unreadable.is_empty());
+        let facts = t.read("ada", &bo);
+        assert_eq!(facts.checkout, Some(bo.clone()));
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(!facts.gate_marked);
+        assert_eq!(facts.build_folder, None);
+        assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+        assert_eq!(facts.job, Err(NO_WORKTREE.to_string()));
+        // The reason echoes the path the request wrote, so each is compared with that path
+        // taken out.
+        let as_other = t
+            .denied("ada", &bo)
+            .replace(&bo.display().to_string(), "PATH");
+        let as_unknown = t
+            .denied("ada", &unknown)
+            .replace(&unknown.display().to_string(), "PATH");
+        assert_eq!(as_other, as_unknown);
+        assert!(
+            as_other.contains("is not the worktree the service binds to holder"),
+            "{as_other}"
+        );
         assert!(t.only_unqualified("ada", &ada));
     }
 
@@ -2864,7 +3137,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_checkout_no_configured_root_names_is_refused_unresolved() {
+    fn a_request_checkout_no_configured_root_names_is_refused_alike_whatever_lies_there() {
         let mut t = tree();
         let ada = t.lane("ada");
         let fixed = |facts: &Facts| {
@@ -2879,10 +3152,10 @@ mod tests {
         fixed(&t.read("ada", &alias));
         assert!(
             t.denied("ada", &alias)
-                .contains("is none of the service's checkouts")
+                .contains("is not the worktree the service binds to holder")
         );
-        // Under a folder that refuses every lookup, a resolution would fail with the system's
-        // error; the facts are the same fixed ones.
+        // Under a folder that refuses every lookup, a path there, present or gone, gets the same
+        // fixed facts.
         let locked = t.root.join("locked");
         fs::create_dir(&locked).unwrap();
         let hidden = locked.join("ada-alias");
@@ -2893,7 +3166,7 @@ mod tests {
             fixed(&t.read("ada", &path));
             assert!(
                 t.denied("ada", &path)
-                    .contains("is none of the service's checkouts")
+                    .contains("is not the worktree the service binds to holder")
             );
         }
         // A spelling with `.` and `..` that names the holder's checkout in memory is the holder's.
@@ -3191,17 +3464,25 @@ mod tests {
     }
 
     #[test]
-    fn a_target_dir_other_than_the_own_build_folder_is_never_looked_up() {
+    fn a_target_dir_other_than_the_own_build_folder_is_refused_alike_wherever_it_points() {
         let mut t = tree();
         let ada = t.lane("ada");
         let locked = t.root.join("locked");
         fs::create_dir_all(locked.join("there")).unwrap();
         let _guard = Unreadable::new(&locked);
+        // Readable folders that exist but are not ada's own: one elsewhere in scratch, and an
+        // unassigned build folder on the build volume.
+        let open = t.root.join("open");
+        fs::create_dir_all(&open).unwrap();
+        let unassigned = t.disk.join("hylla-build-wt-zed");
+        fs::create_dir_all(&unassigned).unwrap();
         let targets = [
             locked.join("there"),
             locked.join("gone"),
             t.root.join("gone"),
             t.disk.join("hylla-build-wt-bo"),
+            open,
+            unassigned,
         ];
         let mut seen = Vec::new();
         for target in &targets {
@@ -3227,7 +3508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_at_the_own_build_folder_is_never_followed() {
+    fn a_link_at_the_own_build_folder_is_refused_alike_whatever_it_names() {
         let mut t = tree();
         let ada = t.lane("ada");
         let own = t.folder("ada");

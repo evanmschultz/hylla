@@ -429,23 +429,40 @@ fn check_checkout<'a>(
             echo_path(&request.checkout)
         ));
     }
+    // A checkout that is not the holder's own gets one reason, whether it is another holder's
+    // or none of the service's, so the reason tells the requester nothing about other bindings.
+    // It names the checkout as the request wrote it: the bound worktree is the service's setting,
+    // and the resolved path may lead where a link points. Which case it was goes to the operator.
+    let unbound = |detail: String| Denied {
+        reason: format!(
+            "checkout {} is not the worktree the service binds to holder {}",
+            echo_path(&request.checkout),
+            echo(&request.holder)
+        ),
+        detail: Some(detail),
+    };
     let Some(checkout) = facts.checkout.as_deref() else {
-        return deny(format!(
-            "checkout {} is none of the service's checkouts",
-            echo_path(&request.checkout)
-        ));
+        return Err(unbound("it is none of the service's checkouts".to_string()));
     };
     if checkout == facts.main_checkout {
         return deny("the main checkout never runs here");
     }
-    // Each reason names the checkout as the request wrote it: the bound worktree is the service's
-    // setting, and the resolved path may lead where a link points.
     if checkout != bound {
-        return deny(format!(
-            "checkout {} is not the worktree the service binds to holder {}",
-            echo_path(&request.checkout),
-            echo(&request.holder)
-        ));
+        let other = config
+            .holders
+            .iter()
+            .find(|(_, path)| path.as_path() == checkout)
+            .map(|(holder, _)| echo(holder));
+        return Err(unbound(match other {
+            Some(holder) => format!(
+                "it is {}, the checkout the service binds to holder {holder}",
+                checkout.display()
+            ),
+            None => format!(
+                "it is {}, a checkout of the service's bound to no holder",
+                checkout.display()
+            ),
+        }));
     }
     if facts.gate_marked {
         return deny(format!(
@@ -1336,6 +1353,31 @@ mod tests {
     }
 
     #[test]
+    fn another_holders_checkout_and_an_unknown_path_get_one_reason_and_distinct_details() {
+        let mut req = request(CARGO_OK);
+        req.checkout = BO.into();
+        let mut bound_elsewhere = facts();
+        bound_elsewhere.checkout = Some(BO.into());
+        let mut unknown = facts();
+        unknown.checkout = None;
+        let other = check(&config(), &req, &bound_elsewhere).unwrap_err();
+        let none = check(&config(), &req, &unknown).unwrap_err();
+        assert_eq!(other.reason, none.reason);
+        assert_eq!(
+            other.reason,
+            format!(
+                "checkout {BO} is not the worktree the service binds to holder {}",
+                echo("ada")
+            )
+        );
+        let other = other.detail.expect("the operator hears which case it was");
+        let none = none.detail.expect("the operator hears which case it was");
+        assert_ne!(other, none);
+        assert!(other.contains(&echo("bo")), "{other}");
+        assert!(none.contains("none of the service's checkouts"), "{none}");
+    }
+
+    #[test]
     fn a_checkout_missing_from_the_worktree_list_is_denied() {
         let mut facts = facts();
         facts.worktrees.retain(|w| w != Path::new(ADA));
@@ -1343,7 +1385,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_or_unresolved_checkout_is_denied() {
+    fn a_relative_checkout_or_one_no_root_names_is_denied() {
         let mut req = request(CARGO_OK);
         req.checkout = "lanes/wt-ada".into();
         assert!(denied(&config(), &req, &facts()).contains("absolute"));
@@ -1351,7 +1393,7 @@ mod tests {
         facts.checkout = None;
         let reason = denied(&config(), &request(CARGO_OK), &facts);
         assert!(
-            reason.contains("is none of the service's checkouts"),
+            reason.contains("is not the worktree the service binds to holder"),
             "{reason}"
         );
     }
