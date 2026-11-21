@@ -87,8 +87,10 @@ pub struct Facts {
     pub worktrees: Vec<PathBuf>,
     /// Whether the checkout holds `.hylla/gate-checkout`.
     pub gate_marked: bool,
-    /// The `[build] target-dir` the checkout's proven cargo config chain names, canonical when it
-    /// exists.
+    /// The `[build] target-dir` the checkout's proven cargo config chain names. When it names
+    /// this worktree's own build folder ([`own_build_folder`]) and a link stands there, it is the
+    /// path the link's own text names, never looked up; any other path stands as written and was
+    /// never looked up.
     pub build_folder: Option<PathBuf>,
     /// Whether that build folder exists as a folder.
     pub build_folder_is_dir: bool,
@@ -472,7 +474,7 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
             Ok(_) => "the checkout names no build folder".into(),
         });
     };
-    let Some(name) = checkout.file_name().and_then(|n| n.to_str()) else {
+    let Some(own) = own_build_folder(&config.disk, checkout) else {
         return refuse("the checkout has no folder name".into());
     };
     // Both refusals below name the service's own build volume path, so only the audit log keeps
@@ -483,7 +485,6 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
             detail: Some(detail),
         })
     };
-    let own = config.disk.join(format!("hylla-build-{name}"));
     if folder != own {
         return hidden(
             "the checkout's build folder is not this worktree's own build folder",
@@ -509,6 +510,14 @@ fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result
         Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
         Ok(_) => Ok(()),
     }
+}
+
+/// The build folder the worktree hook claims for `checkout` on the build volume `disk`:
+/// `hylla-build-<checkout folder name>`. `None` for a folder name that is not text, which the
+/// check refuses. The reader looks up only this folder, so both name it from this one place.
+pub fn own_build_folder(disk: &Path, checkout: &Path) -> Option<PathBuf> {
+    let name = checkout.file_name()?.to_str()?;
+    Some(disk.join(format!("hylla-build-{name}")))
 }
 
 /// The jobs cap cargo will use for `argv` run with `request_env` by a service whose own

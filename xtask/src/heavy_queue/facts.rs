@@ -68,12 +68,32 @@
 //! is walked one name at a time from an open handle on that folder, and a symbolic link is
 //! resolved from its own text, so in a tree that stays still, a link that leads out of the folder
 //! is refused before anything outside is opened or looked up. The opened handle's own path is
-//! checked too, and a file with a
-//! second name is refused, so neither a symbolic nor a hard link leads out of that folder, and no
-//! line of the file it leads to reaches a reason. The checkout's files are read only once git names
-//! the checkout a worktree. An input outside the checkout that the reader cannot read, or a run's
-//! owned folder it cannot prove fresh, reaches only the operator's audit log, since its path lies
-//! outside the checkout; the requester hears a fixed reason.
+//! checked too, and a file with a second name is refused, so neither a symbolic nor a hard link
+//! leads out of that folder, and no line of the file it leads to reaches a reason. A check that
+//! only asks whether something stands at a path in the checkout (the gate marker, `.cargo/config`,
+//! a config file between the working directory and the checkout) walks the same way and opens
+//! nothing: a folder on the way linked out of the checkout, or a link at the name whose target
+//! leads out, gets the same fixed refusal, whether anything lies outside or not. The checkout's
+//! files are read only once git names the checkout a worktree. An input outside the checkout that
+//! the reader cannot read, or a run's owned folder it cannot prove fresh, reaches only the
+//! operator's audit log, since its path lies outside the checkout; the requester hears a fixed
+//! reason.
+//!
+//! Build folder: the requester's `.hylla/cargo-build.toml` names the `target-dir`, so that path is
+//! never looked up as written. It is compared in memory with the checkout's own build folder on the
+//! config's `disk`, the build volume the operator assigns (`hylla-build-<checkout folder name>`,
+//! named by the check's own definition). Only that folder is looked at, walked from the build
+//! volume the same way and never followed: a folder there is the own folder; a link there stands
+//! for the path its own text names, which the check refuses, with nothing looked up at its target.
+//! Any other path is refused as not this worktree's own, with nothing looked up there. A build
+//! volume that cannot be resolved reaches only the operator's audit log.
+//!
+//! Limits of every walk: they hold for a tree that stays still. Each root (the checkout, the main
+//! checkout, the common git folder, the build volume) is opened by its path, so a folder above it
+//! swapped for a link in that moment opens an outside folder before the handle check refuses it. A
+//! folder the walk already holds, renamed out of its root by a writer with the service user's
+//! rights, lets the next names be looked up there. And everything inside the roots is a mutable
+//! input owned by that same user: such a writer may change it between two looks.
 //!
 //! Dependencies: a repository job is qualified only with separately provisioned, verified
 //! read-only dependency inputs. None exist yet, so this reader marks every repository job
@@ -84,7 +104,9 @@
 //! reaches the job.
 //!
 //! A checkout holding `.hylla/gate-checkout` is the gate's, which takes every core and is never a
-//! queue job. Anything at that path marks it, and a path that cannot be read marks it too.
+//! queue job. Anything at that path marks it, a dangling link too, and a path that cannot be looked
+//! at from the checkout, a link on the way out of it among them, marks it and denies the request
+//! with the fixed reason.
 //!
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
 //! service exists, so only tests construct it.
@@ -100,7 +122,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::config::Config;
 use super::request::{
-    BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, Request, RunHome, toml_jobs,
+    BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, Request, RunHome,
+    own_build_folder, toml_jobs,
 };
 use super::service::FactsReader;
 
@@ -307,7 +330,9 @@ impl FactsReader for GitFactsReader {
                     // No folder is proven, so the reason goes where the check reports it.
                     Err(why) => (gate_marked, None, false, Err(why)),
                     Ok((folder, from, build)) => {
-                        let (folder, is_dir) = folder_state(folder, &mut unreadable);
+                        let own = own_build_folder(&config.disk, root);
+                        let (folder, is_dir) =
+                            folder_state(folder, own.as_deref(), &config.disk, &mut unreadable);
                         let jobs = jobs_cap(from, &build).and_then(|cap| {
                             let job = job.as_ref().map_err(Clone::clone)?;
                             check_outer_configs(root, &job.cwd)?;
@@ -616,31 +641,31 @@ fn check_commondir(admins: &[PathBuf; 2], common: &Authorized) -> Result<(), Str
     ))
 }
 
-/// Whether anything stands at the checkout's gate marker path.
+/// Whether anything stands at the checkout's gate marker path, looked at from the checkout
+/// ([`kind_inside`]): a folder on the way linked out of the checkout is refused, never followed.
 fn gate_mark(root: &Path) -> Result<bool, String> {
     let marker = root.join(GATE_CHECKOUT);
-    match fs::symlink_metadata(&marker) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("{} cannot be read ({e})", marker.display())),
-    }
+    kind_inside(&marker, Root::checkout(root))
+        .map(|kind| kind.is_some())
+        .map_err(|e| format!("{} cannot be read ({e})", marker.display()))
 }
 
 /// The `[build]` table of the checkout's `.hylla/cargo-build.toml`, with that file's path
 /// relative to the checkout, once the chain that brings it to cargo is proven. Every reason names
-/// a file by its path inside the checkout.
+/// a file by its path inside the checkout. Every file in the chain is looked at or read from the
+/// checkout ([`kind_inside`], [`read_bounded`]).
 fn build_table(root: &Path) -> Result<(PathBuf, toml::Table), String> {
+    let checkout = Root::checkout(root);
     let legacy = root.join(CARGO_CONFIG_LEGACY);
-    match fs::symlink_metadata(&legacy) {
-        Ok(_) => {
+    match kind_inside(&legacy, checkout) {
+        Ok(Some(_)) => {
             return Err(format!(
                 "{CARGO_CONFIG_LEGACY} exists, and cargo reads it in place of {CARGO_CONFIG}"
             ));
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Ok(None) => {}
         Err(e) => return Err(format!("{CARGO_CONFIG_LEGACY} cannot be read ({e})")),
     }
-    let checkout = Root::checkout(root);
     let config = read_table(&root.join(CARGO_CONFIG), checkout)?;
     check_include(Path::new(CARGO_CONFIG), &config)?;
     check_checkout_keys(Path::new(CARGO_CONFIG), &config)?;
@@ -772,7 +797,8 @@ fn named(key: &str, known: &[&'static str]) -> Option<&'static str> {
 /// Every cargo config file from the run's working directory `cwd` up to, not including, the
 /// checkout `root`, whose own is proven apart: none aliases a subcommand in [`ALIASABLE`], sets
 /// [`JOBS_ENV`] in `[env]`, or includes another file. Nothing above `root` is looked at, since a
-/// folder there may be the operator's home.
+/// folder there may be the operator's home, and each file is looked for from `root`
+/// ([`kind_inside`]), so a folder on the way linked out of it is refused, never followed.
 fn check_outer_configs(root: &Path, cwd: &Path) -> Result<(), String> {
     if !cwd.starts_with(root) {
         return Err("the run would start outside the checkout".to_string());
@@ -782,7 +808,12 @@ fn check_outer_configs(root: &Path, cwd: &Path) -> Result<(), String> {
         for name in ["config", "config.toml"] {
             let path = folder.join(".cargo").join(name);
             let shown = checkout.shown(&path);
-            if exists(&path).map_err(|e| format!("{shown} cannot be read ({e})"))? {
+            let present = match kind_inside(&path, checkout) {
+                Ok(kind) => kind.is_some(),
+                Err(e) if e.kind() == ErrorKind::NotADirectory => false,
+                Err(e) => return Err(format!("{shown} cannot be read ({e})")),
+            };
+            if present {
                 check_outer(Path::new(&shown), &read_table(&path, checkout)?)?;
             }
         }
@@ -804,7 +835,9 @@ fn check_owned_cargo_home(home: &RunHome) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether anything stands at `path`; a dangling link counts. The caller names the path.
+/// Whether anything stands at `path`; a dangling link counts. The caller names the path. Only for
+/// the run's owned folders under the operator's `state_dir`: a checkout's paths go through
+/// [`kind_inside`].
 fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -938,6 +971,16 @@ impl<'a> Root<'a> {
         }
     }
 
+    /// The config's `disk`, the build volume the operator assigns: only a checkout's own build
+    /// folder is looked up there.
+    fn build_volume(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the build volume",
+            relative: false,
+        }
+    }
+
     /// `path` as a reason names it: inside the checkout, its path there.
     fn shown(&self, path: &Path) -> String {
         match path.strip_prefix(self.dir) {
@@ -954,11 +997,12 @@ const LINKS_MAX: usize = 32;
 /// inside `root` and has no other name.
 ///
 /// The path is walked from an open handle on the canonical `root`, one name at a time, and the
-/// system follows no link on the way ([`open_inside`]). A link is resolved from its own text. In a
-/// tree that stays still while it is read, a link that leads out of `root` is refused before
-/// anything outside is opened or looked up, and the refusal is the same whether its target exists
-/// or not. The last name must be a regular file by `fstatat` before it is opened. The opened handle is checked again: a regular file, one name only, and a
-/// path the system holds inside `root` ([`confine`]). At most one byte past the cap is read, so
+/// system follows no link on the way ([`Walk`]). A link is resolved from its own text. In a tree
+/// that stays still while it is read, a link that leads out of `root` is refused before anything
+/// outside is opened or looked up, and the refusal is the same whether its target exists or not.
+/// The last name must be a regular file by `fstatat` before it is opened. The opened handle is
+/// checked again: a regular file, one name only, and a path the system holds inside `root`
+/// ([`confine`]). At most one byte past the cap is read, so
 /// a file that grows while it is read is still refused, never read without end.
 ///
 /// Limits: the guarantee above holds only for a tree that stays still. The root handle is opened by
@@ -968,10 +1012,7 @@ const LINKS_MAX: usize = 32;
 /// opened, before [`confine`] refuses it; nothing is read from it. The files inside `root` are
 /// mutable inputs too: such a writer may change one between two reads.
 fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
-    let dir = root
-        .dir
-        .canonicalize()
-        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))?;
+    let dir = resolved(root)?;
     let file = open_inside(path, root, &dir)?;
     confine(&file, root, &dir)?;
     let meta = file.metadata()?;
@@ -1002,94 +1043,235 @@ fn read_bounded_string(path: &Path, root: Root<'_>) -> io::Result<String> {
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
 }
 
-/// Opens the regular file at `path` by a walk that never leaves `dir`, the canonical `root`.
-///
-/// `path` must lie lexically under `root`, spelled as given or canonical. The walk starts from
-/// an open handle on `dir` and opens each name with `O_NOFOLLOW` through `openat`. Each name is
-/// looked at first without following it. A folder is opened and walked into. A link is read and
-/// its target replaces it in the walk: an absolute target must lie under `root`, spelled as given
-/// or canonical, and restarts from `dir`; a relative one goes on from the link's own folder. A
-/// `..` steps back one folder, and a `..` at `dir` itself is refused. So every name the walk
-/// touches lies inside `root`. The last name must be a regular file before it is opened, without
-/// blocking and without becoming a controlling terminal.
+/// Opens the regular file at `path` by a walk that never leaves `dir`, the canonical `root`
+/// ([`Walk`]). The last name must be a regular file before it is opened, without blocking and
+/// without becoming a controlling terminal.
 ///
 /// A missing name inside `root` is [`ErrorKind::NotFound`]. A path or link that leads out of
 /// `root` gets one fixed refusal, the same whether its target exists, can be read, or not.
 fn open_inside(path: &Path, root: Root<'_>, dir: &Path) -> io::Result<File> {
-    let rel = under(path, root, dir).ok_or_else(|| leaves_root(root))?;
-    let base = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY)
-        .open(dir)?;
-    // A folder above `root` swapped for a link after `dir` was resolved would move the whole walk
-    // outside; the handle must name `dir` itself before any name is looked up from it.
-    if opened_path(&base)? != dir {
-        return Err(leaves_root(root));
+    let mut walk = Walk::start(path, root, dir)?;
+    let Some((name, kind)) = walk.resolve()? else {
+        // The path names `root` itself or a folder in it.
+        return Err(not_regular());
+    };
+    if kind != libc::S_IFREG {
+        return Err(not_regular());
     }
-    // The names still to walk, the next one last.
-    let mut pending: Vec<OsString> = steps(rel).rev().collect();
-    // The folders walked into below `dir`, the current one last.
-    let mut folders: Vec<OwnedFd> = Vec::new();
-    let mut follows = 0;
-    loop {
-        let at = folders
+    let flags =
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+    Ok(File::from(open_at(walk.at(), &name, flags)?))
+}
+
+/// What stands at a path's last name, as [`kind_inside`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Folder,
+    /// A symbolic link whose target, followed name by name, stays inside the root. Its target may
+    /// be missing: a dangling link still stands at the name.
+    Link,
+    /// A FIFO, socket, device or other special file.
+    Other,
+}
+
+/// What stands at `path` inside `root`, looked at and never opened: `None` when the name is missing
+/// inside `root`.
+///
+/// The walk to the last name is [`Walk`]'s, as for a read: no link on the way is followed by the
+/// system, and one that leads out of `root` gets the fixed [`leaves_root`] refusal before anything
+/// outside is looked up, the same whether anything lies there. The last name itself is looked at
+/// without following it, so anything there counts as present, a dangling link too. A link there is
+/// still walked name by name to prove its target stays inside `root`, and one that leads out is
+/// refused alike. Inside `root`, a missing name or a non-folder along the target still counts as
+/// present, but a target the walk cannot look at, or one that passes more than [`LINKS_MAX`] links,
+/// is an error. The limits are [`read_bounded`]'s: a held folder renamed out of `root` lets the
+/// next names be looked up there.
+fn kind_inside(path: &Path, root: Root<'_>) -> io::Result<Option<Kind>> {
+    look_inside(path, root, |walk, last| {
+        Ok(match last {
+            None => Kind::Folder,
+            Some((_, libc::S_IFREG)) => Kind::File,
+            Some((_, libc::S_IFDIR)) => Kind::Folder,
+            Some((name, libc::S_IFLNK)) => {
+                walk.follow(name)?;
+                match walk.resolve() {
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                    Err(e) => return Err(e),
+                }
+                Kind::Link
+            }
+            Some(_) => Kind::Other,
+        })
+    })
+}
+
+/// Walks `path` inside `root` to its last name ([`Walk::walk_to_last`]) and hands `at_last` the walk
+/// with that name and the type of what stands there, looked at without following it; `None` in
+/// place of both when the path ends at a folder the walk already holds. A missing name inside
+/// `root`, on the way or at the end, is `Ok(None)`.
+fn look_inside<T>(
+    path: &Path,
+    root: Root<'_>,
+    at_last: impl FnOnce(&mut Walk<'_>, Option<(&CStr, libc::mode_t)>) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let dir = resolved(root)?;
+    let missing = |e: &io::Error| e.kind() == ErrorKind::NotFound;
+    let mut walk = Walk::start(path, root, &dir)?;
+    let name = match walk.walk_to_last() {
+        Ok(Some(name)) => name,
+        Ok(None) => return at_last(&mut walk, None).map(Some),
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let kind = match kind_at(walk.at(), &name) {
+        Ok(kind) => kind,
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    at_last(&mut walk, Some((&name, kind))).map(Some)
+}
+
+/// `root`'s folder, canonical: the one folder a walk starts from.
+fn resolved(root: Root<'_>) -> io::Result<PathBuf> {
+    root.dir
+        .canonicalize()
+        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))
+}
+
+/// A walk of a path, one name at a time, from an open handle on `dir`, the canonical `root`. It
+/// never leaves `root`, and the system follows no link on the way.
+///
+/// The path must lie lexically under `root`, spelled as given or canonical. Each name is opened
+/// with `O_NOFOLLOW` through `openat` and looked at first without following it. A folder is
+/// opened and walked into. A link is read and its target replaces it in the walk: an absolute
+/// target must lie under `root`, spelled as given or canonical, and restarts from `dir`; a relative
+/// one goes on from the link's own folder. A `..` steps back one folder, and a `..` at `dir`
+/// itself is refused. So every name the walk touches lies inside `root`.
+struct Walk<'a> {
+    root: Root<'a>,
+    dir: &'a Path,
+    base: File,
+    /// The folders walked into below `dir`, the current one last.
+    folders: Vec<OwnedFd>,
+    /// The names still to walk, the next one last.
+    pending: Vec<OsString>,
+    /// The links followed so far.
+    follows: usize,
+}
+
+impl<'a> Walk<'a> {
+    /// A walk of `path` from an open handle on `dir`; a path not under `root` is refused before
+    /// anything is opened.
+    fn start(path: &Path, root: Root<'a>, dir: &'a Path) -> io::Result<Self> {
+        let rel = under(path, root, dir).ok_or_else(|| leaves_root(root))?;
+        let base = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(dir)?;
+        // A folder above `root` swapped for a link after `dir` was resolved would move the whole
+        // walk outside; the handle must name `dir` itself before any name is looked up from it.
+        if opened_path(&base)? != dir {
+            return Err(leaves_root(root));
+        }
+        Ok(Self {
+            root,
+            dir,
+            base,
+            folders: Vec::new(),
+            pending: steps(rel).rev().collect(),
+            follows: 0,
+        })
+    }
+
+    /// The folder the walk stands in.
+    fn at(&self) -> RawFd {
+        self.folders
             .last()
-            .map_or_else(|| base.as_raw_fd(), AsRawFd::as_raw_fd);
-        let Some(name) = pending.pop() else {
-            // The path names `root` itself or a folder in it.
-            return Err(not_regular());
-        };
-        if name == ".." {
-            if folders.pop().is_none() {
-                return Err(leaves_root(root));
+            .map_or_else(|| self.base.as_raw_fd(), AsRawFd::as_raw_fd)
+    }
+
+    /// Walks until one name is left and the walk stands in its folder, and gives that name, not yet
+    /// looked at. `None` when the path ends at a folder the walk already holds: `root` itself, or a
+    /// folder reached by a last `..`.
+    fn walk_to_last(&mut self) -> io::Result<Option<CString>> {
+        loop {
+            let Some(name) = self.pending.pop() else {
+                return Ok(None);
+            };
+            if name == ".." {
+                if self.folders.pop().is_none() {
+                    return Err(leaves_root(self.root));
+                }
+                continue;
             }
-            continue;
-        }
-        let name = CString::new(name.into_vec())
-            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
-        let kind = kind_at(at, &name)?;
-        if kind == libc::S_IFLNK {
-            follows += 1;
-            if follows > LINKS_MAX {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "it passes more than {LINKS_MAX} symbolic links, so the file it names is \
-                         not proven"
-                    ),
-                ));
+            let name = CString::new(name.into_vec())
+                .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+            if self.pending.is_empty() {
+                return Ok(Some(name));
             }
-            let target = link_at(at, &name)?;
-            // The system resolves an empty link target to no file at all.
-            if target.as_os_str().is_empty() {
-                return Err(io::Error::from_raw_os_error(libc::ENOENT));
+            let kind = kind_at(self.at(), &name)?;
+            if kind == libc::S_IFLNK {
+                self.follow(&name)?;
+                continue;
             }
-            if target.is_absolute() {
-                let rel = under(&target, root, dir).ok_or_else(|| leaves_root(root))?;
-                pending.extend(steps(rel).rev());
-                folders.clear();
-            } else {
-                pending.extend(steps(&target).rev());
+            if kind != libc::S_IFDIR {
+                return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
             }
-            continue;
+            let flags = libc::O_RDONLY
+                | libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | libc::O_NONBLOCK
+                | libc::O_NOCTTY
+                | libc::O_DIRECTORY;
+            let fd = open_at(self.at(), &name, flags)?;
+            self.folders.push(fd);
         }
-        let last = pending.is_empty();
-        if last && kind != libc::S_IFREG {
-            return Err(not_regular());
+    }
+
+    /// Walks to the last name and follows every link there, and gives that name with the type of
+    /// what stands at it, never a link. `None` as for [`Walk::walk_to_last`].
+    fn resolve(&mut self) -> io::Result<Option<(CString, libc::mode_t)>> {
+        loop {
+            let Some(name) = self.walk_to_last()? else {
+                return Ok(None);
+            };
+            let kind = kind_at(self.at(), &name)?;
+            if kind == libc::S_IFLNK {
+                self.follow(&name)?;
+                continue;
+            }
+            return Ok(Some((name, kind)));
         }
-        if !last && kind != libc::S_IFDIR {
-            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+
+    /// Puts the target of the link `name`, in the folder the walk stands in, in its place.
+    fn follow(&mut self, name: &CStr) -> io::Result<()> {
+        self.follows += 1;
+        if self.follows > LINKS_MAX {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "it passes more than {LINKS_MAX} symbolic links, so the file it names is not \
+                     proven"
+                ),
+            ));
         }
-        let mut flags =
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
-        if !last {
-            flags |= libc::O_DIRECTORY;
+        let target = link_at(self.at(), name)?;
+        // The system resolves an empty link target to no file at all.
+        if target.as_os_str().is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::ENOENT));
         }
-        let fd = open_at(at, &name, flags)?;
-        if last {
-            return Ok(File::from(fd));
+        if target.is_absolute() {
+            let rel = under(&target, self.root, self.dir).ok_or_else(|| leaves_root(self.root))?;
+            self.pending.extend(steps(rel).rev());
+            self.folders.clear();
+        } else {
+            self.pending.extend(steps(&target).rev());
         }
-        folders.push(fd);
+        Ok(())
     }
 }
 
@@ -1221,26 +1403,53 @@ fn target_dir(root: &Path, from: &Path, build: &toml::Table) -> Result<PathBuf, 
     }
 }
 
-/// The folder, canonical when it exists, and whether it is a folder. An entry names the config
-/// key, never the folder: that is a value the config file sets.
-fn folder_state(folder: PathBuf, unreadable: &mut Vec<String>) -> (PathBuf, bool) {
-    match fs::metadata(&folder) {
-        Ok(meta) if meta.is_dir() => match folder.canonicalize() {
-            Ok(canonical) => (canonical, true),
-            Err(e) => {
-                unreadable.push(format!(
-                    "the folder {CARGO_BUILD} [build] target-dir names cannot be resolved ({e})"
-                ));
-                (folder, false)
+/// The checkout's build folder as the check sees it, and whether it is an existing folder.
+///
+/// Only a `folder` that is `own`, the build folder the worktree hook claims for this checkout on
+/// the build volume, compared in memory name by name, is looked up, and only from the build volume
+/// ([`look_inside`]): the config file the requester writes sets `folder`, so a lookup of any other
+/// path would tell the requester what lies there. Such a folder comes back as written and not a
+/// folder, which the check refuses as not this worktree's own.
+///
+/// `own` is looked at and never followed. A folder there comes back as `own`, spelled as the
+/// check spells it. A link there comes back as the path its own text names, read against `own`'s
+/// folder, never looked up and not a folder: the answer depends only on that text, so a link
+/// tells no one what lies at its target, and the check refuses it as not this worktree's own (or,
+/// for a link naming `own` itself, as no existing folder). Anything else, or nothing, there is
+/// `own`, not a folder. An entry for the operator names `own`, the service's own path, never
+/// `folder`, a value the config file sets.
+fn folder_state(
+    folder: PathBuf,
+    own: Option<&Path>,
+    disk: &Path,
+    unreadable: &mut Vec<String>,
+) -> (PathBuf, bool) {
+    let Some(own) = own.filter(|own| folder.as_path() == *own) else {
+        return (folder, false);
+    };
+    let found = look_inside(own, Root::build_volume(disk), |walk, last| {
+        Ok(match last {
+            None | Some((_, libc::S_IFDIR)) => (own.to_path_buf(), true),
+            Some((name, libc::S_IFLNK)) => {
+                let target = link_at(walk.at(), name)?;
+                let named = own
+                    .parent()
+                    .map_or_else(|| target.clone(), |up| up.join(&target));
+                (named, false)
             }
-        },
-        Ok(_) => (folder, false),
-        Err(e) if e.kind() == ErrorKind::NotFound => (folder, false),
+            Some(_) => (own.to_path_buf(), false),
+        })
+    });
+    match found {
+        Ok(Some(state)) => state,
+        Ok(None) => (own.to_path_buf(), false),
+        Err(e) if e.kind() == ErrorKind::NotADirectory => (own.to_path_buf(), false),
         Err(e) => {
             unreadable.push(format!(
-                "the folder {CARGO_BUILD} [build] target-dir names cannot be read ({e})"
+                "this worktree's own build folder {} cannot be read ({e})",
+                own.display()
             ));
-            (folder, false)
+            (own.to_path_buf(), false)
         }
     }
 }
@@ -2877,6 +3086,215 @@ mod tests {
                      proven"
                 )
             );
+        }
+    }
+
+    /// Every pairing of a marker or config file outside the checkout being there or not with its
+    /// folder being locked or not: a lookup that reached outside would tell them apart.
+    const OUTSIDE_CASES: [(bool, bool); 4] =
+        [(false, false), (true, false), (false, true), (true, true)];
+
+    /// Replaces the checkout's folder `name` with a link to `outside`, holding the same files.
+    fn link_out(lane: &Path, name: &str, outside: &Path) {
+        fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        fs::rename(lane.join(name), outside).unwrap();
+        std::os::unix::fs::symlink(outside, lane.join(name)).unwrap();
+    }
+
+    #[test]
+    fn a_hylla_folder_linked_outside_reads_alike_whatever_lies_outside() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let locked = t.root.join("locked");
+        let outside = locked.join("hylla");
+        link_out(&ada, ".hylla", &outside);
+        let marker = outside.join("gate-checkout");
+        let mut seen = Vec::new();
+        for (present, lock) in OUTSIDE_CASES {
+            if present {
+                fs::write(&marker, "").unwrap();
+            }
+            let guard = lock.then(|| Unreadable::new(&locked));
+            let facts = t.read("ada", &ada);
+            let denied = t.check("ada", &ada).unwrap_err();
+            drop(guard);
+            if present {
+                fs::remove_file(&marker).unwrap();
+            }
+            assert!(facts.gate_marked);
+            assert_eq!(
+                facts.unreadable,
+                [format!(
+                    "{} cannot be read ({OUTSIDE})",
+                    ada.join(GATE_CHECKOUT).display()
+                )],
+                "present {present}, locked {lock}"
+            );
+            assert_eq!(denied.reason, UNREADABLE_FACTS);
+            seen.push((facts, denied));
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_cargo_folder_linked_outside_reads_alike_whatever_lies_outside() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let locked = t.root.join("locked");
+        let outside = locked.join("cargo");
+        link_out(&ada, ".cargo", &outside);
+        let legacy = outside.join("config");
+        let mut seen = Vec::new();
+        for (present, lock) in OUTSIDE_CASES {
+            if present {
+                fs::write(&legacy, "").unwrap();
+            }
+            let guard = lock.then(|| Unreadable::new(&locked));
+            let facts = t.read("ada", &ada);
+            let denied = t.check("ada", &ada).unwrap_err();
+            drop(guard);
+            if present {
+                fs::remove_file(&legacy).unwrap();
+            }
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+            assert_eq!(
+                facts.config_jobs,
+                Err(format!("{CARGO_CONFIG_LEGACY} cannot be read ({OUTSIDE})")),
+                "present {present}, locked {lock}"
+            );
+            seen.push((facts, denied));
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+        // A config file between the working directory and the checkout, looked for through a
+        // folder linked out of the checkout, reads alike too.
+        let cwd = ada.join("app").join("src");
+        fs::create_dir_all(&cwd).unwrap();
+        let between = locked.join("app-cargo");
+        fs::create_dir_all(&between).unwrap();
+        std::os::unix::fs::symlink(&between, ada.join("app").join(".cargo")).unwrap();
+        for (present, lock) in OUTSIDE_CASES {
+            if present {
+                fs::write(between.join("config"), "[env]\nCARGO_BUILD_JOBS = \"9\"\n").unwrap();
+            }
+            let guard = lock.then(|| Unreadable::new(&locked));
+            let why = check_outer_configs(&ada, &cwd);
+            drop(guard);
+            if present {
+                fs::remove_file(between.join("config")).unwrap();
+            }
+            assert_eq!(
+                why,
+                Err(format!("app/.cargo/config cannot be read ({OUTSIDE})")),
+                "present {present}, locked {lock}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_dir_other_than_the_own_build_folder_is_never_looked_up() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let locked = t.root.join("locked");
+        fs::create_dir_all(locked.join("there")).unwrap();
+        let _guard = Unreadable::new(&locked);
+        let targets = [
+            locked.join("there"),
+            locked.join("gone"),
+            t.root.join("gone"),
+            t.disk.join("hylla-build-wt-bo"),
+        ];
+        let mut seen = Vec::new();
+        for target in &targets {
+            t.cargo_build(
+                &ada,
+                &format!("[build]\ntarget-dir = \"{}\"\njobs = 6\n", target.display()),
+            );
+            let mut facts = t.read("ada", &ada);
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+            assert_eq!(facts.build_folder.as_deref(), Some(target.as_path()));
+            assert!(!facts.build_folder_is_dir);
+            let denied = t.check("ada", &ada).unwrap_err();
+            assert!(
+                denied
+                    .reason
+                    .contains("not this worktree's own build folder"),
+                "{denied:?}"
+            );
+            facts.build_folder = None;
+            seen.push((facts, denied));
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_link_at_the_own_build_folder_is_never_followed() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let own = t.folder("ada");
+        fs::remove_dir(&own).unwrap();
+        let locked = t.disk.join("locked");
+        fs::create_dir_all(locked.join("there")).unwrap();
+        fs::write(locked.join("file"), "").unwrap();
+        let texts = [
+            locked.join("there"),
+            locked.join("gone"),
+            locked.join("file"),
+            PathBuf::from("locked/there"),
+        ];
+        let mut seen = Vec::new();
+        for text in &texts {
+            std::os::unix::fs::symlink(text, &own).unwrap();
+            let guard = Unreadable::new(&locked);
+            let mut facts = t.read("ada", &ada);
+            let denied = t.check("ada", &ada).unwrap_err();
+            drop(guard);
+            fs::remove_file(&own).unwrap();
+            assert!(
+                facts.unreadable.is_empty(),
+                "{text:?}: {:?}",
+                facts.unreadable
+            );
+            assert_eq!(facts.build_folder, Some(t.disk.join(text)), "{text:?}");
+            assert!(!facts.build_folder_is_dir, "{text:?}");
+            assert!(
+                denied
+                    .reason
+                    .contains("not this worktree's own build folder"),
+                "{denied:?}"
+            );
+            facts.build_folder = None;
+            seen.push((facts, denied));
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_look_inside_the_root_names_what_stands_there_and_never_leaves_it() {
+        let (_tmp, base, root) = rooted();
+        let checkout = Root::checkout(&root);
+        let kind = |name: &str| kind_inside(&root.join(name), checkout);
+        assert_eq!(kind("real.toml").unwrap(), Some(Kind::File));
+        assert_eq!(kind("sub").unwrap(), Some(Kind::Folder));
+        assert_eq!(kind("gone").unwrap(), None);
+        assert_eq!(kind("gone/deeper").unwrap(), None);
+        std::os::unix::fs::symlink("gone", root.join("dangling")).unwrap();
+        assert_eq!(
+            kind("dangling").unwrap(),
+            Some(Kind::Link),
+            "a dangling link counts"
+        );
+        std::os::unix::fs::symlink("sub", root.join("inside")).unwrap();
+        assert_eq!(kind("inside").unwrap(), Some(Kind::Link));
+        assert_eq!(kind("inside/gone").unwrap(), None);
+        let locked = base.join("locked");
+        fs::create_dir_all(locked.join("there")).unwrap();
+        std::os::unix::fs::symlink(locked.join("there"), root.join("to-there")).unwrap();
+        std::os::unix::fs::symlink(locked.join("gone"), root.join("to-gone")).unwrap();
+        std::os::unix::fs::symlink(&locked, root.join("via")).unwrap();
+        let _guard = Unreadable::new(&locked);
+        for name in ["to-there", "to-gone", "via/there", "via/gone", "../locked"] {
+            let err = kind(name).unwrap_err();
+            assert_eq!(err.to_string(), OUTSIDE, "{name}");
         }
     }
 }

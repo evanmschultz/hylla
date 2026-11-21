@@ -27,7 +27,7 @@ use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::outbox::NOTICES_DIR;
 use crate::heavy_queue::protocol::{CAPACITY_HELD, Client};
 use crate::heavy_queue::request::{
-    CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS,
+    CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS, own_build_folder,
 };
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
@@ -309,11 +309,9 @@ impl FactsReader for LaneFacts {
     fn read(&self, config: &Config, request: &Request) -> Facts {
         self.gate.pass(request);
         let checkout = request.checkout.canonicalize().ok();
-        let build_folder = checkout.as_ref().and_then(|c| c.file_name()).map(|name| {
-            config
-                .disk
-                .join(format!("hylla-build-{}", name.to_string_lossy()))
-        });
+        let build_folder = checkout
+            .as_ref()
+            .and_then(|c| own_build_folder(&config.disk, c));
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
         let service_env = vec![("LANG".to_string(), self.lang.lock().unwrap().clone())];
         let job = checkout
