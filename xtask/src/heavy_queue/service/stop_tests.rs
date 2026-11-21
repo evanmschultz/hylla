@@ -2,14 +2,18 @@
 //! admission tests' harness: once a stop has begun no new start begins, a stop waits for a start
 //! decision under way and names the start it decided, and a start in flight when the stop's bound
 //! runs out leaves the stop unresolved, naming that run, every later stop too, as does a stop that
-//! cannot take the lock within its bound while a take holds it, naming the run whose take it is.
+//! cannot take the lock within its bound while a take holds it, naming the run whose take it is;
+//! dropping a service whose stop is unconfirmed does not wait on that lock either, and the demo's
+//! stop-then-read gives an unconfirmed stop back without reading the store while that take holds.
 //! Each has its control: the same setup with no stop starts the run, a stop with nothing in flight
-//! ends clean, and a stop whose lock frees within its bound ends clean.
+//! ends clean, a stop whose lock frees within its bound ends clean, and the demo's confirmed stop
+//! reads the ended run's record.
 
 use std::sync::mpsc;
 
 use super::admission_tests::Harness;
 use super::*;
+use crate::heavy_queue::demo::stop_then_read;
 use crate::heavy_queue::protocol::Client;
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -350,14 +354,22 @@ fn a_stop_whose_lock_a_held_take_keeps_returns_within_its_limit_unresolved() {
     held.slots.busy.store(false, Ordering::SeqCst);
     held.take_began.recv_timeout(PATIENCE).unwrap();
 
+    // On a thread the gates' cleanup joins, so a stop that waits on the lock fails the test
+    // instead of hanging it.
     let limit = Duration::from_millis(100);
-    let began = Instant::now();
-    let err = held.service.stop(limit).unwrap_err();
-    let took = began.elapsed();
-    assert!(
-        took < limit + Duration::from_secs(1),
-        "the stop took {took:?} with a limit of {limit:?}"
-    );
+    let mut service = held.service;
+    let (stopped_tx, stopped) = mpsc::channel();
+    held.fakes.stopper = Some(thread::spawn(move || {
+        let err = service.stop(limit);
+        let _ = stopped_tx.send((err, service));
+    }));
+    let (err, service) = stopped
+        .recv_timeout(limit + PATIENCE)
+        .expect("the stop did not return within its limit");
+    // Back in its field, so the gates still drop before it.
+    held.service = service;
+    held.fakes.stopper.take().unwrap().join().unwrap();
+    let err = err.unwrap_err();
     assert!(
         err.contains("did not take the service's lock")
             && err.contains(&format!("the start of {a} was in flight")),
@@ -383,6 +395,40 @@ fn a_stop_whose_lock_a_held_take_keeps_returns_within_its_limit_unresolved() {
         held.start_began.try_recv().is_err(),
         "{b} started after the stop"
     );
+}
+
+#[test]
+fn dropping_a_service_whose_stop_is_unconfirmed_does_not_wait_on_a_held_lock() {
+    let h = Harness::unstarted(&["ada"]);
+    let mut held = held_take_and_start(&h);
+    let a = submit(&held.service, &h, "ada", "k1");
+    held.slots.busy.store(false, Ordering::SeqCst);
+    held.take_began.recv_timeout(PATIENCE).unwrap();
+    held.service.stop(Duration::from_millis(100)).unwrap_err();
+
+    // Dropped on a thread the gates' cleanup joins, while the take still holds the lock.
+    let service = held.service;
+    let shared = Arc::clone(&service.shared);
+    let (dropped_tx, dropped) = mpsc::channel();
+    held.fakes.stopper = Some(thread::spawn(move || {
+        drop(service);
+        let _ = dropped_tx.send(());
+    }));
+    dropped
+        .recv_timeout(PATIENCE)
+        .expect("the drop waited on the lock the take holds");
+    held.fakes.stopper.take().unwrap().join().unwrap();
+
+    held.fakes.take.take().unwrap().send(()).unwrap();
+    assert_eq!(held.start_began.recv_timeout(PATIENCE).unwrap(), a);
+    held.fakes.start.take().unwrap().send(()).unwrap();
+    // The scheduler and the stop's lock thread end once the fakes go; then only this test holds
+    // the shared state.
+    let deadline = Instant::now() + PATIENCE;
+    while Arc::strong_count(&shared) > 1 {
+        assert!(Instant::now() < deadline, "a service thread never ended");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -415,5 +461,120 @@ fn a_stop_whose_lock_frees_within_its_limit_ends_clean() {
         assert_eq!(stopped.recv_timeout(PATIENCE).unwrap(), Ok(()));
     });
     held.service.stop(PATIENCE).unwrap();
+    wait_for_threads_to_end(&held.service);
+}
+
+/// What the demo's stop-then-read gave: whether the stop was confirmed, the remains it named, and
+/// what its read found, `None` when the read was never called.
+type DemoStopped = (
+    bool,
+    Vec<String>,
+    Option<std::result::Result<Option<Meta>, String>>,
+);
+
+/// Calls the demo's stop-then-read on `held`'s service, its read reading `id`'s record, on a
+/// thread the gates' cleanup joins, and waits for it within `limit` and [`PATIENCE`]. A read that
+/// waits on the lock a take holds fails the test here instead of hanging it, and the cleanup lets
+/// the take go so that thread ends.
+fn demo_stop_then_read(
+    mut held: HeldTakeAndStart,
+    limit: Duration,
+    id: RunId,
+) -> (HeldTakeAndStart, DemoStopped) {
+    let mut service = held.service;
+    let (stopped_tx, stopped) = mpsc::channel();
+    held.fakes.stopper = Some(thread::spawn(move || {
+        let mut remains = Vec::new();
+        let mut found = None;
+        let confirmed = stop_then_read(
+            &mut service,
+            limit,
+            &[id],
+            false,
+            &mut remains,
+            |_| {},
+            |service, _| found = Some(service.run_meta(id).map_err(|e| format!("{e:#}"))),
+        );
+        let _ = stopped_tx.send(((confirmed, remains, found), service));
+    }));
+    let (got, service) = stopped
+        .recv_timeout(limit + PATIENCE)
+        .expect("the demo's stop-then-read did not return within its limit");
+    // Back in its field, so the gates still drop before it.
+    held.service = service;
+    held.fakes.stopper.take().unwrap().join().unwrap();
+    (held, got)
+}
+
+#[test]
+fn the_demo_after_an_unconfirmed_stop_reads_no_store_while_the_take_is_parked() {
+    let h = Harness::unstarted(&["ada"]);
+    let held = held_take_and_start(&h);
+    let a = submit(&held.service, &h, "ada", "k1");
+    held.slots.busy.store(false, Ordering::SeqCst);
+    held.take_began.recv_timeout(PATIENCE).unwrap();
+
+    let (mut held, (confirmed, remains, read)) =
+        demo_stop_then_read(held, Duration::from_millis(100), a);
+    assert!(
+        held.start_began.try_recv().is_err(),
+        "the take was not parked when the caller returned"
+    );
+    assert!(!confirmed, "{remains:?}");
+    // The stop's own error and the unread line, and nothing that reports a store state.
+    assert_eq!(remains.len(), 2, "{remains:?}");
+    assert!(
+        read.is_none(),
+        "the store was read after an unconfirmed stop"
+    );
+    let unread = remains
+        .iter()
+        .find(|line| line.contains("the store was not read"))
+        .unwrap_or_else(|| panic!("no line says the store was not read: {remains:?}"));
+    assert!(unread.contains(&a.to_string()), "{unread}");
+    assert!(
+        remains
+            .iter()
+            .all(|line| !line.contains("free") && !line.contains("ended")),
+        "{remains:?}"
+    );
+
+    held.fakes.take.take().unwrap().send(()).unwrap();
+    assert_eq!(held.start_began.recv_timeout(PATIENCE).unwrap(), a);
+    held.fakes.start.take().unwrap().send(()).unwrap();
+    wait_for_threads_to_end(&held.service);
+}
+
+#[test]
+fn the_demo_after_a_confirmed_stop_reads_the_ended_run() {
+    let h = Harness::unstarted(&["ada"]);
+    let mut held = held_take_and_start(&h);
+    let a = submit(&held.service, &h, "ada", "k1");
+    held.slots.busy.store(false, Ordering::SeqCst);
+    held.take_began.recv_timeout(PATIENCE).unwrap();
+    held.fakes.take.take().unwrap().send(()).unwrap();
+    assert_eq!(held.start_began.recv_timeout(PATIENCE).unwrap(), a);
+    held.fakes.start.take().unwrap().send(()).unwrap();
+    // The start let its completion go unreported, so the scheduler ends the run once it returns.
+    let deadline = Instant::now() + PATIENCE;
+    let ended = loop {
+        match held.service.run_meta(a).unwrap() {
+            Some(meta) if meta.state.is_finished() => break meta.state,
+            _ => {
+                assert!(Instant::now() < deadline, "the run of {a} never ended");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+
+    let (held, (confirmed, remains, read)) = demo_stop_then_read(held, PATIENCE, a);
+    assert!(confirmed, "{remains:?}");
+    assert!(remains.is_empty(), "{remains:?}");
+    let meta = read
+        .expect("the store was not read after a confirmed stop")
+        .unwrap()
+        .unwrap_or_else(|| panic!("the store has no record of {a}"));
+    assert_eq!(meta.id, a);
+    assert_eq!(meta.state, ended);
     wait_for_threads_to_end(&held.service);
 }

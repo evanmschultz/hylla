@@ -826,6 +826,7 @@ impl PrivateService {
     /// A second stop gives the first one's error again, or does nothing after a confirmed stop.
     /// Runs already handed to the runner are the runner's, connection threads are their owner's to
     /// join, and the store stays open for [`PrivateService::run_meta`] until the service drops.
+    /// After an error, read nothing from the store: each reader takes the lock with no bound.
     pub fn stop(&mut self, limit: Duration) -> std::result::Result<(), String> {
         if let Some(why) = &self.unconfirmed {
             return Err(why.clone());
@@ -2693,9 +2694,11 @@ fn schedule(shared: &Arc<Shared>) {
             // panics fails its run, keeps its slot held and leaves the scheduler running.
             let started = panic::catch_unwind(AssertUnwindSafe(|| shared.runner.start(run, done)))
                 .unwrap_or_else(|_| Err(StartError::Uncertain("the runner panicked".into())));
-            // The service's lock first, then the start mark, as every stop takes them, and the
-            // mark cleared only under that lock: a stop either finds this start in flight or comes
-            // once its result is recorded.
+            // The service's lock first, then the start mark, as every stop that takes the lock
+            // takes them, and the mark cleared only under that lock: such a stop either finds this
+            // start in flight or comes once its result is recorded. A stop that cannot take the
+            // lock within its bound reads the mark alone, so it names this start while the mark
+            // is still set.
             inner = shared.lock();
             let seen = shared
                 .starting

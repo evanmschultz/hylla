@@ -876,57 +876,102 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
             );
         }
     }
-    let mut stopped = false;
-    let mut stop = |service: &mut PrivateService, remains: &mut Vec<String>| {
-        if !stopped {
-            stopped = true;
-            if let Err(e) = service.stop(JOIN_LIMIT) {
-                remains.push(format!("the private service: {e}"));
+    stop_then_read(
+        &mut service,
+        JOIN_LIMIT,
+        &ids,
+        matches!(unheard, Some(None)),
+        &mut *remains,
+        |remains| {
+            // A run whose end was not heard may still be live: no run starts once the scheduler
+            // is stopped, and its owner is asked to end it.
+            // Every run whose end was heard had its owners joined in the loop.
+            if unheard.is_some() {
+                runner.fixture.cancel_live();
+                if let Err(e) = runner.fixture.join_owners(JOIN_LIMIT) {
+                    remains.push(format!("a fixture run may still be live: {e}"));
+                }
             }
-        }
-    };
-    // A run whose end was not heard may still be live: no run starts once the scheduler is
-    // stopped, and its owner is asked to end it.
-    // Every run whose end was heard had its owners joined in the loop.
-    if unheard.is_some() {
-        stop(&mut service, &mut *remains);
-        runner.fixture.cancel_live();
-        if let Err(e) = runner.fixture.join_owners(JOIN_LIMIT) {
-            remains.push(format!("a fixture run may still be live: {e}"));
-        }
-    }
-    stop(&mut service, &mut *remains);
-    // A submit whose reply was lost may still have queued, or admitted, a run: every run but
-    // those whose ids came back is such a run, and its claim is checked as well.
-    match service.runs() {
-        Ok(runs) => {
-            for meta in runs.iter().filter(|meta| !ids.contains(&meta.id)) {
-                remains.push(format!(
-                    "{} was queued though its submit had no reply",
-                    meta.id
-                ));
-                check_record(meta, slots.as_ref(), &mut failed, &mut *remains);
+        },
+        |service, remains| {
+            // A submit whose reply was lost may still have queued, or admitted, a run: every run
+            // but those whose ids came back is such a run, and its claim is checked as well.
+            match service.runs() {
+                Ok(runs) => {
+                    for meta in runs.iter().filter(|meta| !ids.contains(&meta.id)) {
+                        remains.push(format!(
+                            "{} was queued though its submit had no reply",
+                            meta.id
+                        ));
+                        check_record(meta, slots.as_ref(), &mut failed, &mut *remains);
+                    }
+                }
+                Err(e) => remains.push(format!("the store's runs cannot be read: {e:#}")),
             }
-        }
-        Err(e) => remains.push(format!("the store's runs cannot be read: {e:#}")),
-    }
-    if let Some(Some(id)) = unheard {
-        check_run(
-            &service,
-            &runner,
-            slots.as_ref(),
-            &receipts,
-            id,
-            &mut failed,
-            remains,
-        );
-    }
+            if let Some(Some(id)) = unheard {
+                check_run(
+                    service,
+                    &runner,
+                    slots.as_ref(),
+                    &receipts,
+                    id,
+                    &mut failed,
+                    remains,
+                );
+            }
+        },
+    );
     // Read once every owner is joined, so each child that ended has its reap recorded.
     for why in receipts.unresolved() {
         remains.push(format!("a child is not accounted for: {why}"));
     }
     drop(service);
     Ending::Stopped { failed }
+}
+
+/// Stops `service` within `limit` once, then runs `settle`, then `read` only when the stop was
+/// confirmed: an unconfirmed stop may have left the service's lock held by a take, and every
+/// store read takes that lock with no bound. After an unconfirmed stop the store is left unread,
+/// so nothing here says a run ended or a slot is free: one line in `remains` names the runs
+/// submitted, `ids`, and, when `lost_reply`, a submit whose reply was lost. Gives whether the
+/// stop was confirmed.
+pub(super) fn stop_then_read(
+    service: &mut PrivateService,
+    limit: Duration,
+    ids: &[RunId],
+    lost_reply: bool,
+    remains: &mut Vec<String>,
+    settle: impl FnOnce(&mut Vec<String>),
+    read: impl FnOnce(&PrivateService, &mut Vec<String>),
+) -> bool {
+    let confirmed = match service.stop(limit) {
+        Ok(()) => true,
+        Err(e) => {
+            remains.push(format!("the private service: {e}"));
+            false
+        }
+    };
+    settle(&mut *remains);
+    if confirmed {
+        read(service, remains);
+    } else {
+        let held: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let held = if held.is_empty() {
+            "none".to_string()
+        } else {
+            held.join(", ")
+        };
+        let lost = if lost_reply {
+            ", and a submit whose reply was lost may have queued a run not named here"
+        } else {
+            ""
+        };
+        remains.push(format!(
+            "the store was not read because the private service's stop is unconfirmed; the \
+             runs submitted here are {held}{lost}, and no record of any run is read after the stop"
+        ));
+    }
+    confirmed
 }
 
 /// One run of `key`: its submit on a private connection of its own, the list before it when
