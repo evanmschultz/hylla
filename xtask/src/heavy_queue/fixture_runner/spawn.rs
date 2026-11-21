@@ -652,7 +652,18 @@ mod tests {
                 .iter()
                 .map(|s| format!("(cat <&{}) 2>/dev/null", s.as_raw_fd())),
         );
+        // The run folder's own handle, which the fchdir action names, must not be open at its
+        // number in the child either. A probe descriptor other than that number is used.
+        let held = dir.as_raw_fd();
+        let probe = if held == 9 { 8 } else { 9 };
+        script.push(format!(
+            "(exec {probe}<&{held}) 2>/dev/null && echo 'held {held}'"
+        ));
         let (out, status) = run_in(&dir, &script.join("\n"));
+        assert!(
+            !out.contains("held "),
+            "the run folder's handle reached the child: {out}"
+        );
         let open: Vec<&str> = out.lines().filter(|l| l.starts_with("open ")).collect();
         assert_eq!(open, ["open 0", "open 1", "open 2"], "whole output: {out}");
         assert!(
