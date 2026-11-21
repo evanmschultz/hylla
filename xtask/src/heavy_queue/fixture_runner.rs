@@ -12,8 +12,11 @@
 //! `HOME=<RUN>/home`, `TMPDIR=<RUN>/tmp`, `CARGO_HOME=<RUN>/cargo-home`, `RUSTC=<TC>/bin/rustc`,
 //! `CARGO_NET_OFFLINE=true`, `CARGO_INCREMENTAL=0`, `CARGO_TERM_COLOR=never` and `LANG=C`, its own
 //! process group, stdin null, and stdout and stderr on one pipe whose write end the runner drops
-//! at once. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc` and `bin/cargo` must
-//! be regular files at exactly those canonical paths, give the SHA-256 digests a person reviewed,
+//! at once. A dispatch spawns it through `posix_spawn(2)` (the private `spawn` module), whose
+//! file actions change into a held handle of `RUN` rather than a path, and leave the child only
+//! descriptors 0, 1 and 2. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc`
+//! and `bin/cargo` must be regular files at exactly those canonical paths, give the SHA-256
+//! digests a person reviewed,
 //! and report release 1.99.0. Neither the pinned rustc nor `TC` may lie in a Cargo home or in any
 //! part of a rustup home but one installed toolchain, `.rustup/toolchains/<name>`: that compiler
 //! distribution is a read-only tool input, used only at its exact configured path, while rustup's
@@ -44,7 +47,11 @@
 //! reads the jobs cap from the job's own cargo invocation ([`invocation_jobs`]): exactly one jobs
 //! argument, from 1 to the queue's cap, no jobs key in the job's environment, and no more than the
 //! cap the service admitted the run with. With every Cargo config file refused, the command line is
-//! the only place the job's jobs can come from. The
+//! the only place the job's jobs can come from. Then `RUN` is opened as a folder handle and
+//! refused unless the handle is `RUN` itself: no link at its last name, the system's path for it
+//! is `RUN`, and its parent's entry of that name is a folder with the handle's device and inode.
+//! The spawn changes into that handle, held from this check through the spawn. Last, the job's
+//! program, arguments and environment are built, refusing a NUL byte or a bad variable name. The
 //! check only reads, and runs before the kqueue, the output file, the reader thread and the spawn,
 //! so its failure is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]):
 //! the service ends the run failed and frees its slot on that proof. Any failure after the check
@@ -137,7 +144,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -155,6 +162,9 @@ use super::config::{Config, personal_tool_state_in, valid_sha256};
 use super::request::{JOBS_ENV, JOBS_MAX, argv_jobs};
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
+
+#[cfg(target_os = "macos")]
+mod spawn;
 
 /// The only toolchain release the fixture runs.
 pub const PINNED_RELEASE: &str = "1.99.0";
@@ -686,6 +696,34 @@ pub fn invocation_jobs(args: &[OsString], env: &[(&str, OsString)]) -> Result<u3
     }
 }
 
+/// A dispatch's refusal when the run folder's handle cannot be proved to be the run folder; the
+/// step follows it.
+const RUN_FOLDER_REFUSED: &str = "dispatch check run-folder: the run folder could not be proved to be the folder the job was \
+     made in, so no process was started";
+
+/// The sandbox launcher every sandboxed fixture command runs.
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// `sandbox-exec`'s arguments: the profile, one `-D NAME=path` per parameter, then `tool` and
+/// its `args`.
+fn sandbox_args<S: AsRef<OsStr>>(
+    profile: &Path,
+    params: &[(String, PathBuf)],
+    tool: &Path,
+    args: &[S],
+) -> Vec<OsString> {
+    let mut argv = vec![OsString::from("-f"), profile.into()];
+    for (name, path) in params {
+        let mut define = OsString::from(format!("{name}="));
+        define.push(path.as_os_str());
+        argv.push("-D".into());
+        argv.push(define);
+    }
+    argv.push(tool.into());
+    argv.extend(args.iter().map(|a| a.as_ref().to_os_string()));
+    argv
+}
+
 /// The cleared environment every fixture process gets; `PATH` and `RUSTC` only once `TC` is
 /// known.
 fn fixture_env(layout: &Layout, tc: Option<&Path>) -> Vec<(&'static str, OsString)> {
@@ -1003,16 +1041,36 @@ impl FixtureJob {
     /// `tool` with `args` under the profile, with the fixture's cwd, environment and own process
     /// group, and stdin null. Unlike a dispatch, it rechecks no digest.
     pub fn sandboxed<S: AsRef<OsStr>>(&self, tool: Tool, args: &[S]) -> Result<Command, String> {
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.arg("-f").arg(self.layout.profile());
-        for (name, path) in self.inputs().params()? {
-            let mut define = OsString::from(format!("{name}="));
-            define.push(path.as_os_str());
-            cmd.arg("-D").arg(define);
-        }
-        cmd.arg(self.tool(tool)).args(args);
+        let mut cmd = Command::new(SANDBOX_EXEC);
+        cmd.args(self.sandboxed_args(tool, args)?);
         self.setup(&mut cmd);
         Ok(cmd)
+    }
+
+    /// The arguments [`FixtureJob::sandboxed`] gives `sandbox-exec`, shared with the dispatch's
+    /// spawn so the two cannot drift.
+    fn sandboxed_args<S: AsRef<OsStr>>(
+        &self,
+        tool: Tool,
+        args: &[S],
+    ) -> Result<Vec<OsString>, String> {
+        Ok(sandbox_args(
+            &self.layout.profile(),
+            &self.inputs().params()?,
+            &self.tool(tool),
+            args,
+        ))
+    }
+
+    /// What the dispatch spawns: the program, arguments and environment of
+    /// [`FixtureJob::build_command`], from the same pieces. The working folder, process group and
+    /// standard descriptors are the spawn's own.
+    fn build_exec(&self) -> Result<spawn::Exec, String> {
+        spawn::Exec::new(
+            Path::new(SANDBOX_EXEC),
+            &self.sandboxed_args(Tool::Cargo, &self.build_args())?,
+            &fixture_env(&self.layout, Some(&self.toolchain.tc)),
+        )
     }
 
     /// The same as [`FixtureJob::sandboxed`] with no sandbox: the twin of a control.
@@ -1971,7 +2029,8 @@ impl FixtureRunner {
         }
     }
 
-    /// Every error after the dispatch check is uncertain: a kqueue, a file or a thread may exist.
+    /// Every error after the dispatch check, the run-folder check and the exec build is uncertain:
+    /// a kqueue, a file or a thread may exist.
     fn launch(
         &self,
         id: RunId,
@@ -1983,6 +2042,16 @@ impl FixtureRunner {
         // its error can affirm that no spawn was attempted.
         self.job
             .check_dispatch(admitted_jobs)
+            .map_err(StartError::SpawnNotAttempted)?;
+        // Before anything is made, so a refused folder leaves nothing behind. The handle is held
+        // through the spawn, and the child changes into it, so a path moved or replaced after
+        // this check cannot redirect the child.
+        let run_dir = spawn::open_run_dir(&self.job.layout.run).map_err(|step| {
+            StartError::SpawnNotAttempted(format!("{RUN_FOLDER_REFUSED}: {step}"))
+        })?;
+        let exec = self
+            .job
+            .build_exec()
             .map_err(StartError::SpawnNotAttempted)?;
         let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue: {e}"))?);
         let decision = Arc::new(Decision::default());
@@ -1998,31 +2067,36 @@ impl FixtureRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, output.to_path_buf());
-        let mut cmd = self.job.build_command()?;
         let (pipe, writer) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
-        let stdout = writer
-            .try_clone()
-            .map_err(|e| format!("cannot share the pipe: {e}"))?;
-        cmd.stdout(stdout).stderr(writer);
         // Started before the child, so a full pipe never blocks it, and after every step that can
         // fail without a child, so no reader is left unjoined.
         let reader = spawn_reader(pipe, out, Arc::clone(&kq))
             .map_err(|e| format!("cannot start the output reader: {e}"))?;
-        let spawned = cmd.spawn();
-        // The command holds our write ends; dropping it leaves only the child's.
-        drop(cmd);
-        let child = match spawned {
-            Ok(child) => child,
+        let spawned = spawn::spawn_in(
+            &run_dir,
+            &exec.program,
+            &exec.argv,
+            &exec.envp,
+            writer.as_fd(),
+            writer.as_fd(),
+        );
+        // Our write end and the folder handle close here on both paths, leaving only the child's
+        // copies of the pipe, so the reader sees end of file once the child's side closes.
+        drop(writer);
+        drop(run_dir);
+        // A spawn error stays uncertain: a nonzero posix_spawn result says no child was made,
+        // but that is the OS's report, not a proof this runner holds, so the slot stays held. A
+        // failure before posix_spawn made no child either, but the kqueue, the output file and
+        // the reader already exist, which a start whose spawn was not attempted never leaves.
+        let pid = match spawned {
+            Ok(pid) => pid,
             Err(e) => {
                 // No write end is left, so the reader reaches end of file and ends.
                 let _ = reader.join();
                 return Err(StartError::Uncertain(format!("spawn-error: {e}")));
             }
         };
-        // A macOS pid fits a pid_t.
-        let pid = child.id() as libc::pid_t;
-        // Never waited or killed through std: the owner's raw waitpid alone reaps it.
-        drop(child);
+        // No std handle exists for the child: the owner's raw waitpid alone reaps it.
         let watch = sys.watch_exit(pid);
         let own = sys.own_pid();
         let identity = match sys.proc_info(pid) {

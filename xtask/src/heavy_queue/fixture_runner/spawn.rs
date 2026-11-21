@@ -1,0 +1,464 @@
+//! The fixture job's spawn: `posix_spawn(2)` with the child's working folder taken from a held
+//! folder handle, so the child starts in the run folder that was checked, whatever its path names
+//! at spawn time.
+//!
+//! The child gets exactly three descriptors: 0 is `/dev/null` read-only, 1 and 2 are the output
+//! pipe's write end. `POSIX_SPAWN_CLOEXEC_DEFAULT` closes every other descriptor at exec, so the
+//! run folder handle and the parent's own copies of the pipe never reach the child. It starts in
+//! a new process group whose id is its pid, with an empty signal mask and `SIGPIPE` at its
+//! default action, as `std::process::Command` starts a child with `process_group(0)`.
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+mod sdk {
+    unsafe extern "C" {
+        /// Adds an `fchdir(2)` to `fd` to the file actions, run in the child in order with the
+        /// other actions, before the exec.
+        ///
+        /// ABI source: the macOS SDK's `usr/include/spawn.h` (lines 187-188 of the SDK this was
+        /// written against) declares
+        /// `int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *, int)`,
+        /// available from macOS 10.15 and deprecated in macOS 26.0 in favour of
+        /// `posix_spawn_file_actions_addfchdir`. That replacement exists only from macOS 26, above
+        /// this crate's deployment minimum (Rust's default of 11.0 on aarch64); the `_np` form
+        /// exists on every macOS from 11.0 on, so it is the one declared. The pinned libc does not
+        /// declare it, so it is declared here and nowhere else; libSystem, linked by default,
+        /// provides the symbol.
+        ///
+        /// It returns 0 on success, or an error number directly (for example `EBADF` for a
+        /// negative `fd`, or `ENOMEM`); it does not set `errno`.
+        pub(super) fn posix_spawn_file_actions_addfchdir_np(
+            actions: *mut libc::posix_spawn_file_actions_t,
+            fd: libc::c_int,
+        ) -> libc::c_int;
+    }
+}
+
+/// The `posix_spawn` family's convention: 0, or an error number returned directly. `errno` is
+/// never read for these calls.
+fn returned(rc: libc::c_int) -> io::Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(rc))
+    }
+}
+
+/// A `posix_spawn_file_actions_t`, destroyed on drop. Each descriptor an action names is borrowed
+/// for `'fd`, so it stays open until the actions are gone, which is after the spawn that runs
+/// them.
+struct FileActions<'fd> {
+    /// Boxed so the initialised object never moves.
+    raw: Box<MaybeUninit<libc::posix_spawn_file_actions_t>>,
+    fds: PhantomData<BorrowedFd<'fd>>,
+}
+
+impl<'fd> FileActions<'fd> {
+    fn new() -> io::Result<Self> {
+        let mut raw = Box::new(MaybeUninit::<libc::posix_spawn_file_actions_t>::uninit());
+        // SAFETY: `raw` has room for one object and stays in place while it lives.
+        returned(unsafe { libc::posix_spawn_file_actions_init(raw.as_mut_ptr().cast()) })?;
+        // Only an initialised object is ever wrapped, so Drop destroys only what init made.
+        Ok(Self {
+            raw,
+            fds: PhantomData,
+        })
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut libc::posix_spawn_file_actions_t {
+        MaybeUninit::as_mut_ptr(&mut *self.raw)
+    }
+
+    fn as_ptr(&self) -> *const libc::posix_spawn_file_actions_t {
+        MaybeUninit::as_ptr(&*self.raw)
+    }
+
+    /// In the child: `dup2(from, to)`, which clears close-on-exec on `to`.
+    fn adddup2(&mut self, from: BorrowedFd<'fd>, to: libc::c_int) -> io::Result<()> {
+        // SAFETY: the actions are initialised; `from` stays open for `'fd`.
+        returned(unsafe {
+            libc::posix_spawn_file_actions_adddup2(self.as_mut_ptr(), from.as_raw_fd(), to)
+        })
+    }
+
+    /// In the child: `open(path, oflag)` placed at `fd`. The path is copied into the actions.
+    fn addopen(&mut self, fd: libc::c_int, path: &CStr, oflag: libc::c_int) -> io::Result<()> {
+        // SAFETY: the actions are initialised and `path` is NUL-terminated; no flag creates a
+        // file, so the mode is unused.
+        returned(unsafe {
+            libc::posix_spawn_file_actions_addopen(self.as_mut_ptr(), fd, path.as_ptr(), oflag, 0)
+        })
+    }
+
+    /// In the child: `fchdir(dir)`.
+    fn addfchdir(&mut self, dir: BorrowedFd<'fd>) -> io::Result<()> {
+        // SAFETY: the actions are initialised; `dir` stays open for `'fd`. The declaration
+        // states its ABI.
+        returned(unsafe {
+            sdk::posix_spawn_file_actions_addfchdir_np(self.as_mut_ptr(), dir.as_raw_fd())
+        })
+    }
+}
+
+impl Drop for FileActions<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the object was initialised in `new` and is destroyed once, here.
+        unsafe { libc::posix_spawn_file_actions_destroy(self.as_mut_ptr()) };
+    }
+}
+
+/// A `posix_spawnattr_t`, destroyed on drop.
+struct Attrs {
+    /// Boxed so the initialised object never moves.
+    raw: Box<MaybeUninit<libc::posix_spawnattr_t>>,
+}
+
+impl Attrs {
+    fn new() -> io::Result<Self> {
+        let mut raw = Box::new(MaybeUninit::<libc::posix_spawnattr_t>::uninit());
+        // SAFETY: `raw` has room for one object and stays in place while it lives.
+        returned(unsafe { libc::posix_spawnattr_init(MaybeUninit::as_mut_ptr(&mut *raw)) })?;
+        Ok(Self { raw })
+    }
+
+    fn as_ptr(&self) -> *const libc::posix_spawnattr_t {
+        MaybeUninit::as_ptr(&*self.raw)
+    }
+
+    /// The job's attributes. `SETPGROUP` with group 0 is `process_group(0)`. `CLOEXEC_DEFAULT`
+    /// leaves the child only the descriptors the file actions name. An empty mask (`SETSIGMASK`)
+    /// and `SIGPIPE` reset to its default (`SETSIGDEF`) are what std's own `posix_spawn` path
+    /// on macOS sets: the Rust runtime ignores `SIGPIPE` in this process, and an ignored signal
+    /// stays ignored across exec unless reset, so without the reset cargo would get `EPIPE`
+    /// where a std-spawned cargo is killed.
+    fn job() -> io::Result<Self> {
+        let mut attrs = Self::new()?;
+        let raw = MaybeUninit::as_mut_ptr(&mut *attrs.raw);
+        let flags = libc::POSIX_SPAWN_SETPGROUP
+            | libc::POSIX_SPAWN_SETSIGMASK
+            | libc::POSIX_SPAWN_SETSIGDEF
+            | libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        // The call takes the flags as a `c_short`; the constants' sum, 0x400E, fits it.
+        let flags = flags
+            .try_into()
+            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "the spawn flags do not fit"))?;
+        // SAFETY: `raw` is initialised.
+        returned(unsafe { libc::posix_spawnattr_setflags(raw, flags) })?;
+        // SAFETY: `raw` is initialised; group 0 makes the child's pid its group id.
+        returned(unsafe { libc::posix_spawnattr_setpgroup(raw, 0) })?;
+        let empty = signal_set(&[])?;
+        // SAFETY: `raw` is initialised and `empty` is a filled signal set the call copies.
+        returned(unsafe { libc::posix_spawnattr_setsigmask(raw, &empty) })?;
+        let default = signal_set(&[libc::SIGPIPE])?;
+        // SAFETY: `raw` is initialised and `default` is a filled signal set the call copies.
+        returned(unsafe { libc::posix_spawnattr_setsigdefault(raw, &default) })?;
+        Ok(attrs)
+    }
+}
+
+impl Drop for Attrs {
+    fn drop(&mut self) {
+        // SAFETY: the object was initialised in `new` and is destroyed once, here.
+        unsafe { libc::posix_spawnattr_destroy(MaybeUninit::as_mut_ptr(&mut *self.raw)) };
+    }
+}
+
+/// A signal set holding `signals`. `sigemptyset` and `sigaddset` use the errno convention.
+fn signal_set(signals: &[libc::c_int]) -> io::Result<libc::sigset_t> {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `set` has room for one signal set, which sigemptyset fills.
+    if unsafe { libc::sigemptyset(set.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for &signal in signals {
+        // SAFETY: `set` was filled by sigemptyset.
+        if unsafe { libc::sigaddset(set.as_mut_ptr(), signal) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // SAFETY: sigemptyset filled `set`.
+    Ok(unsafe { set.assume_init() })
+}
+
+/// Spawns `program` (an absolute path, run as given, never searched in `PATH`) with `argv`
+/// and exactly `envp`, in the folder `dir` holds, with stdin `/dev/null` and stdout and
+/// stderr on `stdout` and `stderr`. Returns the child's pid.
+///
+/// The file actions run in the child in this order: the open of `/dev/null` at 0, the dup2s
+/// onto 1 and 2, then the fchdir. The fchdir is last so no earlier action is resolved against the
+/// run folder (`/dev/null` is absolute anyway). Every source descriptor must be above 2, or an
+/// earlier action would replace it before a later one reads it; one at 0 to 2 is refused.
+///
+/// Any failure to build the actions or attributes returns before `posix_spawn` is called, so no
+/// child exists then. A nonzero `posix_spawn` result is returned as that error number. Every
+/// path drops the actions and attributes, which destroys them.
+pub(super) fn spawn_in(
+    dir: &File,
+    program: &CStr,
+    argv: &[CString],
+    envp: &[CString],
+    stdout: BorrowedFd<'_>,
+    stderr: BorrowedFd<'_>,
+) -> io::Result<libc::pid_t> {
+    let dir = dir.as_fd();
+    if [dir, stdout, stderr].iter().any(|fd| fd.as_raw_fd() <= 2) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "a descriptor the spawn hands on is 0, 1 or 2",
+        ));
+    }
+    if argv.is_empty() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "argv is empty"));
+    }
+    let mut actions = FileActions::new()?;
+    actions.addopen(libc::STDIN_FILENO, c"/dev/null", libc::O_RDONLY)?;
+    actions.adddup2(stdout, libc::STDOUT_FILENO)?;
+    actions.adddup2(stderr, libc::STDERR_FILENO)?;
+    actions.addfchdir(dir)?;
+    let attrs = Attrs::job()?;
+    let argv = null_terminated(argv);
+    let envp = null_terminated(envp);
+    let mut pid: libc::pid_t = 0;
+    // SAFETY: `program` is NUL-terminated; `argv` and `envp` are null-terminated arrays of
+    // NUL-terminated strings that outlive the call, which does not write through them; the actions
+    // and attributes are initialised; every descriptor the actions name is borrowed past the call.
+    let rc = unsafe {
+        libc::posix_spawn(
+            &mut pid,
+            program.as_ptr(),
+            actions.as_ptr(),
+            attrs.as_ptr(),
+            argv.as_ptr(),
+            envp.as_ptr(),
+        )
+    };
+    returned(rc)?;
+    Ok(pid)
+}
+
+fn null_terminated(strings: &[CString]) -> Vec<*mut libc::c_char> {
+    strings
+        .iter()
+        .map(|s| s.as_ptr().cast_mut())
+        .chain(std::iter::once(std::ptr::null_mut()))
+        .collect()
+}
+
+/// What the job's spawn runs: its program, its whole argv (`argv[0]` is the program, as std
+/// sets it) and its whole environment as `NAME=value` strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Exec {
+    pub(super) program: CString,
+    pub(super) argv: Vec<CString>,
+    pub(super) envp: Vec<CString>,
+}
+
+impl Exec {
+    /// Refuses a program, argument or variable with a NUL byte, and a variable name that is empty
+    /// or holds `=`.
+    pub(super) fn new<S: AsRef<OsStr>>(
+        program: &Path,
+        args: &[S],
+        env: &[(&str, OsString)],
+    ) -> Result<Self, String> {
+        let c = |what: &str, bytes: Vec<u8>| {
+            CString::new(bytes).map_err(|_| format!("the job's {what} holds a NUL byte"))
+        };
+        let program = c("program", program.as_os_str().as_bytes().to_vec())?;
+        let mut argv = vec![program.clone()];
+        for arg in args {
+            argv.push(c("argument", arg.as_ref().as_bytes().to_vec())?);
+        }
+        let mut envp = Vec::with_capacity(env.len());
+        for (name, value) in env {
+            if name.is_empty() || name.contains('=') {
+                return Err(format!(
+                    "the job's variable name {name:?} is empty or holds `=`"
+                ));
+            }
+            let mut pair = OsString::from(format!("{name}="));
+            pair.push(value);
+            envp.push(c("environment", pair.into_vec())?);
+        }
+        Ok(Self {
+            program,
+            argv,
+            envp,
+        })
+    }
+}
+
+/// Opens `path` as a folder handle, refusing a link at its last name.
+fn open_dir(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+}
+
+/// The path the system holds for the open `file`, through fcntl(2)'s `F_GETPATH`. A local twin
+/// of the private `opened_path` in `facts.rs`, kept apart so no code moves between modules.
+fn opened_path(file: &File) -> io::Result<PathBuf> {
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: `buf` holds PATH_MAX bytes, the most F_GETPATH writes, and `file` keeps the
+    // descriptor open for the call.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = buf.iter().position(|b| *b == 0).ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            "the opened file's path is not terminated",
+        )
+    })?;
+    buf.truncate(end);
+    Ok(PathBuf::from(OsString::from_vec(buf)))
+}
+
+/// The file type bits and the device and inode of `name` in the folder `parent` holds, by
+/// `fstatat(2)` with `AT_SYMLINK_NOFOLLOW`. A local twin of the private `entry_at` in
+/// `facts.rs`, kept apart so no code moves between modules.
+fn entry_at(parent: &File, name: &OsStr) -> io::Result<(libc::mode_t, (u64, u64))> {
+    let name = CString::new(name.as_bytes())
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is NUL-terminated, `stat` has room for one `struct stat`, and `parent`
+    // stays open for the call.
+    let rc = unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstatat returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    // The field types differ by platform; these casts match the ones `MetadataExt` makes.
+    #[allow(clippy::unnecessary_cast)]
+    let identity = (stat.st_dev as u64, stat.st_ino as u64);
+    Ok((stat.st_mode & libc::S_IFMT, identity))
+}
+
+/// Opens the canonical run folder `run` as the handle the spawn changes into, and refuses it
+/// unless the handle is that folder: no link at its last name, the path the system holds for it
+/// is `run`, and in its parent folder (opened the same way, its held path checked the same way)
+/// the entry at `run`'s last name is a folder with the handle's device and inode. The error is
+/// a fixed text naming the step, never a path.
+pub(super) fn open_run_dir(run: &Path) -> Result<File, &'static str> {
+    let (Some(parent), Some(name)) = (run.parent(), run.file_name()) else {
+        return Err("the run folder has no parent folder");
+    };
+    let dir = open_dir(run).map_err(|_| "the run folder cannot be opened as a folder")?;
+    if opened_path(&dir).map_err(|_| "the run folder's handle has no path")? != run {
+        return Err("the run folder's handle is not at the run folder's path");
+    }
+    let held = dir
+        .metadata()
+        .map_err(|_| "the run folder's handle cannot be read")?;
+    let above = open_dir(parent).map_err(|_| "the run folder's parent cannot be opened")?;
+    if opened_path(&above).map_err(|_| "the run folder's parent has no path")? != parent {
+        return Err("the run folder's parent is not at its path");
+    }
+    let (kind, identity) =
+        entry_at(&above, name).map_err(|_| "the run folder's entry cannot be read")?;
+    if kind != libc::S_IFDIR || identity != (held.dev(), held.ino()) {
+        return Err("the run folder's entry is not the opened folder");
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::super::{SANDBOX_EXEC, sandbox_args};
+    use super::*;
+
+    fn pieces() -> (Vec<OsString>, Vec<(&'static str, OsString)>) {
+        let params = vec![
+            ("RUN".to_string(), PathBuf::from("/r/run")),
+            ("PKG".to_string(), PathBuf::from("/r/pkg")),
+        ];
+        let args = sandbox_args(
+            Path::new("/r/run/ro/profile.sb"),
+            &params,
+            Path::new("/tc/bin/cargo"),
+            &["build", "-j", "1"],
+        );
+        let env = vec![
+            ("PATH", OsString::from("/tc/bin")),
+            ("LANG", OsString::from("C")),
+        ];
+        (args, env)
+    }
+
+    #[test]
+    fn the_spawn_runs_the_program_arguments_and_environment_the_command_would() {
+        let (args, env) = pieces();
+        let exec = Exec::new(Path::new(SANDBOX_EXEC), &args, &env).unwrap();
+        let mut cmd = Command::new(SANDBOX_EXEC);
+        cmd.args(&args).env_clear().envs(env.iter().cloned());
+        assert_eq!(exec.program.as_bytes(), cmd.get_program().as_bytes());
+        assert_eq!(exec.argv[0], exec.program);
+        let argv: Vec<&[u8]> = exec.argv[1..].iter().map(|a| a.as_bytes()).collect();
+        let want: Vec<&[u8]> = cmd.get_args().map(OsStrExt::as_bytes).collect();
+        assert_eq!(argv, want);
+        let mut envp: Vec<Vec<u8>> = exec.envp.iter().map(|e| e.as_bytes().to_vec()).collect();
+        let mut want: Vec<Vec<u8>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                let mut pair = k.as_bytes().to_vec();
+                pair.push(b'=');
+                pair.extend_from_slice(v.unwrap().as_bytes());
+                pair
+            })
+            .collect();
+        envp.sort();
+        want.sort();
+        assert_eq!(envp, want);
+    }
+
+    #[test]
+    fn the_sandbox_arguments_name_the_profile_each_parameter_then_the_tool() {
+        let (args, _) = pieces();
+        let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "-f",
+                "/r/run/ro/profile.sb",
+                "-D",
+                "RUN=/r/run",
+                "-D",
+                "PKG=/r/pkg",
+                "/tc/bin/cargo",
+                "build",
+                "-j",
+                "1",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nul_byte_or_a_bad_variable_name_is_refused() {
+        let env = |name: &'static str, value: &str| vec![(name, OsString::from(value))];
+        let none: [&str; 0] = [];
+        assert!(Exec::new(Path::new("/bin/x"), &["a\0b"], &[]).is_err());
+        assert!(Exec::new(Path::new("/bin/x"), &none, &env("A", "x\0")).is_err());
+        assert!(Exec::new(Path::new("/bin/x"), &none, &env("A=B", "x")).is_err());
+        assert!(Exec::new(Path::new("/bin/x"), &none, &env("", "x")).is_err());
+    }
+}
