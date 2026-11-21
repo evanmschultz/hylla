@@ -31,10 +31,14 @@
 //!   the config path and the planned state root;
 //! - `identity.json`, after the spawn: heavy's pid and its start time from `proc_pidinfo`. A
 //!   death between the spawn and this record leaves the run uncertain, never "not started";
+//! - `heavy-reap.json`, as soon as the wait on heavy returns its end and before any of its output
+//!   is read: heavy's pid and start time, the raw wait status, and the exit code or the signal.
+//!   A run with no such record is `unresolved`;
 //! - `receipts/`: the demo's own records of every child it ran, each toolchain probe, the lock
 //!   file's cargo and the fixture build, a start and a reap each, with the child's pid, start time,
 //!   process group and exit status and the group read after the reap, all with the correlation;
-//! - `outcome.json`, last: `completed` or `unresolved`, with the reasons.
+//! - `outcome.json`, last: `completed` or `unresolved`, with the reasons. The holder file is read
+//!   again right before it, and a holder that no longer reads the line makes it `unresolved`.
 //!
 //! The demo's config, state root and lock root lie in the folder too, so the run takes the demo's
 //! own inner slots, never a real one, and never waits on the reservation. Its gate marker is the
@@ -43,7 +47,9 @@
 //!
 //! # The run
 //!
-//! The case sends no signal of any kind. It waits for heavy up to [`RUN_LIMIT`]. Past it, it keeps
+//! The case sends no signal of any kind. Heavy runs in its own process group, so a signal sent to
+//! the test's group, such as the terminal's Ctrl-C, does not reach it. It waits for heavy up to
+//! [`RUN_LIMIT`]. Past it, it keeps
 //! everything, records `unresolved`, names the evidence folder and fails: ending the case does not
 //! release the reservation, so it need not wait longer. Every check after the spawn returns a
 //! result, and a guard on a panic records `unresolved` and names the evidence folder, so no
@@ -58,14 +64,16 @@
 //! toolchain's own `bin/rustc`, never a rustup proxy. The reviewed digests come from
 //! `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set, else the case computes them
 //! from the binaries it chose, and is then its own reviewer. With any required variable unset the
-//! live case fails and says why. No default test run selects this target (`test = false`); the
-//! heavy queue's verification steps in `xtask/src/heavy_queue/mod.rs` run it by name.
+//! live case fails and says why. No default test run selects this target (`test = false`): it runs
+//! only by name under `cargo test` (`--test heavy_serve_fixture`), as the heavy queue's
+//! verification steps in `xtask/src/heavy_queue/mod.rs` run it.
 #![cfg(target_os = "macos")]
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -91,6 +99,7 @@ const BUILD_VOLUME: &str = "/Volumes/HyllaBuild";
 const EVIDENCE_PREFIX: &str = "hq-serve-fixture-";
 const INTENT: &str = "intent.json";
 const IDENTITY: &str = "identity.json";
+const HEAVY_REAP: &str = "heavy-reap.json";
 const OUTCOME: &str = "outcome.json";
 /// The longest the case waits on one serve-fixture run; past it, it keeps everything and fails.
 /// Above the demo's own worst case within its limits (three probes, the lock file's cargo, the
@@ -425,11 +434,31 @@ fn check_holder(reservation: &Reservation) -> Result<(), String> {
     let found = text.strip_suffix('\n').unwrap_or(&text);
     if found != reservation.line {
         return Err(format!(
-            "the holder file {} reads {found:?}, not {LINE_VAR}; nothing was made",
+            "the holder file {} reads {found:?}, not {LINE_VAR}",
             holder.display()
         ));
     }
     Ok(())
+}
+
+/// Adds a reason when the reservation is no longer the one the run started under: a run under
+/// another holder proves nothing, so its outcome is unresolved.
+fn recheck_holder(reservation: &Reservation, reasons: &mut Vec<String>) {
+    if let Err(e) = check_holder(reservation) {
+        reasons.push(format!("the reservation changed during the run: {e}"));
+    }
+}
+
+/// heavy's reap record: its pid and start time, and its end as the wait gave it, raw.
+fn heavy_reap(pid: u32, start: Option<&u64>, status: ExitStatus) -> Value {
+    json!({
+        "record": "heavy-reap",
+        "heavy_pid": pid,
+        "heavy_start_time": start,
+        "raw_status": status.into_raw(),
+        "exit": status.code(),
+        "signal": status.signal(),
+    })
 }
 
 /// The first 16 hex digits of the SHA-256 of `line`: the run's correlation, and its evidence
@@ -597,7 +626,7 @@ fn config_text(f: &Folders<'_>) -> Result<String, String> {
 }
 
 /// Starts the built `heavy` with `args`, a cleared environment and no stdin, its output in new
-/// files in `dir`.
+/// files in `dir`, in its own process group, so no signal to the test's group reaches it.
 fn spawn_heavy<S: AsRef<OsStr>>(owned: &Owned, dir: &Path, args: &[S]) -> Result<Child, String> {
     let stdout = owned.create_new(&dir.join("heavy.stdout"))?;
     let stderr = owned.create_new(&dir.join("heavy.stderr"))?;
@@ -609,6 +638,7 @@ fn spawn_heavy<S: AsRef<OsStr>>(owned: &Owned, dir: &Path, args: &[S]) -> Result
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot start heavy: {e}"))
 }
@@ -1012,15 +1042,15 @@ impl Live {
         };
         let pid = child.id();
         // From here a death of this test leaves the run uncertain, never not started.
-        let identity = i32::try_from(pid)
+        let start = i32::try_from(pid)
             .map_err(|_| format!("heavy's pid {pid} is out of range"))
-            .and_then(process_start_time)
-            .and_then(|start| {
-                self.record(
-                    IDENTITY,
-                    json!({ "record": "identity", "heavy_pid": pid, "heavy_start_time": start }),
-                )
-            });
+            .and_then(process_start_time);
+        let identity = start.clone().and_then(|start| {
+            self.record(
+                IDENTITY,
+                json!({ "record": "identity", "heavy_pid": pid, "heavy_start_time": start }),
+            )
+        });
         if let Err(e) = identity {
             reasons.push(format!("heavy pid {pid}: its identity record: {e}"));
         }
@@ -1039,6 +1069,11 @@ impl Live {
                 return true;
             }
         };
+        // Before any output is read, so heavy's own end is on disk whatever happens next.
+        if let Err(e) = self.record(HEAVY_REAP, heavy_reap(pid, start.as_ref().ok(), status)) {
+            reasons.push(format!("heavy pid {pid}: its reap record: {e}"));
+            return true;
+        }
         let read = |name: &str| {
             let path = self.evidence.join(name);
             fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
@@ -1108,7 +1143,7 @@ fn live_case() -> Result<(), String> {
         std::env::var_os(RESERVATION_VAR),
         std::env::var_os(LINE_VAR),
     )?;
-    check_holder(&reservation)?;
+    check_holder(&reservation).map_err(|e| format!("{e}; nothing was made"))?;
     preflight(&volume)?;
     let rustc = pinned_rustc()?;
     let rustc_digest = reviewed_digest("HQ_FIXTURE_RUSTC_SHA256", &rustc)?;
@@ -1126,7 +1161,7 @@ fn live_case() -> Result<(), String> {
         ));
     }
     // Read again after the digest work, right before the first thing is made.
-    check_holder(&reservation)?;
+    check_holder(&reservation).map_err(|e| format!("{e}; nothing was made"))?;
     preflight(&volume)?;
     owned.create_dir(&evidence).map_err(|e| {
         format!("{e}; a folder of this line's run exists or cannot be made, so nothing was made")
@@ -1147,6 +1182,7 @@ fn live_case() -> Result<(), String> {
 
     let mut reasons = Vec::new();
     let launched = live.run(&rustc, (&rustc_digest, &cargo_digest), &mut reasons);
+    recheck_holder(&live.reservation, &mut reasons);
     // Before the outcome, so a tidy that fails is one of its reasons.
     if reasons.is_empty()
         && let Err(e) = live.tidy()
@@ -1265,7 +1301,7 @@ fn stand_in(scratch: &Scratch, line: &str) -> (PathBuf, Reservation) {
         volume,
         Reservation {
             dir,
-            line: line.trim_end().to_string(),
+            line: line.strip_suffix('\n').unwrap_or(line).to_string(),
         },
     )
 }
@@ -1398,6 +1434,40 @@ fn the_holder_file_must_read_exactly_the_line() {
 }
 
 #[test]
+fn a_holder_changed_during_the_run_is_a_reason_and_the_same_holder_is_none() {
+    let scratch = Scratch::new().unwrap();
+    let (_volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+    let mut reasons = Vec::new();
+    recheck_holder(&reservation, &mut reasons);
+    assert!(reasons.is_empty(), "{reasons:?}");
+    let other = Reservation {
+        line: "orch pid=2 token=00000000000000bb".into(),
+        ..reservation
+    };
+    recheck_holder(&other, &mut reasons);
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(reasons[0].contains("changed during the run"), "{reasons:?}");
+}
+
+#[test]
+fn heavys_reap_record_keeps_an_exit_and_a_signal_apart_with_the_raw_status() {
+    let exited = heavy_reap(41, Some(&7), ExitStatus::from_raw(3 << 8));
+    assert_eq!(exited["record"], "heavy-reap");
+    assert_eq!(exited["heavy_pid"], 41);
+    assert_eq!(exited["heavy_start_time"], 7);
+    assert_eq!(exited["raw_status"], 3 << 8);
+    assert_eq!(exited["exit"], 3);
+    assert_eq!(exited["signal"], Value::Null);
+    // SIGTERM: a raw wait status of a bare signal number is that signal's end.
+    let sigterm = 15;
+    let killed = heavy_reap(41, None, ExitStatus::from_raw(sigterm));
+    assert_eq!(killed["heavy_start_time"], Value::Null);
+    assert_eq!(killed["raw_status"], sigterm);
+    assert_eq!(killed["exit"], Value::Null);
+    assert_eq!(killed["signal"], sigterm);
+}
+
+#[test]
 fn a_panic_after_the_evidence_folder_is_made_records_the_outcome_unresolved() {
     let scratch = Scratch::new().unwrap();
     let guard = |name: &str| {
@@ -1439,22 +1509,7 @@ fn child_records_account_for_every_child_only_when_each_start_has_its_clean_reap
     let mut n = 0;
     let mut publish = |kind: &str, what: &str, pid: i64, extra: Value| {
         n += 1;
-        let mut body = json!({
-            "record": format!("child-{kind}"),
-            "correlation": correlation,
-            "what": what,
-            "pid": pid,
-            "pgid": pid,
-            "start_time": 1_800_000_000_000_000_u64 + pid as u64,
-        });
-        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
-            body.extend(extra.clone());
-        }
-        let name = format!("child-{n:04}-{kind}.json");
-        scratch
-            .owned
-            .publish(dir, &name, &serde_json::to_vec(&body).unwrap())
-            .unwrap();
+        publish_child(&scratch.owned, dir, n, kind, what, pid, extra);
     };
     let whats = [
         r#"/tc/bin/rustc ["--print", "sysroot"]"#.to_string(),
@@ -1489,6 +1544,107 @@ fn child_records_account_for_every_child_only_when_each_start_has_its_clean_reap
     assert!(
         open.iter()
             .any(|why| why.contains("pid 200") && why.contains("not empty")),
+        "{open:?}"
+    );
+}
+
+/// Publishes the child record number `n` of `kind` for `what` with `pid` in `dir`, as the demo
+/// names and fills it, with `extra` added.
+fn publish_child(
+    owned: &Owned,
+    dir: &Path,
+    n: usize,
+    kind: &str,
+    what: &str,
+    pid: i64,
+    extra: Value,
+) {
+    let mut body = json!({
+        "record": format!("child-{kind}"),
+        "correlation": "0123456789abcdef",
+        "what": what,
+        "pid": pid,
+        "pgid": pid,
+        "start_time": 1_800_000_000_000_000_u64 + pid as u64,
+    });
+    if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        body.extend(extra.clone());
+    }
+    let name = format!("child-{n:04}-{kind}.json");
+    owned
+        .publish(dir, &name, &serde_json::to_vec(&body).unwrap())
+        .unwrap();
+}
+
+/// A new folder `name` in `scratch` with a start and a reap of every child the demo runs: each
+/// reap an exit 0 with its group empty, but the build `r1`'s, which is `build_reap`. Gives the
+/// folder and the next record number.
+fn every_child(scratch: &Scratch, name: &str, build_reap: Value) -> (PathBuf, usize) {
+    let dir = scratch.path.join(name);
+    scratch.owned.create_dir(&dir).unwrap();
+    let whats = [
+        r#"/tc/bin/rustc ["--print", "sysroot"]"#,
+        r#"/tc/bin/rustc ["-vV"]"#,
+        r#"/tc/bin/cargo ["-V"]"#,
+        LOCKFILE,
+        "r1",
+    ];
+    let mut n = 0;
+    for (i, what) in whats.iter().enumerate() {
+        let pid = 100 + i as i64;
+        let reap = if *what == "r1" {
+            build_reap.clone()
+        } else {
+            json!({ "exit": 0, "group_empty": true })
+        };
+        n += 1;
+        publish_child(&scratch.owned, &dir, n, "start", what, pid, json!({}));
+        n += 1;
+        publish_child(&scratch.owned, &dir, n, "reap", what, pid, reap);
+    }
+    (dir, n + 1)
+}
+
+#[test]
+fn a_reap_with_a_non_zero_exit_a_null_group_or_no_start_leaves_the_children_unresolved() {
+    let scratch = Scratch::new().unwrap();
+    let correlation = "0123456789abcdef";
+    let clean = json!({ "exit": 0, "group_empty": true });
+    // Control: every child with its clean reap is accounted for.
+    let (dir, _) = every_child(&scratch, "control", clean.clone());
+    let open = check_receipts(&dir, correlation, Some("r1"));
+    assert!(open.is_empty(), "{open:?}");
+
+    let (dir, _) = every_child(
+        &scratch,
+        "non-zero",
+        json!({ "exit": 101, "group_empty": true }),
+    );
+    let open = check_receipts(&dir, correlation, Some("r1"));
+    assert!(
+        open.iter()
+            .any(|why| why.contains("r1 pid 104") && why.contains("exit 101")),
+        "{open:?}"
+    );
+
+    let (dir, _) = every_child(
+        &scratch,
+        "null-group",
+        json!({ "exit": 0, "group_empty": null }),
+    );
+    let open = check_receipts(&dir, correlation, Some("r1"));
+    assert!(
+        open.iter()
+            .any(|why| why.contains("r1 pid 104") && why.contains("gives null")),
+        "{open:?}"
+    );
+
+    let (dir, n) = every_child(&scratch, "no-start", clean.clone());
+    publish_child(&scratch.owned, &dir, n, "reap", "r1", 300, clean);
+    let open = check_receipts(&dir, correlation, Some("r1"));
+    assert!(
+        open.iter()
+            .any(|why| why.contains("pid 300") && why.contains("no start")),
         "{open:?}"
     );
 }

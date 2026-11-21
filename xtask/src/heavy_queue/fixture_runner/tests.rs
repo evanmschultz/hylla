@@ -213,6 +213,11 @@ const EXIT: Option<Event> = Some(Event::Exit);
 const EOF: Option<Event> = Some(Event::Eof);
 const CANCEL: Option<Event> = Some(Event::Cancel);
 const NONE: Option<Event> = None;
+/// A reap of a child that SIGTERM ended: its raw wait status is the signal number alone.
+const TERMINATED: Wait = Wait::NotExited {
+    signal: Some(libc::SIGTERM),
+    raw: libc::SIGTERM,
+};
 
 #[test]
 fn a_clean_run_is_released_after_a_blocking_wait_that_follows_note_exit() {
@@ -272,7 +277,7 @@ fn no_eof_keeps_the_claim() {
 #[test]
 fn a_signal_exit_keeps_the_claim() {
     let mut sys = Fake::new(&[EXIT, EOF]);
-    sys.reap = Ok(Wait::NotExited);
+    sys.reap = Ok(TERMINATED);
     assert_eq!(
         own(&mut sys, &watch(true), BOUND).end,
         Final::FailedHeld(NOT_EXITED)
@@ -383,7 +388,7 @@ fn a_member_gone_before_its_read_is_rescanned_a_bounded_number_of_times() {
 #[test]
 fn a_cancel_sends_the_leader_one_sigterm_and_ends_cancelled_with_the_claim_kept() {
     let mut sys = Fake::new(&[CANCEL, NONE, CANCEL, EXIT, EOF]);
-    sys.reap = Ok(Wait::NotExited);
+    sys.reap = Ok(TERMINATED);
     let owned = own(&mut sys, &watch(true), BOUND);
     assert_eq!(owned.end, Final::Cancelled(None));
     assert_eq!(sys.kills, [PID]);
@@ -660,7 +665,7 @@ fn a_pid_of_1_or_our_own_is_never_signalled() {
 #[test]
 fn a_failed_spawn_record_sends_one_sigterm_reaps_and_keeps_the_claim() {
     let mut sys = Fake::new(&[NONE, EXIT, EOF]);
-    sys.reap = Ok(Wait::NotExited);
+    sys.reap = Ok(TERMINATED);
     let owned = own(&mut sys, &watch(false), BOUND);
     assert_eq!(owned.end, Final::FailedHeld(SPAWN_UNRECORDED));
     assert_eq!(sys.kills, [PID]);
@@ -1448,7 +1453,7 @@ fn a_bounded_child_of_unproven_identity_is_uncertain_and_never_scanned() {
 #[test]
 fn a_bounded_child_reaped_without_an_exit_is_uncertain() {
     let mut sys = Fake::new(&[EXIT]);
-    sys.reap = Ok(Wait::NotExited);
+    sys.reap = Ok(TERMINATED);
     let err = bounded_end(&mut sys, PID, "probe", BOUND).unwrap_err();
     names_the_child(&err);
     assert!(sys.capacities.is_empty());
@@ -1503,6 +1508,8 @@ fn a_logged_bounded_child_records_its_start_and_its_reap_with_the_exit_and_an_em
         [ChildReap {
             child: proven_start(),
             exit: Some(3),
+            signal: None,
+            raw_status: None,
             group_empty: Some(true),
         }]
     );
@@ -1552,10 +1559,94 @@ fn a_logged_reap_reads_a_leftover_zombie_as_a_group_not_empty() {
     let mut sys = Fake::new(&[EXIT])
         .groups(vec![Group::Pids(vec![77])])
         .infos(77, &[Ok(info(libc::SZOMB))]);
-    bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap();
+    let err = bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap_err();
+    names_the_child(&err);
+    assert!(is_uncertain(&err), "{err}");
+    assert!(err.contains("not read empty"), "{err}");
     let reaps = log.reaps.lock().unwrap();
     assert_eq!(reaps.len(), 1);
     assert_eq!(reaps[0].group_empty, Some(false), "{reaps:?}");
+    // Control: with no log the same zombies-only group is a clean scan.
+    let mut sys = Fake::new(&[EXIT])
+        .groups(vec![Group::Pids(vec![77])])
+        .infos(77, &[Ok(info(libc::SZOMB))]);
+    assert_eq!(bounded_end(&mut sys, PID, "probe", BOUND).unwrap().0, 0);
+}
+
+#[test]
+fn a_logged_reap_that_was_not_an_exit_records_its_signal_and_raw_status_and_is_uncertain() {
+    let log = KeptLog::default();
+    let mut sys = Fake::new(&[EXIT]);
+    sys.reap = Ok(TERMINATED);
+    let err = bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap_err();
+    names_the_child(&err);
+    assert!(err.contains(&format!("signal {}", libc::SIGTERM)), "{err}");
+    assert!(
+        err.contains(&format!("raw wait status {}", libc::SIGTERM)),
+        "{err}"
+    );
+    let reaps = log.reaps.lock().unwrap();
+    assert_eq!(
+        *reaps,
+        [ChildReap {
+            child: proven_start(),
+            exit: None,
+            signal: Some(libc::SIGTERM),
+            raw_status: Some(libc::SIGTERM),
+            group_empty: Some(true),
+        }]
+    );
+}
+
+#[test]
+fn a_logged_run_is_released_only_when_its_group_was_read_empty_after_the_reap() {
+    let zombie = || {
+        Fake::new(&[EXIT, EOF])
+            .groups(vec![Group::Pids(vec![77])])
+            .infos(77, &[Ok(info(libc::SZOMB))])
+    };
+    let owned = own_logged(&mut zombie(), &watch(true), BOUND);
+    assert_eq!(owned.end, Final::ExitHeld(0, GROUP_LIVE));
+    assert_eq!(owned.held, Some(GROUP_LIVE));
+    assert_eq!(owned.group_empty, Some(false));
+    assert!(!owned.quiet, "a held group is not proof that nothing runs");
+    // A guard, not proof of the logged rule: a full listing is not clean with or without a log.
+    let full = (0..=SCAN_RETRIES).map(|_| Group::Full).collect();
+    let mut sys = Fake::new(&[EXIT, EOF]).groups(full);
+    let owned = own_logged(&mut sys, &watch(true), BOUND);
+    assert_eq!(owned.end, Final::ExitHeld(0, GROUP_LIVE));
+    assert_eq!(owned.group_empty, None);
+    // Controls: an empty group releases a logged run, and with no log the zombies-only group
+    // still releases, as it does today.
+    let owned = own_logged(&mut Fake::new(&[EXIT, EOF]), &watch(true), BOUND);
+    assert_eq!(owned.end, Final::Released(0));
+    assert_eq!(owned.group_empty, Some(true));
+    assert_eq!(
+        own(&mut zombie(), &watch(true), BOUND).end,
+        Final::Released(0)
+    );
+}
+
+#[test]
+fn a_logged_run_whose_child_record_failed_is_held_and_never_released() {
+    assert_eq!(
+        unlogged_end(Final::Released(0), None, true),
+        (Final::ExitHeld(0, CHILD_UNLOGGED), Some(CHILD_UNLOGGED))
+    );
+    let held = Final::ExitHeld(3, GROUP_LIVE);
+    assert_eq!(
+        unlogged_end(held.clone(), Some(GROUP_LIVE), true),
+        (held, Some(GROUP_LIVE))
+    );
+    assert_eq!(
+        unlogged_end(Final::Cancelled(Some(0)), Some(CANCELLED), true),
+        (Final::Cancelled(Some(0)), Some(CANCELLED))
+    );
+    // Control: a run whose records were all persisted keeps its release.
+    assert_eq!(
+        unlogged_end(Final::Released(0), None, false),
+        (Final::Released(0), None)
+    );
 }
 
 #[test]

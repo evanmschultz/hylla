@@ -45,9 +45,11 @@
 //! caller finds them by the correlation it chose: each toolchain probe and the lock file's cargo,
 //! through the fixture runner's bounded runner, and the fixture build. Each child has a start
 //! record (pid, process group, start time) and, after its owner's own `waitpid`, a reap record
-//! (exit status, and whether one read of its process group after the reap, made with no signal,
-//! was empty). A record that cannot be persisted, a start with no reap, a reap that was not an
-//! exit, a group read that failed or found the group not empty, each leaves the demo unresolved.
+//! (exit status, or for an end that was not an exit its signal and raw wait status, and whether
+//! one read of its process group after the reap, made with no signal, was empty). A record that
+//! cannot be persisted, a start with no reap, a reap that was not an exit, a group read that
+//! failed or found the group not empty, each leaves the demo unresolved. A failure before the
+//! service started removes nothing while any of these stands.
 //!
 //! The service's stop is taken under the lock the scheduler decides each start under, so no new
 //! start begins once it has begun. A stop that times out with a start in flight names that run,
@@ -407,7 +409,8 @@ struct Kept {
 
 /// How a demo ended.
 enum Ending {
-    /// The service never started, so no run exists; the text says why.
+    /// The service never started, so no run exists; the text says why. Built only by
+    /// [`before_start`], which first checks that the receipts leave no child unresolved.
     NotStarted(String),
     /// The service never started, but a child the preparation ran may still run in the fresh
     /// folder; the text names it.
@@ -563,7 +566,11 @@ impl Receipts {
                 continue;
             };
             if reap.exit.is_none() {
-                open.push(format!("{name}: its reap was not an exit"));
+                open.push(format!(
+                    "{name}: its reap was not an exit (signal {}, raw wait status {})",
+                    or_none(reap.signal),
+                    or_none(reap.raw_status)
+                ));
             }
             match reap.group_empty {
                 Some(true) => {}
@@ -587,6 +594,11 @@ impl Receipts {
     }
 }
 
+/// A recorded number, or `none` when the reap gave none.
+fn or_none(value: Option<i32>) -> String {
+    value.map_or_else(|| "none".to_string(), |v| v.to_string())
+}
+
 impl ChildLog for Receipts {
     fn started(&self, child: &ChildStart) -> Result<(), String> {
         let mut seen = self.seen();
@@ -597,7 +609,12 @@ impl ChildLog for Receipts {
     fn reaped(&self, reap: &ChildReap) -> Result<(), String> {
         let mut seen = self.seen();
         seen.reaps.push(reap.clone());
-        let body = json!({ "exit": reap.exit, "group_empty": reap.group_empty });
+        let body = json!({
+            "exit": reap.exit,
+            "signal": reap.signal,
+            "raw_status": reap.raw_status,
+            "group_empty": reap.group_empty,
+        });
         self.publish(&mut seen, "reap", &reap.child, body)
     }
 }
@@ -758,17 +775,11 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     let (service_config, job) = match prepare(config, roots, kept, &receipts) {
         Ok(prepared) => prepared,
         Err(e) if fixture_runner::is_uncertain(&e) => return Ending::Uncertain(e),
-        Err(e) => {
-            let open = receipts.unresolved();
-            if open.is_empty() {
-                return Ending::NotStarted(e);
-            }
-            return Ending::Uncertain(format!("{e}; and {}", open.join("; ")));
-        }
+        Err(e) => return before_start(e, &receipts),
     };
     let (issuer, credential) = match DemoIssuer::mint() {
         Ok(minted) => minted,
-        Err(e) => return Ending::NotStarted(format!("cannot mint the credential: {e}")),
+        Err(e) => return before_start(format!("cannot mint the credential: {e}"), &receipts),
     };
     let runner = Arc::new(CountingRunner {
         fixture: FixtureRunner::new(job).with_child_log(Arc::clone(&receipts) as Arc<dyn ChildLog>),
@@ -787,7 +798,12 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     });
     let mut service = match started {
         Ok(service) => service,
-        Err(e) => return Ending::NotStarted(format!("the private service did not start: {e:#}")),
+        Err(e) => {
+            return before_start(
+                format!("the private service did not start: {e:#}"),
+                &receipts,
+            );
+        }
     };
 
     let lane = kept.places.lane.clone();
@@ -889,6 +905,18 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     }
     drop(service);
     Ending::Stopped { failed }
+}
+
+/// A failure before the service started. It is [`Ending::NotStarted`], which removes the folders,
+/// only while the receipts account for every child; any child they leave unresolved may still run
+/// in the fresh folder, so the ending is [`Ending::Uncertain`] and the folders are kept.
+fn before_start(why: String, receipts: &Receipts) -> Ending {
+    let open = receipts.unresolved();
+    if open.is_empty() {
+        Ending::NotStarted(why)
+    } else {
+        Ending::Uncertain(format!("{why}; and {}", open.join("; ")))
+    }
 }
 
 /// On the first private connection: a list, whose reply means the service answers, then the one
@@ -1405,6 +1433,8 @@ mod tests {
         ChildReap {
             child: child.clone(),
             exit,
+            signal: None,
+            raw_status: None,
             group_empty,
         }
     }
@@ -1488,5 +1518,72 @@ mod tests {
         let open = receipts.unresolved();
         assert!(open.iter().any(|why| why.contains("pid 61")), "{open:?}");
         assert_eq!(open.len(), 2, "{open:?}");
+    }
+
+    #[test]
+    fn a_reap_that_was_not_an_exit_publishes_its_signal_and_raw_status_and_stays_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipts = Receipts::new(dir.path().to_path_buf(), "0123456789abcdef".into());
+        let probe = child("rustc -V", 71);
+        receipts.started(&probe).unwrap();
+        let killed = ChildReap {
+            signal: Some(9),
+            raw_status: Some(9),
+            ..reap(&probe, None, Some(true))
+        };
+        receipts.reaped(&killed).unwrap();
+        let open = receipts.unresolved();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            open[0].contains("not an exit (signal 9, raw wait status 9)"),
+            "{open:?}"
+        );
+        let path = dir.path().join("child-0002-reap.json");
+        let reaped: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(reaped["exit"], Value::Null);
+        assert_eq!(reaped["signal"], 9);
+        assert_eq!(reaped["raw_status"], 9);
+    }
+
+    /// A demo's folders in `root`: a fresh folder with a file in it, and no build folder made.
+    fn kept_in(root: &Path) -> Kept {
+        let fresh = fresh_folder(root).unwrap();
+        fs::write(fresh.join("left"), b"x").unwrap();
+        Kept {
+            places: Places::new(&fresh, root),
+            build_folder_made: false,
+            remains: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_failure_before_the_start_with_an_unresolved_child_keeps_the_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let receipt_dir = tempfile::tempdir().unwrap();
+        let receipts = Receipts::new(receipt_dir.path().to_path_buf(), "0123456789abcdef".into());
+        // A probe started and never reaped, then a later step fails as not started.
+        receipts.started(&child("rustc -V", 81)).unwrap();
+        let ending = before_start("cannot mint the credential: no entropy".into(), &receipts);
+        let Ending::Uncertain(why) = &ending else {
+            panic!("an unresolved child still ended not started");
+        };
+        assert!(why.contains("cannot mint the credential"), "{why}");
+        assert!(why.contains("pid 81") && why.contains("no reap"), "{why}");
+        let kept = kept_in(root.path());
+        let fresh = kept.places.fresh.clone();
+        assert_eq!(finish(ending, kept), exit::ERROR);
+        assert!(fresh.join("left").exists(), "the fresh folder was removed");
+
+        // Control: with every child accounted for, the same failure removes the folders.
+        let resolved = Receipts::new(receipt_dir.path().join("none"), "0123456789abcdef".into());
+        let ending = before_start("cannot mint the credential: no entropy".into(), &resolved);
+        assert!(matches!(ending, Ending::NotStarted(_)));
+        let kept = kept_in(root.path());
+        let fresh = kept.places.fresh.clone();
+        assert_eq!(finish(ending, kept), exit::ERROR);
+        assert!(
+            !fresh.exists(),
+            "a failure with no child left kept the fresh folder"
+        );
     }
 }

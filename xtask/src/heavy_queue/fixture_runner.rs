@@ -157,10 +157,12 @@
 //! each dispatch through [`FixtureRunner::with_child_log`]. The owner of each child records its
 //! start (pid, process group and start time, as the process table gave them right after the
 //! spawn), then, after its own `waitpid`, the reap's result with one read of the process group
-//! made with no signal. That group read is corroboration only: it never frees a slot or ends a run
-//! clean. A record that cannot be persisted makes a bounded child's end uncertain, and a
-//! dispatch's record failure is named by [`FixtureRunner::join_owners`], so the caller never
-//! counts such a child as accounted for.
+//! made with no signal; a reap that was not an exit records its signal and raw wait status. With a
+//! log, that read must find the group empty: a bounded child ends clean, and a dispatch ends
+//! released, only then, so a group of zombies alone keeps the child uncertain or the claim held.
+//! Without a log the read is not asked for. A record that cannot be persisted makes a bounded
+//! child's end uncertain, and a dispatch's record failure is named by
+//! [`FixtureRunner::join_owners`], so the caller never counts such a child as accounted for.
 //!
 //! The syscalls go through [`Sys`], so unit tests drive identity mismatches, late exits, scan
 //! failures and an owner that panics with no process at all.
@@ -210,6 +212,9 @@ pub const NOT_EXITED: &str = "not-exited";
 pub const NOT_OUR_CHILD: &str = "not-our-child";
 pub const NO_EOF: &str = "no-eof";
 pub const GROUP_LIVE: &str = "group-live";
+/// A logged run whose start or reap record could not be persisted: the log does not account for
+/// its child, so its claim is kept.
+pub const CHILD_UNLOGGED: &str = "child-unlogged";
 pub const WATCH_UNCERTAIN: &str = "watch-uncertain";
 pub const SPAWN_UNRECORDED: &str = "spawn-unrecorded";
 pub const CANCELLED: &str = "cancelled";
@@ -827,8 +832,9 @@ struct Bounded {
 }
 
 /// Runs `cmd` in its own process group with stdin null, and ends clean only when the child exited
-/// within `limit`, was reaped and left a clean group, and its outputs closed within
-/// [`EOF_BOUND`]. Any other end is an uncertain error that names the child and removes nothing.
+/// within `limit`, was reaped and left a clean group, and both its outputs closed within one
+/// [`EOF_BOUND`] from the reap, a deadline stdout and stderr share. Any other end is an
+/// uncertain error that names the child and removes nothing.
 /// With `log`, the child's start and its reap are recorded there ([`bounded_end_logged`]).
 fn run_bounded(
     mut cmd: Command,
@@ -857,8 +863,11 @@ fn run_bounded(
     })?;
     // The std handle never waits: the raw reap below alone reaps the child.
     let (code, info) = bounded_end_logged(&mut sys, pid, what, limit, log)?;
+    // One deadline for both pipes, so the two waits together never pass the bound.
+    let deadline = Instant::now() + EOF_BOUND;
     let read = |name: &str, rx: mpsc::Receiver<io::Result<Vec<u8>>>| {
-        let reason = match rx.recv_timeout(EOF_BOUND) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let reason = match rx.recv_timeout(left) {
             Ok(Ok(bytes)) => return Ok(bytes),
             Ok(Err(e)) => format!("its {name} could not be read: {e}"),
             Err(mpsc::RecvTimeoutError::Timeout) => format!("its {name} stayed open"),
@@ -907,9 +916,10 @@ fn bounded_end(
 /// Waits up to `limit` for child `pid` of a bounded run to exit, then reaps it and scans its group.
 /// Its identity is read as a dispatch reads its child's: its parent is us and its group is its own
 /// pid. Ok, with its exit code and that identity, only when it exited, was reaped, and the group
-/// scan ([`group_scan`]) holds. A timeout sends no signal, as a dispatch's owner sends no signal
-/// while it waits for an exit, and leaves the child unreaped. Every other end is an uncertain
-/// error.
+/// scan ([`group_scan`]) holds; with `log`, only when that scan also read the group empty, since
+/// a record of a group not read empty does not account for the child. A timeout sends no signal,
+/// as a dispatch's owner sends no signal while it waits for an exit, and leaves the child
+/// unreaped. Every other end is an uncertain error.
 ///
 /// With `log`, the child's start is recorded once its identity is read, and the reap's result,
 /// with the group read after it, once `waitpid` returns. A record that fails makes the end
@@ -978,14 +988,7 @@ fn bounded_end_logged(
         _ => None,
     };
     if let (Some(log), Ok(wait)) = (log, waited) {
-        let reap = ChildReap {
-            child: child.clone(),
-            exit: match wait {
-                Wait::Exited(code) => Some(code),
-                Wait::NotExited => None,
-            },
-            group_empty: scan.and_then(|(_, empty)| empty),
-        };
+        let reap = ChildReap::of(child.clone(), wait, scan.and_then(|(_, empty)| empty));
         if let Err(e) = log.reaped(&reap)
             && unrecorded.is_none()
         {
@@ -994,10 +997,13 @@ fn bounded_end_logged(
     }
     let code = match waited {
         Ok(Wait::Exited(code)) => code,
-        Ok(Wait::NotExited) => {
+        Ok(Wait::NotExited { signal, raw }) => {
             return Err(uncertain(
                 what,
-                "it was reaped but did not exit",
+                &format!(
+                    "it was reaped but did not exit (signal {}, raw wait status {raw})",
+                    signal.map_or_else(|| "none".to_string(), |s| s.to_string())
+                ),
                 pid,
                 identity,
             ));
@@ -1023,6 +1029,14 @@ fn bounded_end_logged(
         return Err(uncertain(
             what,
             "its process group was not proven clean",
+            pid,
+            identity,
+        ));
+    }
+    if log.is_some() && scan.and_then(|(_, empty)| empty) != Some(true) {
+        return Err(uncertain(
+            what,
+            "its process group was not read empty after the reap",
             pid,
             identity,
         ));
@@ -1074,9 +1088,31 @@ pub struct ChildReap {
     pub child: ChildStart,
     /// The exit code `waitpid` gave; `None` for an end that was not an exit.
     pub exit: Option<i32>,
+    /// The signal that ended the child, `WTERMSIG`; `None` for an exit or another end.
+    pub signal: Option<i32>,
+    /// The raw wait status of an end that was not an exit; `None` for an exit, whose code
+    /// gives the whole status.
+    pub raw_status: Option<i32>,
     /// Whether the one listing of the child's process group read after the reap, with no signal,
-    /// was empty; `None` when no listing was read whole. Corroboration only.
+    /// was empty; `None` when no listing was read whole. Only `Some(true)` accounts for the child.
     pub group_empty: Option<bool>,
+}
+
+impl ChildReap {
+    /// The record of `child`'s reap as `waitpid` answered `wait`, with the group read after it.
+    pub(crate) fn of(child: ChildStart, wait: Wait, group_empty: Option<bool>) -> Self {
+        let (exit, signal, raw_status) = match wait {
+            Wait::Exited(code) => (Some(code), None, None),
+            Wait::NotExited { signal, raw } => (None, signal, Some(raw)),
+        };
+        Self {
+            child,
+            exit,
+            signal,
+            raw_status,
+            group_empty,
+        }
+    }
 }
 
 /// Where the owner of each child persists its start and its reap. An error means the record is
@@ -1503,8 +1539,12 @@ pub(crate) struct ProcInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wait {
     Exited(i32),
-    /// Killed by a signal, or any status that is not an exit.
-    NotExited,
+    /// Killed by a signal, or any status that is not an exit: the signal, `WTERMSIG`, when one
+    /// ended it, and the raw status, so the record keeps what `waitpid` said.
+    NotExited {
+        signal: Option<i32>,
+        raw: i32,
+    },
 }
 
 /// Which of a cancel and the run's own completion decides how the run ends. Both take the one
@@ -1623,7 +1663,7 @@ pub(crate) struct Owned {
     /// A1 to A3 all held.
     pub(crate) held: Option<&'static str>,
     /// Nothing of the run is seen still running: the leader was reaped, the output reached end of
-    /// file and the group scan was clean. A run that is not quiet may have a child still using its
+    /// file and the group scan was clean (with a child log, also read empty). A run that is not quiet may have a child still using its
     /// folders.
     pub(crate) quiet: bool,
     /// The output reader reached end of file, so it can be joined.
@@ -1760,18 +1800,29 @@ fn group_scan(sys: &mut dyn Sys, pgid: i32) -> (bool, Option<bool>) {
 }
 
 /// Owns one run from its spawn to its report: waits for the exit, cancels at most once, reaps,
-/// waits for end of file and scans the group, and says how the run ends.
+/// waits for end of file and scans the group, and says how the run ends. No child log is given,
+/// so the group read after the reap need not be empty.
 #[cfg(test)]
 pub(crate) fn own(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
-    own_noting(sys, w, eof_bound, &Cell::new(None))
+    own_noting(sys, w, eof_bound, false, &Cell::new(None))
+}
+
+/// [`own`] for a run whose child is logged: it is released only when the group read after the
+/// reap was empty.
+#[cfg(test)]
+pub(crate) fn own_logged(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
+    own_noting(sys, w, eof_bound, true, &Cell::new(None))
 }
 
 /// [`own`], noting the exit code in `noted` as soon as the reap gives it, so an owner that panics
-/// after the reap still reports it.
+/// after the reap still reports it. With `logged`, the run's reap goes to a child log, and a
+/// record of a group not read empty does not account for the child, so only an empty group
+/// releases.
 fn own_noting(
     sys: &mut dyn Sys,
     w: &Watch,
     eof_bound: Duration,
+    logged: bool,
     noted: &Cell<Option<i32>>,
 ) -> Owned {
     let mut seen = Seen::default();
@@ -1830,7 +1881,9 @@ fn own_noting(
         None
     };
     let clean_group = scan.is_some_and(|(clean, _)| clean);
-    let completed = completion(w, waited, code, seen.eof, uncertain, clean_group);
+    let group_empty = scan.and_then(|(_, empty)| empty);
+    let proven_group = clean_group && (!logged || group_empty == Some(true));
+    let completed = completion(w, waited, code, seen.eof, uncertain, proven_group);
     // Taken after all the evidence, so a cancel accepted at any moment before decides the end,
     // its event read or not: it may sit behind the exit, or arrive during the reap, the
     // end-of-file wait or the scan.
@@ -1842,11 +1895,11 @@ fn own_noting(
     Owned {
         end,
         held: held_reason(&completed),
-        quiet: clean_group,
+        quiet: proven_group,
         eof: seen.eof,
         signals: seen.signals,
         wait: Some(waited),
-        group_empty: scan.and_then(|(_, empty)| empty),
+        group_empty,
     }
 }
 
@@ -1859,7 +1912,8 @@ fn held_reason(end: &Final) -> Option<&'static str> {
     }
 }
 
-/// The end the run's own evidence gives, with no cancel accepted; `clean_group` is A3.
+/// The end the run's own evidence gives, with no cancel accepted; `clean_group` is A3, and with a
+/// child log also an empty group read after the reap.
 fn completion(
     w: &Watch,
     waited: Result<Wait, i32>,
@@ -1893,12 +1947,41 @@ fn completion(
     }
 }
 
-/// [`own`] with a panic turned into an end that keeps the claim. It still goes through the
+/// `end` and its held reason once a logged run's child record is known: a run whose start or reap
+/// record was not persisted is never released, since the log does not account for its child.
+/// Every other end stands.
+fn unlogged_end(
+    end: Final,
+    held: Option<&'static str>,
+    unlogged: bool,
+) -> (Final, Option<&'static str>) {
+    match end {
+        Final::Released(code) if unlogged => {
+            (Final::ExitHeld(code, CHILD_UNLOGGED), Some(CHILD_UNLOGGED))
+        }
+        end => (end, held),
+    }
+}
+
+/// [`own_guarded_logged`] with no child log.
+#[cfg(test)]
+pub(crate) fn own_guarded(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
+    own_guarded_logged(sys, w, eof_bound, false)
+}
+
+/// [`own_noting`] with a panic turned into an end that keeps the claim. It still goes through the
 /// decision, so a cancel accepted before the panic ends the run cancelled, with the exit code
 /// when the reap had given it.
-pub(crate) fn own_guarded(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> Owned {
+pub(crate) fn own_guarded_logged(
+    sys: &mut dyn Sys,
+    w: &Watch,
+    eof_bound: Duration,
+    logged: bool,
+) -> Owned {
     let noted = Cell::new(None);
-    match panic::catch_unwind(AssertUnwindSafe(|| own_noting(sys, w, eof_bound, &noted))) {
+    match panic::catch_unwind(AssertUnwindSafe(|| {
+        own_noting(sys, w, eof_bound, logged, &noted)
+    })) {
         Ok(owned) => owned,
         Err(_) => Owned {
             end: if sys.decision().settle() {
@@ -2109,7 +2192,10 @@ impl Sys for RealSys {
                 return Ok(if libc::WIFEXITED(status) {
                     Wait::Exited(libc::WEXITSTATUS(status))
                 } else {
-                    Wait::NotExited
+                    Wait::NotExited {
+                        signal: libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status)),
+                        raw: status,
+                    }
                 });
             }
             if got == -1 {
@@ -2271,30 +2357,35 @@ struct OwnerTask {
     /// The child as its start was recorded, and where its reap goes.
     child: ChildStart,
     log: Option<Arc<dyn ChildLog>>,
+    /// The child log refused the start record, so the run cannot be released.
+    start_unlogged: bool,
     unlogged: Arc<Mutex<Vec<String>>>,
 }
 
 impl OwnerTask {
     fn run(mut self) {
-        let owned = own_guarded(&mut self.sys, &self.watch, self.eof_bound);
+        let owned = own_guarded_logged(
+            &mut self.sys,
+            &self.watch,
+            self.eof_bound,
+            self.log.is_some(),
+        );
         // Before the end is reported, so nothing hears the run's end before its reap is persisted.
+        let mut unlogged = self.start_unlogged;
         if let Some(log) = &self.log {
             let recorded = match owned.wait {
-                Some(Ok(wait)) => log.reaped(&ChildReap {
-                    child: self.child.clone(),
-                    exit: match wait {
-                        Wait::Exited(code) => Some(code),
-                        Wait::NotExited => None,
-                    },
-                    group_empty: owned.group_empty,
-                }),
+                Some(Ok(wait)) => {
+                    log.reaped(&ChildReap::of(self.child.clone(), wait, owned.group_empty))
+                }
                 Some(Err(errno)) => Err(format!("its reap failed (errno {errno})")),
                 None => Err("its owner ended with no reap result".into()),
             };
             if let Err(e) = recorded {
                 note_unlogged(&self.unlogged, &self.child, &e);
+                unlogged = true;
             }
         }
+        let (end, held) = unlogged_end(owned.end, owned.held, unlogged);
         if owned.eof {
             let _ = self.reader.join();
         } else {
@@ -2310,7 +2401,7 @@ impl OwnerTask {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
-        self.report.finish(owned.end, owned.held);
+        self.report.finish(end, held);
     }
 }
 
@@ -2357,7 +2448,9 @@ impl FixtureRunner {
     }
 
     /// Records each dispatch's child in `log`: its start once its identity is read, its reap once
-    /// its owner's `waitpid` returns.
+    /// its owner's `waitpid` returns. A logged run is released only when the group read after its
+    /// reap was empty; otherwise its claim is held as `group-live`. A run whose start or reap
+    /// record the log refused is held as `child-unlogged`.
     pub fn with_child_log(mut self, log: Arc<dyn ChildLog>) -> Self {
         self.log = Some(log);
         self
@@ -2541,10 +2634,12 @@ impl FixtureRunner {
             Identity::Mismatch | Identity::Unreadable => false,
         };
         let child = child_start(&id.to_string(), pid, identity);
+        let mut start_unlogged = false;
         if let Some(log) = &self.log
             && let Err(e) = log.started(&child)
         {
             note_unlogged(&self.unlogged, &child, &e);
+            start_unlogged = true;
         }
         self.live
             .lock()
@@ -2574,6 +2669,7 @@ impl FixtureRunner {
             signals: Arc::clone(&self.signals),
             child,
             log: self.log.clone(),
+            start_unlogged,
             unlogged: Arc::clone(&self.unlogged),
         })));
         let take = |task: &Mutex<Option<OwnerTask>>| {
