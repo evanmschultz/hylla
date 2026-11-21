@@ -538,8 +538,9 @@ fn pointed(bases: &[PathBuf], text: &str) -> Vec<PathBuf> {
 /// `worktrees` that is a link is refused, so a folder outside the roots never becomes the common
 /// folder or its list, and the refusal reaches only the operator's audit log. Each admin folder is
 /// opened from that same `worktrees` handle, and its `gitdir` and `commondir` are read from the
-/// admin folder's own handle ([`registrations`], [`read_admin_file`]); a list of more than
-/// [`ADMIN_ENTRIES_MAX`] admin folders is refused whole before any is opened. The files read are
+/// admin folder's own handle ([`registrations`], [`read_admin_file`]); a `worktrees` folder with
+/// more than [`ENTRIES_MAX`] entries of any kind, or more than [`ADMIN_ENTRIES_MAX`] admin folders,
+/// is refused whole before any admin folder is opened. The files read are
 /// those of the very folder that was listed, even after a rename moves it, never those of whatever
 /// stands at its path by then. That is handle continuity, not authorization: after the last read, the
 /// `worktrees` handle and each admin handle read from must still lie inside the common folder and
@@ -644,16 +645,11 @@ fn worktrees(
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{} cannot be read ({e})", admin_root.display())),
     };
-    let names = match &admin_folder {
-        None => Vec::new(),
-        Some(folder) => folders_in(folder)
-            .map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?,
-    };
-    // Each admin folder is opened from the listed handle and its files are read from the admin
-    // folder's handle, so names and contents come from one folder.
+    // The admin folders are listed from the held handle and each is opened from it, and its files
+    // are read from the admin folder's handle, so names and contents come from one folder.
     let entries = match &admin_folder {
         None => Vec::new(),
-        Some(folder) => registrations(folder, &names, &common, &checkouts, ADMIN_ENTRIES_MAX)?,
+        Some(folder) => registrations(folder, &common, &checkouts, SCAN_LIMITS)?,
     };
     let mut main_admin = None;
     for (admin, tree) in entries {
@@ -701,15 +697,16 @@ struct Admin {
     folder: File,
 }
 
-/// The admin folders `names` of the `worktrees` folder `listed` holds, each with the checkout
-/// among `checkouts` it registers ([`registered`]); an entry that registers none is left out.
+/// The admin folders of the `worktrees` folder `listed` holds, each with the checkout among
+/// `checkouts` it registers ([`registered`]); an entry that registers none is left out.
 ///
-/// Each admin folder is opened from `listed` itself, without following a link, and kept only when
-/// its handle stands in the folder `listed` stands in at that moment ([`child_inside`]). Its files
-/// are then read from that admin handle, so they are the files of the folder that was listed,
-/// wherever a rename has since put it, and never those of whatever now stands at its path. A name
-/// gone since the listing is skipped; anything else there but a folder is an error naming the
-/// entry's path inside the common folder.
+/// The admin folders are listed from `listed` itself ([`folders_in`]) after the first check
+/// below. Each admin folder is opened from `listed` itself, without following a link, and kept
+/// only when its handle stands in the folder `listed` stands in at that moment
+/// ([`child_inside`]). Its files are then read from that admin handle, so they are the files of
+/// the folder that was listed, wherever a rename has since put it, and never those of whatever
+/// now stands at its path. A name gone since the listing is skipped; anything else there but a
+/// folder is an error naming the entry's path inside the common folder.
 ///
 /// Reading from the listed handle gives handle continuity, not authorization. So before the first
 /// entry is read `listed`, and once every entry is read `listed` and each admin handle opened from
@@ -723,15 +720,16 @@ struct Admin {
 /// observed, which it may since have left.
 ///
 /// Every admin handle opened is kept until the final check, so that check covers each folder read.
-/// What bounds the handles is `max`: when `names` holds more than `max` folders, the scan is
-/// refused whole before any of them is opened ([`too_many_admins`]), with no partial set. The
-/// production bound is [`ADMIN_ENTRIES_MAX`]; a test passes a small one.
+/// What bounds the handles is `limits.admins`: when `listed` holds more folders, the scan is
+/// refused whole before any of them is opened ([`too_many_admins`]), with no partial set. What
+/// bounds the listing itself is `limits.entries`, counted over entries of every kind: when
+/// `listed` holds more, the scan is refused whole the same way ([`too_many_entries`]). Production
+/// passes [`SCAN_LIMITS`]; a test passes small ones.
 fn registrations<'a>(
     listed: &File,
-    names: &[OsString],
     common: &Authorized,
     checkouts: &[&'a Authorized],
-    max: usize,
+    limits: ScanLimits,
 ) -> Result<Vec<(Admin, &'a Authorized)>, String> {
     let root = Root::common(&common.canonical);
     let listed_at = opened_path(listed).map_err(|e| {
@@ -743,14 +741,20 @@ fn registrations<'a>(
     // Checked before any entry is read, so a listed folder already outside the common folder is
     // refused with the fixed text rather than by whatever its entries hold.
     still_authorized(listed, std::iter::empty(), common, effective_uid())?;
-    // Counted before any admin folder is opened, so the handles kept below never exceed `max`.
-    if names.len() > max {
-        return Err(too_many_admins(common, max));
-    }
+    // The listing ends before any admin folder is opened, so the handles kept below never exceed
+    // `limits.admins`, and a refused listing opens none.
+    let names = folders_in(listed, limits).map_err(|why| match why {
+        Unlisted::Read(e) => format!(
+            "{} cannot be read ({e})",
+            common.canonical.join("worktrees").display()
+        ),
+        Unlisted::Entries => too_many_entries(&listed_at, limits.entries),
+        Unlisted::Folders => too_many_admins(common, limits.admins),
+    })?;
     let mut entries = Vec::new();
     // Admin folders read but registering no checkout: their reads count too.
     let mut unused = Vec::new();
-    for name in names {
+    for name in &names {
         let paths = common.joined(Path::new("worktrees").join(name));
         let shown = listed_at.join(name);
         let folder = match child_inside(listed, &listed_at, root, name) {
@@ -822,6 +826,16 @@ fn too_many_admins(common: &Authorized, max: usize) -> String {
          is proven",
         common.canonical.join("worktrees").display()
     )
+}
+
+/// The refusal for a `worktrees` folder, last observed at `shown`, that holds more than `max`
+/// entries of any kind. It names that folder and the bound, for the operator alone.
+fn too_many_entries(shown: &Path, max: usize) -> String {
+    last_seen(format!(
+        "{} holds more than {max} entries, the most one scan inspects, so no registration is \
+         proven",
+        shown.display()
+    ))
 }
 
 /// The refusal for a held folder no longer inside the common folder, or whose place cannot be
@@ -1297,6 +1311,31 @@ const LINKS_MAX: usize = 32;
 /// those few still meets the system's refusal first.
 const ADMIN_ENTRIES_MAX: usize = 128;
 
+/// Entries of every kind one registration scan inspects at most in the `worktrees` folder:
+/// folders, files and anything else ([`folders_in`]). [`ADMIN_ENTRIES_MAX`] bounds the handles a
+/// scan holds, not its work; without this bound a writer with the service user's rights could fill
+/// `worktrees` with ordinary files, which hold no handle but are each read and looked at. git keeps
+/// one folder per worktree there, so a normal layout holds no more entries than admin folders; this
+/// bound is eight times [`ADMIN_ENTRIES_MAX`], headroom for stray files beside a full set of admin
+/// folders. Past it the listing stops at the first entry over the bound and the scan is refused
+/// whole.
+const ENTRIES_MAX: usize = 1024;
+
+/// The bounds one registration scan keeps while it lists the `worktrees` folder.
+#[derive(Clone, Copy, Debug)]
+struct ScanLimits {
+    /// Entries of every kind inspected at most.
+    entries: usize,
+    /// Admin folders kept at most.
+    admins: usize,
+}
+
+/// The bounds a production scan keeps.
+const SCAN_LIMITS: ScanLimits = ScanLimits {
+    entries: ENTRIES_MAX,
+    admins: ADMIN_ENTRIES_MAX,
+};
+
 /// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the file lies
 /// inside `root` and has no other name.
 ///
@@ -1557,41 +1596,42 @@ fn child_inside(
     }
 }
 
-/// The names of the folders directly in the folder `folder` holds, `.` and `..` left out. The
-/// names are listed from that very handle ([`names_in`]) and each is looked at from it without
-/// following a link, so a link there is no folder. A name gone since the listing is skipped.
-fn folders_in(folder: &File) -> io::Result<Vec<OsString>> {
-    let mut folders = Vec::new();
-    for name in names_in(folder)? {
-        let c_name = CString::new(name.clone().into_vec())
-            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
-        match kind_at(folder.as_raw_fd(), &c_name) {
-            Ok(libc::S_IFDIR) => folders.push(name),
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(folders)
+/// Why [`folders_in`] gives no list.
+#[derive(Debug)]
+enum Unlisted {
+    /// The folder or one of its entries could not be read.
+    Read(io::Error),
+    /// The folder holds more entries of any kind than the bound.
+    Entries,
+    /// The folder holds more folders than the bound.
+    Folders,
 }
 
-/// Every name in the folder `folder` holds, `.` and `..` left out, read from that handle through
-/// fdopendir(3) and readdir(3). The duplicate shares the handle's read position, so the listing
-/// starts where the handle stands: each handle here is fresh and listed once.
-fn names_in(folder: &File) -> io::Result<Vec<OsString>> {
+/// The names of the folders directly in the folder `folder` holds, `.` and `..` left out, read
+/// in one pass from that handle through fdopendir(3) and readdir(3). Each entry is looked at from
+/// the same handle as it is read, without following a link, so a link there is no folder. A name
+/// gone since it was read is skipped.
+///
+/// Every entry read counts toward `limits.entries`, whatever its kind; each folder counts toward
+/// `limits.admins` too. The pass stops at the first entry that exceeds either bound and gives no
+/// list, so it reads at most one entry past `limits.entries`, `.` and `..` aside, and never
+/// keeps more than `limits.admins` names. The duplicate shares the handle's read position, so
+/// the listing starts where the handle stands: each handle here is fresh and listed once.
+fn folders_in(folder: &File, limits: ScanLimits) -> Result<Vec<OsString>, Unlisted> {
     // fdopendir takes over the descriptor it gets, so it gets a duplicate and `folder` stays
     // owned here.
-    let fd = folder.try_clone()?.into_raw_fd();
+    let fd = folder.try_clone().map_err(Unlisted::Read)?.into_raw_fd();
     // SAFETY: `fd` is an open descriptor that nothing else owns.
     let stream = unsafe { libc::fdopendir(fd) };
     if stream.is_null() {
         let e = io::Error::last_os_error();
         // SAFETY: fdopendir failed, so `fd` is still owned here and closed once.
         unsafe { libc::close(fd) };
-        return Err(e);
+        return Err(Unlisted::Read(e));
     }
     let stream = Stream(stream);
-    let mut names = Vec::new();
+    let mut seen = 0usize;
+    let mut folders = Vec::new();
     loop {
         // readdir gives null both at the end and on an error; only errno tells them apart.
         // SAFETY: __error gives this thread's errno location.
@@ -1601,15 +1641,30 @@ fn names_in(folder: &File) -> io::Result<Vec<OsString>> {
         if entry.is_null() {
             let e = io::Error::last_os_error();
             return match e.raw_os_error() {
-                Some(0) => Ok(names),
-                _ => Err(e),
+                Some(0) => Ok(folders),
+                _ => Err(Unlisted::Read(e)),
             };
         }
         // SAFETY: readdir returned an entry whose `d_name` is NUL-terminated and stays valid
-        // until the next readdir on this stream.
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-        if name != b"." && name != b".." {
-            names.push(OsString::from_vec(name.to_vec()));
+        // until the next readdir on this stream, which comes after its last use below.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        seen += 1;
+        if seen > limits.entries {
+            return Err(Unlisted::Entries);
+        }
+        match kind_at(folder.as_raw_fd(), name) {
+            Ok(libc::S_IFDIR) => {
+                if folders.len() == limits.admins {
+                    return Err(Unlisted::Folders);
+                }
+                folders.push(OsString::from_vec(name.to_bytes().to_vec()));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(Unlisted::Read(e)),
         }
     }
 }
@@ -3366,7 +3421,10 @@ mod tests {
         // takes its path before the listing runs.
         fs::rename(common.join("worktrees"), base.join("moved")).unwrap();
         std::os::unix::fs::symlink(base.join("outside"), common.join("worktrees")).unwrap();
-        assert_eq!(folders_in(&listed).unwrap(), [OsString::from("wt-ada")]);
+        assert_eq!(
+            folders_in(&listed, SCAN_LIMITS).unwrap(),
+            [OsString::from("wt-ada")]
+        );
         // Selected again, the link at that name is no folder.
         assert!(matches!(
             child_inside(&handle, &common, root, "worktrees").unwrap(),
@@ -3374,9 +3432,8 @@ mod tests {
         ));
     }
 
-    /// The listed `worktrees` handle of `common`, opened as [`worktrees`] opens it, and the admin
-    /// folder names listed from it.
-    fn listed_worktrees(common: &Authorized) -> (File, Vec<OsString>) {
+    /// The `worktrees` handle of `common`, opened as [`worktrees`] opens it and not yet listed.
+    fn listed_worktrees(common: &Authorized) -> File {
         let root = Root::common(&common.canonical);
         let handle = open_root(root, &common.canonical).unwrap();
         let Child::Folder(listed) =
@@ -3384,30 +3441,47 @@ mod tests {
         else {
             panic!("worktrees is a folder");
         };
-        let names = folders_in(&listed).unwrap();
-        (listed, names)
+        listed
     }
 
-    /// [`registrations`] at the production bound.
+    /// The admin folder names of `common`'s `worktrees` at this moment, listed from a fresh
+    /// handle so that a handle kept for a later scan stays unlisted.
+    fn listed_names(common: &Authorized) -> Vec<OsString> {
+        folders_in(&listed_worktrees(common), SCAN_LIMITS).unwrap()
+    }
+
+    /// Where a fresh `worktrees` handle of `common` stands, as a scan's refusals name it.
+    fn listed_at(common: &Authorized) -> PathBuf {
+        opened_path(&listed_worktrees(common)).unwrap()
+    }
+
+    /// Production's entry bound with the admin folder bound `admins`.
+    fn admins(admins: usize) -> ScanLimits {
+        ScanLimits {
+            entries: ENTRIES_MAX,
+            admins,
+        }
+    }
+
+    /// [`registrations`] at the production bounds.
     fn scan<'a>(
         listed: &File,
-        names: &[OsString],
         common: &Authorized,
         checkouts: &[&'a Authorized],
     ) -> Result<Vec<(Admin, &'a Authorized)>, String> {
-        registrations(listed, names, common, checkouts, ADMIN_ENTRIES_MAX)
+        registrations(listed, common, checkouts, SCAN_LIMITS)
     }
 
-    /// The checkouts a scan of `common`'s `worktrees` at bound `max` registers, sorted, or its
+    /// The checkouts a scan of `common`'s `worktrees` within `limits` registers, sorted, or its
     /// refusal.
     fn registered_within(
         common: &Authorized,
         checkouts: &[Authorized],
-        max: usize,
+        limits: ScanLimits,
     ) -> Result<Vec<PathBuf>, String> {
         let checkouts: Vec<&Authorized> = checkouts.iter().collect();
-        let (listed, names) = listed_worktrees(common);
-        let mut held: Vec<PathBuf> = registrations(&listed, &names, common, &checkouts, max)?
+        let listed = listed_worktrees(common);
+        let mut held: Vec<PathBuf> = registrations(&listed, common, &checkouts, limits)?
             .into_iter()
             .map(|(_, tree)| tree.canonical.clone())
             .collect();
@@ -3424,8 +3498,11 @@ mod tests {
         t.lane("cy");
         let common = Authorized::of(&t.main.join(".git")).unwrap();
         let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
-        assert_eq!(listed_worktrees(&common).1.len(), 3);
-        assert_eq!(registered_within(&common, &checkouts, 3), Ok(vec![ada, bo]));
+        assert_eq!(listed_names(&common).len(), 3);
+        assert_eq!(
+            registered_within(&common, &checkouts, admins(3)),
+            Ok(vec![ada, bo])
+        );
     }
 
     #[test]
@@ -3437,10 +3514,10 @@ mod tests {
         t.lane("di");
         let common = Authorized::of(&t.main.join(".git")).unwrap();
         let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
-        assert_eq!(listed_worktrees(&common).1.len(), 4);
+        assert_eq!(listed_names(&common).len(), 4);
         // No partial set: the whole scan is refused.
         assert_eq!(
-            registered_within(&common, &checkouts, 3),
+            registered_within(&common, &checkouts, admins(3)),
             Err(too_many_admins(&common, 3))
         );
         let why = too_many_admins(&common, 3);
@@ -3450,7 +3527,7 @@ mod tests {
         );
         // The production bound covers the same list.
         assert_eq!(
-            registered_within(&common, &checkouts, ADMIN_ENTRIES_MAX),
+            registered_within(&common, &checkouts, SCAN_LIMITS),
             Ok(vec![ada, bo])
         );
     }
@@ -3468,15 +3545,142 @@ mod tests {
             Authorized::of(&ada).unwrap(),
             Authorized::of(&bo).unwrap(),
         ];
-        assert_eq!(listed_worktrees(&common).1.len(), 3);
+        assert_eq!(listed_names(&common).len(), 3);
         let mut all = vec![t.main.clone(), ada.clone(), bo.clone()];
         all.sort();
-        assert_eq!(registered_within(&common, &checkouts, 3), Ok(all));
+        assert_eq!(registered_within(&common, &checkouts, admins(3)), Ok(all));
         t.lane("cy");
-        assert_eq!(listed_worktrees(&common).1.len(), 4);
+        assert_eq!(listed_names(&common).len(), 4);
         assert_eq!(
-            registered_within(&common, &checkouts, 3),
+            registered_within(&common, &checkouts, admins(3)),
             Err(too_many_admins(&common, 3))
+        );
+    }
+
+    /// Ordinary files `file-<i>` for each `i` in `range`, written straight into `t`'s
+    /// `worktrees` beside its admin folders.
+    fn stray_files(t: &Tree, range: std::ops::Range<usize>) {
+        for i in range {
+            fs::write(t.admin_root.join(format!("file-{i}")), "").unwrap();
+        }
+    }
+
+    /// A mixed `worktrees` of three admin folders and five files is exactly at an entry bound of
+    /// eight and a folder bound of three. That the listing stops at the first entry over a bound is
+    /// shown by reading [`folders_in`]; these tests observe outcomes only.
+    #[test]
+    fn a_scan_at_its_entry_and_folder_bounds_registers_and_one_more_file_is_refused_whole() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        t.lane("cy");
+        stray_files(&t, 0..5);
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
+        let limits = ScanLimits {
+            entries: 8,
+            admins: 3,
+        };
+        assert_eq!(listed_names(&common).len(), 3);
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Ok(vec![ada.clone(), bo.clone()])
+        );
+        // One more file, the folders unchanged: nine entries, refused whole with no partial set.
+        stray_files(&t, 5..6);
+        let why = too_many_entries(&listed_at(&common), 8);
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Err(why.clone())
+        );
+        assert!(
+            why.contains(&common.canonical.join("worktrees").display().to_string()),
+            "{why}"
+        );
+        assert!(why.contains("more than 8 entries"), "{why}");
+        assert!(why.ends_with("(its path as last observed)"), "{why}");
+        // The production bounds cover the same layout.
+        assert_eq!(
+            registered_within(&common, &checkouts, SCAN_LIMITS),
+            Ok(vec![ada, bo])
+        );
+    }
+
+    #[test]
+    fn files_in_worktrees_do_not_count_toward_the_folder_bound() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        t.lane("cy");
+        stray_files(&t, 0..10);
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
+        let limits = ScanLimits {
+            entries: 16,
+            admins: 3,
+        };
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Ok(vec![ada, bo])
+        );
+    }
+
+    #[test]
+    fn one_more_folder_within_the_entry_bound_is_refused_as_too_many_admin_folders() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        t.lane("cy");
+        stray_files(&t, 0..4);
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
+        let limits = ScanLimits {
+            entries: 8,
+            admins: 3,
+        };
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Ok(vec![ada, bo])
+        );
+        // A fourth folder makes eight entries, at the entry bound, and one folder over its bound.
+        t.lane("di");
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Err(too_many_admins(&common, 3))
+        );
+    }
+
+    /// In the bare layout the main checkout's own admin folder counts as a folder at both bounds.
+    #[test]
+    fn a_bare_layout_registers_at_its_entry_and_folder_bounds() {
+        let mut t = bare_tree();
+        let ada = t.lane("ada");
+        stray_files(&t, 0..3);
+        let common = Authorized::of(&t.root).unwrap();
+        let checkouts = [
+            Authorized::of(&t.main).unwrap(),
+            Authorized::of(&ada).unwrap(),
+        ];
+        let limits = ScanLimits {
+            entries: 5,
+            admins: 2,
+        };
+        let mut both = vec![t.main.clone(), ada.clone()];
+        both.sort();
+        assert_eq!(registered_within(&common, &checkouts, limits), Ok(both));
+        // One more file is one entry over its bound.
+        stray_files(&t, 3..4);
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Err(too_many_entries(&listed_at(&common), 5))
+        );
+        // Back at five entries, a third folder is one over the folder bound.
+        fs::remove_file(t.admin_root.join("file-3")).unwrap();
+        fs::remove_file(t.admin_root.join("file-2")).unwrap();
+        t.lane("bo");
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Err(too_many_admins(&common, 2))
         );
     }
 
@@ -3499,8 +3703,7 @@ mod tests {
         else {
             panic!("worktrees is a folder");
         };
-        let names = folders_in(&listed).unwrap();
-        assert_eq!(names, [OsString::from("wt-ada")]);
+        assert_eq!(listed_names(&common), [OsString::from("wt-ada")]);
         // In a fixed order, no race: the listed folder moves away, and a real folder at its path
         // holds an entry of the same name that registers bob both ways instead.
         fs::rename(&t.admin_root, t.main.join(".git").join("moved")).unwrap();
@@ -3513,7 +3716,7 @@ mod tests {
         .unwrap();
         fs::write(swapped.join("commondir"), "../..\n").unwrap();
         fs::write(bob.join(".git"), format!("gitdir: {}\n", swapped.display())).unwrap();
-        let held: Vec<PathBuf> = scan(&listed, &names, &common, &checkouts)
+        let held: Vec<PathBuf> = scan(&listed, &common, &checkouts)
             .unwrap()
             .into_iter()
             .map(|(_, tree)| tree.canonical.clone())
@@ -3535,12 +3738,12 @@ mod tests {
         let common = Authorized::of(&t.main.join(".git")).unwrap();
         let checkouts = [Authorized::of(&ada).unwrap()];
         let checkouts: Vec<&Authorized> = checkouts.iter().collect();
-        let (listed, names) = listed_worktrees(&common);
-        assert_eq!(names, [OsString::from("wt-ada")]);
+        let listed = listed_worktrees(&common);
+        assert_eq!(listed_names(&common), [OsString::from("wt-ada")]);
         // In a fixed order, no race: the listed folder takes another name inside the common
         // folder, which keeps it authorized.
         fs::rename(&t.admin_root, common.canonical.join("worktrees-moved")).unwrap();
-        let held: Vec<PathBuf> = scan(&listed, &names, &common, &checkouts)
+        let held: Vec<PathBuf> = scan(&listed, &common, &checkouts)
             .unwrap()
             .into_iter()
             .map(|(_, tree)| tree.canonical.clone())
@@ -3559,8 +3762,8 @@ mod tests {
         let common = Authorized::of(&t.main.join(".git")).unwrap();
         let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bob).unwrap()];
         let checkouts: Vec<&Authorized> = checkouts.iter().collect();
-        let (listed, names) = listed_worktrees(&common);
-        assert_eq!(names, [OsString::from("wt-ada")]);
+        let listed = listed_worktrees(&common);
+        assert_eq!(listed_names(&common), [OsString::from("wt-ada")]);
         // In a fixed order, no race: the listed folder moves out of the common folder to a folder
         // of the same tempdir, and a replacement at its old path registers bob both ways.
         let outside = t.root.join("outside-worktrees");
@@ -3568,7 +3771,7 @@ mod tests {
         t.link(&bob, &t.admin("ada"));
         // Read afresh by path, the replacement alone registers bob.
         assert_eq!(t.read("bob", &bob).worktrees, [bob.clone(), t.main.clone()]);
-        let Err(why) = scan(&listed, &names, &common, &checkouts) else {
+        let Err(why) = scan(&listed, &common, &checkouts) else {
             panic!("a folder moved out of the common folder registers no checkout");
         };
         // Refused whole: neither the moved folder's ada nor the replacement's bob is registered.
@@ -3589,7 +3792,7 @@ mod tests {
         assert!(!owned_by(501, 0));
         let t = tree();
         let common = Authorized::of(&t.main.join(".git")).unwrap();
-        let (listed, _) = listed_worktrees(&common);
+        let listed = listed_worktrees(&common);
         let me = owner_of(&listed).unwrap();
         assert_eq!(me, effective_uid(), "the test user owns its tempdir");
         assert_eq!(
@@ -3620,7 +3823,7 @@ mod tests {
         else {
             panic!("worktrees is a folder");
         };
-        let names = folders_in(&listed).unwrap();
+        let names = listed_names(&common);
         assert!(names.contains(&OsString::from("main")), "{names:?}");
         // In a fixed order, no race: the listed folder moves away, and a real folder at its path
         // holds a main admin entry that registers the main checkout but names another repository.
@@ -3634,7 +3837,7 @@ mod tests {
         )
         .unwrap();
         fs::write(swapped.join("commondir"), "../../other\n").unwrap();
-        let entries = scan(&listed, &names, &common, &checkouts).unwrap();
+        let entries = scan(&listed, &common, &checkouts).unwrap();
         let (admin, _) = entries
             .iter()
             .find(|(_, tree)| tree.canonical == main.canonical)
