@@ -382,6 +382,8 @@ pub(super) fn open_run_dir(run: &Path) -> Result<File, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{PipeReader, PipeWriter, Read};
+    use std::os::fd::FromRawFd;
     use std::process::Command;
 
     use super::super::{SANDBOX_EXEC, sandbox_args};
@@ -460,5 +462,297 @@ mod tests {
         assert!(Exec::new(Path::new("/bin/x"), &none, &env("A", "x\0")).is_err());
         assert!(Exec::new(Path::new("/bin/x"), &none, &env("A=B", "x")).is_err());
         assert!(Exec::new(Path::new("/bin/x"), &none, &env("", "x")).is_err());
+    }
+
+    /// An owned temporary folder and its canonical path. The run folder checks compare the path
+    /// the system holds with the given one, and the system holds `/private/var`, not `/var`.
+    fn canonical_tmp() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        (tmp, base)
+    }
+
+    /// Makes the folder `path` holding `witness.txt` with exactly `witness`, no newline.
+    fn folder_with_witness(path: &Path, witness: &str) {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("witness.txt"), witness).unwrap();
+    }
+
+    fn sh(script: &str) -> Vec<CString> {
+        ["/bin/sh", "-c", script]
+            .iter()
+            .map(|s| CString::new(*s).unwrap())
+            .collect()
+    }
+
+    fn minimal_env() -> Vec<CString> {
+        vec![CString::new("PATH=/usr/bin:/bin").unwrap()]
+    }
+
+    /// Reaps `pid` and returns its wait status; only an interrupted wait is retried.
+    fn reap(pid: libc::pid_t) -> libc::c_int {
+        let mut status = 0;
+        loop {
+            // SAFETY: `status` is a valid place for the wait status.
+            if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+                return status;
+            }
+            let err = io::Error::last_os_error();
+            assert_eq!(err.kind(), ErrorKind::Interrupted, "waitpid failed: {err}");
+        }
+    }
+
+    /// Spawns `/bin/sh -c script` in `dir` with stdout and stderr on `writer`, drops the
+    /// parent's write end so the read ends when the child exits, then reaps the child.
+    fn run_sh(
+        dir: &File,
+        script: &str,
+        mut reader: PipeReader,
+        writer: PipeWriter,
+    ) -> (String, libc::c_int) {
+        let pid = spawn_in(
+            dir,
+            c"/bin/sh",
+            &sh(script),
+            &minimal_env(),
+            writer.as_fd(),
+            writer.as_fd(),
+        )
+        .unwrap();
+        drop(writer);
+        let mut out = Vec::new();
+        let read = reader.read_to_end(&mut out);
+        let status = reap(pid);
+        read.unwrap();
+        (String::from_utf8_lossy(&out).into_owned(), status)
+    }
+
+    fn run_in(dir: &File, script: &str) -> (String, libc::c_int) {
+        let (reader, writer) = io::pipe().unwrap();
+        run_sh(dir, script, reader, writer)
+    }
+
+    fn exited_zero(status: libc::c_int) -> bool {
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+    }
+
+    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    #[test]
+    fn a_child_spawned_in_the_opened_run_folder_reads_its_witness_by_relative_path() {
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        let (out, status) = run_in(&dir, "cat witness.txt");
+        assert_eq!(out, "original");
+        assert!(exited_zero(status), "status {status:#x}");
+    }
+
+    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    #[test]
+    fn a_held_handle_runs_the_child_in_the_original_folder_after_its_path_names_a_replacement() {
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        std::fs::rename(&run, base.join("run-moved")).unwrap();
+        folder_with_witness(&run, "replacement");
+        assert_eq!(
+            std::fs::read_to_string(run.join("witness.txt")).unwrap(),
+            "replacement"
+        );
+        let (out, status) = run_in(&dir, "cat witness.txt");
+        assert_eq!(out, "original");
+        assert!(exited_zero(status), "status {status:#x}");
+    }
+
+    /// Direct helper: calls `open_run_dir` itself, not a run through the service's `launch()`.
+    #[test]
+    fn a_link_at_the_run_folder_name_is_refused_so_no_child_can_be_spawned() {
+        let (_tmp, base) = canonical_tmp();
+        let other = base.join("other");
+        folder_with_witness(&other, "replacement");
+        let run = base.join("run");
+        std::os::unix::fs::symlink(&other, &run).unwrap();
+        assert_eq!(
+            open_run_dir(&run).err(),
+            Some("the run folder cannot be opened as a folder")
+        );
+    }
+
+    /// Direct helper: calls `open_run_dir` itself, not a run through the service's `launch()`.
+    #[test]
+    fn a_run_folder_path_through_a_linked_parent_is_refused_so_no_child_can_be_spawned() {
+        let (_tmp, base) = canonical_tmp();
+        let real = base.join("real");
+        std::fs::create_dir(&real).unwrap();
+        folder_with_witness(&real.join("run"), "original");
+        let linked = base.join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert_eq!(
+            open_run_dir(&linked.join("run")).err(),
+            Some("the run folder's handle is not at the run folder's path")
+        );
+    }
+
+    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    ///
+    /// The parent holds three sentinels, each a dup of its own file with its own content
+    /// (`sentinel-A`, `sentinel-B`, `sentinel-C`), with close-on-exec clear, and the parent
+    /// reads each content back through its dup. The child, a `/bin/sh`, then tries `cat <&N` at
+    /// each sentinel's number. What this measures: no sentinel's content is readable at its own
+    /// number in the child, and descriptors 0, 1 and 2 are open there. Its limits: it does not
+    /// show that no sentinel object sits at some other number, and an empty read at a number
+    /// does not say whether that number is closed or holds another object.
+    #[test]
+    fn direct_helper_the_childs_sentinel_numbers_do_not_read_the_parents_inheritable_objects() {
+        use std::os::unix::fs::FileExt;
+
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        let contents = ["sentinel-A", "sentinel-B", "sentinel-C"];
+        let sentinels: Vec<File> = contents
+            .iter()
+            .map(|content| {
+                let path = base.join(format!("{content}.txt"));
+                std::fs::write(&path, content).unwrap();
+                let owned = File::open(&path).unwrap();
+                // While this test runs, a child that another test thread spawns can inherit these
+                // dups too. That is accepted: each is a read-only file in this test's own folder,
+                // and it closes when that child ends.
+                // SAFETY: `owned` stays open for the call; dup returns a new descriptor or -1.
+                let fd = unsafe { libc::dup(owned.as_raw_fd()) };
+                assert!(fd >= 0, "dup failed: {}", io::Error::last_os_error());
+                // SAFETY: `fd` is a new descriptor that only this test holds.
+                unsafe { File::from_raw_fd(fd) }
+            })
+            .collect();
+        for (sentinel, content) in sentinels.iter().zip(contents) {
+            // SAFETY: `sentinel` stays open for the call, which only reads its flags.
+            let flags = unsafe { libc::fcntl(sentinel.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, 0, "a dup is not close-on-exec");
+            let mut buf = vec![0u8; content.len()];
+            // A positioned read leaves the shared offset at 0 for the child's attempt.
+            sentinel.read_exact_at(&mut buf, 0).unwrap();
+            assert_eq!(
+                buf,
+                content.as_bytes(),
+                "the parent's dup holds its sentinel"
+            );
+        }
+        let mut script = vec![
+            "(exec 9<&0) && echo 'open 0'".to_string(),
+            "(exec 9>&1) && echo 'open 1'".to_string(),
+            "(exec 9>&2) && echo 'open 2'".to_string(),
+        ];
+        script.extend(
+            sentinels
+                .iter()
+                .map(|s| format!("(cat <&{}) 2>/dev/null", s.as_raw_fd())),
+        );
+        let (out, status) = run_in(&dir, &script.join("\n"));
+        let open: Vec<&str> = out.lines().filter(|l| l.starts_with("open ")).collect();
+        assert_eq!(open, ["open 0", "open 1", "open 2"], "whole output: {out}");
+        assert!(
+            !out.contains("sentinel-"),
+            "a sentinel reached the child: {out}"
+        );
+        // Only a normal exit is asserted: the last `cat` fails on its number, so the status is
+        // not zero.
+        assert!(libc::WIFEXITED(status), "status {status:#x}");
+        drop(sentinels);
+    }
+
+    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    ///
+    /// No signal is sent. The child, a `/bin/sh`, waits until the file `go` exists in its run
+    /// folder (at most about 60 s), then exits 0 by itself. So the parent, not a timer, decides
+    /// when the child ends, and the child is alive for both reads however loaded the machine is.
+    /// The parent reads the child's group twice: `getpgid(2)`, and the kernel's `pbi_pgid`
+    /// through `proc_pidinfo(PROC_PIDTBSDINFO)` with the same arguments the fixture runner uses.
+    /// Then it creates `go` and reaps the child before any assertion, so a failed one leaves no
+    /// child.
+    #[test]
+    fn direct_helper_the_child_leads_a_new_process_group_whose_id_is_its_pid() {
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).unwrap();
+        let wait_for_go = "i=0; while [ ! -e go ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i+1)); done; [ -e go ]";
+        let (reader, writer) = io::pipe().unwrap();
+        let pid = spawn_in(
+            &dir,
+            c"/bin/sh",
+            &sh(wait_for_go),
+            &minimal_env(),
+            writer.as_fd(),
+            writer.as_fd(),
+        )
+        .unwrap();
+        drop(writer);
+        // SAFETY: getpgid only reads the group of a child this test has not reaped yet.
+        let group = unsafe { libc::getpgid(pid) };
+        // SAFETY: getpgid(0) only reads this process's own group.
+        let ours = unsafe { libc::getpgid(0) };
+        // SAFETY: an all-zero proc_bsdinfo is a valid value of a C struct of integers and byte
+        // arrays; proc_pidinfo fills at most `size` bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: the buffer is live, writable and exactly `size` bytes long; the call only reads
+        // the unreaped child's record.
+        let got = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut info).cast(), size)
+        };
+        let released = std::fs::write(run.join("go"), "");
+        let status = reap(pid);
+        released.unwrap();
+        drop(reader);
+        assert_eq!(got, size, "proc_pidinfo answered {got} bytes");
+        assert_eq!(group, pid);
+        assert_eq!(
+            i64::from(info.pbi_pgid),
+            i64::from(pid),
+            "the kernel's group id"
+        );
+        assert_ne!(group, ours);
+        assert!(exited_zero(status), "status {status:#x}");
+    }
+
+    // SIGPIPE's disposition in the child is not measured here. Reading a child's ignored-signal
+    // set without signalling it needs `kinfo_proc` (`kp_proc.p_sigignore`) through
+    // `sysctl(KERN_PROC_PID)`. The pinned libc does not declare `kinfo_proc` or `extern_proc` for
+    // Apple (docs.rs for 0.2.186 on x86_64-apple-darwin has no page for either), `proc_bsdinfo`
+    // and `proc_taskallinfo` carry no signal set, and the struct is not declared by hand here.
+
+    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    #[test]
+    fn a_standard_descriptor_as_an_output_is_refused_before_any_child_exists() {
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        let (_reader, writer) = io::pipe().unwrap();
+        let stdout = io::stdout();
+        let stderr = io::stderr();
+        for (out, err) in [
+            (stdout.as_fd(), writer.as_fd()),
+            (writer.as_fd(), stderr.as_fd()),
+        ] {
+            match spawn_in(&dir, c"/bin/sh", &sh("exit 0"), &minimal_env(), out, err) {
+                Ok(pid) => {
+                    reap(pid);
+                    panic!("a spawn with a standard descriptor as an output made a child");
+                }
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+                    assert_eq!(
+                        e.to_string(),
+                        "a descriptor the spawn hands on is 0, 1 or 2"
+                    );
+                }
+            }
+        }
     }
 }
