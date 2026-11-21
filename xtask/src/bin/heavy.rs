@@ -144,6 +144,8 @@ with no . or .. part. The command runs only from that path, and never guesses th
 Every folder from / down to the install, heavy and pins.toml must be owned by root or this user,
 writable by no group or other user, carry no ACL entry that lets anyone change it, and lie on a
 volume that keeps ownership; heavy and pins.toml must also be regular files with one link.
+Right before it starts serve-fixture, it walks the whole chain from / again and checks heavy's
+bytes against the digest again; a failure there starts nothing and ends the run UNRESOLVED.
 The command takes no other flag, hash or config, and refuses anything else by name.
 
 It only reads the reservation: it never writes, renames or removes it, on any exit. The slot

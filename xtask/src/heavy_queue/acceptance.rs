@@ -1315,11 +1315,12 @@ impl Live {
         // A pinned install is walked again here, as close to the spawn as it can be. This proves
         // its bytes only at the moment of the hash: the system cannot run an open handle, so the
         // spawn names the path again.
-        let rechecked = match (&self.install_root, &self.heavy_sha256) {
-            (Some(root), Some(pinned)) => recheck_install(root, pinned, &self.heavy, &RealSys),
-            (None, None) => Ok(()),
-            _ => Err("the pinned install names only one of its root and its digest".to_string()),
-        };
+        let rechecked = recheck_before_spawn(
+            self.install_root.as_deref(),
+            self.heavy_sha256.as_deref(),
+            &self.heavy,
+            &RealSys,
+        );
         if let Err(e) = rechecked {
             reasons.push(format!("not launched: {e}"));
             return false;
@@ -1738,11 +1739,32 @@ fn pins_refused(e: String) -> String {
 /// acl_entry_t *entry_p)` (line 160), `int acl_get_perm_np(acl_permset_t permset_d, acl_perm_t
 /// perm)` (line 171), `int acl_get_permset(acl_entry_t entry_d, acl_permset_t *permset_p)` (line
 /// 172), `int acl_get_tag_type(acl_entry_t entry_d, acl_tag_t *tag_type_p)` (line 190) and
-/// `acl_t acl_get_fd(int fd)` (line 196). `acl_t`, `acl_entry_t` and `acl_permset_t` are pointers
-/// to opaque structs (lines 142-144), so each is a `*mut c_void` here; `acl_tag_t` and
-/// `acl_perm_t` are C enums of non-negative values, the size of an `int`.
+/// `acl_t acl_get_fd_np(int fd, acl_type_t type)` (line 197). `acl_t`, `acl_entry_t`,
+/// `acl_permset_t` and `acl_flagset_t` are pointers to opaque structs (lines 142-145), so each is
+/// a `*mut c_void` here; `acl_tag_t`, `acl_perm_t`, `acl_type_t` and `acl_flag_t` are C enums of
+/// non-negative values, the size of an `int`.
+///
+/// The unit cases alone also call `acl_init(int count)` (line 153), `acl_create_entry(acl_t
+/// *acl_p, acl_entry_t *entry_p)` (line 157), `acl_add_perm(acl_permset_t permset_d, acl_perm_t
+/// perm)` (line 167), `acl_clear_perms(acl_permset_t permset_d)` (line 169),
+/// `acl_set_permset(acl_entry_t entry_d, acl_permset_t permset_d)` (line 173),
+/// `acl_add_flag_np(acl_flagset_t flagset_d, acl_flag_t flag)` (line 181),
+/// `acl_get_flag_np(acl_flagset_t flagset_d, acl_flag_t flag)` (line 184),
+/// `acl_get_flagset_np(void *obj_p, acl_flagset_t *flagset_p)` (line 185),
+/// `acl_set_flagset_np(void *obj_p, acl_flagset_t flagset_d)` (line 186),
+/// `acl_set_qualifier(acl_entry_t entry_d, const void *tag_qualifier_p)` (line 191),
+/// `acl_set_tag_type(acl_entry_t entry_d, acl_tag_t tag_type)` (line 192) and `acl_set_fd(int fd,
+/// acl_t acl)` (line 200), each returning 0 or -1 with `errno` set except `acl_init` (NULL with
+/// `errno` set) and `acl_get_flag_np` (1, 0 or -1). They build entries one call at a time, since
+/// acl_from_text(3) in the SDK states that the extended text form differs from POSIX.1e and does
+/// not document it. `usr/include/membership.h` declares `int mbr_identifier_to_uuid(int id_type,
+/// const void *identifier, size_t identifier_size, uuid_t uu)` (line 170), which returns 0 or an
+/// errno value; `uuid_t` is `unsigned char[16]` (`sys/_types.h` line 89), passed as a pointer.
 mod acl_sdk {
     use libc::{c_int, c_void};
+
+    /// `ACL_TYPE_EXTENDED` (line 102): the one ACL type macOS supports, asked for by name.
+    pub(super) const TYPE_EXTENDED: c_int = 0x0000_0100;
 
     /// `ACL_FIRST_ENTRY` and `ACL_NEXT_ENTRY` (lines 119-120): the entry ids that start and go on
     /// with a walk of an ACL's entries.
@@ -1756,8 +1778,8 @@ mod acl_sdk {
     pub(super) const MAX_ENTRIES: usize = 128;
 
     unsafe extern "C" {
-        /// The extended ACL of `fd`, or NULL with `errno` set; `ENOENT` means it has none.
-        pub(super) fn acl_get_fd(fd: c_int) -> *mut c_void;
+        /// The ACL of type `type_` of `fd`, or NULL with `errno` set; `ENOENT` means it has none.
+        pub(super) fn acl_get_fd_np(fd: c_int, type_: c_int) -> *mut c_void;
         /// Frees what an ACL call gave; 0, or -1 with `errno` set.
         pub(super) fn acl_free(obj_p: *mut c_void) -> c_int;
         /// The entry `entry_id` of `acl` in `entry_p`; 0, or -1 with `errno` set, `EINVAL` past
@@ -1773,7 +1795,71 @@ mod acl_sdk {
         pub(super) fn acl_get_permset(entry_d: *mut c_void, permset_p: *mut *mut c_void) -> c_int;
         /// 1 when `permset_d` holds `perm`, 0 when not, -1 with `errno` set.
         pub(super) fn acl_get_perm_np(permset_d: *mut c_void, perm: c_int) -> c_int;
+        /// A new ACL with room for `count` entries and none in it.
+        #[cfg(test)]
+        pub(super) fn acl_init(count: c_int) -> *mut c_void;
+        /// A new entry at the end of `*acl_p`, which it may move.
+        #[cfg(test)]
+        pub(super) fn acl_create_entry(acl_p: *mut *mut c_void, entry_p: *mut *mut c_void)
+        -> c_int;
+        /// Sets the tag of `entry_d`.
+        #[cfg(test)]
+        pub(super) fn acl_set_tag_type(entry_d: *mut c_void, tag_type: c_int) -> c_int;
+        /// Sets the qualifier of `entry_d` to the 16-byte GUID at `tag_qualifier_p`.
+        #[cfg(test)]
+        pub(super) fn acl_set_qualifier(
+            entry_d: *mut c_void,
+            tag_qualifier_p: *const c_void,
+        ) -> c_int;
+        /// Empties `permset_d`.
+        #[cfg(test)]
+        pub(super) fn acl_clear_perms(permset_d: *mut c_void) -> c_int;
+        /// Adds `perm` to `permset_d`.
+        #[cfg(test)]
+        pub(super) fn acl_add_perm(permset_d: *mut c_void, perm: c_int) -> c_int;
+        /// Gives `entry_d` the permissions of `permset_d`.
+        #[cfg(test)]
+        pub(super) fn acl_set_permset(entry_d: *mut c_void, permset_d: *mut c_void) -> c_int;
+        /// Replaces the extended ACL of `fd` with `acl`.
+        #[cfg(test)]
+        pub(super) fn acl_set_fd(fd: c_int, acl: *mut c_void) -> c_int;
+        /// The flag set of the entry or ACL `obj_p` in `flagset_p`.
+        #[cfg(test)]
+        pub(super) fn acl_get_flagset_np(obj_p: *mut c_void, flagset_p: *mut *mut c_void) -> c_int;
+        /// 1 when `flagset_d` holds `flag`, 0 when not, -1 with `errno` set.
+        #[cfg(test)]
+        pub(super) fn acl_get_flag_np(flagset_d: *mut c_void, flag: c_int) -> c_int;
+        /// Adds `flag` to `flagset_d`.
+        #[cfg(test)]
+        pub(super) fn acl_add_flag_np(flagset_d: *mut c_void, flag: c_int) -> c_int;
+        /// Gives the entry or ACL `obj_p` the flags of `flagset_d`.
+        #[cfg(test)]
+        pub(super) fn acl_set_flagset_np(obj_p: *mut c_void, flagset_d: *mut c_void) -> c_int;
+        /// The UUID of the identifier `identifier` of type `id_type` in `uu`; 0 or an errno value.
+        #[cfg(test)]
+        pub(super) fn mbr_identifier_to_uuid(
+            id_type: c_int,
+            identifier: *const c_void,
+            identifier_size: libc::size_t,
+            uu: *mut u8,
+        ) -> c_int;
     }
+
+    /// `ACL_READ_DATA` and `ACL_WRITE_DATA` (`__DARWIN_ACL_READ_DATA` and
+    /// `__DARWIN_ACL_WRITE_DATA`, lines 33 and 35).
+    #[cfg(test)]
+    pub(super) const READ_DATA: c_int = 1 << 1;
+    #[cfg(test)]
+    pub(super) const WRITE_DATA: c_int = 1 << 2;
+    /// `ACL_ENTRY_FILE_INHERIT` and `ACL_ENTRY_DIRECTORY_INHERIT` (lines 56-57): an entry that new
+    /// files or folders inside take on.
+    #[cfg(test)]
+    pub(super) const ENTRY_FILE_INHERIT: c_int = 1 << 5;
+    #[cfg(test)]
+    pub(super) const ENTRY_DIRECTORY_INHERIT: c_int = 1 << 6;
+    /// `ID_TYPE_GROUPNAME` (`membership.h` line 62): the identifier is a NUL-terminated group name.
+    #[cfg(test)]
+    pub(super) const ID_TYPE_GROUPNAME: c_int = 5;
 }
 
 /// Each ACL permission that lets someone change a part of the install chain, with its name, by
@@ -1793,6 +1879,14 @@ const ACL_CHANGES: [(libc::c_int, &str); 8] = [
 /// `MNT_IGNORE_OWNERSHIP` as `statfs.f_flags` carries it: a volume that ignores ownership, so an
 /// owner proves nothing on it.
 const IGNORE_OWNERSHIP: u32 = libc::MNT_IGNORE_OWNERSHIP.cast_unsigned();
+// The macOS SDK's `usr/include/sys/mount.h` (MacOSX27.2.sdk) defines `MNT_IGNORE_OWNERSHIP` as
+// 0x00200000 (line 229); the build fails if libc ever gives another value.
+const _: () = assert!(libc::MNT_IGNORE_OWNERSHIP == 0x0020_0000);
+
+/// `O_SEARCH`, `O_EXEC | O_DIRECTORY` with `O_EXEC` 0x40000000, by the macOS SDK's
+/// `usr/include/sys/fcntl.h` (MacOSX27.2.sdk, lines 163-164): a folder opened for search alone, so
+/// a part the walk may pass but not list, such as mode 0711, still opens.
+const O_SEARCH: libc::c_int = 0x4000_0000 | libc::O_DIRECTORY;
 
 /// Whether an ACL entry allows or denies what it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1828,7 +1922,7 @@ struct AclFree(*mut libc::c_void);
 
 impl Drop for AclFree {
     fn drop(&mut self) {
-        // SAFETY: the pointer came from acl_get_fd, is not NULL, and is freed only here. A failed
+        // SAFETY: the pointer came from an ACL call, is not NULL, and is freed only here. A failed
         // free leaks only this process's memory, so its result is not read.
         unsafe {
             acl_sdk::acl_free(self.0);
@@ -1859,7 +1953,7 @@ impl ChainSys for RealSys {
 
     fn acl(&self, fd: BorrowedFd<'_>, _part: &Path) -> std::io::Result<Vec<AclEntry>> {
         // SAFETY: `fd` stays open for the call. The declaration states its ABI.
-        let acl = unsafe { acl_sdk::acl_get_fd(fd.as_raw_fd()) };
+        let acl = unsafe { acl_sdk::acl_get_fd_np(fd.as_raw_fd(), acl_sdk::TYPE_EXTENDED) };
         if acl.is_null() {
             let e = std::io::Error::last_os_error();
             return if e.raw_os_error() == Some(libc::ENOENT) {
@@ -2001,15 +2095,10 @@ fn check_part(
     Ok(())
 }
 
-/// `/`, opened as a folder.
+/// `/`, opened as a folder for search.
 fn open_top() -> Result<OwnedFd, String> {
     // SAFETY: the path is NUL-terminated. No flag creates a file, so open reads no mode argument.
-    let fd = unsafe {
-        libc::open(
-            c"/".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+    let fd = unsafe { libc::open(c"/".as_ptr(), O_SEARCH | libc::O_CLOEXEC) };
     if fd == -1 {
         return Err(format!(
             "/ cannot be opened: {}",
@@ -2020,11 +2109,12 @@ fn open_top() -> Result<OwnedFd, String> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// The folder `name` of the open folder `parent`, shown as `shown`, opened following no link.
+/// The folder `name` of the open folder `parent`, shown as `shown`, opened for search following no
+/// link.
 fn open_folder_at(parent: BorrowedFd<'_>, name: &OsStr, shown: &Path) -> Result<OwnedFd, String> {
     let c_name = CString::new(name.as_bytes())
         .map_err(|_| format!("{} holds a NUL byte", shown.display()))?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = O_SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `c_name` is NUL-terminated and `parent` stays open for the call. No flag creates a
     // file, so openat reads no mode argument.
     let fd = unsafe { libc::openat(parent.as_raw_fd(), c_name.as_ptr(), flags) };
@@ -2107,6 +2197,22 @@ fn recheck_install(
     let install = walk_install(root, pinned, sys)?;
     let found = sha256_of(&install.heavy, heavy)?;
     digest_is(heavy, &found, pinned)
+}
+
+/// The check right before the spawn: a pinned install, with both its root and its digest, is
+/// walked again by [`recheck_install`]; a run with neither, the test target's, has nothing to
+/// walk; a plan that names only one of them is refused, since it cannot be checked.
+fn recheck_before_spawn(
+    install_root: Option<&Path>,
+    pinned: Option<&str>,
+    heavy: &Path,
+    sys: &dyn ChainSys,
+) -> Result<(), String> {
+    match (install_root, pinned) {
+        (Some(root), Some(pinned)) => recheck_install(root, pinned, heavy, sys),
+        (None, None) => Ok(()),
+        _ => Err("the pinned install names only one of its root and its digest".to_string()),
+    }
 }
 
 /// The digest folder of `exe`, a canonical path: exactly `<root>/<64 hex digits>/heavy`. Gives the
@@ -2433,6 +2539,7 @@ mod tests {
     //! no built binary, no variable and no real slot. The cases that run the built `heavy` live in
     //! `xtask/tests/heavy_serve_fixture.rs`.
 
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2440,7 +2547,8 @@ mod tests {
 
     /// A folder of a case's own in the system's temporary folder, made and removed through
     /// [`Scratch`], which refuses every real slot of the build volume. A case that panics keeps it
-    /// and names it.
+    /// and names it. The temporary folder is checked once, before the first case folder, since
+    /// every case reads modes, owners and ACLs of what it makes there.
     struct TestDirs {
         guard: Scratch,
         path: PathBuf,
@@ -2453,6 +2561,8 @@ mod tests {
             let temp = std::env::temp_dir()
                 .canonicalize()
                 .map_err(|e| format!("cannot resolve the temporary folder: {e}"))?;
+            static FITS: OnceLock<Result<(), String>> = OnceLock::new();
+            FITS.get_or_init(|| temp_fits(&temp)).clone()?;
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
@@ -2484,6 +2594,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Ok when the temporary folder `temp` suits the cases: its volume keeps ownership, so the
+    /// owners the cases read mean something, and it has no inheritable ALLOW ACL entry, which every
+    /// file and folder a case makes would take on.
+    fn temp_fits(temp: &Path) -> Result<(), String> {
+        let shown = temp.display();
+        let folder = File::open(temp)
+            .map_err(|e| format!("the temporary folder {shown} cannot be opened: {e}"))?;
+        let flags = RealSys
+            .mount_flags(folder.as_fd(), temp)
+            .map_err(|e| format!("the volume of {shown} cannot be read: {e}"))?;
+        if flags & IGNORE_OWNERSHIP != 0 {
+            return Err(format!(
+                "the temporary folder {shown} lies on a volume that ignores ownership, so the \
+                 cases' owner checks prove nothing there; set TMPDIR to a folder on a volume \
+                 that keeps ownership"
+            ));
+        }
+        let inherits = inheritable_allow(folder.as_fd())
+            .map_err(|e| format!("the ACL of {shown} cannot be read: {e}"))?;
+        if inherits {
+            return Err(format!(
+                "the temporary folder {shown} has an inheritable ALLOW ACL entry, which every \
+                 file a case makes would carry; set TMPDIR to a folder without one"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the extended ACL of `fd` holds an ALLOW entry that new files or folders inside take
+    /// on. No ACL (`ENOENT`) holds none; any other failed query is an error.
+    fn inheritable_allow(fd: BorrowedFd<'_>) -> std::io::Result<bool> {
+        // SAFETY: `fd` stays open for the call. The declaration states its ABI.
+        let acl = unsafe { acl_sdk::acl_get_fd_np(fd.as_raw_fd(), acl_sdk::TYPE_EXTENDED) };
+        if acl.is_null() {
+            let e = std::io::Error::last_os_error();
+            return if e.raw_os_error() == Some(libc::ENOENT) {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        let _freed = AclFree(acl);
+        let mut which = acl_sdk::FIRST_ENTRY;
+        for _ in 0..=acl_sdk::MAX_ENTRIES {
+            let mut entry: *mut libc::c_void = std::ptr::null_mut();
+            // SAFETY: `acl` stays valid until `_freed` drops, and `entry` has room for one
+            // pointer.
+            if unsafe { acl_sdk::acl_get_entry(acl, which, &mut entry) } == -1 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() == Some(libc::EINVAL) {
+                    return Ok(false);
+                }
+                return Err(e);
+            }
+            which = acl_sdk::NEXT_ENTRY;
+            let mut tag: libc::c_int = 0;
+            // SAFETY: `entry` came from acl_get_entry on the live `acl`; `tag` has room for
+            // one `acl_tag_t`.
+            if unsafe { acl_sdk::acl_get_tag_type(entry, &mut tag) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if tag != acl_sdk::EXTENDED_ALLOW {
+                continue;
+            }
+            let mut flagset: *mut libc::c_void = std::ptr::null_mut();
+            // SAFETY: as above; `flagset` has room for one pointer.
+            if unsafe { acl_sdk::acl_get_flagset_np(entry, &mut flagset) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            for flag in [
+                acl_sdk::ENTRY_FILE_INHERIT,
+                acl_sdk::ENTRY_DIRECTORY_INHERIT,
+            ] {
+                // SAFETY: `flagset` came from acl_get_flagset_np on the live `acl`.
+                match unsafe { acl_sdk::acl_get_flag_np(flagset, flag) } {
+                    0 => {}
+                    held if held > 0 => return Ok(true),
+                    _ => return Err(std::io::Error::last_os_error()),
+                }
+            }
+        }
+        Err(std::io::Error::other(format!(
+            "the ACL has more than {} entries",
+            acl_sdk::MAX_ENTRIES
+        )))
     }
 
     /// A stand-in volume in a scratch folder, with a stand-in reservation holding `line`.
@@ -3819,5 +4016,372 @@ mod tests {
             assert_eq!(intent.get("test_pid"), None);
             assert_eq!(intent.get("test_start_time"), None);
         }
+    }
+
+    #[test]
+    fn the_spawn_recheck_walks_a_pin_passes_no_pin_and_refuses_half_a_pin() {
+        let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let hex = folder_hex(&exe);
+        recheck_before_spawn(Some(root.as_path()), Some(hex.as_str()), &exe, &sys).unwrap();
+        // The pinned arm walks for real: no install lies under another digest.
+        let other = "d".repeat(64);
+        let wrong = recheck_before_spawn(Some(root.as_path()), Some(other.as_str()), &exe, &sys);
+        let err = wrong.unwrap_err();
+        assert!(err.contains("cannot be opened"), "{err}");
+
+        // A run with no pin walks nothing, so even a heavy that is not there passes.
+        recheck_before_spawn(None, None, Path::new("/nowhere/heavy"), &sys).unwrap();
+
+        // Half a pin cannot be checked, so it is refused.
+        for (named_root, pinned) in [(Some(root.as_path()), None), (None, Some(hex.as_str()))] {
+            let err = recheck_before_spawn(named_root, pinned, &exe, &sys).unwrap_err();
+            assert_eq!(
+                err,
+                "the pinned install names only one of its root and its digest"
+            );
+        }
+    }
+
+    /// Gives `path` the mode 0755 that [`stand_in_install`] set when it drops, also after a failed
+    /// assert, so a case that takes a read bit away still leaves a folder that can be removed.
+    struct ModeBack<'a> {
+        guard: &'a Scratch,
+        path: PathBuf,
+    }
+
+    impl Drop for ModeBack<'_> {
+        fn drop(&mut self) {
+            if let Err(e) = self.guard.set_mode(&self.path, 0o755) {
+                let _ = writeln!(std::io::stderr(), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_walk_passes_a_folder_it_may_search_but_not_list() {
+        let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let hex = folder_hex(&exe);
+        let back = ModeBack {
+            guard: &scratch.guard,
+            path: exe.parent().unwrap().to_path_buf(),
+        };
+        // Search and write for the owner, no read for anyone, no write for group or others: the
+        // walk opens the folder for search, so the missing read bit does not refuse it.
+        scratch.guard.set_mode(&back.path, 0o311).unwrap();
+        let install = walk_install(&root, &hex, &sys).unwrap();
+        assert_eq!(sha256_of(&install.heavy, &exe).unwrap(), hex);
+        recheck_install(&root, &hex, &exe, &sys).unwrap();
+    }
+
+    /// A private 0700 folder the case makes under [`TestDirs`], with its open handle. Dropping it
+    /// sets an empty ACL on the folder and removes it, also after a failed assert, so no ACL it set
+    /// outlives the case.
+    struct InheritFixture<'a> {
+        guard: &'a Scratch,
+        folder: PathBuf,
+        handle: File,
+    }
+
+    impl<'a> InheritFixture<'a> {
+        fn new(scratch: &'a TestDirs) -> Result<Self, String> {
+            let folder = scratch.path.join("acl-inherit-fixture");
+            scratch.guard.create_dir(&folder)?;
+            let opened = scratch.guard.set_mode(&folder, 0o700).and_then(|()| {
+                File::open(&folder).map_err(|e| format!("cannot open {}: {e}", folder.display()))
+            });
+            match opened {
+                Ok(handle) => Ok(Self {
+                    guard: &scratch.guard,
+                    folder,
+                    handle,
+                }),
+                Err(e) => {
+                    if let Err(left) = scratch.guard.remove_dir(&folder) {
+                        return Err(format!("{e}; {left}"));
+                    }
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    impl Drop for InheritFixture<'_> {
+        fn drop(&mut self) {
+            let cleared = set_acl(&self.handle, None);
+            let removed = self.guard.remove_dir(&self.folder);
+            for e in [cleared, removed].into_iter().filter_map(Result::err) {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "the ACL fixture {}: {e}",
+                    self.folder.display()
+                );
+            }
+        }
+    }
+
+    // The other arm of `temp_fits`, a volume that ignores ownership, cannot be made on owned
+    // scratch, so no case reaches it.
+    #[test]
+    fn the_temp_folder_check_refuses_only_an_inheritable_allow_entry() {
+        let scratch = TestDirs::new().unwrap();
+        let fixture = InheritFixture::new(&scratch)
+            .unwrap_or_else(|e| panic!("the ACL fixture cannot be made: {e}"));
+        let folder = fixture.folder.clone();
+
+        // No ACL: the folder suits the cases.
+        temp_fits(&folder).unwrap();
+
+        // An ALLOW entry that new files take on, even one that grants only read: refused.
+        set_acl_entry(
+            &fixture.handle,
+            Some((acl_sdk::EXTENDED_ALLOW, acl_sdk::READ_DATA)),
+            Some(acl_sdk::ENTRY_FILE_INHERIT),
+        )
+        .unwrap();
+        let err = temp_fits(&folder).unwrap_err();
+        assert!(err.contains("has an inheritable ALLOW ACL entry"), "{err}");
+
+        // The same entry on the folder alone: nothing inside takes it on, so it passes.
+        set_acl(
+            &fixture.handle,
+            Some((acl_sdk::EXTENDED_ALLOW, acl_sdk::READ_DATA)),
+        )
+        .unwrap();
+        temp_fits(&folder).unwrap();
+
+        // An inheritable DENY entry grants nothing: passes.
+        set_acl_entry(
+            &fixture.handle,
+            Some((acl_sdk::EXTENDED_DENY, acl_sdk::WRITE_DATA)),
+            Some(acl_sdk::ENTRY_DIRECTORY_INHERIT),
+        )
+        .unwrap();
+        temp_fits(&folder).unwrap();
+
+        drop(fixture);
+        assert!(!folder.exists(), "{} is left", folder.display());
+    }
+
+    /// A regular file the case makes, alone in a private 0700 folder of its own under
+    /// [`TestDirs`], with its open handle. Dropping it sets an empty ACL on the file, then removes
+    /// the file and the folder, also after a failed assert, so no ACL it set outlives the case.
+    struct AclFixture<'a> {
+        guard: &'a Scratch,
+        folder: PathBuf,
+        path: PathBuf,
+        file: File,
+    }
+
+    impl<'a> AclFixture<'a> {
+        fn new(scratch: &'a TestDirs) -> Result<Self, String> {
+            let folder = scratch.path.join("acl-fixture");
+            let path = folder.join("file");
+            scratch.guard.create_dir(&folder)?;
+            let made = scratch
+                .guard
+                .set_mode(&folder, 0o700)
+                .and_then(|()| scratch.guard.create_new(&path));
+            match made {
+                Ok(file) => Ok(Self {
+                    guard: &scratch.guard,
+                    folder,
+                    path,
+                    file,
+                }),
+                Err(e) => {
+                    if let Err(left) = scratch.guard.remove_tree(&folder) {
+                        return Err(format!("{e}; {left}"));
+                    }
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    impl Drop for AclFixture<'_> {
+        fn drop(&mut self) {
+            let cleared = set_acl(&self.file, None);
+            let removed = self
+                .guard
+                .remove_file(&self.path)
+                .and_then(|()| self.guard.remove_dir(&self.folder));
+            for e in [cleared, removed].into_iter().filter_map(Result::err) {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "the ACL fixture {}: {e}",
+                    self.folder.display()
+                );
+            }
+        }
+    }
+
+    /// Replaces the extended ACL of `file` with one entry of the tag and permission `entry` names
+    /// for the group everyone, or with an empty ACL when `entry` is `None`.
+    fn set_acl(file: &File, entry: Option<(libc::c_int, libc::c_int)>) -> Result<(), String> {
+        set_acl_entry(file, entry, None)
+    }
+
+    /// As [`set_acl`], with the entry flag `flag` set on the entry when both are given.
+    fn set_acl_entry(
+        file: &File,
+        entry: Option<(libc::c_int, libc::c_int)>,
+        flag: Option<libc::c_int>,
+    ) -> Result<(), String> {
+        let failed = |call: &str| format!("{call} failed: {}", std::io::Error::last_os_error());
+        // SAFETY: acl_init takes a count and returns a new ACL or NULL.
+        let acl = unsafe { acl_sdk::acl_init(i32::from(entry.is_some())) };
+        if acl.is_null() {
+            return Err(failed("acl_init"));
+        }
+        let mut acl = AclFree(acl);
+        if let Some((tag, perm)) = entry {
+            let mut everyone = [0_u8; 16];
+            let name = c"everyone";
+            // SAFETY: `name` is NUL-terminated with `count_bytes()` bytes before the NUL, and
+            // `everyone` has room for one `uuid_t`.
+            let found = unsafe {
+                acl_sdk::mbr_identifier_to_uuid(
+                    acl_sdk::ID_TYPE_GROUPNAME,
+                    name.as_ptr().cast(),
+                    name.count_bytes(),
+                    everyone.as_mut_ptr(),
+                )
+            };
+            if found != 0 {
+                return Err(format!(
+                    "the UUID of the group everyone cannot be read: {}",
+                    std::io::Error::from_raw_os_error(found)
+                ));
+            }
+            let mut made: *mut libc::c_void = std::ptr::null_mut();
+            // SAFETY: `acl.0` is a live ACL, which acl_create_entry may move; the guard frees
+            // whatever it leaves there.
+            if unsafe { acl_sdk::acl_create_entry(&mut acl.0, &mut made) } == -1 {
+                return Err(failed("acl_create_entry"));
+            }
+            // SAFETY: `made` is a live entry of `acl.0`.
+            if unsafe { acl_sdk::acl_set_tag_type(made, tag) } == -1 {
+                return Err(failed("acl_set_tag_type"));
+            }
+            // SAFETY: as above; `everyone` holds the 16 bytes of one GUID.
+            if unsafe { acl_sdk::acl_set_qualifier(made, everyone.as_ptr().cast()) } == -1 {
+                return Err(failed("acl_set_qualifier"));
+            }
+            let mut permset: *mut libc::c_void = std::ptr::null_mut();
+            // SAFETY: as above; `permset` has room for one pointer.
+            if unsafe { acl_sdk::acl_get_permset(made, &mut permset) } == -1 {
+                return Err(failed("acl_get_permset"));
+            }
+            // SAFETY: `permset` came from acl_get_permset on the live entry.
+            if unsafe { acl_sdk::acl_clear_perms(permset) } == -1 {
+                return Err(failed("acl_clear_perms"));
+            }
+            // SAFETY: as above.
+            if unsafe { acl_sdk::acl_add_perm(permset, perm) } == -1 {
+                return Err(failed("acl_add_perm"));
+            }
+            // SAFETY: as above.
+            if unsafe { acl_sdk::acl_set_permset(made, permset) } == -1 {
+                return Err(failed("acl_set_permset"));
+            }
+            if let Some(flag) = flag {
+                let mut flagset: *mut libc::c_void = std::ptr::null_mut();
+                // SAFETY: `made` is a live entry of `acl.0`; `flagset` has room for one pointer.
+                if unsafe { acl_sdk::acl_get_flagset_np(made, &mut flagset) } == -1 {
+                    return Err(failed("acl_get_flagset_np"));
+                }
+                // SAFETY: `flagset` came from acl_get_flagset_np on the live entry.
+                if unsafe { acl_sdk::acl_add_flag_np(flagset, flag) } == -1 {
+                    return Err(failed("acl_add_flag_np"));
+                }
+                // SAFETY: as above.
+                if unsafe { acl_sdk::acl_set_flagset_np(made, flagset) } == -1 {
+                    return Err(failed("acl_set_flagset_np"));
+                }
+            }
+        }
+        // SAFETY: `file` stays open for the call, and `acl.0` is a live ACL.
+        if unsafe { acl_sdk::acl_set_fd(file.as_raw_fd(), acl.0) } == -1 {
+            return Err(failed("acl_set_fd"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_real_acl_query_reads_none_and_the_check_refuses_only_an_allow_that_changes() {
+        let scratch = TestDirs::new().unwrap();
+        let fixture = AclFixture::new(&scratch)
+            .unwrap_or_else(|e| panic!("the ACL fixture cannot be made: {e}"));
+        let fd = fixture.file.as_fd();
+        let path = fixture.path.as_path();
+        let write = acl_sdk::WRITE_DATA.cast_unsigned();
+
+        // A file with no ACL: the query gives ENOENT on this Mac, read as no entries.
+        let none = RealSys
+            .acl(fd, path)
+            .unwrap_or_else(|e| panic!("the ACL of a file with none cannot be read: {e}"));
+        assert_eq!(none, Vec::new());
+        check_part(&RealSys, fd, path, Part::File).unwrap();
+
+        // Everyone may write: refused.
+        set_acl(
+            &fixture.file,
+            Some((acl_sdk::EXTENDED_ALLOW, acl_sdk::WRITE_DATA)),
+        )
+        .unwrap();
+        assert_eq!(
+            RealSys.acl(fd, path).unwrap(),
+            vec![AclEntry {
+                tag: AclTag::Allow,
+                changes: write,
+            }]
+        );
+        let err = check_part(&RealSys, fd, path, Part::File).unwrap_err();
+        assert!(
+            err.contains("has an ACL entry that allows a change (write or add_file)"),
+            "{err}"
+        );
+
+        // Everyone is denied write: passes.
+        set_acl(
+            &fixture.file,
+            Some((acl_sdk::EXTENDED_DENY, acl_sdk::WRITE_DATA)),
+        )
+        .unwrap();
+        assert_eq!(
+            RealSys.acl(fd, path).unwrap(),
+            vec![AclEntry {
+                tag: AclTag::Deny,
+                changes: write,
+            }]
+        );
+        check_part(&RealSys, fd, path, Part::File).unwrap();
+
+        // Everyone may read: no change, so it passes.
+        set_acl(
+            &fixture.file,
+            Some((acl_sdk::EXTENDED_ALLOW, acl_sdk::READ_DATA)),
+        )
+        .unwrap();
+        assert_eq!(
+            RealSys.acl(fd, path).unwrap(),
+            vec![AclEntry {
+                tag: AclTag::Allow,
+                changes: 0,
+            }]
+        );
+        check_part(&RealSys, fd, path, Part::File).unwrap();
+
+        let folder = fixture.folder.clone();
+        drop(fixture);
+        assert!(!folder.exists(), "{} is left", folder.display());
     }
 }
