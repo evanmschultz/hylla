@@ -28,10 +28,12 @@ fn submit(service: &PrivateService, h: &Harness, holder: &str, key: &str) -> Run
     }
 }
 
-/// A runner whose start tells the test it began, then waits until the test lets it go.
+/// A runner whose start tells the test it began, then waits until the test lets it go, and then
+/// hands the start to `then` when one is given.
 struct HeldStart {
     began: Mutex<mpsc::Sender<RunId>>,
     go: Mutex<mpsc::Receiver<()>>,
+    then: Option<Arc<dyn Runner>>,
 }
 
 impl Runner for HeldStart {
@@ -39,9 +41,34 @@ impl Runner for HeldStart {
         let _ = self.began.lock().unwrap().send(run.id);
         // Bounded, so a test that fails never leaves the scheduler in the start.
         let _ = self.go.lock().unwrap().recv_timeout(PATIENCE);
-        // Stopping, so the run is left to the next start's recovery.
-        drop(done);
-        Ok(())
+        match &self.then {
+            Some(then) => then.start(run, done),
+            None => {
+                // Stopping, so the run is left to the next start's recovery.
+                drop(done);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The gates a test holds its fakes on, and the stopper it spawned. Dropped, it lets every gate
+/// go and joins the stopper, so a failing assert ends the test instead of hanging the service's
+/// stop behind a fake still held.
+struct LetGo {
+    take: Option<mpsc::Sender<()>>,
+    start: Option<mpsc::Sender<()>>,
+    stopper: Option<JoinHandle<()>>,
+}
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        // A dropped sender ends the fake's wait at once.
+        drop(self.take.take());
+        drop(self.start.take());
+        if let Some(stopper) = self.stopper.take() {
+            let _ = stopper.join();
+        }
     }
 }
 
@@ -112,37 +139,55 @@ fn without_a_stop_the_same_held_read_goes_on_to_its_start() {
 #[test]
 fn a_stop_waits_for_a_start_decision_under_way_and_names_the_start_it_decided() {
     let h = Harness::unstarted(&["ada"]);
-    let (began_tx, began) = mpsc::channel();
-    let (go, go_rx) = mpsc::channel();
+    let (take_began_tx, take_began) = mpsc::channel();
+    let (take_go, take_go_rx) = mpsc::channel();
     let slots = Arc::new(HeldTake {
         busy: AtomicBool::new(true),
-        began: Mutex::new(began_tx),
-        go: Mutex::new(go_rx),
+        began: Mutex::new(take_began_tx),
+        go: Mutex::new(take_go_rx),
     });
+    // The start holds until the stopper has reported, so the start mark is still set when the
+    // stopper takes the lock; the harness runner then records the start.
+    let (start_began_tx, start_began) = mpsc::channel();
+    let (start_go, start_go_rx) = mpsc::channel();
     let mut parts = h.parts();
     parts.slots = Arc::clone(&slots) as Arc<dyn Slots>;
+    parts.runner = Arc::new(HeldStart {
+        began: Mutex::new(start_began_tx),
+        go: Mutex::new(start_go_rx),
+        then: Some(Arc::clone(&h.runner) as Arc<dyn Runner>),
+    });
     let mut service = start_private(parts).unwrap();
+    // Declared after the service, so it drops first and a failing assert still lets the
+    // scheduler and the stopper finish before the service stops.
+    let mut fakes = LetGo {
+        take: Some(take_go),
+        start: Some(start_go),
+        stopper: None,
+    };
     // Submitted while the head is held, so no connection waits on the lock the take keeps.
     let a = submit(&service, &h, "ada", "k1");
     slots.busy.store(false, Ordering::SeqCst);
-    began.recv_timeout(PATIENCE).unwrap();
+    take_began.recv_timeout(PATIENCE).unwrap();
 
     let shared = Arc::clone(&service.shared);
     let (stopped_tx, stopped) = mpsc::channel();
-    let stopper = thread::spawn(move || {
+    fakes.stopper = Some(thread::spawn(move || {
         let _ = stopped_tx.send(signal_stop(&shared));
-    });
+    }));
     assert!(
         stopped.recv_timeout(Duration::from_millis(200)).is_err(),
         "the stop did not wait for the take, which holds the service's lock"
     );
-    go.send(()).unwrap();
+    fakes.take.take().unwrap().send(()).unwrap();
+    assert_eq!(start_began.recv_timeout(PATIENCE).unwrap(), a);
     assert_eq!(
         stopped.recv_timeout(PATIENCE).unwrap(),
         Some(a),
         "the stop names the start decided before it"
     );
-    stopper.join().unwrap();
+    fakes.start.take().unwrap().send(()).unwrap();
+    fakes.stopper.take().unwrap().join().unwrap();
     service.stop(PATIENCE).unwrap();
     assert_eq!(
         h.runner.starts(),
@@ -196,6 +241,7 @@ fn a_start_in_flight_when_the_stop_times_out_leaves_the_stop_unresolved_and_name
     parts.runner = Arc::new(HeldStart {
         began: Mutex::new(began_tx),
         go: Mutex::new(go_rx),
+        then: None,
     });
     let mut service = start_private(parts).unwrap();
     let a = submit(&service, &h, "ada", "k1");
