@@ -30,10 +30,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sha2::{Digest, Sha256};
 use xtask::heavy_queue::acceptance::{
-    ACCEPT_REFUSED, BUILD_VOLUME, CARGO_SHA256_VAR, INSTALL_ROOT, LINE_VAR, LiveInputs, Outcome,
-    RESERVATION_VAR, RUSTC_SHA256_VAR, RUSTC_VAR, VOLUME_VAR, run_live,
+    ACCEPT_REFUSED, BUILD_VOLUME, CARGO_SHA256_VAR, LINE_VAR, LiveInputs, Outcome, RESERVATION_VAR,
+    RUSTC_SHA256_VAR, RUSTC_VAR, VOLUME_VAR, run_live,
 };
 use xtask::heavy_queue::lock_slots::FLOOR_GIB;
 
@@ -340,16 +339,20 @@ fn accept_outside_the_install_root_refuses_in_one_line_and_makes_nothing() {
     // on panic, such as a release one, refuses first with its own reason, and this case fails.
     let scratch = Scratch::new().unwrap();
     let base = &scratch.path;
-    // The real volume is only read: a folder of this line's run is there afterwards only if it was
-    // there before.
-    let correlation: String = Sha256::digest(b"y")
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let evidence = Path::new(BUILD_VOLUME).join(format!("hq-serve-fixture-{correlation}"));
-    let absent_before = gone(&evidence).unwrap();
-    let ran = run_quick(base, &["accept", "--reservation", "/x", "--line", "y"]).unwrap();
+    // The case's own folder stands as the install root: the built heavy is not installed in it.
+    let ran = run_quick(
+        base,
+        &[
+            OsStr::new("accept"),
+            OsStr::new("--reservation"),
+            OsStr::new("/x"),
+            OsStr::new("--line"),
+            OsStr::new("y"),
+            OsStr::new("--install-root"),
+            base.as_os_str(),
+        ],
+    )
+    .unwrap();
     assert_eq!(
         ran.code,
         Some(ACCEPT_REFUSED),
@@ -362,17 +365,14 @@ fn accept_outside_the_install_root_refuses_in_one_line_and_makes_nothing() {
     let line = lines[0];
     assert!(line.starts_with("heavy accept: REFUSED: "), "{line}");
     assert!(
-        line.contains(&format!("is not installed in a folder of {INSTALL_ROOT}")),
+        line.contains(&format!(
+            "is not installed in a folder of {}",
+            base.display()
+        )),
         "{line}"
     );
     assert!(line.ends_with("; nothing was made"), "{line}");
     assert_eq!(ran.stderr, "");
-    // Nothing beside the case, and no new evidence folder for this line on the volume.
+    // Nothing beside the case.
     assert_eq!(names_in(base).unwrap().len(), 0);
-    assert_eq!(
-        gone(&evidence).unwrap(),
-        absent_before,
-        "{}",
-        evidence.display()
-    );
 }

@@ -13,11 +13,12 @@
 //! runner's fixed offline job, then stops it ([`xtask::heavy_queue::demo`]). Its exit codes are
 //! its own: 0 for a passed run and a confirmed stop, 64 for a config refused, 1 for anything else.
 //!
-//! `accept --reservation <slot folder> --line <holder line>` is the operator's live acceptance of
-//! `serve-fixture` under orch's reservation ([`xtask::heavy_queue::acceptance::run_accept`]): it
-//! runs only as the pinned install orch made, takes its pins from that install, only reads the
-//! reservation and prints one final line. Its exit codes are its own: 0 for COMPLETED, 1 for
-//! UNRESOLVED, 64 for REFUSED.
+//! `accept --reservation <slot folder> --line <holder line> --install-root <absolute path>` is the
+//! operator's live acceptance of `serve-fixture` under orch's reservation
+//! ([`xtask::heavy_queue::acceptance::run_accept`]): orch prints the full command, the install
+//! root among it; it runs only as the pinned install orch made in that root, takes its pins from
+//! that install, only reads the reservation and prints one final line. Its exit codes are its
+//! own: 0 for COMPLETED, 1 for UNRESOLVED, 64 for REFUSED.
 //!
 //! Exit codes: a run's own code for an ok or failed run; 70 for a run that ended without one; 69
 //! for no service, or a service gone before the end; 75 for a result of a run not yet finished; 77
@@ -60,9 +61,10 @@ mod cli {
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
   serve
   serve-fixture --config <toml>     (no --socket; see serve-fixture --help)
-  accept --reservation <slot folder> --line <holder line>
+  accept --reservation <slot folder> --line <holder line> --install-root <absolute path>
                                     (no --socket; orch's live acceptance of serve-fixture under
-                                    a reservation it holds; see accept --help)
+                                    a reservation it holds; orch prints the full command; see
+                                    accept --help)
   submit --holder <h> --key <k> --checkout <abs> [--env K=V]... -- <program> [args...]
   run    --holder <h> --key <k> --checkout <abs> [--env K=V]... [--timeout S] [--json] -- <program> [args...]
   wait   <id> [--timeout S] [--json]
@@ -128,15 +130,20 @@ proving the exact run, its child's identity and its end, and that the lock still
 run's exact line; what cannot be proved stays held.";
 
     const ACCEPT_HELP: &str = "\
-usage: heavy accept --reservation <slot folder> --line <holder line>
+usage: heavy accept --reservation <slot folder> --line <holder line> --install-root <absolute path>
 
 The operator's live acceptance of serve-fixture: it runs heavy serve-fixture once, under the
 real admission checks, beside a builder slot orch holds, and checks what it did and left.
 
-Orch prepares everything first. Orch takes one builder slot by hand: --reservation is that slot's
-folder, exactly /Volumes/HyllaBuild/<fable-heavy-1.lock or fable-heavy-2.lock>, and --line is the
-exact line its holder file reads. Orch installs this heavy as
-/Volumes/HyllaBuild/hq-operator/<its SHA-256>/heavy, with pins.toml beside it; run that path.
+Orch prepares everything first and prints the full command; run it as printed. Orch takes one
+builder slot by hand: --reservation is that slot's folder, exactly
+/Volumes/HyllaBuild/<fable-heavy-1.lock or fable-heavy-2.lock>, and --line is the exact line its
+holder file reads. Orch installs this heavy as <install root>/<its SHA-256>/heavy, with pins.toml
+beside it, and --install-root names that root: an absolute path that is its own canonical path,
+with no . or .. part. The command runs only from that path, and never guesses the root from it.
+Every folder from / down to the install, heavy and pins.toml must be owned by root or this user,
+writable by no group or other user, carry no ACL entry that lets anyone change it, and lie on a
+volume that keeps ownership; heavy and pins.toml must also be regular files with one link.
 The command takes no other flag, hash or config, and refuses anything else by name.
 
 It only reads the reservation: it never writes, renames or removes it, on any exit. The slot
@@ -151,9 +158,9 @@ stdout's last line is the result, with its exit code:
       the run is not shown completed; each reason is on stderr before this line, and the folder
       keeps everything. Touch nothing and tell orch the folder.
   heavy accept: REFUSED: <why>; nothing was made           exit 64
-      a check failed before anything was made: this build's panic strategy, an argument, this
-      binary's install or pins, the build volume, the reservation, the gate's marker, free space,
-      the pinned toolchain, or an evidence folder of this line already there.
+      a check failed before anything was made: this build's panic strategy, an argument, the
+      install root, this binary's install or pins, the build volume, the reservation, the gate's
+      marker, free space, the pinned toolchain, or an evidence folder of this line already there.
 Any other exit code, or no final line of these three, means UNRESOLVED: touch nothing and tell
 orch.
 
@@ -214,9 +221,11 @@ folder's path (on stderr at the start).";
                     println!("{ACCEPT_HELP}");
                     return 0;
                 }
-                Ok(AcceptArgs::Run { reservation, line }) => {
-                    acceptance::run_accept(reservation, line)
-                }
+                Ok(AcceptArgs::Run {
+                    reservation,
+                    line,
+                    install_root,
+                }) => acceptance::run_accept(reservation, line, &install_root),
                 Err(why) => AcceptEnd::Refused(why),
             }
         };

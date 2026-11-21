@@ -9,14 +9,21 @@
 //!
 //! # The operator entry
 //!
-//! `heavy accept` chooses its pins itself and takes none from the operator. The binary it runs is
-//! its own: its canonical path must be exactly `<INSTALL_ROOT>/<64 hex digits>/heavy`, and the
-//! SHA-256 of its bytes must be that folder's name. Its pins come only from `pins.toml` in that
-//! folder, which orch writes: exactly `fixture_rustc`, `fixture_rustc_sha256` and
-//! `fixture_cargo_sha256`, each required. A missing file or key is a refusal, never a digest the
-//! run measures itself. The root folder, the digest folder, `heavy` and `pins.toml` must each be
-//! owned by this user and writable by no group or other user, and each of the two files a regular
-//! file with one link, checked on the open handle it is then read from. Its volume is
+//! `heavy accept` chooses its pins itself and takes none from the operator. Orch names the install
+//! root with `--install-root`, an absolute canonical path, in the full command it prints; the root
+//! is never inferred from the running binary. The binary it runs is its own: its canonical path
+//! must be exactly `<install root>/<64 hex digits>/heavy`, and the SHA-256 of its bytes must be
+//! that folder's name. Its pins come only from `pins.toml` in that folder, which orch writes:
+//! exactly `fixture_rustc`, `fixture_rustc_sha256` and `fixture_cargo_sha256`, each required. A
+//! missing file or key is a refusal, never a digest the run measures itself.
+//!
+//! The install is opened by one walk from `/` ([`walk_install`]): each part of the root, then the
+//! digest folder, then `heavy` and `pins.toml`, each opened from its parent's handle and following
+//! no link, so nothing is looked up again by path. Every handle must be owned by root or this
+//! user, writable by no group or other user, carry no ACL entry that allows anyone to change it,
+//! and lie on a volume that keeps ownership; each of the two files must also be a regular file
+//! with one link. The digest and the pins are read from those same handles, and the whole walk
+//! runs again right before the spawn. Its volume is
 //! [`BUILD_VOLUME`], whose canonical path must be itself. It then takes the same path as the test
 //! target's live case, and prints one final line. A build that aborts on panic is refused before
 //! anything else, since a panic there would end the run with no outcome recorded.
@@ -89,9 +96,9 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
@@ -131,9 +138,9 @@ const IDENTITY: &str = "identity.json";
 const HEAVY_REAP: &str = "heavy-reap.json";
 /// The outcome record's name.
 const OUTCOME: &str = "outcome.json";
-/// Where orch installs the pinned `heavy` that `heavy accept` runs from: each install is
-/// `<INSTALL_ROOT>/<the SHA-256 of its bytes>/heavy`.
-pub const INSTALL_ROOT: &str = "/Volumes/HyllaBuild/hq-operator";
+/// The flag that names the folder orch installs the pinned `heavy` in: each install is
+/// `<install root>/<the SHA-256 of its bytes>/heavy`.
+pub const INSTALL_ROOT_FLAG: &str = "--install-root";
 /// The binary's name in its install folder.
 const INSTALLED_NAME: &str = "heavy";
 /// The pins file orch writes beside the installed binary.
@@ -573,16 +580,28 @@ fn check_holder(reservation: &Reservation) -> Result<(), String> {
 /// and read uses that handle, so a file put in its place after the open is never read.
 fn open_regular(path: &Path) -> Result<(File, fs::Metadata), String> {
     let shown = path.display();
-    let unreadable = |e: std::io::Error| format!("{shown} cannot be read: {e}");
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!("{shown} names no file in a folder"));
     };
-    let c_name = CString::new(name.as_bytes()).map_err(|_| format!("{shown} holds a NUL byte"))?;
     let folder = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(dir)
         .map_err(|e| format!("the folder of {shown} cannot be read: {e}"))?;
+    open_regular_at(folder.as_fd(), name, path)
+}
+
+/// Opens the entry `name` of the open folder `folder` as [`open_regular`] opens a file, and gives
+/// the handle with its own metadata; `path` is how the errors show it. The name is looked up only
+/// in that folder's handle.
+fn open_regular_at(
+    folder: BorrowedFd<'_>,
+    name: &OsStr,
+    path: &Path,
+) -> Result<(File, fs::Metadata), String> {
+    let shown = path.display();
+    let unreadable = |e: std::io::Error| format!("{shown} cannot be read: {e}");
+    let c_name = CString::new(name.as_bytes()).map_err(|_| format!("{shown} holds a NUL byte"))?;
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `c_name` is NUL-terminated, `stat` has room for one `struct stat`, and `folder`
     // stays open for the call.
@@ -1212,6 +1231,8 @@ struct Live {
     heavy: PathBuf,
     /// The SHA-256 the bytes of `heavy` must still give right before the spawn, when pinned.
     heavy_sha256: Option<String>,
+    /// The install root the pinned `heavy` was walked from, walked again right before the spawn.
+    install_root: Option<PathBuf>,
     volume: PathBuf,
     reservation: Reservation,
     correlation: String,
@@ -1291,12 +1312,15 @@ impl Live {
             OsStr::new("--config"),
             config.as_os_str(),
         ];
-        // A pinned install is checked again here, as close to the spawn as it can be. This proves
+        // A pinned install is walked again here, as close to the spawn as it can be. This proves
         // its bytes only at the moment of the hash: the system cannot run an open handle, so the
         // spawn names the path again.
-        if let Some(pinned) = &self.heavy_sha256
-            && let Err(e) = recheck_install(&self.heavy, pinned)
-        {
+        let rechecked = match (&self.install_root, &self.heavy_sha256) {
+            (Some(root), Some(pinned)) => recheck_install(root, pinned, &self.heavy, &RealSys),
+            (None, None) => Ok(()),
+            _ => Err("the pinned install names only one of its root and its digest".to_string()),
+        };
+        if let Err(e) = rechecked {
             reasons.push(format!("not launched: {e}"));
             return false;
         }
@@ -1470,6 +1494,7 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
             caller: TEST_CALLER,
             heavy,
             heavy_sha256: None,
+            install_root: None,
             volume,
             reservation,
             line,
@@ -1491,6 +1516,8 @@ struct LiveRun {
     heavy: PathBuf,
     /// The SHA-256 its bytes must give right before the spawn, when it is pinned.
     heavy_sha256: Option<String>,
+    /// The install root orch named, when it is pinned.
+    install_root: Option<PathBuf>,
     /// The mounted build volume, by its canonical path.
     volume: PathBuf,
     reservation: Option<OsString>,
@@ -1512,6 +1539,7 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
         caller,
         heavy,
         heavy_sha256,
+        install_root,
         volume,
         reservation,
         line,
@@ -1581,6 +1609,7 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
         caller,
         heavy,
         heavy_sha256,
+        install_root,
         volume,
         reservation,
         correlation,
@@ -1682,104 +1711,407 @@ pub fn parse_pins(text: &str) -> Result<Pins, String> {
     })
 }
 
-/// The pins in `folder`'s [`PINS_FILE`]; a file that cannot be read is a refusal, never a pin
-/// measured in its place.
-fn read_pins(folder: &Path) -> Result<Pins, String> {
-    let path = folder.join(PINS_FILE);
-    // A link could carry pins from outside the pinned folder, and a FIFO could hold the run.
-    let text = open_install_file(&path)
-        .and_then(|file| read_capped(&file, PINS_CAP, &path))
+/// The pins read from `file`, the handle [`walk_install`] opened and checked as `path`; a file
+/// that cannot be read is a refusal, never a pin measured in its place.
+fn pins_from(file: &File, path: &Path) -> Result<Pins, String> {
+    let text = read_capped(file, PINS_CAP, path)
         .and_then(|bytes| {
             String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))
         })
-        .map_err(|e| {
-            format!(
-                "the pins file {e}; orch writes it in the pinned folder, and no pin is measured \
-                 in its place"
-            )
-        })?;
+        .map_err(pins_refused)?;
     parse_pins(&text)
 }
 
-/// Refuses install state another user could change: anything not owned by this process's
-/// effective user, or writable by its group or others; and, for a file, a second name, through
-/// which it could be changed from outside its folder. Folders have no link-count check.
-fn check_install_meta(path: &Path, meta: &fs::Metadata, file: bool) -> Result<(), String> {
+/// A refusal of the pins file, naming who writes it.
+fn pins_refused(e: String) -> String {
+    format!(
+        "the pins file {e}; orch writes it in the pinned folder, and no pin is measured \
+         in its place"
+    )
+}
+
+/// The ACL calls the install walk makes, which the pinned libc does not declare, so they are
+/// declared here and nowhere else; libSystem, linked by default, provides the symbols.
+///
+/// ABI source: the macOS SDK's `usr/include/sys/acl.h` (MacOSX27.2.sdk) declares
+/// `int acl_free(void *obj_p)` (line 152), `int acl_get_entry(acl_t acl, int entry_id,
+/// acl_entry_t *entry_p)` (line 160), `int acl_get_perm_np(acl_permset_t permset_d, acl_perm_t
+/// perm)` (line 171), `int acl_get_permset(acl_entry_t entry_d, acl_permset_t *permset_p)` (line
+/// 172), `int acl_get_tag_type(acl_entry_t entry_d, acl_tag_t *tag_type_p)` (line 190) and
+/// `acl_t acl_get_fd(int fd)` (line 196). `acl_t`, `acl_entry_t` and `acl_permset_t` are pointers
+/// to opaque structs (lines 142-144), so each is a `*mut c_void` here; `acl_tag_t` and
+/// `acl_perm_t` are C enums of non-negative values, the size of an `int`.
+mod acl_sdk {
+    use libc::{c_int, c_void};
+
+    /// `ACL_FIRST_ENTRY` and `ACL_NEXT_ENTRY` (lines 119-120): the entry ids that start and go on
+    /// with a walk of an ACL's entries.
+    pub(super) const FIRST_ENTRY: c_int = 0;
+    pub(super) const NEXT_ENTRY: c_int = -1;
+    /// `ACL_EXTENDED_ALLOW` and `ACL_EXTENDED_DENY` (`__DARWIN_ACL_EXTENDED_ALLOW` and
+    /// `__DARWIN_ACL_EXTENDED_DENY`, lines 52-53): the two tags an entry carries.
+    pub(super) const EXTENDED_ALLOW: c_int = 1;
+    pub(super) const EXTENDED_DENY: c_int = 2;
+    /// `ACL_MAX_ENTRIES` (line 69): no ACL holds more entries.
+    pub(super) const MAX_ENTRIES: usize = 128;
+
+    unsafe extern "C" {
+        /// The extended ACL of `fd`, or NULL with `errno` set; `ENOENT` means it has none.
+        pub(super) fn acl_get_fd(fd: c_int) -> *mut c_void;
+        /// Frees what an ACL call gave; 0, or -1 with `errno` set.
+        pub(super) fn acl_free(obj_p: *mut c_void) -> c_int;
+        /// The entry `entry_id` of `acl` in `entry_p`; 0, or -1 with `errno` set, `EINVAL` past
+        /// the last entry.
+        pub(super) fn acl_get_entry(
+            acl: *mut c_void,
+            entry_id: c_int,
+            entry_p: *mut *mut c_void,
+        ) -> c_int;
+        /// The tag of `entry_d` in `tag_type_p`; 0, or -1 with `errno` set.
+        pub(super) fn acl_get_tag_type(entry_d: *mut c_void, tag_type_p: *mut c_int) -> c_int;
+        /// The permission set of `entry_d` in `permset_p`; 0, or -1 with `errno` set.
+        pub(super) fn acl_get_permset(entry_d: *mut c_void, permset_p: *mut *mut c_void) -> c_int;
+        /// 1 when `permset_d` holds `perm`, 0 when not, -1 with `errno` set.
+        pub(super) fn acl_get_perm_np(permset_d: *mut c_void, perm: c_int) -> c_int;
+    }
+}
+
+/// Each ACL permission that lets someone change a part of the install chain, with its name, by
+/// the macOS SDK's `acl_perm_t` (`__DARWIN_ACL_*`, `usr/include/sys/acl.h` lines 33-50). A
+/// folder's add_file and add_subdirectory are the same bits as a file's write and append.
+const ACL_CHANGES: [(libc::c_int, &str); 8] = [
+    (1 << 2, "write or add_file"),
+    (1 << 5, "append or add_subdirectory"),
+    (1 << 4, "delete"),
+    (1 << 6, "delete_child"),
+    (1 << 8, "writeattr"),
+    (1 << 10, "writeextattr"),
+    (1 << 12, "writesecurity"),
+    (1 << 13, "chown"),
+];
+
+/// `MNT_IGNORE_OWNERSHIP` as `statfs.f_flags` carries it: a volume that ignores ownership, so an
+/// owner proves nothing on it.
+const IGNORE_OWNERSHIP: u32 = libc::MNT_IGNORE_OWNERSHIP.cast_unsigned();
+
+/// Whether an ACL entry allows or denies what it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AclTag {
+    Allow,
+    Deny,
+}
+
+/// One entry of an extended ACL, as the install walk reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AclEntry {
+    tag: AclTag,
+    /// The bits of [`ACL_CHANGES`] the entry names.
+    changes: u32,
+}
+
+/// What the install walk asks of the system about one open handle, shown as `part`, so its cases
+/// can give it owners, modes, ACL entries and mount flags no file they can make has.
+trait ChainSys {
+    /// The handle's `fstat(2)`.
+    fn fstat(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<libc::stat>;
+    /// The `f_flags` of the handle's `fstatfs(2)`.
+    fn mount_flags(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<u32>;
+    /// The entries of the handle's extended ACL; none when it has no ACL.
+    fn acl(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<Vec<AclEntry>>;
+}
+
+/// The system itself, through libc and the SDK's ACL calls.
+struct RealSys;
+
+/// Frees an ACL when it goes out of scope.
+struct AclFree(*mut libc::c_void);
+
+impl Drop for AclFree {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from acl_get_fd, is not NULL, and is freed only here. A failed
+        // free leaks only this process's memory, so its result is not read.
+        unsafe {
+            acl_sdk::acl_free(self.0);
+        }
+    }
+}
+
+impl ChainSys for RealSys {
+    fn fstat(&self, fd: BorrowedFd<'_>, _part: &Path) -> std::io::Result<libc::stat> {
+        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fd` stays open for the call, and `stat` has room for one `struct stat`.
+        if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fstat returned 0, so it filled `stat`.
+        Ok(unsafe { stat.assume_init() })
+    }
+
+    fn mount_flags(&self, fd: BorrowedFd<'_>, _part: &Path) -> std::io::Result<u32> {
+        let mut stat = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: `fd` stays open for the call, and `stat` has room for one `struct statfs`.
+        if unsafe { libc::fstatfs(fd.as_raw_fd(), stat.as_mut_ptr()) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fstatfs returned 0, so it filled `stat`.
+        Ok(unsafe { stat.assume_init() }.f_flags)
+    }
+
+    fn acl(&self, fd: BorrowedFd<'_>, _part: &Path) -> std::io::Result<Vec<AclEntry>> {
+        // SAFETY: `fd` stays open for the call. The declaration states its ABI.
+        let acl = unsafe { acl_sdk::acl_get_fd(fd.as_raw_fd()) };
+        if acl.is_null() {
+            let e = std::io::Error::last_os_error();
+            return if e.raw_os_error() == Some(libc::ENOENT) {
+                Ok(Vec::new())
+            } else {
+                Err(e)
+            };
+        }
+        let _freed = AclFree(acl);
+        let mut entries = Vec::new();
+        let mut which = acl_sdk::FIRST_ENTRY;
+        loop {
+            let mut entry: *mut libc::c_void = std::ptr::null_mut();
+            // SAFETY: `acl` stays valid until `_freed` drops, and `entry` has room for one
+            // pointer.
+            if unsafe { acl_sdk::acl_get_entry(acl, which, &mut entry) } == -1 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() == Some(libc::EINVAL) {
+                    // Past the last entry.
+                    break;
+                }
+                return Err(e);
+            }
+            which = acl_sdk::NEXT_ENTRY;
+            if entries.len() >= acl_sdk::MAX_ENTRIES {
+                return Err(std::io::Error::other(format!(
+                    "the ACL has more than {} entries",
+                    acl_sdk::MAX_ENTRIES
+                )));
+            }
+            let mut tag: libc::c_int = 0;
+            // SAFETY: `entry` came from acl_get_entry on the live `acl`; `tag` has room for
+            // one `acl_tag_t`.
+            if unsafe { acl_sdk::acl_get_tag_type(entry, &mut tag) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let tag = match tag {
+                acl_sdk::EXTENDED_ALLOW => AclTag::Allow,
+                acl_sdk::EXTENDED_DENY => AclTag::Deny,
+                other => {
+                    return Err(std::io::Error::other(format!(
+                        "an ACL entry has the unknown tag {other}"
+                    )));
+                }
+            };
+            let mut permset: *mut libc::c_void = std::ptr::null_mut();
+            // SAFETY: as above; `permset` has room for one pointer.
+            if unsafe { acl_sdk::acl_get_permset(entry, &mut permset) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut changes = 0_u32;
+            for (perm, _) in ACL_CHANGES {
+                // SAFETY: `permset` came from acl_get_permset on the live `acl`.
+                match unsafe { acl_sdk::acl_get_perm_np(permset, perm) } {
+                    0 => {}
+                    held if held > 0 => changes |= perm.cast_unsigned(),
+                    _ => return Err(std::io::Error::last_os_error()),
+                }
+            }
+            entries.push(AclEntry { tag, changes });
+        }
+        Ok(entries)
+    }
+}
+
+/// A handle of the install chain: a folder or one of the two files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Folder,
+    File,
+}
+
+/// Refuses a handle of the install chain that someone but root or this user could change: another
+/// owner, a group or other write bit, an ACL entry that allows a change, or a volume that ignores
+/// ownership, where an owner proves nothing. A file must also be a regular file with one link,
+/// since a second name could change it from outside its folder; a folder must be a folder. A
+/// query that fails refuses.
+fn check_part(
+    sys: &dyn ChainSys,
+    fd: BorrowedFd<'_>,
+    part: &Path,
+    kind: Part,
+) -> Result<(), String> {
+    let shown = part.display();
+    let stat = sys
+        .fstat(fd, part)
+        .map_err(|e| format!("{shown} cannot be read: {e}"))?;
     // SAFETY: geteuid(2) takes no argument and always succeeds.
     let euid = unsafe { libc::geteuid() };
-    if meta.uid() != euid {
+    if stat.st_uid != 0 && stat.st_uid != euid {
         return Err(format!(
-            "{} is owned by uid {}, not this user's {euid}",
-            path.display(),
-            meta.uid()
+            "{shown} is owned by uid {}, not root or this user's {euid}",
+            stat.st_uid
         ));
     }
-    if meta.mode() & 0o022 != 0 {
+    if stat.st_mode & 0o022 != 0 {
         return Err(format!(
-            "{} is writable by group or others (mode {:o})",
-            path.display(),
-            meta.mode() & 0o7777
+            "{shown} is writable by group or others (mode {:o})",
+            stat.st_mode & 0o7777
         ));
     }
-    if file && meta.nlink() != 1 {
+    let format = stat.st_mode & libc::S_IFMT;
+    match kind {
+        Part::Folder if format != libc::S_IFDIR => {
+            return Err(format!("{shown} is not a folder"));
+        }
+        Part::File if format != libc::S_IFREG => {
+            return Err(format!("{shown} is not a regular file"));
+        }
+        Part::File if stat.st_nlink != 1 => {
+            return Err(format!("{shown} has {} links, not one", stat.st_nlink));
+        }
+        Part::Folder | Part::File => {}
+    }
+    let flags = sys
+        .mount_flags(fd, part)
+        .map_err(|e| format!("the volume of {shown} cannot be read: {e}"))?;
+    if flags & IGNORE_OWNERSHIP != 0 {
         return Err(format!(
-            "{} has {} links, not one",
-            path.display(),
-            meta.nlink()
+            "{shown} lies on a volume that ignores ownership, so its owner proves nothing"
         ));
+    }
+    let entries = sys
+        .acl(fd, part)
+        .map_err(|e| format!("the ACL of {shown} cannot be read, so it is refused: {e}"))?;
+    for entry in entries {
+        if entry.tag == AclTag::Allow && entry.changes != 0 {
+            let granted: Vec<&str> = ACL_CHANGES
+                .iter()
+                .filter(|(perm, _)| entry.changes & perm.cast_unsigned() != 0)
+                .map(|(_, name)| *name)
+                .collect();
+            return Err(format!(
+                "{shown} has an ACL entry that allows a change ({})",
+                granted.join(", ")
+            ));
+        }
     }
     Ok(())
 }
 
-/// The install folder `dir` is a folder itself, not a link, held as [`check_install_meta`] asks.
-fn check_install_dir(dir: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("the install folder {} cannot be read: {e}", dir.display()))?;
-    if !meta.is_dir() {
+/// `/`, opened as a folder.
+fn open_top() -> Result<OwnedFd, String> {
+    // SAFETY: the path is NUL-terminated. No flag creates a file, so open reads no mode argument.
+    let fd = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd == -1 {
         return Err(format!(
-            "the install folder {} is not a folder",
-            dir.display()
+            "/ cannot be opened: {}",
+            std::io::Error::last_os_error()
         ));
     }
-    check_install_meta(dir, &meta, false).map_err(|e| format!("the install folder {e}"))
+    // SAFETY: open returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// The install's file `path`, opened as [`open_regular`] opens it, its handle held as
-/// [`check_install_meta`] asks.
-fn open_install_file(path: &Path) -> Result<File, String> {
-    let (file, meta) = open_regular(path)?;
-    check_install_meta(path, &meta, true)?;
-    Ok(file)
+/// The folder `name` of the open folder `parent`, shown as `shown`, opened following no link.
+fn open_folder_at(parent: BorrowedFd<'_>, name: &OsStr, shown: &Path) -> Result<OwnedFd, String> {
+    let c_name = CString::new(name.as_bytes())
+        .map_err(|_| format!("{} holds a NUL byte", shown.display()))?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `c_name` is NUL-terminated and `parent` stays open for the call. No flag creates a
+    // file, so openat reads no mode argument.
+    let fd = unsafe { libc::openat(parent.as_raw_fd(), c_name.as_ptr(), flags) };
+    if fd == -1 {
+        let e = std::io::Error::last_os_error();
+        return Err(match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => format!(
+                "{} is a link or not a folder, and the install walk follows no link ({e})",
+                shown.display()
+            ),
+            _ => format!("{} cannot be opened: {e}", shown.display()),
+        });
+    }
+    // SAFETY: openat returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// The SHA-256 of the installed file `path`, read from the handle its checks ran on.
-fn installed_sha256(path: &Path) -> Result<String, String> {
-    let file = open_install_file(path)?;
-    sha256_of(&file, path)
+/// The pinned install's two files, opened by [`walk_install`]: every later check and read uses
+/// these handles.
+struct InstallHandles {
+    heavy: File,
+    pins: File,
 }
 
-/// The pinned install of `heavy` again, right before it runs: its folder and the install root
-/// above it pass [`check_install_dir`], and its bytes give `pinned`.
-fn recheck_install(heavy: &Path, pinned: &str) -> Result<(), String> {
-    let folder = heavy
-        .parent()
-        .ok_or_else(|| format!("{} has no install folder", heavy.display()))?;
-    let root = folder
-        .parent()
-        .ok_or_else(|| format!("{} has no install root", folder.display()))?;
-    check_install_dir(root)?;
-    check_install_dir(folder)?;
-    let found = installed_sha256(heavy)?;
+/// Opens the install `<root>/<sha256>/` from `/`: `/` itself, then each part of `root`, then the
+/// digest folder, each opened from its parent's handle as a folder following no link, then `heavy`
+/// and [`PINS_FILE`] from the digest folder's handle as [`open_regular_at`] opens a file. Nothing
+/// is looked up again by path, so a part swapped after its check is never reached. Every handle
+/// passes [`check_part`] through `sys`, on every volume the chain crosses. `/Users` is a
+/// firmlink, not a link, so following no link does not refuse it. Any error refuses.
+fn walk_install(root: &Path, sha256: &str, sys: &dyn ChainSys) -> Result<InstallHandles, String> {
+    if !valid_sha256(sha256) {
+        return Err(format!(
+            "the install folder name {sha256:?} is not 64 lowercase hex digits"
+        ));
+    }
+    let mut parts = root.components();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(format!(
+            "the install root {} is not an absolute path",
+            root.display()
+        ));
+    }
+    let names = parts
+        .map(|part| match part {
+            Component::Normal(name) => Ok(name),
+            _ => Err(format!(
+                "the install root {} is not a plain path",
+                root.display()
+            )),
+        })
+        .collect::<Result<Vec<&OsStr>, String>>()?;
+    let mut shown = PathBuf::from("/");
+    let mut dir = open_top()?;
+    check_part(sys, dir.as_fd(), &shown, Part::Folder)?;
+    for name in names.into_iter().chain([OsStr::new(sha256)]) {
+        shown.push(name);
+        let next = open_folder_at(dir.as_fd(), name, &shown)?;
+        dir = next;
+        check_part(sys, dir.as_fd(), &shown, Part::Folder)?;
+    }
+    let heavy_path = shown.join(INSTALLED_NAME);
+    let (heavy, _) = open_regular_at(dir.as_fd(), OsStr::new(INSTALLED_NAME), &heavy_path)?;
+    check_part(sys, heavy.as_fd(), &heavy_path, Part::File)?;
+    let pins_path = shown.join(PINS_FILE);
+    let pins = open_regular_at(dir.as_fd(), OsStr::new(PINS_FILE), &pins_path)
+        .and_then(|(pins, _)| check_part(sys, pins.as_fd(), &pins_path, Part::File).map(|()| pins))
+        .map_err(pins_refused)?;
+    Ok(InstallHandles { heavy, pins })
+}
+
+/// The pinned install of `heavy` again, right before it runs: the whole walk from `/` over `root`
+/// and the digest folder `pinned`, and the bytes of the walked handle of `heavy` give `pinned`.
+fn recheck_install(
+    root: &Path,
+    pinned: &str,
+    heavy: &Path,
+    sys: &dyn ChainSys,
+) -> Result<(), String> {
+    let install = walk_install(root, pinned, sys)?;
+    let found = sha256_of(&install.heavy, heavy)?;
     digest_is(heavy, &found, pinned)
 }
 
-/// The install folder of `exe`, a canonical path: exactly `<root>/<64 hex digits>/heavy`, and
-/// `digest` of its bytes must be that folder's name.
-fn pinned_folder(
-    exe: &Path,
-    root: &Path,
-    digest: &dyn Fn(&Path) -> Result<String, String>,
-) -> Result<PathBuf, String> {
+/// The digest folder of `exe`, a canonical path: exactly `<root>/<64 hex digits>/heavy`. Gives the
+/// folder and its name; the digest of its bytes is checked on the handle [`walk_install`] opens.
+fn pinned_folder(exe: &Path, root: &Path) -> Result<(PathBuf, String), String> {
     let shown = exe.display();
     let folder = exe
         .parent()
@@ -1798,13 +2130,25 @@ fn pinned_folder(
         .ok_or_else(|| {
             format!("this heavy {shown} is not in a folder named by 64 lowercase hex digits")
         })?;
-    let found = digest(exe)?;
-    if found != name {
+    Ok((folder.to_path_buf(), name.to_owned()))
+}
+
+/// `root` when it is its own canonical path, byte for byte.
+fn canonical_root(root: &Path) -> Result<(), String> {
+    let found = root.canonicalize().map_err(|e| {
+        format!(
+            "the install root {} cannot be resolved: {e}",
+            root.display()
+        )
+    })?;
+    if found.as_os_str() != root.as_os_str() {
         return Err(format!(
-            "this heavy {shown} has SHA-256 {found}, not its folder's {name}"
+            "the install root {} is not its own canonical path {}",
+            root.display(),
+            found.display()
         ));
     }
-    Ok(folder.to_path_buf())
+    Ok(())
 }
 
 /// `volume` when its canonical path is itself.
@@ -1830,16 +2174,19 @@ fn canonical_volume(volume: &Path) -> Result<PathBuf, String> {
 pub enum AcceptArgs {
     /// `--help` alone.
     Help,
-    /// `--reservation <slot folder> --line <holder line>`, in either order.
+    /// `--reservation <slot folder> --line <holder line> --install-root <absolute path>`, in any
+    /// order.
     Run {
         reservation: OsString,
         line: OsString,
+        install_root: PathBuf,
     },
 }
 
 /// Parses `heavy accept`'s arguments as the process was given them: `--help` alone, or each of
-/// `--reservation` and `--line` once with its value. An argument that is not UTF-8 is refused, and
-/// anything else by name.
+/// `--reservation`, `--line` and `--install-root` once with its value. An argument that is not
+/// UTF-8 is refused, and anything else by name. The install root must be an absolute path with no
+/// `.` or `..` part; that it is its own canonical path is checked before the walk.
 pub fn parse_accept(args: &[OsString]) -> Result<AcceptArgs, String> {
     let args = args
         .iter()
@@ -1855,15 +2202,17 @@ pub fn parse_accept(args: &[OsString]) -> Result<AcceptArgs, String> {
     }
     let mut reservation = None;
     let mut line = None;
+    let mut install_root = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let slot = match arg {
             "--reservation" => &mut reservation,
             "--line" => &mut line,
+            INSTALL_ROOT_FLAG => &mut install_root,
             other => {
                 return Err(format!(
                     "unknown flag {other:?}; accept takes only --reservation <slot folder> \
-                     --line <holder line>, or --help"
+                     --line <holder line> --install-root <absolute path>, or --help"
                 ));
             }
         };
@@ -1873,10 +2222,36 @@ pub fn parse_accept(args: &[OsString]) -> Result<AcceptArgs, String> {
         }
         *slot = Some(OsString::from(value));
     }
+    let reservation = reservation.ok_or("--reservation is required")?;
+    let line = line.ok_or("--line is required")?;
+    let Some(install_root) = install_root else {
+        return Err(format!(
+            "{INSTALL_ROOT_FLAG} is required; orch prints the full command"
+        ));
+    };
     Ok(AcceptArgs::Run {
-        reservation: reservation.ok_or("--reservation is required")?,
-        line: line.ok_or("--line is required")?,
+        reservation,
+        line,
+        install_root: install_root_of(&install_root)?,
     })
+}
+
+/// The install root `value` names: an absolute path with no `.` or `..` part.
+fn install_root_of(value: &OsStr) -> Result<PathBuf, String> {
+    let shown = value.to_string_lossy();
+    if !value.as_bytes().starts_with(b"/") {
+        return Err(format!(
+            "{INSTALL_ROOT_FLAG} {shown:?} is not an absolute path"
+        ));
+    }
+    if value
+        .as_bytes()
+        .split(|b| *b == b'/')
+        .any(|part| part == b"." || part == b"..")
+    {
+        return Err(format!("{INSTALL_ROOT_FLAG} {shown:?} has a . or .. part"));
+    }
+    Ok(PathBuf::from(value))
 }
 
 /// How `heavy accept` ended.
@@ -1941,36 +2316,39 @@ pub fn report(end: &AcceptEnd, out: &mut dyn Write, err: &mut dyn Write) -> i32 
 struct AcceptEnv<'a> {
     /// This process's own executable, canonical.
     exe: Result<PathBuf, String>,
-    /// Where pinned installs live.
+    /// Where pinned installs live, as orch named it.
     install_root: &'a Path,
     /// The build volume.
     volume: &'a Path,
-    /// The SHA-256 of a file's bytes.
-    digest: &'a dyn Fn(&Path) -> Result<String, String>,
+    /// What the install walk asks of the system.
+    sys: &'a dyn ChainSys,
 }
 
-/// `heavy accept`'s own checks: its pinned executable, orch's pins and the canonical volume. The
-/// run's plan, or a refusal before anything is made.
+/// `heavy accept`'s own checks: the install root as given, its pinned executable walked from `/`,
+/// orch's pins and the canonical volume. The run's plan, or a refusal before anything is made.
 fn accept_plan(
     env: &AcceptEnv<'_>,
     reservation: OsString,
     line: OsString,
 ) -> Result<LiveRun, String> {
     let exe = env.exe.clone()?;
-    let folder = pinned_folder(&exe, env.install_root, env.digest)?;
-    check_install_dir(env.install_root)?;
-    check_install_dir(&folder)?;
-    let heavy_sha256 = folder
-        .file_name()
-        .and_then(OsStr::to_str)
-        .map(str::to_owned)
-        .ok_or_else(|| format!("the install folder {} has no name", folder.display()))?;
-    let pins = read_pins(&folder)?;
+    canonical_root(env.install_root)?;
+    let (folder, heavy_sha256) = pinned_folder(&exe, env.install_root)?;
+    let install = walk_install(env.install_root, &heavy_sha256, env.sys)?;
+    let found = sha256_of(&install.heavy, &exe)?;
+    if found != heavy_sha256 {
+        return Err(format!(
+            "this heavy {} has SHA-256 {found}, not its folder's {heavy_sha256}",
+            exe.display()
+        ));
+    }
+    let pins = pins_from(&install.pins, &folder.join(PINS_FILE))?;
     let volume = canonical_volume(env.volume)?;
     Ok(LiveRun {
         caller: ACCEPT_CALLER,
         heavy: exe,
         heavy_sha256: Some(heavy_sha256),
+        install_root: Some(env.install_root.to_path_buf()),
         volume,
         reservation: Some(reservation),
         line: Some(line),
@@ -2029,9 +2407,10 @@ fn accept_with(env: &AcceptEnv<'_>, reservation: OsString, line: OsString) -> Ac
     caught(evidence, |made| run_checked(plan, made))
 }
 
-/// `heavy accept`: the pinned `heavy` this process is, orch's pins beside it, the build volume,
-/// then the same run as [`run_live`]. The reservation is only ever read, on every path.
-pub fn run_accept(reservation: OsString, line: OsString) -> AcceptEnd {
+/// `heavy accept`: the pinned `heavy` this process is, in `install_root` as orch named it, orch's
+/// pins beside it, the build volume, then the same run as [`run_live`]. The reservation is only
+/// ever read, on every path.
+pub fn run_accept(reservation: OsString, line: OsString, install_root: &Path) -> AcceptEnd {
     // First, before any read: only an unwinding build records an outcome on a panic.
     if let Some(why) = PANIC_REFUSAL {
         return AcceptEnd::Refused(why.into());
@@ -2041,9 +2420,9 @@ pub fn run_accept(reservation: OsString, line: OsString) -> AcceptEnd {
         .map_err(|e| format!("this heavy's own path cannot be read: {e}"));
     let env = AcceptEnv {
         exe,
-        install_root: Path::new(INSTALL_ROOT),
+        install_root,
         volume: Path::new(BUILD_VOLUME),
-        digest: &installed_sha256,
+        sys: &RealSys,
     };
     accept_with(&env, reservation, line)
 }
@@ -2481,20 +2860,25 @@ mod tests {
     }
 
     #[test]
-    fn accept_takes_exactly_a_reservation_and_a_line_and_refuses_an_unknown_flag_by_name() {
+    fn accept_takes_a_reservation_a_line_and_an_install_root_and_refuses_an_unknown_flag() {
         let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
         let run = AcceptArgs::Run {
             reservation: OsString::from("/Volumes/V/fable-heavy-1.lock"),
             line: OsString::from("orch pid=1"),
+            install_root: PathBuf::from("/nowhere/hq-operator"),
         };
         let given = args(&[
             "--reservation",
             "/Volumes/V/fable-heavy-1.lock",
             "--line",
             "orch pid=1",
+            "--install-root",
+            "/nowhere/hq-operator",
         ]);
         assert_eq!(parse_accept(&given).unwrap(), run);
         let swapped = args(&[
+            "--install-root",
+            "/nowhere/hq-operator",
             "--line",
             "orch pid=1",
             "--reservation",
@@ -2508,6 +2892,8 @@ mod tests {
             "/r",
             "--line",
             "l",
+            "--install-root",
+            "/i",
             "--hash",
             "x",
         ]));
@@ -2524,9 +2910,52 @@ mod tests {
                 args(&["--line", "a", "--line", "b", "--reservation", "/r"]),
                 "--line is given twice",
             ),
+            (
+                args(&["--reservation", "/r", "--line", "l"]),
+                "--install-root is required; orch prints the full command",
+            ),
+            (
+                args(&["--reservation", "/r", "--line", "l", "--install-root"]),
+                "--install-root needs a value",
+            ),
+            (
+                args(&[
+                    "--install-root",
+                    "/i",
+                    "--reservation",
+                    "/r",
+                    "--line",
+                    "l",
+                    "--install-root",
+                    "/j",
+                ]),
+                "--install-root is given twice",
+            ),
         ] {
             let err = parse_accept(&bad).unwrap_err();
             assert!(err.contains(why), "{bad:?}: {err}");
+        }
+        // The install root is an absolute path with no . or .. part.
+        let with_root = |root: &str| {
+            parse_accept(&args(&[
+                "--reservation",
+                "/r",
+                "--line",
+                "l",
+                "--install-root",
+                root,
+            ]))
+        };
+        for (root, why) in [
+            ("nowhere/hq-operator", "is not an absolute path"),
+            ("./hq-operator", "is not an absolute path"),
+            ("", "is not an absolute path"),
+            ("/nowhere/../hq-operator", "has a . or .. part"),
+            ("/nowhere/hq-operator/..", "has a . or .. part"),
+            ("/nowhere/./hq-operator", "has a . or .. part"),
+        ] {
+            let err = with_root(root).unwrap_err();
+            assert!(err.contains(why), "{root:?}: {err}");
         }
         // An argument that is not UTF-8 is refused, never a panic, as a flag or as a value.
         let not_utf8 = || std::os::unix::ffi::OsStringExt::from_vec(vec![b'/', 0xff]);
@@ -2536,6 +2965,14 @@ mod tests {
                 not_utf8(),
                 OsString::from("--line"),
                 OsString::from("l"),
+            ],
+            vec![
+                OsString::from("--reservation"),
+                OsString::from("/r"),
+                OsString::from("--line"),
+                OsString::from("l"),
+                OsString::from("--install-root"),
+                not_utf8(),
             ],
             vec![not_utf8()],
         ] {
@@ -2590,35 +3027,29 @@ mod tests {
     }
 
     #[test]
-    fn the_executable_must_be_heavy_in_a_folder_of_the_install_root_named_by_its_digest() {
-        let root = Path::new(INSTALL_ROOT);
+    fn the_executable_must_be_heavy_in_a_folder_of_the_install_root_named_by_64_hex_digits() {
+        // Only the path's shape is read here; nothing is opened.
+        let root = Path::new("/nowhere/hq-operator");
         let hex = "c".repeat(64);
         let exe = root.join(&hex).join("heavy");
-        let same = |_: &Path| -> Result<String, String> { Ok("c".repeat(64)) };
-        // Control: the pinned install gives its folder.
-        assert_eq!(pinned_folder(&exe, root, &same).unwrap(), root.join(&hex));
-
-        let elsewhere = Path::new("/Volumes/HyllaBuild/other")
-            .join(&hex)
-            .join("heavy");
-        let err = pinned_folder(&elsewhere, root, &same).unwrap_err();
-        assert!(err.contains("is not installed in a folder of"), "{err}");
-        let deeper = root.join("x").join(&hex).join("heavy");
-        assert!(pinned_folder(&deeper, root, &same).is_err());
-
-        let other = |_: &Path| -> Result<String, String> { Ok("d".repeat(64)) };
-        let err = pinned_folder(&exe, root, &other).unwrap_err();
-        assert!(
-            err.contains(&format!("has SHA-256 {}", "d".repeat(64))),
-            "{err}"
+        // Control: the pinned install gives its folder and the folder's name.
+        assert_eq!(
+            pinned_folder(&exe, root).unwrap(),
+            (root.join(&hex), hex.clone())
         );
 
+        let elsewhere = Path::new("/nowhere/other").join(&hex).join("heavy");
+        let err = pinned_folder(&elsewhere, root).unwrap_err();
+        assert!(err.contains("is not installed in a folder of"), "{err}");
+        let deeper = root.join("x").join(&hex).join("heavy");
+        assert!(pinned_folder(&deeper, root).is_err());
+
         let renamed = root.join(&hex).join("heavy-old");
-        assert!(pinned_folder(&renamed, root, &same).is_err());
+        assert!(pinned_folder(&renamed, root).is_err());
         let unnamed = root.join("latest").join("heavy");
-        assert!(pinned_folder(&unnamed, root, &same).is_err());
-        let unread = |_: &Path| -> Result<String, String> { Err("cannot read".to_string()) };
-        assert!(pinned_folder(&exe, root, &unread).is_err());
+        assert!(pinned_folder(&unnamed, root).is_err());
+        let upper = root.join("C".repeat(64)).join("heavy");
+        assert!(pinned_folder(&upper, root).is_err());
     }
 
     /// A stand-in install in `scratch`: `<root>/<digest>/heavy` with stand-in bytes, and the
@@ -2626,7 +3057,9 @@ mod tests {
     fn stand_in_install(scratch: &TestDirs, pins: Option<&str>) -> (PathBuf, PathBuf) {
         let root = scratch.path.join("hq-operator");
         scratch.guard.create_dir(&root).unwrap();
-        // Set, not left to the umask, so the install's own checks pass under any umask.
+        // Set, not left to the umask, so the install walk's checks pass under any umask: the case's
+        // own folder is a part of the chain too.
+        scratch.guard.set_mode(&scratch.path, 0o755).unwrap();
         scratch.guard.set_mode(&root, 0o755).unwrap();
         let bytes = b"a stand-in heavy";
         let hex: String = Sha256::digest(bytes)
@@ -2652,11 +3085,14 @@ mod tests {
         let check = |pins: Option<&str>, why: &str| {
             let case = TestDirs::new().unwrap();
             let (root, exe) = stand_in_install(&case, pins);
+            let sys = Owned {
+                scratch: &case.path,
+            };
             let env = AcceptEnv {
                 exe: Ok(exe.clone()),
                 install_root: &root,
                 volume: &scratch.path,
-                digest: &installed_sha256,
+                sys: &sys,
             };
             let end = accept_with(&env, OsString::from("/r"), OsString::from("orch pid=1"));
             let AcceptEnd::Refused(err) = end else {
@@ -2709,6 +3145,9 @@ mod tests {
     #[test]
     fn the_volume_must_be_its_own_canonical_path() {
         let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
         assert_eq!(canonical_volume(&scratch.path).unwrap(), scratch.path);
         let link = scratch.path.join("link");
         scratch.guard.symlink(&scratch.path, &link).unwrap();
@@ -2721,7 +3160,7 @@ mod tests {
             exe: Ok(exe.clone()),
             install_root: &root,
             volume: &link,
-            digest: &installed_sha256,
+            sys: &sys,
         };
         let end = accept_with(&env, OsString::from("/r"), OsString::from("orch pid=1"));
         assert!(
@@ -2756,6 +3195,7 @@ mod tests {
                 caller: ACCEPT_CALLER,
                 heavy: exe,
                 heavy_sha256: Some(hex),
+                install_root: Some(root.clone()),
                 volume: scratch.path.clone(),
                 reservation: Some(OsString::from("/r")),
                 line: Some(OsString::from("orch pid=1")),
@@ -2771,6 +3211,9 @@ mod tests {
     #[test]
     fn a_pins_file_that_is_a_link_is_refused_before_it_is_read() {
         let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
         let (root, exe) = stand_in_install(&scratch, None);
         let pins = pins_text("/opt/tc/bin/rustc");
         scratch
@@ -2787,7 +3230,7 @@ mod tests {
             exe: Ok(exe),
             install_root: &root,
             volume: &scratch.path,
-            digest: &installed_sha256,
+            sys: &sys,
         };
         let err =
             accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap_err();
@@ -2798,11 +3241,14 @@ mod tests {
     fn install_state_another_user_could_change_is_refused() {
         let pins = pins_text("/opt/tc/bin/rustc");
         let plan = |case: &TestDirs, root: &Path, exe: &Path| {
+            let sys = Owned {
+                scratch: &case.path,
+            };
             let env = AcceptEnv {
                 exe: Ok(exe.to_path_buf()),
                 install_root: root,
                 volume: &case.path,
-                digest: &installed_sha256,
+                sys: &sys,
             };
             accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1"))
         };
@@ -2858,6 +3304,332 @@ mod tests {
             },
             "links, not one",
         );
+    }
+
+    /// The hex name of the digest folder `exe` lies in.
+    fn folder_hex(exe: &Path) -> String {
+        let folder = exe.parent().and_then(Path::file_name);
+        folder.and_then(OsStr::to_str).unwrap().to_string()
+    }
+
+    /// An ALLOW entry naming `changes`.
+    fn allow(changes: u32) -> Change {
+        Change::Acl(AclEntry {
+            tag: AclTag::Allow,
+            changes,
+        })
+    }
+
+    /// A DENY entry naming `changes`.
+    fn deny(changes: u32) -> Change {
+        Change::Acl(AclEntry {
+            tag: AclTag::Deny,
+            changes,
+        })
+    }
+
+    #[test]
+    fn the_walk_from_the_top_passes_an_owned_install_and_reads_from_its_handles() {
+        // The walk opens every part for real; the folders above the case's own read through
+        // [`Owned`], since the case cannot set them.
+        let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let hex = folder_hex(&exe);
+        let install = walk_install(&root, &hex, &sys).unwrap();
+        assert_eq!(sha256_of(&install.heavy, &exe).unwrap(), hex);
+        let pins = pins_from(&install.pins, &exe.with_file_name(PINS_FILE)).unwrap();
+        assert_eq!(pins.fixture_rustc, PathBuf::from("/opt/tc/bin/rustc"));
+        recheck_install(&root, &hex, &exe, &sys).unwrap();
+
+        // The recheck walks the folder of the pinned digest and hashes what it opened.
+        let err = recheck_install(&root, &"d".repeat(64), &exe, &sys).unwrap_err();
+        assert!(err.contains("cannot be opened"), "{err}");
+        let err = walk_install(&root, "latest", &sys).map(|_| ()).unwrap_err();
+        assert!(err.contains("is not 64 lowercase hex digits"), "{err}");
+
+        // A heavy in a folder named by another digest is refused on the walked handle's bytes.
+        let other = root.join("d".repeat(64));
+        scratch.guard.create_dir(&other).unwrap();
+        scratch.guard.set_mode(&other, 0o755).unwrap();
+        scratch
+            .guard
+            .publish(&other, "heavy", b"a stand-in heavy")
+            .unwrap();
+        scratch
+            .guard
+            .publish(&other, PINS_FILE, pins_text("/opt/tc/bin/rustc").as_bytes())
+            .unwrap();
+        let env = AcceptEnv {
+            exe: Ok(other.join("heavy")),
+            install_root: &root,
+            volume: &scratch.path,
+            sys: &sys,
+        };
+        let err =
+            accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap_err();
+        assert!(
+            err.contains(&format!("has SHA-256 {hex}, not its folder's")),
+            "{err}"
+        );
+    }
+
+    /// The system as it is from the case's own folder down. The folders above it are the system's
+    /// temporary folder and its parents, which the case does not own and cannot set: a TMPDIR under
+    /// `/private/tmp`, which anyone may write, would refuse every walk. The walk still opens them
+    /// for real; they read as root's 0755 folders with no ACL and no ownership-ignoring mount.
+    struct Owned<'a> {
+        scratch: &'a Path,
+    }
+
+    impl Owned<'_> {
+        fn above(&self, part: &Path) -> bool {
+            part != self.scratch && self.scratch.starts_with(part)
+        }
+    }
+
+    impl ChainSys for Owned<'_> {
+        fn fstat(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<libc::stat> {
+            let mut stat = RealSys.fstat(fd, part)?;
+            if self.above(part) {
+                stat.st_uid = 0;
+                stat.st_mode = libc::S_IFDIR | 0o755;
+            }
+            Ok(stat)
+        }
+
+        fn mount_flags(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<u32> {
+            let flags = RealSys.mount_flags(fd, part)?;
+            if self.above(part) {
+                return Ok(flags & !IGNORE_OWNERSHIP);
+            }
+            Ok(flags)
+        }
+
+        fn acl(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<Vec<AclEntry>> {
+            if self.above(part) {
+                return Ok(Vec::new());
+            }
+            RealSys.acl(fd, part)
+        }
+    }
+
+    /// One change the walk sees at one part of the chain.
+    #[derive(Debug, Clone, Copy)]
+    enum Change {
+        GroupWritable,
+        Owner(u32),
+        Acl(AclEntry),
+        IgnoreOwnership,
+        AclError,
+    }
+
+    /// The system as it is, with one change at `part`, so a case gives the walk an owner, a mode,
+    /// an ACL entry, a mount flag or a failed query that no file it can make has.
+    struct Faked<'a> {
+        scratch: &'a Path,
+        part: &'a Path,
+        change: Change,
+    }
+
+    impl ChainSys for Faked<'_> {
+        fn fstat(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<libc::stat> {
+            let scratch = self.scratch;
+            let mut stat = Owned { scratch }.fstat(fd, part)?;
+            if part == self.part {
+                match self.change {
+                    Change::GroupWritable => stat.st_mode |= 0o020,
+                    Change::Owner(uid) => stat.st_uid = uid,
+                    Change::Acl(_) | Change::IgnoreOwnership | Change::AclError => {}
+                }
+            }
+            Ok(stat)
+        }
+
+        fn mount_flags(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<u32> {
+            let scratch = self.scratch;
+            let flags = Owned { scratch }.mount_flags(fd, part)?;
+            if part == self.part && matches!(self.change, Change::IgnoreOwnership) {
+                return Ok(flags | IGNORE_OWNERSHIP);
+            }
+            Ok(flags)
+        }
+
+        fn acl(&self, fd: BorrowedFd<'_>, part: &Path) -> std::io::Result<Vec<AclEntry>> {
+            let scratch = self.scratch;
+            let mut entries = Owned { scratch }.acl(fd, part)?;
+            if part == self.part {
+                match self.change {
+                    Change::Acl(entry) => entries.push(entry),
+                    Change::AclError => return Err(std::io::Error::from_raw_os_error(libc::EIO)),
+                    Change::GroupWritable | Change::Owner(_) | Change::IgnoreOwnership => {}
+                }
+            }
+            Ok(entries)
+        }
+    }
+
+    #[test]
+    fn the_walk_refuses_a_part_another_user_could_change_and_fails_closed() {
+        let scratch = TestDirs::new().unwrap();
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let hex = folder_hex(&exe);
+        let folder = exe.parent().unwrap().to_path_buf();
+        let pins = folder.join(PINS_FILE);
+        // A part above the install root: the case's own folder.
+        let above = scratch.path.clone();
+        // SAFETY: geteuid(2) takes no argument and always succeeds.
+        let euid = unsafe { libc::geteuid() };
+        let stranger = if euid == 501 { 502 } else { 501 };
+        let walk = |part: &Path, change: Change| {
+            walk_install(
+                &root,
+                &hex,
+                &Faked {
+                    scratch: &scratch.path,
+                    part,
+                    change,
+                },
+            )
+            .map(|_| ())
+        };
+        let writable = "writable by group or others";
+        let owned = "is owned by uid";
+        let acl = "has an ACL entry that allows a change";
+        let ignored = "lies on a volume that ignores ownership";
+        let unread = "cannot be read, so it is refused";
+        for (part, change, why) in [
+            (root.as_path(), Change::GroupWritable, writable),
+            (above.as_path(), Change::GroupWritable, writable),
+            (pins.as_path(), Change::GroupWritable, writable),
+            (folder.as_path(), Change::Owner(stranger), owned),
+            (exe.as_path(), Change::Owner(stranger), owned),
+            (
+                root.as_path(),
+                allow(1 << 2),
+                "allows a change (write or add_file)",
+            ),
+            (
+                exe.as_path(),
+                allow(1 << 2),
+                "allows a change (write or add_file)",
+            ),
+            (pins.as_path(), allow(1 << 5), "append or add_subdirectory"),
+            (folder.as_path(), allow(1 << 6), "delete_child"),
+            (above.as_path(), allow(1 << 13), "chown"),
+            (
+                exe.as_path(),
+                allow((1 << 4) | (1 << 12)),
+                "delete, writesecurity",
+            ),
+            (Path::new("/"), allow(1 << 8), acl),
+            (Path::new("/"), Change::IgnoreOwnership, ignored),
+            (root.as_path(), Change::IgnoreOwnership, ignored),
+            (exe.as_path(), Change::IgnoreOwnership, ignored),
+            (above.as_path(), Change::AclError, unread),
+            (pins.as_path(), Change::AclError, unread),
+        ] {
+            let err = walk(part, change).unwrap_err();
+            assert!(err.contains(why), "{} {change:?}: {err}", part.display());
+        }
+        // Controls: root as the owner, a DENY entry, and an ALLOW entry that changes nothing.
+        for (part, change) in [
+            (root.as_path(), Change::Owner(0)),
+            (exe.as_path(), Change::Owner(0)),
+            (exe.as_path(), deny(1 << 2)),
+            (root.as_path(), allow(0)),
+        ] {
+            walk(part, change).unwrap();
+        }
+
+        // The plan walks through the same seam.
+        let faked = Faked {
+            scratch: &scratch.path,
+            part: &root,
+            change: allow(1 << 2),
+        };
+        let env = AcceptEnv {
+            exe: Ok(exe.clone()),
+            install_root: &root,
+            volume: &scratch.path,
+            sys: &faked,
+        };
+        let err =
+            accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap_err();
+        assert!(err.contains(acl), "{err}");
+    }
+
+    #[test]
+    fn the_walk_follows_no_link_in_the_chain() {
+        let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let hex = folder_hex(&exe);
+        // Control: the install itself passes.
+        walk_install(&root, &hex, &sys).unwrap();
+
+        let link = scratch.path.join("via-link");
+        scratch.guard.symlink(&root, &link).unwrap();
+        let err = walk_install(&link, &hex, &sys).map(|_| ()).unwrap_err();
+        assert!(err.contains("follows no link"), "{err}");
+
+        let linked_root = scratch.path.join("linked-root");
+        scratch.guard.create_dir(&linked_root).unwrap();
+        scratch.guard.set_mode(&linked_root, 0o755).unwrap();
+        scratch
+            .guard
+            .symlink(exe.parent().unwrap(), &linked_root.join(&hex))
+            .unwrap();
+        let err = walk_install(&linked_root, &hex, &sys)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("follows no link"), "{err}");
+
+        // Through the plan, a root that is a link is not its own canonical path.
+        let env = AcceptEnv {
+            exe: Ok(link.join(&hex).join("heavy")),
+            install_root: &link,
+            volume: &scratch.path,
+            sys: &sys,
+        };
+        let err =
+            accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap_err();
+        assert!(err.contains("is not its own canonical path"), "{err}");
+    }
+
+    #[test]
+    fn the_plan_carries_the_install_root_it_was_given() {
+        let scratch = TestDirs::new().unwrap();
+        let sys = Owned {
+            scratch: &scratch.path,
+        };
+        let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
+        let env = AcceptEnv {
+            exe: Ok(exe.clone()),
+            install_root: &root,
+            volume: &scratch.path,
+            sys: &sys,
+        };
+        let plan = accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap();
+        assert_eq!(plan.install_root.as_deref(), Some(root.as_path()));
+        assert_eq!(plan.heavy, exe);
+        assert_eq!(plan.heavy_sha256, Some(folder_hex(&exe)));
+
+        // Another root that does not hold this heavy is refused, never inferred from the binary.
+        let elsewhere = scratch.path.join("elsewhere");
+        scratch.guard.create_dir(&elsewhere).unwrap();
+        let env = AcceptEnv {
+            install_root: &elsewhere,
+            ..env
+        };
+        let err =
+            accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap_err();
+        let wanted = format!("is not installed in a folder of {}", elsewhere.display());
+        assert!(err.contains(&wanted), "{err}");
     }
 
     #[test]
