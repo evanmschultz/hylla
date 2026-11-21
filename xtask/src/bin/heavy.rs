@@ -10,8 +10,9 @@
 //!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
-//! runner's fixed offline job, then stops it ([`xtask::heavy_queue::demo`]). Its exit codes are
-//! its own: 0 for a passed run and a confirmed stop, 64 for a config refused, 1 for anything else.
+//! runner's fixed offline job twice, one run after the other, then stops it
+//! ([`xtask::heavy_queue::demo`]). Its exit codes are its own: 0 for two passed runs and a
+//! confirmed stop, 64 for a config refused, 1 for anything else.
 //!
 //! `accept --reservation <slot folder> --line <holder line> --install-root <absolute path>` is the
 //! operator's live acceptance of `serve-fixture` under orch's reservation
@@ -81,18 +82,20 @@ usage: heavy serve-fixture --config <toml>
 
 Fixture proof only. Runs one private heavy queue service in this process: no socket, no
 listener, no credential file, no board delivery and no repository job. One requester inside
-this process, with a credential minted in memory, submits the fixture runner's fixed offline
-job (a cargo build of the dependency-free hq-fixture package), reconnects over a fresh private
-connection to read that run's result, and the service is stopped. Plain heavy serve still
-refuses to start.
+this process, with a credential minted in memory, runs two jobs through that one service, one
+after the other: each submits the fixture runner's fixed offline job (a cargo build of the
+dependency-free hq-fixture package) under its own key on a private connection of its own, then
+reconnects over a fresh private connection to read that run's result. The second job is
+submitted only after the first passed and ended clean, with the fixture's target folder emptied
+so it compiles again. Then the service is stopped. Plain heavy serve still refuses to start.
 
 The config takes exactly these keys, each required; any other key is refused by name:
   state_root            an existing folder; a fresh owner-only hq-demo-<random> folder is made
-                        in it for this run's state, checkout and fixture
+                        in it for the command's state, checkout and fixture
   lock_root             the folder of the slot locks fable-heavy-1.lock and fable-heavy-2.lock,
                         on the build volume
   disk                  the mounted build volume; the empty folder hylla-build-hq-demo-<random>
-                        is made on it for the run's worktree and removed at the end
+                        is made on it for the worktree both runs use and removed at the end
   floor_gib             free space on disk below which nothing is admitted
   gate_marker           the gate's marker; nothing is admitted while it exists
   fixture_rustc         the pinned 1.99.0 toolchain's own bin/rustc
@@ -108,23 +111,25 @@ Admission is the real one: the gate's marker, the mounted volume, the lock root 
 floor. Under heavy-run, give lock_root a folder of your own on the volume, so this run takes no
 second real slot and never waits on its own.
 
-stdout, in order: serve-fixture: ready; serve-fixture: submitted <id>; serve-fixture: result
-<id> <state> exit <code>; serve-fixture: starts <n>; the run's output tail, each line after
-serve-fixture: | ; and serve-fixture: stopped, only once the run's child is reaped, every
-worker joined, the slot recorded free and the fresh folder and build folder removed. stderr
-names the fresh folder at the start, and what remains when a stop is not confirmed.
+stdout, in order: serve-fixture: ready; then for each of the two runs serve-fixture: submitted
+<id>, serve-fixture: result <id> <state> exit <code>, serve-fixture: starts <n> and the run's
+output tail, each line after serve-fixture: | ; and serve-fixture: stopped, only once each
+run's child is reaped, every worker joined, each slot recorded free and the fresh folder and
+build folder removed. stderr names the fresh folder at the start, and what remains when a stop
+is not confirmed.
 
-Exit codes: 0 only for an ok run with exit 0, one start, the fixture's own Compiling line, every
-child's start and reap recorded with an exit and an empty group after it, and a confirmed stop;
-64 for a config that cannot be read or is refused; 1 for anything else. A stop that is not
-confirmed keeps the fresh folder and the build folder; a failed run with a clean stop keeps the
-fresh folder as its evidence.
+Exit codes: 0 only for two runs with distinct ids, each ok with exit 0, one start and the
+fixture's own Compiling line, every child's start and reap recorded with an exit and an empty
+group after it, and a confirmed stop; 64 for a config that cannot be read or is refused; 1 for
+anything else. A failure in the first run skips the second. A stop that is not confirmed keeps
+the fresh folder and the build folder; a failed run with a clean stop keeps the fresh folder as
+its evidence.
 
 Interruption: no signal is handled. Ctrl-C (SIGINT) ends the command at once, with no stop and
-no cleanup. The fixture build runs in its own process group, so it gets no SIGINT; it may run
+no cleanup. Each fixture build runs in its own process group, so it gets no SIGINT; it may run
 on, or end when it next writes to its closed output. The fresh folder, the build folder and any
-slot lock the run took stay. Ctrl-C is not a graceful stop. Leave the lock and both folders as
-they are, and tell orch the demo's run ID (printed after 'submitted') and the fresh folder's
+slot lock either run took stay. Ctrl-C is not a graceful stop. Leave the lock and both folders as
+they are, and tell orch the demo's run IDs (printed after 'submitted') and the fresh folder's
 path (printed on stderr at start). Only orch releases a shared builder lock by hand, after
 proving the exact run, its child's identity and its end, and that the lock still holds this
 run's exact line; what cannot be proved stays held.";

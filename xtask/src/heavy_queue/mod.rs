@@ -38,7 +38,8 @@
 //!
 //! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
 //! driver library, same-user immutability or Ghostty timing. `heavy serve-fixture` (`demo`)
-//! shows the same fixture job through a private service from the command line, and no more.
+//! shows two runs of the same fixture job through one private service from the command line,
+//! and no more.
 
 // Fixture proof only: the live acceptance of `heavy serve-fixture` under orch's outer
 // reservation, run by `heavy accept` and the `heavy_serve_fixture` target; it reads process start
@@ -47,7 +48,7 @@
 pub mod acceptance;
 pub mod config;
 // Fixture proof only: `heavy serve-fixture`, one private service with no socket, one in-memory
-// requester and the fixture runner's fixed job, beside the macOS-only service.
+// requester and two runs of the fixture runner's fixed job, beside the macOS-only service.
 #[cfg(target_os = "macos")]
 pub mod demo;
 // The production facts reader implements the macOS-only service's trait.

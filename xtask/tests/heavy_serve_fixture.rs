@@ -228,7 +228,7 @@ fn config_text(base: &Path, digest: &str) -> Result<String, String> {
 }
 
 #[test]
-fn serve_fixture_builds_once_through_a_private_service_and_stops_clean() {
+fn serve_fixture_builds_two_jobs_through_one_private_service_and_stops_clean() {
     if let Err(why) = live_case() {
         panic!("{why}");
     }

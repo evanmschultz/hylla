@@ -3,7 +3,8 @@
 //! slot claim is kept and accounted for across a restart, it never starts, nothing is released
 //! twice, the failure is audited once, and another holder's run goes on in the other slot. A
 //! write that fails before any slot is taken ends the run with no claim and stalls nothing. An end
-//! the store cannot record still reaches its client and frees its holder. A run whose admitted
+//! the store cannot record still reaches its client and frees its holder. A second key from a
+//! holder whose run ended ok is queued fresh and runs. A run whose admitted
 //! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
 //! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
 //! head's claim and denies later submits. A run whose jobs cap or environment changes between its
@@ -954,6 +955,41 @@ fn an_admission_whose_failure_cannot_be_recorded_still_ends_and_frees_its_holder
     assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()));
     assert!(!slots.releases.contains(&a_line), "{:?}", slots.releases);
     assert_eq!(slots.releases.len(), 1);
+}
+
+#[test]
+fn a_second_key_from_the_same_holder_is_queued_and_runs_once_the_first_ended_ok() {
+    let h = Harness::start(&["ada"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+
+    let reply = submit_reply(&h, "k2");
+    let Reply::Submitted {
+        id: a2,
+        dedup: false,
+        ..
+    } = reply
+    else {
+        panic!("the second key was not queued fresh: {reply:?}");
+    };
+    assert_ne!(a2, a);
+    assert_eq!(h.wait_starts(2), vec![a, a2]);
+    h.runner.finish(a2);
+    assert!(matches!(
+        h.wait("ada", a2),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! **Fixture proof only.** `heavy serve-fixture --config <toml>`: one private heavy queue service,
-//! one synthetic requester and the fixture runner's fixed offline job, in one process, from start
-//! to a confirmed stop.
+//! one synthetic requester and two runs, one after the other, of the fixture runner's fixed
+//! offline job, in one process, from start to a confirmed stop.
 //!
 //! Nothing outside this process reaches the service. It binds no socket and has no listener: each
 //! connection is one end of a socket pair this process makes, handed to
@@ -28,22 +28,32 @@
 //! checks: the gate's marker, the mounted volume, the lock root on it and the free-space floor.
 //!
 //! The flow, on stdout: `serve-fixture: ready` once a list request on the first private
-//! connection has its reply; `serve-fixture: submitted <id>` with the id the submit returned; the
-//! first connection is closed and its thread joined; a fresh private connection waits on that id,
-//! with no second submit, and reads its result, `serve-fixture: result <id> <state> exit <code>`;
-//! the runner's own owners are joined; `serve-fixture: starts <n>`, how many times the scheduler
-//! handed that run to the runner; the bounded tail of the run's output, each line after
-//! `serve-fixture: | `; and `serve-fixture: stopped`, printed only when the run's child is
-//! reaped and its output closed, every worker joined (both connection threads, the runner's
-//! owners, the scheduler), the run's slot recorded free and its lock no longer carrying the run's
-//! line, and the fresh folder and the build folder removed. The command exits 0 only then, and
-//! only for an ok result with exit 0, one start, a recorded child and the fixture's own
-//! `Compiling hq-fixture v0.1.0` line in the tail.
+//! connection has its reply. Then two runs, one after the other, each under its own key of
+//! [`KEYS_RUN`]: `serve-fixture: submitted <id>` with the id the submit returned on a private
+//! connection of its own, which is then closed and its thread joined; a fresh private connection
+//! waits on that id, with no second submit, and reads its result,
+//! `serve-fixture: result <id> <state> exit <code>`; the runner's own owners are joined;
+//! `serve-fixture: starts <n>`, how many times the scheduler handed that run to the runner; and
+//! the bounded tail of the run's output, each line after `serve-fixture: | `.
+//!
+//! The holder runs one run at a time, so the second key is submitted only after the first run's
+//! end, and only when that run passed every check here, the runner's owners are joined and every
+//! child so far is accounted for. Before it, everything in the fixture's own target folder is
+//! removed, the folder kept and no link followed, so the second build compiles again: one service
+//! and one runner carry two jobs, and each shows its own `Compiling` line. Any failure skips the
+//! second run and stops the service.
+//!
+//! Last, `serve-fixture: stopped`, printed only when each run's child is reaped and its output
+//! closed, every worker joined (every connection thread, the runner's owners, the scheduler),
+//! each run's slot recorded free and its lock no longer carrying the run's line, no other run in
+//! the store, and the fresh folder and the build folder removed. The command exits 0 only then,
+//! and only for two runs with distinct ids, each with an ok result and exit 0, one start, a
+//! recorded child and the fixture's own `Compiling hq-fixture v0.1.0` line in its tail.
 //!
 //! Every child the demo makes is accounted for by its own owner's records ([`Receipts`]), kept in
 //! the config's `receipt_dir` rather than in the fresh folder, so they outlive a clean stop and a
 //! caller finds them by the correlation it chose: each toolchain probe and the lock file's cargo,
-//! through the fixture runner's bounded runner, and the fixture build. Each child has a start
+//! through the fixture runner's bounded runner, and each fixture build. Each child has a start
 //! record (pid, process group, start time) and, after its owner's own `waitpid`, a reap record
 //! (exit status, or for an end that was not an exit its signal and raw wait status, and whether
 //! one read of its process group after the reap, made with no signal, was empty). A record that
@@ -66,11 +76,12 @@
 //! the child and exits 1.
 //!
 //! No signal is handled. An interruption (Ctrl-C, SIGINT) ends the command at once, with no stop
-//! and no cleanup. The fixture build runs in its own process group, so the terminal's SIGINT does
+//! and no cleanup. Each fixture build runs in its own process group, so the terminal's SIGINT does
 //! not reach it: it is not signalled, and it may run on to its end or end when it next writes to
-//! its closed output pipe. The fresh folder, the build folder and any slot lock the run took stay.
+//! its closed output pipe. The fresh folder, the build folder and any slot lock either run took
+//! stay.
 //! An interruption is not a graceful stop. The operator leaves the lock and both folders intact
-//! and tells orch the demo's run ID and the fresh folder's path. Only orch releases a shared
+//! and tells orch the demo's run IDs and the fresh folder's path. Only orch releases a shared
 //! builder lock by hand, after proving the exact run, its child's identity and its end, and that
 //! the lock still holds this run's exact line; what cannot be proved stays held. The command
 //! gives no removal recipe.
@@ -141,7 +152,8 @@ pub const FRESH_PREFIX: &str = "hq-demo-";
 /// The fixture build's own line that the output tail must hold.
 pub const COMPILING: &str = "Compiling hq-fixture v0.1.0";
 
-const KEY: &str = "serve-fixture";
+/// The keys of the two runs, in submit order: a key the holder has not used is a new run.
+const KEYS_RUN: [&str; 2] = ["serve-fixture-1", "serve-fixture-2"];
 /// The notice card of the one holder's assignment, which nothing delivers to.
 const NOTICE_CARD: &str = "serve-fixture";
 /// What the submit names; the fixture runner runs its own job whatever it says.
@@ -153,7 +165,7 @@ const TRACKED: &str = concat!(
     "include = [{ path = \"../.hylla/cargo-build.toml\", optional = true }]\n\n",
     "[alias]\nxtask = \"run --quiet --package xtask --\"\n\n[build]\n",
 );
-/// The longest the wait on the run takes before the command gives up on it.
+/// The longest the wait on each run takes before the command gives up on it.
 const WAIT_SECS: u64 = 300;
 /// The longest one reply line may take; above the service's status interval.
 const READ_LIMIT: Duration = Duration::from_secs(60);
@@ -246,7 +258,7 @@ impl DemoConfig {
 }
 
 /// Runs `heavy serve-fixture` with the config at `config_file` and returns its exit code: 0 for
-/// a passed run and a confirmed stop, 64 for a config that cannot be read or is refused, and 1
+/// both runs passed and a confirmed stop, 64 for a config that cannot be read or is refused, and 1
 /// for anything else.
 pub fn serve_fixture(config_file: &Path) -> i32 {
     let text = match fs::read_to_string(config_file) {
@@ -766,7 +778,8 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Prepares, starts the private service, talks to it over two private connections and stops it.
+/// Prepares, starts the private service, runs each key of [`KEYS_RUN`] in turn over two private
+/// connections of its own, and stops it.
 fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     let receipts = Arc::new(Receipts::new(
         roots.receipt_dir.clone(),
@@ -807,29 +820,60 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     };
 
     let lane = kept.places.lane.clone();
+    let target = runner.fixture.job().layout().pkg_target();
     let mut failed = Vec::new();
     let remains = &mut kept.remains;
-    let id = match submit(&service, &credential, &lane, remains) {
-        Ok(id) => Some(id),
-        Err(e) => {
-            failed.push(e);
-            None
+    let mut ids: Vec<RunId> = Vec::new();
+    // The run whose end was not heard, if any; none runs after it.
+    let mut unheard: Option<Option<RunId>> = None;
+    for (n, key) in KEYS_RUN.into_iter().enumerate() {
+        if n > 0
+            && let Err(why) = ready_for_next(&receipts, &target, &failed, remains.as_slice())
+        {
+            failed.push(format!("the run of {key} was not submitted: {why}"));
+            break;
         }
-    };
-    let mut finished = false;
-    if let Some(id) = id {
-        match result(&service, &credential, id, remains) {
-            Ok(reply) => {
-                if let Reply::RunResult { run } = &reply {
-                    let code = protocol::exit_code(&reply);
-                    println!("serve-fixture: result {} {} exit {code}", run.id, run.state);
-                    finished = run.state.is_finished();
-                    if run.state != State::Ok || code != 0 {
-                        failed.push(format!("{id} ended {} with exit {code}", run.state));
-                    }
-                }
+        let (id, heard) = one_run(
+            &service,
+            &credential,
+            &lane,
+            key,
+            n == 0,
+            &mut failed,
+            remains,
+        );
+        // An id the store gave again is a failure already; its checks ran with its first run.
+        let id = match id {
+            Some(id) if ids.contains(&id) => {
+                failed.push(format!(
+                    "the submit of {key} gave {id} again, not a new run"
+                ));
+                None
             }
-            Err(e) => failed.push(e),
+            Some(id) => {
+                ids.push(id);
+                Some(id)
+            }
+            None => None,
+        };
+        if !heard {
+            unheard = Some(id);
+            break;
+        }
+        // Its end was heard: once its owner has ended, its child's reap is on record.
+        if let Err(e) = runner.fixture.join_owners(JOIN_LIMIT) {
+            remains.push(format!("a fixture run may still be live: {e}"));
+        }
+        if let Some(id) = id {
+            check_run(
+                &service,
+                &runner,
+                slots.as_ref(),
+                &receipts,
+                id,
+                &mut failed,
+                remains,
+            );
         }
     }
     let mut stopped = false;
@@ -843,19 +887,20 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     };
     // A run whose end was not heard may still be live: no run starts once the scheduler is
     // stopped, and its owner is asked to end it.
-    if !finished {
+    // Every run whose end was heard had its owners joined in the loop.
+    if unheard.is_some() {
         stop(&mut service, &mut *remains);
         runner.fixture.cancel_live();
-    }
-    if let Err(e) = runner.fixture.join_owners(JOIN_LIMIT) {
-        remains.push(format!("a fixture run may still be live: {e}"));
+        if let Err(e) = runner.fixture.join_owners(JOIN_LIMIT) {
+            remains.push(format!("a fixture run may still be live: {e}"));
+        }
     }
     stop(&mut service, &mut *remains);
-    // A submit whose reply was lost may still have queued, or admitted, a run: every run but the
-    // one whose id came back is such a run, and its claim is checked as well.
+    // A submit whose reply was lost may still have queued, or admitted, a run: every run but
+    // those whose ids came back is such a run, and its claim is checked as well.
     match service.runs() {
         Ok(runs) => {
-            for meta in runs.iter().filter(|meta| Some(meta.id) != id) {
+            for meta in runs.iter().filter(|meta| !ids.contains(&meta.id)) {
                 remains.push(format!(
                     "{} was queued though its submit had no reply",
                     meta.id
@@ -865,39 +910,16 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
         }
         Err(e) => remains.push(format!("the store's runs cannot be read: {e:#}")),
     }
-    if let Some(id) = id {
-        let starts = runner.starts(id);
-        println!("serve-fixture: starts {starts}");
-        if starts != 1 {
-            failed.push(format!(
-                "the scheduler handed {id} to the runner {starts} times, not once"
-            ));
-        }
-        match service.run_meta(id) {
-            Ok(Some(meta)) => {
-                check_record(&meta, slots.as_ref(), &mut failed, remains);
-                if let Some(pid) = meta.child_pid
-                    && !receipts.has_reap(&id.to_string(), pid)
-                {
-                    remains.push(format!("the child {pid} of {id} has no reap record"));
-                }
-            }
-            Ok(None) => remains.push(format!("the store has no record of {id}")),
-            Err(e) => remains.push(format!("the record of {id} cannot be read: {e:#}")),
-        }
-        match output_tail(&service.output_path(id)) {
-            Ok(lines) => {
-                for line in &lines {
-                    println!("serve-fixture: | {line}");
-                }
-                if !lines.iter().any(|line| line.contains(COMPILING)) {
-                    failed.push(format!(
-                        "the output tail of {id} has no \"{COMPILING}\" line"
-                    ));
-                }
-            }
-            Err(e) => failed.push(e),
-        }
+    if let Some(Some(id)) = unheard {
+        check_run(
+            &service,
+            &runner,
+            slots.as_ref(),
+            &receipts,
+            id,
+            &mut failed,
+            remains,
+        );
     }
     // Read once every owner is joined, so each child that ended has its reap recorded.
     for why in receipts.unresolved() {
@@ -905,6 +927,146 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     }
     drop(service);
     Ending::Stopped { failed }
+}
+
+/// One run of `key`: its submit on a private connection of its own, the list before it when
+/// `first`, then its result on a fresh one. Gives the id the submit returned and whether the
+/// run's end was heard.
+fn one_run(
+    service: &PrivateService,
+    credential: &Credential,
+    checkout: &Path,
+    key: &str,
+    first: bool,
+    failed: &mut Vec<String>,
+    remains: &mut Vec<String>,
+) -> (Option<RunId>, bool) {
+    let id = match submit(service, credential, checkout, key, first, remains) {
+        Ok(id) => id,
+        Err(e) => {
+            failed.push(e);
+            return (None, false);
+        }
+    };
+    match result(service, credential, id, remains) {
+        Ok(reply) => {
+            let Reply::RunResult { run } = &reply else {
+                failed.push(format!("the result of {id} came as {reply:?}"));
+                return (Some(id), false);
+            };
+            let code = protocol::exit_code(&reply);
+            println!("serve-fixture: result {} {} exit {code}", run.id, run.state);
+            if run.state != State::Ok || code != 0 {
+                failed.push(format!("{id} ended {} with exit {code}", run.state));
+            }
+            (Some(id), run.state.is_finished())
+        }
+        Err(e) => {
+            failed.push(e);
+            (Some(id), false)
+        }
+    }
+}
+
+/// Run `id`'s own checks, once its owner is joined or asked to end: one start, its record
+/// ([`check_record`]) with its child's reap recorded, and the fixture's own [`COMPILING`] line in
+/// its output tail, which is printed.
+fn check_run(
+    service: &PrivateService,
+    runner: &CountingRunner,
+    slots: &dyn Slots,
+    receipts: &Receipts,
+    id: RunId,
+    failed: &mut Vec<String>,
+    remains: &mut Vec<String>,
+) {
+    let starts = runner.starts(id);
+    println!("serve-fixture: starts {starts}");
+    if starts != 1 {
+        failed.push(format!(
+            "the scheduler handed {id} to the runner {starts} times, not once"
+        ));
+    }
+    match service.run_meta(id) {
+        Ok(Some(meta)) => {
+            check_record(&meta, slots, failed, remains);
+            if let Some(pid) = meta.child_pid
+                && !receipts.has_reap(&id.to_string(), pid)
+            {
+                remains.push(format!("the child {pid} of {id} has no reap record"));
+            }
+        }
+        Ok(None) => remains.push(format!("the store has no record of {id}")),
+        Err(e) => remains.push(format!("the record of {id} cannot be read: {e:#}")),
+    }
+    match output_tail(&service.output_path(id)) {
+        Ok(lines) => {
+            for line in &lines {
+                println!("serve-fixture: | {line}");
+            }
+            if !lines.iter().any(|line| line.contains(COMPILING)) {
+                failed.push(format!(
+                    "the output tail of {id} has no \"{COMPILING}\" line"
+                ));
+            }
+        }
+        Err(e) => failed.push(e),
+    }
+}
+
+/// Whether the next run may be submitted: the runs before it passed every check, ended clean and
+/// left every child accounted for. Then empties the fixture's target folder `target`, so the next
+/// build compiles again.
+fn ready_for_next(
+    receipts: &Receipts,
+    target: &Path,
+    failed: &[String],
+    remains: &[String],
+) -> Result<(), String> {
+    if !failed.is_empty() || !remains.is_empty() {
+        return Err("the run before it did not pass or did not end clean".into());
+    }
+    let open = receipts.unresolved();
+    if !open.is_empty() {
+        return Err(format!("a child is not accounted for: {}", open.join("; ")));
+    }
+    empty_folder(target).map_err(|e| {
+        format!(
+            "the fixture's target folder {} cannot be emptied: {e}",
+            target.display()
+        )
+    })
+}
+
+/// Removes everything in `dir` and keeps `dir` itself. A link, there or below, is removed as a
+/// link and never followed; `dir` must be a folder, not a link to one.
+fn empty_folder(dir: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::other(format!(
+            "{} is not a folder",
+            dir.display()
+        )));
+    }
+    // Listed whole before any removal: a listing may skip entries removed while it runs.
+    let paths = fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    for path in paths {
+        if fs::symlink_metadata(&path)?.is_dir() {
+            // A build may leave a read-only folder; the walk follows no link.
+            make_writable(&path)?;
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    if fs::read_dir(dir)?.next().is_some() {
+        return Err(io::Error::other(format!(
+            "{} still holds entries after emptying",
+            dir.display()
+        )));
+    }
+    Ok(())
 }
 
 /// A failure before the service started. It is [`Ending::NotStarted`], which removes the folders,
@@ -919,31 +1081,38 @@ fn before_start(why: String, receipts: &Receipts) -> Ending {
     }
 }
 
-/// On the first private connection: a list, whose reply means the service answers, then the one
-/// submit. The connection is closed and its thread joined either way.
+/// On a private connection of its own: when `first`, a list, whose reply means the service
+/// answers; then the submit of `key`, which must queue a new run. The connection is closed and
+/// its thread joined either way.
 fn submit(
     service: &PrivateService,
     credential: &Credential,
     checkout: &Path,
+    key: &str,
+    first: bool,
     remains: &mut Vec<String>,
 ) -> Result<RunId, String> {
     let (mut client, conn) = connect(service, remains)?;
     let submitted = (|| {
-        match client.call(&Op::List {
-            credential: credential.clone(),
-        }) {
-            Ok(Reply::List { .. }) => println!("serve-fixture: ready"),
-            Ok(other) => {
-                return Err(format!(
-                    "the private service answered a list with {other:?}"
-                ));
+        if first {
+            match client.call(&Op::List {
+                credential: credential.clone(),
+            }) {
+                Ok(Reply::List { .. }) => println!("serve-fixture: ready"),
+                Ok(other) => {
+                    return Err(format!(
+                        "the private service answered a list with {other:?}"
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!("the private service did not answer a list: {e}"));
+                }
             }
-            Err(e) => return Err(format!("the private service did not answer a list: {e}")),
         }
         let op = Op::Submit {
             credential: credential.clone(),
             holder: HOLDER.into(),
-            key: KEY.into(),
+            key: key.into(),
             checkout: checkout.to_path_buf(),
             argv: ARGV.iter().map(|a| a.to_string()).collect(),
             env: BTreeMap::new(),
@@ -955,8 +1124,8 @@ fn submit(
                 println!("serve-fixture: submitted {id}");
                 Ok(id)
             }
-            Ok(other) => Err(format!("the submit was not queued: {other:?}")),
-            Err(e) => Err(format!("the submit had no reply: {e}")),
+            Ok(other) => Err(format!("the submit of {key} was not queued: {other:?}")),
+            Err(e) => Err(format!("the submit of {key} had no reply: {e}")),
         }
     })();
     close(client, conn, remains);
@@ -1147,7 +1316,9 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
                         0
                     }
                     Err(e) => {
-                        eprintln!("serve-fixture: the run passed and stopped, but {e}");
+                        eprintln!(
+                            "serve-fixture: both runs passed and the service stopped, but {e}"
+                        );
                         exit::ERROR
                     }
                 };
@@ -1159,8 +1330,8 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
                 eprintln!("serve-fixture: {e}");
             }
             eprintln!(
-                "serve-fixture: kept {fresh} as the failed run's evidence; nothing of the run is \
-                 live and it holds no slot; remove the folder when done"
+                "serve-fixture: kept {fresh} as the failed run's evidence; nothing of either run \
+                 is live and neither holds a slot; remove the folder when done"
             );
             exit::ERROR
         }
@@ -1174,7 +1345,7 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
             let build = built_too(&kept);
             eprintln!(
                 "serve-fixture: kept {fresh}{build}, since the stop is not confirmed. Leave the \
-                 lock and these folders as they are, and tell orch the run ID printed after \
+                 lock and these folders as they are, and tell orch each run ID printed after \
                  \"submitted\" (and any listed under \"remains\") and this folder's path: only \
                  orch releases a shared builder lock by hand, once the exact run, its child and \
                  its end are proved"
@@ -1585,5 +1756,31 @@ mod tests {
             !fresh.exists(),
             "a failure with no child left kept the fresh folder"
         );
+    }
+
+    #[test]
+    fn emptying_keeps_the_folder_removes_links_as_links_and_refuses_a_link_to_a_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(target.join("debug/deps")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(target.join(".rustc_info.json"), b"{}").unwrap();
+        fs::write(target.join("debug/deps/libhq.rlib"), b"lib").unwrap();
+        fs::write(outside.join("keep"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("link")).unwrap();
+        fs::set_permissions(target.join("debug/deps"), fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(target.join("debug"), fs::Permissions::from_mode(0o500)).unwrap();
+
+        empty_folder(&target).unwrap();
+        assert!(fs::symlink_metadata(&target).unwrap().is_dir());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+
+        let linked = root.path().join("linked");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        let refused = empty_folder(&linked).unwrap_err();
+        assert!(refused.to_string().contains("is not a folder"), "{refused}");
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
     }
 }

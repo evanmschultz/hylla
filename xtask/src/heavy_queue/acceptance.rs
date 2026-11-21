@@ -1,11 +1,11 @@
 //! **Fixture proof only.** The live acceptance of `heavy serve-fixture` as an operator runs it:
 //! the built `heavy` binary with a config of its own, a private service with no socket, one
-//! in-memory requester and the fixture runner's fixed offline job, under the real admission
-//! checks. It lives in the library so its checks and records have one home for both of its
-//! callers: the operator entry `heavy accept` ([`run_accept`]) and the live case of the
-//! `heavy_serve_fixture` test target ([`run_live`]). It takes plain values and reads no
-//! variable. The cases that check those checks and records alone are unit tests at the end of this
-//! file; the cases that run the built `heavy` stay in that target.
+//! in-memory requester and two runs, one after the other, of the fixture runner's fixed offline
+//! job, under the real admission checks. It lives in the library so its checks and records have
+//! one home for both of its callers: the operator entry `heavy accept` ([`run_accept`]) and the
+//! live case of the `heavy_serve_fixture` test target ([`run_live`]). It takes plain values and
+//! reads no variable. The cases that check those checks and records alone are unit tests at the
+//! end of this file; the cases that run the built `heavy` stay in that target.
 //!
 //! # The operator entry
 //!
@@ -60,8 +60,9 @@
 //!   is read: heavy's pid and start time, the raw wait status, and the exit code or the signal.
 //!   A run with no such record is `unresolved`;
 //! - `receipts/`: the demo's own records of every child it ran, each toolchain probe, the lock
-//!   file's cargo and the fixture build, a start and a reap each, with the child's pid, start time,
-//!   process group and exit status and the group read after the reap, all with the correlation;
+//!   file's cargo and each of the two fixture builds, a start and a reap each, with the child's
+//!   pid, start time, process group and exit status and the group read after the reap, all with
+//!   the correlation;
 //! - `outcome.json`, last: `completed` or `unresolved`, with the reasons. The holder file is read
 //!   again right before it, and a holder that no longer reads the line makes it `unresolved`.
 //!
@@ -158,10 +159,13 @@ pub const ACCEPT_UNRESOLVED: i32 = 1;
 pub const ACCEPT_REFUSED: i32 = 64;
 /// The longest the live run waits on one serve-fixture run; past it, it keeps everything and
 /// records the run unresolved.
-/// Above the demo's own worst case within its limits (three probes, the lock file's cargo, the
-/// run's wait, the owners' and the stop's joins and the connections' joins, about 680 s), so a
-/// slow run the demo still bounds is never cut short.
-const RUN_LIMIT: Duration = Duration::from_secs(900);
+/// Above the demo's own worst case within its limits, so a slow run the demo still bounds is never
+/// cut short. Its first run with the three probes, the lock file's cargo and the stop's joins
+/// takes up to about 680 s, and its two handshakes (5 s each) and three reply reads (list, submit
+/// and result, 60 s each) add 190 s. Its second run adds two handshakes (10 s), two reply reads
+/// (120 s), one more wait (300 s), two more connection joins (45 s each) and one more owners' join
+/// (30 s), 550 s: about 1420 s in all, with headroom to the limit.
+const RUN_LIMIT: Duration = Duration::from_secs(1600);
 /// A folder that exists, is empty and takes no write, for the tool homes of the sysroot probe.
 const EMPTY_HOME: &str = "/var/empty";
 /// The most a holder file may hold: one line, with room to spare.
@@ -982,40 +986,66 @@ fn find(lines: &[&str], what: &str, matches: impl Fn(&str) -> bool) -> Result<us
         .ok_or_else(|| format!("no {what} line"))
 }
 
-/// The run id of a serve-fixture stdout whose lines all came, once each and in order, or the
-/// first that did not.
-fn check_lines(stdout: &str) -> Result<String, String> {
+/// The serve-fixture runs, one after the other, in one service.
+const RUNS: usize = 2;
+
+/// The run ids of a serve-fixture stdout whose lines all came in order, or the first that did
+/// not: `ready` first and `stopped` last, once each; between them, [`RUNS`] runs with distinct
+/// ids, each opened by its `submitted` line and followed, before the next run's, by its ok result,
+/// one start and a tail line with the fixture's own [`COMPILING`] line, in that order.
+fn check_lines(stdout: &str) -> Result<Vec<String>, String> {
+    const READY: &str = "serve-fixture: ready";
+    const STOPPED: &str = "serve-fixture: stopped";
+    const SUBMITTED: &str = "serve-fixture: submitted ";
     let lines: Vec<&str> = stdout.lines().collect();
-    let ready = find(&lines, "ready", |l| l == "serve-fixture: ready")?;
-    let submitted = find(&lines, "submitted", |l| {
-        l.starts_with("serve-fixture: submitted ")
-    })?;
-    let id = lines[submitted]["serve-fixture: submitted ".len()..].to_string();
-    if !id.starts_with('r') || id[1..].parse::<u64>().is_err() {
-        return Err(format!("{id:?} is not a run id"));
+    if lines.first() != Some(&READY) {
+        return Err(format!("the first line is not {READY:?}"));
     }
-    let submits = lines
+    if lines.len() < 2 || lines.last() != Some(&STOPPED) {
+        return Err(format!("the last line is not {STOPPED:?}"));
+    }
+    let inner = &lines[1..lines.len() - 1];
+    if let Some(again) = inner.iter().find(|l| **l == READY || **l == STOPPED) {
+        return Err(format!("{again:?} came more than once"));
+    }
+    let submits: Vec<usize> = inner
         .iter()
-        .filter(|l| l.starts_with("serve-fixture: submitted "))
-        .count();
-    if submits != 1 {
-        return Err(format!("{submits} submitted lines, not one"));
+        .enumerate()
+        .filter(|(_, l)| l.starts_with(SUBMITTED))
+        .map(|(at, _)| at)
+        .collect();
+    if submits.len() != RUNS {
+        return Err(format!("{} submitted lines, not {RUNS}", submits.len()));
     }
-    let want = format!("serve-fixture: result {id} ok exit 0");
-    let result = find(&lines, "ok result", |l| l == want)?;
-    let starts = find(&lines, "one-start", |l| l == "serve-fixture: starts 1")?;
-    let compiling = find(&lines, COMPILING, |l| {
-        l.starts_with("serve-fixture: | ") && l.contains(COMPILING)
-    })?;
-    let stopped = find(&lines, "stopped", |l| l == "serve-fixture: stopped")?;
-    let order = [ready, submitted, result, starts, compiling, stopped];
-    if !order.windows(2).all(|w| w[0] < w[1]) || stopped != lines.len() - 1 {
+    if submits[0] != 0 {
         return Err(format!(
-            "the lines are out of order: {order:?} of {}",
-            lines.len()
+            "the line after ready is {:?}, not a submitted line",
+            inner[0]
         ));
     }
-    Ok(id)
+    let mut ids: Vec<String> = Vec::new();
+    for (n, &at) in submits.iter().enumerate() {
+        let end = submits.get(n + 1).copied().unwrap_or(inner.len());
+        let run = &inner[at..end];
+        let id = run[0][SUBMITTED.len()..].to_string();
+        if !id.starts_with('r') || id[1..].parse::<u64>().is_err() {
+            return Err(format!("{id:?} is not a run id"));
+        }
+        if ids.contains(&id) {
+            return Err(format!("{id} was submitted twice"));
+        }
+        let want = format!("serve-fixture: result {id} ok exit 0");
+        let result = find(run, &format!("{id} ok result"), |l| l == want)?;
+        let starts = result
+            + find(&run[result..], &format!("{id} one-start"), |l| {
+                l == "serve-fixture: starts 1"
+            })?;
+        find(&run[starts..], &format!("{id} {COMPILING}"), |l| {
+            l.starts_with("serve-fixture: | ") && l.contains(COMPILING)
+        })?;
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
 /// The names in `dir`.
@@ -1110,12 +1140,12 @@ fn child_key(record: &Value) -> ChildKey {
     )
 }
 
-/// Why the child records in `dir` do not account for every child of run `run`, none when they
-/// do: every record whole and carrying `correlation`; every start with a proven group and start
-/// time and exactly one reap of the same child, an exit 0 with its group empty after it; every reap
-/// with its start; and the starts exactly the three toolchain probes, the lock file's cargo and
-/// the one build of `run`.
-fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<String> {
+/// Why the child records in `dir` do not account for every child of the runs `runs`, none when
+/// they do: every record whole and carrying `correlation`; every start with a proven group and
+/// start time and exactly one reap of the same child, an exit 0 with its group empty after it;
+/// every reap with its start; and the starts exactly the three toolchain probes and the lock
+/// file's cargo, each once, and one build of each of the [`RUNS`] runs.
+fn check_receipts(dir: &Path, correlation: &str, runs: &[&str]) -> Vec<String> {
     let mut open = Vec::new();
     let names = match names_in(dir) {
         Ok(names) => names,
@@ -1205,21 +1235,21 @@ fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<Strin
     if n != 1 {
         open.push(format!("{n} starts of {LOCKFILE}, not one"));
     }
-    match run {
-        Some(run) => {
-            let n = count(&|w| w == run);
-            if n != 1 {
-                open.push(format!("{n} starts of the build of {run}, not one"));
-            }
-        }
-        None => open.push("the build's records cannot be matched: no run id came".into()),
-    }
-    if whats.len() != PROBES.len() + 2 {
+    if runs.len() != RUNS {
         open.push(format!(
-            "{} children started, not {}",
-            whats.len(),
-            PROBES.len() + 2
+            "the builds' records cannot be matched: {} run ids came, not {RUNS}",
+            runs.len()
         ));
+    }
+    for run in runs {
+        let n = count(&|w| w == *run);
+        if n != 1 {
+            open.push(format!("{n} starts of the build of {run}, not one"));
+        }
+    }
+    let children = PROBES.len() + 1 + RUNS;
+    if whats.len() != children {
+        open.push(format!("{} children started, not {children}", whats.len()));
     }
     open
 }
@@ -1388,24 +1418,21 @@ impl Live {
                  heavy.stderr"
             ));
         }
-        let run = match check_lines(&stdout) {
-            Ok(run) => Some(run),
+        let runs = match check_lines(&stdout) {
+            Ok(runs) => runs,
             Err(e) => {
                 reasons.push(e);
-                None
+                Vec::new()
             }
         };
+        let runs: Vec<&str> = runs.iter().map(String::as_str).collect();
         reasons.extend(check_left(
             &stderr,
             &self.volume,
             &self.state_root(),
             &self.lock_root(),
         ));
-        reasons.extend(check_receipts(
-            &self.receipts(),
-            &self.correlation,
-            run.as_deref(),
-        ));
+        reasons.extend(check_receipts(&self.receipts(), &self.correlation, &runs));
         true
     }
 
@@ -2924,18 +2951,19 @@ mod tests {
             r#"/tc/bin/cargo ["-V"]"#.to_string(),
             LOCKFILE.to_string(),
             "r1".to_string(),
+            "r2".to_string(),
         ];
         for (i, what) in whats.iter().enumerate() {
             let pid = 100 + i as i64;
             publish("start", what, pid, json!({}));
             publish("reap", what, pid, json!({ "exit": 0, "group_empty": true }));
         }
-        let open = check_receipts(dir, correlation, Some("r1"));
+        let open = check_receipts(dir, correlation, &["r1", "r2"]);
         assert!(open.is_empty(), "{open:?}");
-        assert!(!check_receipts(dir, "fedcba9876543210", Some("r1")).is_empty());
-        assert!(!check_receipts(dir, correlation, Some("r2")).is_empty());
+        assert!(!check_receipts(dir, "fedcba9876543210", &["r1", "r2"]).is_empty());
+        assert!(!check_receipts(dir, correlation, &["r1", "r3"]).is_empty());
         publish("start", "r1", 200, json!({}));
-        let open = check_receipts(dir, correlation, Some("r1"));
+        let open = check_receipts(dir, correlation, &["r1", "r2"]);
         assert!(
             open.iter()
                 .any(|why| why.contains("pid 200") && why.contains("no reap")),
@@ -2947,7 +2975,7 @@ mod tests {
             200,
             json!({ "exit": 0, "group_empty": false }),
         );
-        let open = check_receipts(dir, correlation, Some("r1"));
+        let open = check_receipts(dir, correlation, &["r1", "r2"]);
         assert!(
             open.iter()
                 .any(|why| why.contains("pid 200") && why.contains("not empty")),
@@ -2983,9 +3011,9 @@ mod tests {
             .unwrap();
     }
 
-    /// A new folder `name` in `scratch` with a start and a reap of every child the demo runs: each
-    /// reap an exit 0 with its group empty, but the build `r1`'s, which is `build_reap`. Gives the
-    /// folder and the next record number.
+    /// A new folder `name` in `scratch` with a start and a reap of every child the demo runs, the
+    /// builds `r1` and `r2` among them: each reap an exit 0 with its group empty, but the build
+    /// `r1`'s, which is `build_reap`. Gives the folder and the next record number.
     fn every_child(scratch: &TestDirs, name: &str, build_reap: Value) -> (PathBuf, usize) {
         let dir = scratch.path.join(name);
         scratch.guard.create_dir(&dir).unwrap();
@@ -2995,6 +3023,7 @@ mod tests {
             r#"/tc/bin/cargo ["-V"]"#,
             LOCKFILE,
             "r1",
+            "r2",
         ];
         let mut n = 0;
         for (i, what) in whats.iter().enumerate() {
@@ -3019,7 +3048,7 @@ mod tests {
         let clean = json!({ "exit": 0, "group_empty": true });
         // Control: every child with its clean reap is accounted for.
         let (dir, _) = every_child(&scratch, "control", clean.clone());
-        let open = check_receipts(&dir, correlation, Some("r1"));
+        let open = check_receipts(&dir, correlation, &["r1", "r2"]);
         assert!(open.is_empty(), "{open:?}");
 
         let (dir, _) = every_child(
@@ -3027,7 +3056,7 @@ mod tests {
             "non-zero",
             json!({ "exit": 101, "group_empty": true }),
         );
-        let open = check_receipts(&dir, correlation, Some("r1"));
+        let open = check_receipts(&dir, correlation, &["r1", "r2"]);
         assert!(
             open.iter()
                 .any(|why| why.contains("r1 pid 104") && why.contains("exit 101")),
@@ -3039,7 +3068,7 @@ mod tests {
             "null-group",
             json!({ "exit": 0, "group_empty": null }),
         );
-        let open = check_receipts(&dir, correlation, Some("r1"));
+        let open = check_receipts(&dir, correlation, &["r1", "r2"]);
         assert!(
             open.iter()
                 .any(|why| why.contains("r1 pid 104") && why.contains("gives null")),
@@ -3048,12 +3077,143 @@ mod tests {
 
         let (dir, n) = every_child(&scratch, "no-start", clean.clone());
         publish_child(&scratch.guard, &dir, n, "reap", "r1", 300, clean);
-        let open = check_receipts(&dir, correlation, Some("r1"));
+        let open = check_receipts(&dir, correlation, &["r1", "r2"]);
         assert!(
             open.iter()
                 .any(|why| why.contains("pid 300") && why.contains("no start")),
             "{open:?}"
         );
+    }
+
+    #[test]
+    fn receipts_with_one_build_per_run_and_probes_plus_three_children_pass() {
+        let scratch = TestDirs::new().unwrap();
+        let correlation = "0123456789abcdef";
+        let clean = json!({ "exit": 0, "group_empty": true });
+        let (dir, _) = every_child(&scratch, "two-runs", clean);
+        let open = check_receipts(&dir, correlation, &["r1", "r2"]);
+        assert!(open.is_empty(), "{open:?}");
+        // One run id alone does not account for the second build.
+        let open = check_receipts(&dir, correlation, &["r1"]);
+        assert!(
+            open.iter().any(|why| why.contains("1 run ids came, not 2")),
+            "{open:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_build_start_or_two_starts_is_open() {
+        let scratch = TestDirs::new().unwrap();
+        let correlation = "0123456789abcdef";
+        let clean = json!({ "exit": 0, "group_empty": true });
+        let (dir, _) = every_child(&scratch, "no-build", clean.clone());
+        let open = check_receipts(&dir, correlation, &["r1", "r3"]);
+        assert!(
+            open.iter()
+                .any(|why| why.contains("0 starts of the build of r3")),
+            "{open:?}"
+        );
+
+        let (dir, n) = every_child(&scratch, "two-builds", clean.clone());
+        publish_child(&scratch.guard, &dir, n, "start", "r2", 400, json!({}));
+        publish_child(&scratch.guard, &dir, n + 1, "reap", "r2", 400, clean);
+        let open = check_receipts(&dir, correlation, &["r1", "r2"]);
+        assert!(
+            open.iter()
+                .any(|why| why.contains("2 starts of the build of r2")),
+            "{open:?}"
+        );
+        assert!(
+            open.iter()
+                .any(|why| why.contains("7 children started, not 6")),
+            "{open:?}"
+        );
+    }
+
+    /// The stdout of a passed serve-fixture whose runs have `ids`, in order, as the demo prints
+    /// it: `ready`, each run's submit, result, start count and output tail, then `stopped`.
+    fn run_lines(ids: &[&str]) -> Vec<String> {
+        let mut lines = vec!["serve-fixture: ready".to_string()];
+        for id in ids {
+            lines.extend([
+                format!("serve-fixture: submitted {id}"),
+                format!("serve-fixture: result {id} ok exit 0"),
+                "serve-fixture: starts 1".to_string(),
+                format!("serve-fixture: |    {COMPILING} (/fixture/{id})"),
+                "serve-fixture: |     Finished `dev` profile".to_string(),
+            ]);
+        }
+        lines.push("serve-fixture: stopped".to_string());
+        lines
+    }
+
+    fn stdout_of(lines: &[String]) -> String {
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn two_run_lines_in_order_give_both_ids() {
+        let ids = check_lines(&stdout_of(&run_lines(&["r1", "r2"])));
+        assert_eq!(ids, Ok(vec!["r1".to_string(), "r2".to_string()]));
+    }
+
+    #[test]
+    fn one_submitted_line_is_refused() {
+        let err = check_lines(&stdout_of(&run_lines(&["r1"]))).unwrap_err();
+        assert!(err.contains("1 submitted lines, not 2"), "{err}");
+        let err = check_lines(&stdout_of(&run_lines(&["r1", "r2", "r3"]))).unwrap_err();
+        assert!(err.contains("3 submitted lines, not 2"), "{err}");
+    }
+
+    #[test]
+    fn the_same_id_twice_is_refused() {
+        let err = check_lines(&stdout_of(&run_lines(&["r1", "r1"]))).unwrap_err();
+        assert!(err.contains("r1 was submitted twice"), "{err}");
+    }
+
+    #[test]
+    fn a_second_run_without_its_compiling_line_is_refused() {
+        let lines = run_lines(&["r1", "r2"]);
+        // ready, then five lines a run: r2's Compiling line is the ninth line after ready.
+        assert!(lines[9].contains(COMPILING) && lines[9].contains("r2"));
+        let mut cut = lines.clone();
+        cut.remove(9);
+        let err = check_lines(&stdout_of(&cut)).unwrap_err();
+        assert!(err.contains("r2") && err.contains(COMPILING), "{err}");
+        // The second run's Compiling line does not stand in for the first run's.
+        let mut cut = lines;
+        cut.remove(4);
+        let err = check_lines(&stdout_of(&cut)).unwrap_err();
+        assert!(err.contains("r1") && err.contains(COMPILING), "{err}");
+    }
+
+    #[test]
+    fn lines_out_of_order_across_runs_are_refused() {
+        let lines = run_lines(&["r1", "r2"]);
+        // Both submits first, then both results.
+        let mut both_first = vec![lines[0].clone(), lines[1].clone(), lines[6].clone()];
+        both_first.extend(lines[2..6].iter().cloned());
+        both_first.extend(lines[7..].iter().cloned());
+        let err = check_lines(&stdout_of(&both_first)).unwrap_err();
+        assert!(err.contains("r1 ok result"), "{err}");
+
+        // A start count before its run's result.
+        let mut swapped = lines.clone();
+        swapped.swap(7, 8);
+        let err = check_lines(&stdout_of(&swapped)).unwrap_err();
+        assert!(err.contains("r2 one-start"), "{err}");
+
+        // A line after stopped.
+        let mut late = lines.clone();
+        late.push("serve-fixture: | late".into());
+        let err = check_lines(&stdout_of(&late)).unwrap_err();
+        assert!(err.contains("the last line"), "{err}");
+
+        // Stopped before the second run.
+        let mut early = lines;
+        early.insert(6, "serve-fixture: stopped".into());
+        let err = check_lines(&stdout_of(&early)).unwrap_err();
+        assert!(err.contains("more than once"), "{err}");
     }
 
     #[test]
