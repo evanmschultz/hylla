@@ -1453,3 +1453,137 @@ fn a_bounded_child_reaped_without_an_exit_is_uncertain() {
     names_the_child(&err);
     assert!(sys.capacities.is_empty());
 }
+
+/// A child log that keeps every record it is given, and refuses each one when `fails`.
+#[derive(Default)]
+struct KeptLog {
+    starts: Mutex<Vec<ChildStart>>,
+    reaps: Mutex<Vec<ChildReap>>,
+    fails: bool,
+}
+
+impl ChildLog for KeptLog {
+    fn started(&self, child: &ChildStart) -> Result<(), String> {
+        self.starts.lock().unwrap().push(child.clone());
+        if self.fails {
+            return Err("the disk is full".into());
+        }
+        Ok(())
+    }
+
+    fn reaped(&self, reap: &ChildReap) -> Result<(), String> {
+        self.reaps.lock().unwrap().push(reap.clone());
+        if self.fails {
+            return Err("the disk is full".into());
+        }
+        Ok(())
+    }
+}
+
+/// The start a proven bounded child's record gives.
+fn proven_start() -> ChildStart {
+    ChildStart {
+        what: "probe".into(),
+        pid: PID,
+        pgid: Some(PID),
+        start_time: Some(START),
+    }
+}
+
+#[test]
+fn a_logged_bounded_child_records_its_start_and_its_reap_with_the_exit_and_an_empty_group() {
+    let log = KeptLog::default();
+    let mut sys = Fake::new(&[EXIT]);
+    sys.reap = Ok(Wait::Exited(3));
+    let (code, _) = bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap();
+    assert_eq!(code, 3);
+    assert_eq!(*log.starts.lock().unwrap(), [proven_start()]);
+    assert_eq!(
+        *log.reaps.lock().unwrap(),
+        [ChildReap {
+            child: proven_start(),
+            exit: Some(3),
+            group_empty: Some(true),
+        }]
+    );
+    assert_eq!(
+        sys.capacities,
+        [SCAN_START],
+        "one group read after the reap"
+    );
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn a_logged_bounded_child_whose_records_fail_is_uncertain_though_it_exited_clean() {
+    let log = KeptLog {
+        fails: true,
+        ..KeptLog::default()
+    };
+    let mut sys = Fake::new(&[EXIT]);
+    let err = bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap_err();
+    names_the_child(&err);
+    assert!(err.contains("could not be persisted"), "{err}");
+    assert!(is_uncertain(&err), "{err}");
+    assert_eq!(log.starts.lock().unwrap().len(), 1);
+    assert_eq!(
+        log.reaps.lock().unwrap().len(),
+        1,
+        "the reap is still offered"
+    );
+}
+
+#[test]
+fn a_logged_bounded_child_past_its_limit_has_a_start_and_no_reap() {
+    let log = KeptLog::default();
+    let mut sys = Fake::new(&[]);
+    let err = bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap_err();
+    names_the_child(&err);
+    assert_eq!(*log.starts.lock().unwrap(), [proven_start()]);
+    assert!(
+        log.reaps.lock().unwrap().is_empty(),
+        "an unreaped child has no reap record"
+    );
+}
+
+#[test]
+fn a_logged_reap_reads_a_leftover_zombie_as_a_group_not_empty() {
+    let log = KeptLog::default();
+    let mut sys = Fake::new(&[EXIT])
+        .groups(vec![Group::Pids(vec![77])])
+        .infos(77, &[Ok(info(libc::SZOMB))]);
+    bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap();
+    let reaps = log.reaps.lock().unwrap();
+    assert_eq!(reaps.len(), 1);
+    assert_eq!(reaps[0].group_empty, Some(false), "{reaps:?}");
+}
+
+#[test]
+fn a_logged_reap_with_no_whole_group_listing_reads_the_group_as_unknown_and_is_uncertain() {
+    let log = KeptLog::default();
+    let full = (0..=SCAN_RETRIES).map(|_| Group::Full).collect();
+    let mut sys = Fake::new(&[EXIT]).groups(full);
+    let err = bounded_end_logged(&mut sys, PID, "probe", BOUND, Some(&log)).unwrap_err();
+    assert!(err.contains("not proven clean"), "{err}");
+    let reaps = log.reaps.lock().unwrap();
+    assert_eq!(reaps.len(), 1);
+    assert_eq!(reaps[0].group_empty, None, "{reaps:?}");
+}
+
+#[test]
+fn an_owner_gives_the_reap_result_and_the_group_read_its_reap_record_is_built_from() {
+    let mut sys = Fake::new(&[EXIT, EOF]);
+    let owned = own_guarded(&mut sys, &watch(true), BOUND);
+    assert!(
+        matches!(owned.wait, Some(Ok(Wait::Exited(0)))),
+        "{:?}",
+        owned.end
+    );
+    assert_eq!(owned.group_empty, Some(true));
+
+    let mut sys = Fake::new(&[EXIT, EOF]);
+    sys.panic_on_event = true;
+    let owned = own_guarded(&mut sys, &watch(true), BOUND);
+    assert!(owned.wait.is_none(), "a failed owner gives no reap result");
+    assert_eq!(owned.group_empty, None);
+}

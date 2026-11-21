@@ -84,8 +84,11 @@ The config takes exactly these keys, each required; any other key is refused by 
   fixture_rustc         the pinned 1.99.0 toolchain's own bin/rustc
   fixture_rustc_sha256  the reviewed SHA-256 of that rustc
   fixture_cargo_sha256  the reviewed SHA-256 of the cargo beside it
-state_root, lock_root and disk must be canonical paths of [A-Za-z0-9/_.-] only, and no folder
-above state_root may hold a .cargo config: the fixture refuses one.
+  receipt_dir           an existing folder; each child's start record and reap record go to it,
+                        published whole, and stay after the run
+  run_correlation       16 lowercase hex digits the caller chose, carried by every record
+state_root, lock_root, disk and receipt_dir must be canonical paths of [A-Za-z0-9/_.-] only,
+and no folder above state_root may hold a .cargo config: the fixture refuses one.
 
 Admission is the real one: the gate's marker, the mounted volume, the lock root on it and the
 floor. Under heavy-run, give lock_root a folder of your own on the volume, so this run takes no
@@ -97,10 +100,11 @@ serve-fixture: | ; and serve-fixture: stopped, only once the run's child is reap
 worker joined, the slot recorded free and the fresh folder and build folder removed. stderr
 names the fresh folder at the start, and what remains when a stop is not confirmed.
 
-Exit codes: 0 only for an ok run with exit 0, one start, the fixture's own Compiling line and
-a confirmed stop; 64 for a config that cannot be read or is refused; 1 for anything else. A
-stop that is not confirmed keeps the fresh folder and the build folder; a failed run with a
-clean stop keeps the fresh folder as its evidence.
+Exit codes: 0 only for an ok run with exit 0, one start, the fixture's own Compiling line, every
+child's start and reap recorded with an exit and an empty group after it, and a confirmed stop;
+64 for a config that cannot be read or is refused; 1 for anything else. A stop that is not
+confirmed keeps the fresh folder and the build folder; a failed run with a clean stop keeps the
+fresh folder as its evidence.
 
 Interruption: no signal is handled. Ctrl-C (SIGINT) ends the command at once, with no stop and
 no cleanup. The fixture build runs in its own process group, so it gets no SIGINT; it may run

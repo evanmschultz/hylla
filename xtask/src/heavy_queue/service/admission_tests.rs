@@ -462,7 +462,7 @@ impl Harness {
         }
     }
 
-    fn parts(&self) -> Parts {
+    pub(super) fn parts(&self) -> Parts {
         let main = self.root.join("main");
         let mut worktrees: Vec<PathBuf> = self.lanes.values().cloned().collect();
         worktrees.push(main.clone());
@@ -546,15 +546,20 @@ impl Harness {
         client
     }
 
-    pub(super) fn submit(&self, holder: &str, key: &str) -> RunId {
-        let op = Op::Submit {
+    /// The submit of `holder`'s lane under `key`, as every harness submit sends it.
+    pub(super) fn submit_op(&self, holder: &str, key: &str) -> Op {
+        Op::Submit {
             credential: self.creds[holder].clone(),
             holder: holder.into(),
             key: key.into(),
             checkout: self.lanes[holder].clone(),
             argv: CHECK.iter().map(|a| a.to_string()).collect(),
             env: BTreeMap::new(),
-        };
+        }
+    }
+
+    pub(super) fn submit(&self, holder: &str, key: &str) -> RunId {
+        let op = self.submit_op(holder, key);
         match self.client().call(&op).unwrap() {
             Reply::Submitted { id, .. } => id,
             other => panic!("not submitted: {other:?}"),

@@ -28,6 +28,13 @@
 //! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
 //! then denied and every list shows why, so a dead scheduler never accepts a run it will not start.
 //!
+//! A stop and the scheduler's start decision are taken under the service's one lock: the stop
+//! sets its flag there, and the admission checks that flag and the scheduler marks the run it will
+//! hand to the runner there, before the lock is let go. So once a stop has begun no new start
+//! begins, and a start decided before it is in flight, named by the stop. A private service's
+//! stop that times out with a start in flight says so and names the run, since its child and its
+//! reap are not yet accounted for; nothing may then claim a completed stop.
+//!
 //! A runner's start that fails is uncertain unless the runner affirms that it attempted no spawn
 //! ([`StartError::SpawnNotAttempted`]), as when its dispatch check fails. An uncertain start, a
 //! runner that panics and an ambiguous spawn error all end the run failed with its slot held. A
@@ -487,12 +494,7 @@ impl Service {
     }
 
     fn shutdown(&mut self) {
-        self.shared.stopping.store(true, Ordering::SeqCst);
-        {
-            // Under the lock, so no waiter checks the flag and then misses this wake-up.
-            let _inner = self.shared.lock();
-            self.shared.changed.notify_all();
-        }
+        signal_stop(&self.shared);
         if let Some(accept) = self.accept.take() {
             // The accept loop sees the stop only once a connection arrives.
             if UnixStream::connect(&self.socket).is_ok() {
@@ -640,12 +642,26 @@ fn spawn_scheduler(shared: &Arc<Shared>) -> Result<JoinHandle<()>> {
         .context("cannot start the scheduler thread")
 }
 
-/// Tells the scheduler and every waiter to stop.
-fn signal_stop(shared: &Shared) {
+/// Tells the scheduler and every waiter to stop, and returns the run whose start the scheduler
+/// had already decided, if one is in flight. The flag is set under the service's lock, where the
+/// scheduler also checks it and decides each start, so a start is either decided before the stop
+/// (and named here) or never decided: once this returns no new start begins.
+fn signal_stop(shared: &Shared) -> Option<RunId> {
+    let _inner = shared.lock();
     shared.stopping.store(true, Ordering::SeqCst);
     // Under the lock, so no waiter checks the flag and then misses this wake-up.
-    let _inner = shared.lock();
     shared.changed.notify_all();
+    in_flight(shared)
+}
+
+/// The run the scheduler is handing to the runner now, if any.
+fn in_flight(shared: &Shared) -> Option<RunId> {
+    shared
+        .starting
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|start| start.id)
 }
 
 /// Stops the scheduler and joins it: a scheduler that panicked is an error.
@@ -713,6 +729,8 @@ pub fn start(parts: Parts) -> Result<Service> {
 pub struct PrivateService {
     shared: Arc<Shared>,
     scheduler: Option<JoinHandle<()>>,
+    /// Why an earlier stop could not confirm the scheduler's end; every later stop says it again.
+    unconfirmed: Option<String>,
 }
 
 /// Opens the state as [`start`] does, then starts the scheduler; nothing is bound and no listener
@@ -727,6 +745,7 @@ pub fn start_private(parts: Parts) -> Result<PrivateService> {
     Ok(PrivateService {
         shared,
         scheduler: Some(scheduler),
+        unconfirmed: None,
     })
 }
 
@@ -761,30 +780,44 @@ impl PrivateService {
         self.shared.lock().store.runs()
     }
 
-    /// Ends every wait without an end line and joins the scheduler within `limit`, so no run
-    /// starts after it; an error says the scheduler panicked or did not end in time. A scheduler
-    /// that did not end is let go unjoined, so dropping the service does not wait on it either. A
-    /// second stop does nothing. Runs already handed to the runner are the runner's, connection
-    /// threads are their owner's to join, and the store stays open for
+    /// Ends every wait without an end line and joins the scheduler within `limit`. The stop is
+    /// taken under the lock the scheduler decides each start under, so once it begins no new start
+    /// begins. An error says the scheduler panicked or did not end in time. A scheduler that did
+    /// not end is let go unjoined, so dropping the service does not wait on it either, and when a
+    /// start was in flight then, the error names that run: its child and its reap are unresolved,
+    /// since the runner may still be spawning it. A second stop gives the first one's error again,
+    /// or does nothing after a confirmed stop. Runs already handed to the runner are the runner's,
+    /// connection threads are their owner's to join, and the store stays open for
     /// [`PrivateService::run_meta`] until the service drops.
     pub fn stop(&mut self, limit: Duration) -> std::result::Result<(), String> {
-        signal_stop(&self.shared);
+        if let Some(why) = &self.unconfirmed {
+            return Err(why.clone());
+        }
+        let decided = signal_stop(&self.shared);
         let Some(scheduler) = self.scheduler.take() else {
             return Ok(());
         };
         let deadline = Instant::now() + limit;
         while !scheduler.is_finished() {
             if Instant::now() >= deadline {
-                return Err(format!(
-                    "the scheduler thread did not end within {}s",
-                    limit.as_secs()
-                ));
+                let secs = limit.as_secs_f64();
+                let why = match in_flight(&self.shared).or(decided) {
+                    Some(id) => format!(
+                        "the scheduler thread did not end within {secs}s while the start of {id} \
+                         was in flight, so {id}'s child and its reap are unresolved"
+                    ),
+                    None => format!("the scheduler thread did not end within {secs}s"),
+                };
+                self.unconfirmed = Some(why.clone());
+                return Err(why);
             }
             thread::sleep(Duration::from_millis(10));
         }
-        scheduler
-            .join()
-            .map_err(|_| "the scheduler thread panicked".to_string())
+        scheduler.join().map_err(|_| {
+            let why = "the scheduler thread panicked".to_string();
+            self.unconfirmed = Some(why.clone());
+            why
+        })
     }
 }
 
@@ -2577,25 +2610,35 @@ fn schedule(shared: &Arc<Shared>) {
         let (guard, admitted) = shared.admit_head(inner);
         inner = guard;
         if let Some((run, done)) = admitted {
-            drop(inner);
             let id = run.id;
+            // Under the service's lock, where the admission checked the stop, so a stop either
+            // came first and no start was decided, or finds this start in flight.
             *shared.starting.lock().unwrap_or_else(|e| e.into_inner()) = Some(Starting::new(id));
+            drop(inner);
             // Outside the lock: the runner may report the end before it returns. A runner that
             // panics fails its run, keeps its slot held and leaves the scheduler running.
             let started = panic::catch_unwind(AssertUnwindSafe(|| shared.runner.start(run, done)))
                 .unwrap_or_else(|_| Err(StartError::Uncertain("the runner panicked".into())));
+            // The service's lock first, then the start mark, as every stop takes them, and the
+            // mark cleared only under that lock: a stop either finds this start in flight or comes
+            // once its result is recorded.
+            inner = shared.lock();
             let seen = shared
                 .starting
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .unwrap_or_else(|| Starting::new(id));
-            inner = shared.lock();
             if seen.dropped && started.is_ok() {
                 shared.end_locked(&mut inner, id, End::unconfirmed(DROPPED.into()));
             } else {
                 shared.after_start(&mut inner, seen, started);
             }
+            continue;
+        }
+        // A stop that came while the facts were read with the lock let go has already woken
+        // everyone, so the loop ends now rather than a tick later.
+        if shared.stopping.load(Ordering::SeqCst) {
             continue;
         }
         inner = shared
@@ -3091,6 +3134,11 @@ mod home_tests;
 // A state folder an older service wrote, opened again, over the admission tests' harness.
 #[cfg(test)]
 mod upgrade_tests;
+
+// A private service's stop against the scheduler's start decision, over the admission tests'
+// harness.
+#[cfg(test)]
+mod stop_tests;
 
 #[cfg(test)]
 mod tests {

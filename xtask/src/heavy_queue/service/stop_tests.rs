@@ -1,0 +1,223 @@
+//! A private service's stop and the scheduler's start decision, taken under one lock, over the
+//! admission tests' harness: once a stop has begun no new start begins, a stop waits for a start
+//! decision under way and names the start it decided, and a start in flight when the stop's bound
+//! runs out leaves the stop unresolved, naming that run, every later stop too. Each has its
+//! control: the same setup with no stop starts the run, and a stop with nothing in flight ends
+//! clean.
+
+use std::sync::mpsc;
+
+use super::admission_tests::Harness;
+use super::*;
+use crate::heavy_queue::protocol::Client;
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// One submit over a fresh private connection; the connection is closed and its thread joined.
+fn submit(service: &PrivateService, h: &Harness, holder: &str, key: &str) -> RunId {
+    let (served, ours) = UnixStream::pair().unwrap();
+    let conn = service.serve_stream(served).unwrap();
+    let mut client = Client::over(ours).unwrap();
+    client.set_read_timeout(Some(PATIENCE)).unwrap();
+    let reply = client.call(&h.submit_op(holder, key)).unwrap();
+    drop(client);
+    conn.join().unwrap();
+    match reply {
+        Reply::Submitted { id, .. } => id,
+        other => panic!("not submitted: {other:?}"),
+    }
+}
+
+/// A runner whose start tells the test it began, then waits until the test lets it go.
+struct HeldStart {
+    began: Mutex<mpsc::Sender<RunId>>,
+    go: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Runner for HeldStart {
+    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), StartError> {
+        let _ = self.began.lock().unwrap().send(run.id);
+        // Bounded, so a test that fails never leaves the scheduler in the start.
+        let _ = self.go.lock().unwrap().recv_timeout(PATIENCE);
+        // Stopping, so the run is left to the next start's recovery.
+        drop(done);
+        Ok(())
+    }
+}
+
+/// Slots that hold every head while `busy`, then take a slot only once the test lets the take go:
+/// the take runs under the service's lock, so the test can hold the start decision there.
+struct HeldTake {
+    busy: AtomicBool,
+    began: Mutex<mpsc::Sender<()>>,
+    go: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Slots for HeldTake {
+    fn hold(&self) -> Option<Hold> {
+        self.busy
+            .load(Ordering::SeqCst)
+            .then(|| Hold::new("all 2 slots busy"))
+    }
+
+    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
+        let _ = self.began.lock().unwrap().send(());
+        // Bounded, so a test that fails never leaves the scheduler in the take.
+        let _ = self.go.lock().unwrap().recv_timeout(PATIENCE);
+        Ok(Some((
+            PathBuf::from("/fake-slot-0"),
+            format!("{holder} pid=1"),
+        )))
+    }
+
+    fn release(&self, _slot: &Path, _line: &str) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn holds(&self, _slot: &Path, _line: &str) -> std::result::Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// Waits, within a bound, until the runner has seen exactly the starts `want`.
+fn wait_for_starts(h: &Harness, want: &[RunId]) {
+    let deadline = Instant::now() + PATIENCE;
+    while h.runner.starts() != want {
+        assert!(
+            Instant::now() < deadline,
+            "the starts {:?} never became {want:?}",
+            h.runner.starts()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn without_a_stop_the_same_held_read_goes_on_to_its_start() {
+    let h = Harness::unstarted(&["ada"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let mut service = start_private(h.parts()).unwrap();
+    let a = submit(&service, &h, "ada", "k1");
+    let release = h.gate.arm();
+    h.slots.state.lock().unwrap().held = [None, None];
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+
+    release.release();
+    wait_for_starts(&h, &[a]);
+    service.stop(PATIENCE).unwrap();
+    assert_eq!(h.slots.state.lock().unwrap().takes.len(), 1);
+    assert_eq!(h.audit_events("admitted", a), 1);
+}
+
+#[test]
+fn a_stop_waits_for_a_start_decision_under_way_and_names_the_start_it_decided() {
+    let h = Harness::unstarted(&["ada"]);
+    let (began_tx, began) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel();
+    let slots = Arc::new(HeldTake {
+        busy: AtomicBool::new(true),
+        began: Mutex::new(began_tx),
+        go: Mutex::new(go_rx),
+    });
+    let mut parts = h.parts();
+    parts.slots = Arc::clone(&slots) as Arc<dyn Slots>;
+    let mut service = start_private(parts).unwrap();
+    // Submitted while the head is held, so no connection waits on the lock the take keeps.
+    let a = submit(&service, &h, "ada", "k1");
+    slots.busy.store(false, Ordering::SeqCst);
+    began.recv_timeout(PATIENCE).unwrap();
+
+    let shared = Arc::clone(&service.shared);
+    let (stopped_tx, stopped) = mpsc::channel();
+    let stopper = thread::spawn(move || {
+        let _ = stopped_tx.send(signal_stop(&shared));
+    });
+    assert!(
+        stopped.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the stop did not wait for the take, which holds the service's lock"
+    );
+    go.send(()).unwrap();
+    assert_eq!(
+        stopped.recv_timeout(PATIENCE).unwrap(),
+        Some(a),
+        "the stop names the start decided before it"
+    );
+    stopper.join().unwrap();
+    service.stop(PATIENCE).unwrap();
+    assert_eq!(
+        h.runner.starts(),
+        vec![a],
+        "the start decided before the stop goes on"
+    );
+}
+
+#[test]
+fn a_stop_with_no_start_in_flight_ends_clean_and_names_no_run() {
+    let h = Harness::unstarted(&["ada"]);
+    let mut service = start_private(h.parts()).unwrap();
+    let a = submit(&service, &h, "ada", "k1");
+    wait_for_starts(&h, &[a]);
+    service.stop(PATIENCE).unwrap();
+    service.stop(PATIENCE).unwrap();
+}
+
+#[test]
+fn once_a_stop_has_begun_no_new_start_begins() {
+    let h = Harness::unstarted(&["ada"]);
+    h.slots.state.lock().unwrap().held = [Some("other".into()), Some("other".into())];
+    let mut service = start_private(h.parts()).unwrap();
+    let a = submit(&service, &h, "ada", "k1");
+    // The head's dispatch read runs with the lock let go; the slots are free by then.
+    let release = h.gate.arm();
+    h.slots.state.lock().unwrap().held = [None, None];
+    assert_eq!(h.gate.wait_blocked(1), vec!["ada".to_string()]);
+
+    assert_eq!(
+        signal_stop(&service.shared),
+        None,
+        "no start was decided before the stop"
+    );
+    release.release();
+    service.stop(PATIENCE).unwrap();
+
+    assert!(h.runner.starts().is_empty(), "{:?}", h.runner.starts());
+    let slots = h.slots.state.lock().unwrap();
+    assert!(slots.takes.is_empty(), "{:?}", slots.takes);
+    drop(slots);
+    assert_eq!(h.audit_events("admitted", a), 0);
+}
+
+#[test]
+fn a_start_in_flight_when_the_stop_times_out_leaves_the_stop_unresolved_and_names_the_run() {
+    let h = Harness::unstarted(&["ada"]);
+    let (began_tx, began) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel();
+    let mut parts = h.parts();
+    parts.runner = Arc::new(HeldStart {
+        began: Mutex::new(began_tx),
+        go: Mutex::new(go_rx),
+    });
+    let mut service = start_private(parts).unwrap();
+    let a = submit(&service, &h, "ada", "k1");
+    assert_eq!(began.recv_timeout(PATIENCE).unwrap(), a);
+
+    let err = service.stop(Duration::from_millis(100)).unwrap_err();
+    assert!(
+        err.contains(&format!("the start of {a} was in flight")) && err.contains("unresolved"),
+        "{err}"
+    );
+    assert_eq!(
+        service.stop(PATIENCE).unwrap_err(),
+        err,
+        "a later stop confirms nothing more"
+    );
+
+    go.send(()).unwrap();
+    // The scheduler, let go unjoined, ends once the start returns; then only the service holds
+    // its shared state, and the folder can go.
+    let deadline = Instant::now() + PATIENCE;
+    while Arc::strong_count(&service.shared) > 1 {
+        assert!(Instant::now() < deadline, "the scheduler never ended");
+        thread::sleep(Duration::from_millis(10));
+    }
+}

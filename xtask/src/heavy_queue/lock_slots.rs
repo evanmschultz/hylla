@@ -47,7 +47,11 @@ use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps, Release, TakeOutco
 use super::config::Config;
 use super::service::{Hold, Slots, TakeError};
 
-const GIB: u64 = 1 << 30;
+/// Bytes in one GiB, as the floor and the free-space detail count them.
+pub const GIB: u64 = 1 << 30;
+/// The build volume's free-space floor, in GiB, below which no heavy run may start: the floor the
+/// fixture config sets and its preflight checks. The service itself reads its config's floor.
+pub const FLOOR_GIB: u64 = 25;
 
 /// What the admission checks read from the volumes. A test gives its own, so it needs neither a
 /// full disk nor a mounted volume.
@@ -450,7 +454,10 @@ mod tests {
         config.disk = disk.clone();
         config.gate_marker = marker.clone();
         config.state_dir = root.join("state");
-        assert_eq!(config.floor_gib, 25);
+        assert_eq!(
+            config.floor_gib, FLOOR_GIB,
+            "the probes below count from this floor"
+        );
         Place {
             _tmp: tmp,
             root,
@@ -465,14 +472,14 @@ mod tests {
         Ok(u64::MAX)
     }
 
-    /// One byte short of the 25 GiB floor.
+    /// One byte short of the floor.
     fn scarce(_: &Path) -> io::Result<u64> {
-        Ok(25 * GIB - 1)
+        Ok(FLOOR_GIB * GIB - 1)
     }
 
     /// Exactly the floor, which admits.
     fn at_floor(_: &Path) -> io::Result<u64> {
-        Ok(25 * GIB)
+        Ok(FLOOR_GIB * GIB)
     }
 
     fn unreadable(_: &Path) -> io::Result<u64> {
@@ -968,7 +975,7 @@ mod tests {
         let p = place();
         let s = slots(&p).with_probe(probe(falling));
         assert_eq!(hold_of(&p, &s), None);
-        FREE.store(25 * GIB - 1, Ordering::SeqCst);
+        FREE.store(FLOOR_GIB * GIB - 1, Ordering::SeqCst);
         assert_eq!(
             s.take("ada run=r1"),
             Ok(None),
@@ -985,7 +992,7 @@ mod tests {
             !reason.contains("25"),
             "the floor is the service's setting: {reason}"
         );
-        FREE.store(25 * GIB, Ordering::SeqCst);
+        FREE.store(FLOOR_GIB * GIB, Ordering::SeqCst);
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         assert_eq!(holder_of(&slot), line, "exactly the floor admits");
         s.release(&slot, &line).unwrap();

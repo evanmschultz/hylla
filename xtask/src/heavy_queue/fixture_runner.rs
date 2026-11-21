@@ -150,6 +150,18 @@
 //! time, and removes no file; [`is_uncertain`] tells a caller to keep every file such a child may
 //! still use.
 //!
+//! # Child records
+//!
+//! A caller that must account for every child gives a [`ChildLog`]: the probes and the lock file's
+//! cargo through [`FixtureJob::from_config_logged`] and [`FixtureJob::generate_lockfile_logged`],
+//! each dispatch through [`FixtureRunner::with_child_log`]. The owner of each child records its
+//! start (pid, process group and start time, as the process table gave them right after the
+//! spawn), then, after its own `waitpid`, the reap's result with one read of the process group
+//! made with no signal. That group read is corroboration only: it never frees a slot or ends a run
+//! clean. A record that cannot be persisted makes a bounded child's end uncertain, and a
+//! dispatch's record failure is named by [`FixtureRunner::join_owners`], so the caller never
+//! counts such a child as accounted for.
+//!
 //! The syscalls go through [`Sys`], so unit tests drive identity mismatches, late exits, scan
 //! failures and an owner that panics with no process at all.
 
@@ -460,6 +472,16 @@ impl Toolchain {
     /// [`Toolchain::from_sysroot`]; then both binaries must report the pinned release. Every probe
     /// runs with a cleared environment and the layout's folders.
     pub fn pin(rustc: &Path, reviewed: &ReviewedDigests, layout: &Layout) -> Result<Self, String> {
+        Self::pin_logged(rustc, reviewed, layout, None)
+    }
+
+    /// [`Toolchain::pin`], each probe's start and reap recorded in `log` when given.
+    pub fn pin_logged(
+        rustc: &Path,
+        reviewed: &ReviewedDigests,
+        layout: &Layout,
+        log: Option<&dyn ChildLog>,
+    ) -> Result<Self, String> {
         if !rustc.is_absolute() {
             return Err(format!(
                 "the pinned rustc {} is not absolute",
@@ -471,10 +493,10 @@ impl Toolchain {
         let rustc = &canonical(rustc)?;
         refuse_tool_home("the pinned rustc", rustc)?;
         check_digest(rustc, &reviewed.rustc)?;
-        let sysroot = probe(rustc, &["--print", "sysroot"], layout, None)?;
+        let sysroot = probe(rustc, &["--print", "sysroot"], layout, None, log)?;
         let pinned = Self::from_sysroot(Path::new(sysroot.trim()), reviewed)?;
-        let rustc_vv = probe(&pinned.rustc(), &["-vV"], layout, Some(&pinned.tc))?;
-        let cargo_v = probe(&pinned.cargo(), &["-V"], layout, Some(&pinned.tc))?;
+        let rustc_vv = probe(&pinned.rustc(), &["-vV"], layout, Some(&pinned.tc), log)?;
+        let cargo_v = probe(&pinned.cargo(), &["-V"], layout, Some(&pinned.tc), log)?;
         check_versions(&rustc_vv, &cargo_v)?;
         Ok(pinned)
     }
@@ -772,12 +794,13 @@ fn fixture_env(layout: &Layout, tc: Option<&Path>) -> Vec<(&'static str, OsStrin
 }
 
 /// Runs a pre-run probe outside the sandbox, bounded by [`PROBE_LIMIT`], and returns its stdout; a
-/// failure is an error.
+/// failure is an error. With `log`, the probe's start and reap are recorded there.
 fn probe(
     program: &Path,
     args: &[&str],
     layout: &Layout,
     tc: Option<&Path>,
+    log: Option<&dyn ChildLog>,
 ) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -785,7 +808,7 @@ fn probe(
         .envs(fixture_env(layout, tc))
         .current_dir(&layout.run);
     let what = format!("{} {args:?}", program.display());
-    let out = run_bounded(cmd, &what, PROBE_LIMIT)?;
+    let out = run_bounded(cmd, &what, PROBE_LIMIT, log)?;
     if out.code != 0 {
         return Err(format!(
             "{what} failed with exit code {}: {}",
@@ -806,7 +829,13 @@ struct Bounded {
 /// Runs `cmd` in its own process group with stdin null, and ends clean only when the child exited
 /// within `limit`, was reaped and left a clean group, and its outputs closed within
 /// [`EOF_BOUND`]. Any other end is an uncertain error that names the child and removes nothing.
-fn run_bounded(mut cmd: Command, what: &str, limit: Duration) -> Result<Bounded, String> {
+/// With `log`, the child's start and its reap are recorded there ([`bounded_end_logged`]).
+fn run_bounded(
+    mut cmd: Command,
+    what: &str,
+    limit: Duration,
+    log: Option<&dyn ChildLog>,
+) -> Result<Bounded, String> {
     let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue for {what}: {e}"))?);
     let mut sys = RealSys::new(kq, Arc::new(Decision::default()));
     // Before the spawn, so a kernel that would reap the child for us refuses with nothing started.
@@ -827,7 +856,7 @@ fn run_bounded(mut cmd: Command, what: &str, limit: Duration) -> Result<Bounded,
         )
     })?;
     // The std handle never waits: the raw reap below alone reaps the child.
-    let (code, info) = bounded_end(&mut sys, pid, what, limit)?;
+    let (code, info) = bounded_end_logged(&mut sys, pid, what, limit, log)?;
     let read = |name: &str, rx: mpsc::Receiver<io::Result<Vec<u8>>>| {
         let reason = match rx.recv_timeout(EOF_BOUND) {
             Ok(Ok(bytes)) => return Ok(bytes),
@@ -864,16 +893,34 @@ fn drain<R: Read + Send + 'static>(
     rx
 }
 
-/// Waits up to `limit` for child `pid` of a bounded run to exit, then reaps it and scans its group.
-/// Its identity is read as a dispatch reads its child's: its parent is us and its group is its own
-/// pid. Ok, with its exit code and that identity, only when it exited, was reaped, and
-/// [`group_clean`] holds. A timeout sends no signal, as a dispatch's owner sends no signal while it
-/// waits for an exit, and leaves the child unreaped. Every other end is an uncertain error.
+/// [`bounded_end_logged`] with no child log.
+#[cfg(test)]
 fn bounded_end(
     sys: &mut dyn Sys,
     pid: i32,
     what: &str,
     limit: Duration,
+) -> Result<(i32, ProcInfo), String> {
+    bounded_end_logged(sys, pid, what, limit, None)
+}
+
+/// Waits up to `limit` for child `pid` of a bounded run to exit, then reaps it and scans its group.
+/// Its identity is read as a dispatch reads its child's: its parent is us and its group is its own
+/// pid. Ok, with its exit code and that identity, only when it exited, was reaped, and the group
+/// scan ([`group_scan`]) holds. A timeout sends no signal, as a dispatch's owner sends no signal
+/// while it waits for an exit, and leaves the child unreaped. Every other end is an uncertain
+/// error.
+///
+/// With `log`, the child's start is recorded once its identity is read, and the reap's result,
+/// with the group read after it, once `waitpid` returns. A record that fails makes the end
+/// uncertain, once the child's own evidence is gathered; a child never reaped has a start record
+/// and no reap record, so its caller cannot count it as accounted for.
+fn bounded_end_logged(
+    sys: &mut dyn Sys,
+    pid: i32,
+    what: &str,
+    limit: Duration,
+    log: Option<&dyn ChildLog>,
 ) -> Result<(i32, ProcInfo), String> {
     let own = sys.own_pid();
     let identity = match sys.proc_info(pid) {
@@ -881,6 +928,8 @@ fn bounded_end(
         Ok(_) => Identity::Mismatch,
         Err(_) => Identity::Unreadable,
     };
+    let child = child_start(what, pid, identity);
+    let mut unrecorded = log.and_then(|log| log.started(&child).err());
     let mut exited = match sys.watch_exit(pid) {
         Ok(()) => false,
         Err(libc::ESRCH) => true,
@@ -919,7 +968,31 @@ fn bounded_end(
             }
         }
     }
-    let code = match sys.reap(pid) {
+    let waited = sys.reap(pid);
+    // One read after the reap, with no signal, so the record and the check below see the same
+    // listing. Without a log it is read only where the check needs it.
+    let scan = match (waited, identity) {
+        (Ok(wait), Identity::Proven(info)) if log.is_some() || matches!(wait, Wait::Exited(_)) => {
+            Some(group_scan(sys, info.pgid))
+        }
+        _ => None,
+    };
+    if let (Some(log), Ok(wait)) = (log, waited) {
+        let reap = ChildReap {
+            child: child.clone(),
+            exit: match wait {
+                Wait::Exited(code) => Some(code),
+                Wait::NotExited => None,
+            },
+            group_empty: scan.and_then(|(_, empty)| empty),
+        };
+        if let Err(e) = log.reaped(&reap)
+            && unrecorded.is_none()
+        {
+            unrecorded = Some(e);
+        }
+    }
+    let code = match waited {
         Ok(Wait::Exited(code)) => code,
         Ok(Wait::NotExited) => {
             return Err(uncertain(
@@ -946,10 +1019,18 @@ fn bounded_end(
             identity,
         ));
     };
-    if !group_clean(sys, info.pgid) {
+    if !scan.is_some_and(|(clean, _)| clean) {
         return Err(uncertain(
             what,
             "its process group was not proven clean",
+            pid,
+            identity,
+        ));
+    }
+    if let Some(e) = unrecorded {
+        return Err(uncertain(
+            what,
+            &format!("its child record could not be persisted ({e})"),
             pid,
             identity,
         ));
@@ -973,6 +1054,49 @@ fn uncertain(what: &str, reason: &str, pid: i32, identity: Identity) -> String {
 /// its caller made, so the caller keeps them and reports the child it names.
 pub fn is_uncertain(err: &str) -> bool {
     err.contains(" uncertain: ") && err.contains(NO_FILE_REMOVED)
+}
+
+/// One child the fixture ran, as the process table named it right after its spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildStart {
+    /// What the child is: a probe's command, `cargo generate-lockfile`, or a dispatch's run id.
+    pub what: String,
+    pub pid: i32,
+    /// `None` when the process table did not prove the child's parent and group.
+    pub pgid: Option<i32>,
+    /// Microseconds since the epoch; `None` with an unproven identity.
+    pub start_time: Option<u64>,
+}
+
+/// What a child's owner saw at its own `waitpid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildReap {
+    pub child: ChildStart,
+    /// The exit code `waitpid` gave; `None` for an end that was not an exit.
+    pub exit: Option<i32>,
+    /// Whether the one listing of the child's process group read after the reap, with no signal,
+    /// was empty; `None` when no listing was read whole. Corroboration only.
+    pub group_empty: Option<bool>,
+}
+
+/// Where the owner of each child persists its start and its reap. An error means the record is
+/// not persisted, so the child is not accounted for.
+pub trait ChildLog: Send + Sync {
+    fn started(&self, child: &ChildStart) -> Result<(), String>;
+    fn reaped(&self, reap: &ChildReap) -> Result<(), String>;
+}
+
+fn child_start(what: &str, pid: i32, identity: Identity) -> ChildStart {
+    let (pgid, start_time) = match identity {
+        Identity::Proven(info) => (Some(info.pgid), Some(info.start)),
+        Identity::Mismatch | Identity::Unreadable => (None, None),
+    };
+    ChildStart {
+        what: what.to_string(),
+        pid,
+        pgid,
+        start_time,
+    }
 }
 
 /// What the profile is rendered from: the four canonical roots of one fixture.
@@ -1117,6 +1241,17 @@ impl FixtureJob {
     /// anything: the rustc is never looked up through `PATH` or guessed, and no digest is taken
     /// from the binary itself.
     pub fn from_config(config: &Config, root: &Path, run: &Path) -> Result<Self, String> {
+        Self::from_config_logged(config, root, run, None)
+    }
+
+    /// [`FixtureJob::from_config`], each toolchain probe's start and reap recorded in `log` when
+    /// given.
+    pub fn from_config_logged(
+        config: &Config,
+        root: &Path,
+        run: &Path,
+        log: Option<&dyn ChildLog>,
+    ) -> Result<Self, String> {
         let rustc = config.fixture_rustc.as_deref().ok_or_else(|| {
             "the service config sets no `fixture_rustc`, so the fixture has no pinned rustc"
                 .to_string()
@@ -1136,7 +1271,7 @@ impl FixtureJob {
             rustc: digest("fixture_rustc_sha256", &config.fixture_rustc_sha256)?,
             cargo: digest("fixture_cargo_sha256", &config.fixture_cargo_sha256)?,
         };
-        Self::prepare(rustc, &reviewed, root, run)
+        Self::prepare(rustc, &reviewed, root, run, log)
     }
 
     fn prepare(
@@ -1144,11 +1279,12 @@ impl FixtureJob {
         reviewed: &ReviewedDigests,
         root: &Path,
         run: &Path,
+        log: Option<&dyn ChildLog>,
     ) -> Result<Self, String> {
         // Before the layout, so a rustc whose bytes were not reviewed leaves nothing made.
         check_digest(rustc, &reviewed.rustc)?;
         let layout = Layout::create(root, run)?;
-        let toolchain = Toolchain::pin(rustc, reviewed, &layout)?;
+        let toolchain = Toolchain::pin_logged(rustc, reviewed, &layout, log)?;
         let job = Self {
             layout,
             toolchain,
@@ -1316,10 +1452,15 @@ impl FixtureJob {
     /// both binaries still give their reviewed digests. The cargo is bounded by
     /// [`LOCKFILE_LIMIT`]; an end not proven clean is an error that says `uncertain`.
     pub fn generate_lockfile(&self) -> Result<(), String> {
+        self.generate_lockfile_logged(None)
+    }
+
+    /// [`FixtureJob::generate_lockfile`], the cargo's start and reap recorded in `log` when given.
+    pub fn generate_lockfile_logged(&self, log: Option<&dyn ChildLog>) -> Result<(), String> {
         self.toolchain.check_digests()?;
         let mut cmd = self.unsandboxed(Tool::Cargo, &["generate-lockfile", "--offline"]);
         cmd.current_dir(&self.layout.pkg);
-        let out = run_bounded(cmd, "cargo generate-lockfile", LOCKFILE_LIMIT)?;
+        let out = run_bounded(cmd, "cargo generate-lockfile", LOCKFILE_LIMIT, log)?;
         if out.code != 0 {
             return Err(format!(
                 "cargo generate-lockfile failed with exit code {}: {}",
@@ -1488,6 +1629,10 @@ pub(crate) struct Owned {
     /// The output reader reached end of file, so it can be joined.
     pub(crate) eof: bool,
     pub(crate) signals: u32,
+    /// What the owner's own `waitpid` returned; `None` when the owner failed with no reap result.
+    pub(crate) wait: Option<Result<Wait, i32>>,
+    /// Whether the group listing read after the reap was empty; see [`ChildReap::group_empty`].
+    pub(crate) group_empty: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -1575,17 +1720,19 @@ fn signal_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) {
     let _ = sys.terminate(w.pid);
 }
 
-/// A3: every pid of the group is a zombie, read cleanly.
-fn group_clean(sys: &mut dyn Sys, pgid: i32) -> bool {
+/// A3, whether every pid of the group is a zombie, read cleanly; and whether the last listing read
+/// whole was empty, `None` when no listing was. It reads only and sends no signal.
+fn group_scan(sys: &mut dyn Sys, pgid: i32) -> (bool, Option<bool>) {
+    let mut empty = None;
     'scan: for rescan in 0..=ESRCH_RESCANS {
         let mut capacity = SCAN_START;
         let mut listed = None;
         for attempt in 0..=SCAN_RETRIES {
             match sys.group_pids(pgid, capacity) {
-                Err(_) => return false,
+                Err(_) => return (false, empty),
                 Ok(pids) if pids.len() >= capacity => {
                     if attempt == SCAN_RETRIES {
-                        return false;
+                        return (false, empty);
                     }
                     capacity = capacity.saturating_mul(4);
                 }
@@ -1596,19 +1743,20 @@ fn group_clean(sys: &mut dyn Sys, pgid: i32) -> bool {
             }
         }
         let Some(pids) = listed else {
-            return false;
+            return (false, empty);
         };
+        empty = Some(pids.is_empty());
         for pid in pids {
             match sys.proc_info(pid) {
                 Ok(info) if info.status == libc::SZOMB => {}
-                Ok(_) => return false,
+                Ok(_) => return (false, empty),
                 Err(libc::ESRCH) if rescan < ESRCH_RESCANS => continue 'scan,
-                Err(_) => return false,
+                Err(_) => return (false, empty),
             }
         }
-        return true;
+        return (true, empty);
     }
-    false
+    (false, empty)
 }
 
 /// Owns one run from its spawn to its report: waits for the exit, cancels at most once, reaps,
@@ -1676,7 +1824,12 @@ fn own_noting(
         Identity::Mismatch | Identity::Unreadable => None,
     };
     // A3, read once and only after the reap and the end of file, cancel or not.
-    let clean_group = waited.is_ok() && seen.eof && pgid.is_some_and(|pgid| group_clean(sys, pgid));
+    let scan = if waited.is_ok() && seen.eof {
+        pgid.map(|pgid| group_scan(sys, pgid))
+    } else {
+        None
+    };
+    let clean_group = scan.is_some_and(|(clean, _)| clean);
     let completed = completion(w, waited, code, seen.eof, uncertain, clean_group);
     // Taken after all the evidence, so a cancel accepted at any moment before decides the end,
     // its event read or not: it may sit behind the exit, or arrive during the reap, the
@@ -1692,6 +1845,8 @@ fn own_noting(
         quiet: clean_group,
         eof: seen.eof,
         signals: seen.signals,
+        wait: Some(waited),
+        group_empty: scan.and_then(|(_, empty)| empty),
     }
 }
 
@@ -1755,6 +1910,8 @@ pub(crate) fn own_guarded(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> 
             quiet: false,
             eof: false,
             signals: 0,
+            wait: None,
+            group_empty: None,
         },
     }
 }
@@ -1967,32 +2124,7 @@ impl Sys for RealSys {
     }
 
     fn proc_info(&mut self, pid: i32) -> Result<ProcInfo, i32> {
-        let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>())
-            .map_err(|_| libc::EIO)?;
-        // SAFETY: an all-zero proc_bsdinfo is a valid value of a C struct of integers and byte
-        // arrays; proc_pidinfo fills at most `size` bytes.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        // SAFETY: errno is this thread's own; cleared, a failed call cannot carry a stale value.
-        unsafe { *libc::__error() = 0 };
-        // SAFETY: the buffer is live, writable and exactly `size` bytes long. The argument 1 asks
-        // the kernel to answer for a zombie too; with 0 it answers ESRCH for one, so an unreaped
-        // leader or a zombie group member would read as gone.
-        let got = unsafe {
-            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut info).cast(), size)
-        };
-        if got != size {
-            let e = errno();
-            return Err(if got <= 0 && e != 0 { e } else { libc::EIO });
-        }
-        Ok(ProcInfo {
-            ppid: i32::try_from(info.pbi_ppid).map_err(|_| libc::EIO)?,
-            pgid: i32::try_from(info.pbi_pgid).map_err(|_| libc::EIO)?,
-            status: info.pbi_status,
-            start: info
-                .pbi_start_tvsec
-                .saturating_mul(1_000_000)
-                .saturating_add(info.pbi_start_tvusec),
-        })
+        read_proc_info(pid)
     }
 
     fn group_pids(&mut self, pgid: i32, capacity: usize) -> Result<Vec<i32>, i32> {
@@ -2042,6 +2174,44 @@ impl Sys for RealSys {
             Err(errno())
         }
     }
+}
+
+/// What the process table says of `pid`, through `proc_pidinfo(PROC_PIDTBSDINFO)`. It reads only.
+fn read_proc_info(pid: i32) -> Result<ProcInfo, i32> {
+    let size =
+        libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).map_err(|_| libc::EIO)?;
+    // SAFETY: an all-zero proc_bsdinfo is a valid value of a C struct of integers and byte
+    // arrays; proc_pidinfo fills at most `size` bytes.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: errno is this thread's own; cleared, a failed call cannot carry a stale value.
+    unsafe { *libc::__error() = 0 };
+    // SAFETY: the buffer is live, writable and exactly `size` bytes long. The argument 1 asks
+    // the kernel to answer for a zombie too; with 0 it answers ESRCH for one, so an unreaped
+    // leader or a zombie group member would read as gone.
+    let got =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut info).cast(), size) };
+    if got != size {
+        let e = errno();
+        return Err(if got <= 0 && e != 0 { e } else { libc::EIO });
+    }
+    Ok(ProcInfo {
+        ppid: i32::try_from(info.pbi_ppid).map_err(|_| libc::EIO)?,
+        pgid: i32::try_from(info.pbi_pgid).map_err(|_| libc::EIO)?,
+        status: info.pbi_status,
+        start: info
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+    })
+}
+
+/// The start time of process `pid` as `proc_pidinfo` gives it, in microseconds since the epoch:
+/// the same reading a child's spawn record takes, so a caller can name a process it did not spawn
+/// through this module. It reads only and sends no signal.
+pub fn process_start_time(pid: i32) -> Result<u64, String> {
+    read_proc_info(pid)
+        .map(|info| info.start)
+        .map_err(|errno| format!("proc_pidinfo of pid {pid} failed (errno {errno})"))
 }
 
 /// Copies the merged output to the run's output file and triggers end of file on the kqueue.
@@ -2098,11 +2268,33 @@ struct OwnerTask {
     detached: Arc<AtomicUsize>,
     unquiet: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
+    /// The child as its start was recorded, and where its reap goes.
+    child: ChildStart,
+    log: Option<Arc<dyn ChildLog>>,
+    unlogged: Arc<Mutex<Vec<String>>>,
 }
 
 impl OwnerTask {
     fn run(mut self) {
         let owned = own_guarded(&mut self.sys, &self.watch, self.eof_bound);
+        // Before the end is reported, so nothing hears the run's end before its reap is persisted.
+        if let Some(log) = &self.log {
+            let recorded = match owned.wait {
+                Some(Ok(wait)) => log.reaped(&ChildReap {
+                    child: self.child.clone(),
+                    exit: match wait {
+                        Wait::Exited(code) => Some(code),
+                        Wait::NotExited => None,
+                    },
+                    group_empty: owned.group_empty,
+                }),
+                Some(Err(errno)) => Err(format!("its reap failed (errno {errno})")),
+                None => Err("its owner ended with no reap result".into()),
+            };
+            if let Err(e) = recorded {
+                note_unlogged(&self.unlogged, &self.child, &e);
+            }
+        }
         if owned.eof {
             let _ = self.reader.join();
         } else {
@@ -2134,6 +2326,18 @@ pub struct FixtureRunner {
     /// Runs that ended without proof that nothing of theirs still runs; see [`Owned::quiet`].
     unquiet: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
+    /// Where each dispatch's child start and reap are recorded, when the caller gave one.
+    log: Option<Arc<dyn ChildLog>>,
+    /// Each child record that could not be persisted, named for [`FixtureRunner::join_owners`].
+    unlogged: Arc<Mutex<Vec<String>>>,
+}
+
+/// Names a child whose record could not be persisted, so its caller cannot count it accounted for.
+fn note_unlogged(unlogged: &Mutex<Vec<String>>, child: &ChildStart, why: &str) {
+    unlogged
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(format!("{} pid {}: {why}", child.what, child.pid));
 }
 
 impl FixtureRunner {
@@ -2147,7 +2351,16 @@ impl FixtureRunner {
             detached: Arc::default(),
             unquiet: Arc::default(),
             signals: Arc::default(),
+            log: None,
+            unlogged: Arc::default(),
         }
+    }
+
+    /// Records each dispatch's child in `log`: its start once its identity is read, its reap once
+    /// its owner's `waitpid` returns.
+    pub fn with_child_log(mut self, log: Arc<dyn ChildLog>) -> Self {
+        self.log = Some(log);
+        self
     }
 
     pub fn job(&self) -> &FixtureJob {
@@ -2186,7 +2399,8 @@ impl FixtureRunner {
     /// Waits up to `limit` for every owner thread to end, then joins each. An error names what is
     /// or may still be live: an owner, an output reader whose pipe never closed, or a run that
     /// ended without proof that its children are gone (its leader unreaped, its output open or its
-    /// group not cleanly scanned), whatever its decision.
+    /// group not cleanly scanned), whatever its decision; and each child whose record could not be
+    /// persisted.
     pub fn join_owners(&self, limit: Duration) -> Result<(), String> {
         let deadline = Instant::now() + limit;
         loop {
@@ -2225,6 +2439,17 @@ impl FixtureRunner {
             n => live.push(format!(
                 "{n} runs ended without proof that nothing of theirs still runs"
             )),
+        }
+        let unlogged = self
+            .unlogged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !unlogged.is_empty() {
+            live.push(format!(
+                "child records not persisted: {}",
+                unlogged.join("; ")
+            ));
         }
         if live.is_empty() {
             Ok(())
@@ -2315,6 +2540,12 @@ impl FixtureRunner {
             Identity::Proven(info) => report.spawned(pid, info.pgid, info.start).is_ok(),
             Identity::Mismatch | Identity::Unreadable => false,
         };
+        let child = child_start(&id.to_string(), pid, identity);
+        if let Some(log) = &self.log
+            && let Err(e) = log.started(&child)
+        {
+            note_unlogged(&self.unlogged, &child, &e);
+        }
         self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2341,6 +2572,9 @@ impl FixtureRunner {
             detached: Arc::clone(&self.detached),
             unquiet: Arc::clone(&self.unquiet),
             signals: Arc::clone(&self.signals),
+            child,
+            log: self.log.clone(),
+            unlogged: Arc::clone(&self.unlogged),
         })));
         let take = |task: &Mutex<Option<OwnerTask>>| {
             task.lock().unwrap_or_else(PoisonError::into_inner).take()

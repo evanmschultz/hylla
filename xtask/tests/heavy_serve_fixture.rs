@@ -2,207 +2,672 @@
 //! with a config of its own, a private service with no socket, one in-memory requester and the
 //! fixture runner's fixed offline job, under the real admission checks.
 //!
-//! Every folder is one this test owns: a temporary folder on the mounted build volume
-//! `HQ_FIXTURE_VOLUME` holds the config, the state root and the lock root, so the run takes one
-//! of this test's own slots, never a real one, and never waits on the slot its own heavy-run
-//! wrapper holds. The gate's marker the config names is an owned path that does not exist, so this
-//! case never meets a gate hold: the lock slots' unit tests (`the_gate_marker_holds_admission`)
-//! cover that hold. The free-space floor and the volume's mount are read as they are. The command makes the empty
-//! folder `hylla-build-hq-demo-<random>` on the volume and must remove it.
+//! # The outer reservation
+//!
+//! Orch takes one real builder slot by hand before the live case and names it:
+//! `HQ_FIXTURE_RESERVATION` is that slot's folder, exactly `<HQ_FIXTURE_VOLUME>/<one of
+//! heavy_run::LOCK_DIRS>`, and `HQ_FIXTURE_RESERVATION_LINE` is the line its holder file carries.
+//! The case refuses any other path, either variable unset, and a holder file that does not read
+//! exactly that line (with at most one trailing newline), before it makes anything, and reads the
+//! holder again right before the first thing is made. It only reads the reservation: every write,
+//! link and remove this file makes goes through [`Owned`], which refuses any path at or under the
+//! reservation or any other real slot, and the reservation stays held when the case ends, pass or
+//! fail. The line is a correlation identifier, not a credential.
+//!
+//! Preflight, before anything is made: the gate's real marker `/Volumes/HyllaGate/gate-e2e-running`
+//! must be absent, and checked without doubt, and the volume must have the service's own floor
+//! free ([`FLOOR_GIB`], read by [`volume_free_bytes`]).
+//!
+//! # The evidence folder
+//!
+//! Everything the live case makes lies in one folder on the volume,
+//! `hq-serve-fixture-<the first 16 hex digits of the SHA-256 of the line>`, made new: one already
+//! there is refused, and the volume fsynced after it, as every folder made here is. So anyone who
+//! holds the line finds it, even if the case dies before it prints. Each record in it is published
+//! whole (a temp file, fsync, a hard link into place that fails on a name already there, the temp
+//! name removed, then a fsync of the folder) and never written over:
+//!
+//! - `intent.json`, before the launch: the reservation, the line, the test's pid and start time,
+//!   the config path and the planned state root;
+//! - `identity.json`, after the spawn: heavy's pid and its start time from `proc_pidinfo`. A
+//!   death between the spawn and this record leaves the run uncertain, never "not started";
+//! - `receipts/`: the demo's own records of every child it ran, each toolchain probe, the lock
+//!   file's cargo and the fixture build, a start and a reap each, with the child's pid, start time,
+//!   process group and exit status and the group read after the reap, all with the correlation;
+//! - `outcome.json`, last: `completed` or `unresolved`, with the reasons.
+//!
+//! The demo's config, state root and lock root lie in the folder too, so the run takes the demo's
+//! own inner slots, never a real one, and never waits on the reservation. Its gate marker is the
+//! gate's real one, so the demo's own admission also holds the run while a round runs. The command
+//! also makes the empty folder `hylla-build-hq-demo-<random>` on the volume and must remove it.
+//!
+//! # The run
+//!
+//! The case sends no signal of any kind. It waits for heavy up to [`RUN_LIMIT`]. Past it, it keeps
+//! everything, records `unresolved`, names the evidence folder and fails: ending the case does not
+//! release the reservation, so it need not wait longer. Every check after the spawn returns a
+//! result, and a guard on a panic records `unresolved` and names the evidence folder, so no
+//! failure skips keeping state or the outcome. It passes only with exit 0, every child's records
+//! present and consistent, the inner slots free, the state root empty and the build folder
+//! removed. A pass removes the work it made (the config, heavy's output files, the empty state and
+//! lock roots) before it records the outcome, so a removal that fails makes it `unresolved`, and
+//! keeps the records, which orch reads before it releases the reservation and removes the folder.
+//! A failure keeps everything.
 //!
 //! `HQ_FIXTURE_RUSTC` is the pinned rustc, as in `heavy_queue_fixture`: the exact installed 1.99.0
 //! toolchain's own `bin/rustc`, never a rustup proxy. The reviewed digests come from
-//! `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set, else the test computes them
-//! from the binaries it chose, and is then its own reviewer. With either variable unset the live
-//! case fails and says why. No default test run selects this target (`test = false`); the heavy
-//! queue's verification steps in `xtask/src/heavy_queue/mod.rs` run it by name.
-//!
-//! A failed live case keeps its temporary folder and prints where it is, and the demo's build
-//! folder on the volume when stderr named the state folder, since a run that did not stop cleanly
-//! may still use them.
+//! `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set, else the case computes them
+//! from the binaries it chose, and is then its own reviewer. With any required variable unset the
+//! live case fails and says why. No default test run selects this target (`test = false`); the
+//! heavy queue's verification steps in `xtask/src/heavy_queue/mod.rs` run it by name.
 #![cfg(target_os = "macos")]
 
-use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tempfile::TempDir;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use xtask::heavy_queue::config::{personal_tool_state_in, valid_sha256};
-use xtask::heavy_queue::fixture_runner::{check_digest, sha256_file};
-use xtask::heavy_run::LOCK_DIRS;
+use xtask::heavy_queue::fixture_runner::{check_digest, process_start_time, sha256_file};
+use xtask::heavy_queue::lock_slots::{FLOOR_GIB, GIB, volume_free_bytes};
+use xtask::heavy_run::{HOLDER_FILE, LOCK_DIRS};
 
 const RUSTC_VAR: &str = "HQ_FIXTURE_RUSTC";
 const VOLUME_VAR: &str = "HQ_FIXTURE_VOLUME";
-/// The longest one serve-fixture run may take before the test stops it and fails.
-const RUN_LIMIT: Duration = Duration::from_secs(600);
+const RESERVATION_VAR: &str = "HQ_FIXTURE_RESERVATION";
+const LINE_VAR: &str = "HQ_FIXTURE_RESERVATION_LINE";
+/// The gate's real end-to-end marker: no live case starts while it exists.
+const GATE_MARKER: &str = "/Volumes/HyllaGate/gate-e2e-running";
+/// The build volume as this Mac names it; its real slots are refused in every case.
+const BUILD_VOLUME: &str = "/Volumes/HyllaBuild";
+/// The evidence folder's name starts so; the line's digest follows.
+const EVIDENCE_PREFIX: &str = "hq-serve-fixture-";
+const INTENT: &str = "intent.json";
+const IDENTITY: &str = "identity.json";
+const OUTCOME: &str = "outcome.json";
+/// The longest the case waits on one serve-fixture run; past it, it keeps everything and fails.
+/// Above the demo's own worst case within its limits (three probes, the lock file's cargo, the
+/// run's wait, the owners' and the stop's joins and the connections' joins, about 680 s), so a
+/// slow run the demo still bounds is never cut short.
+const RUN_LIMIT: Duration = Duration::from_secs(900);
+/// The longest a refusal case waits on heavy, which refuses at once.
+const QUICK_LIMIT: Duration = Duration::from_secs(60);
+/// A folder that exists, is empty and takes no write, for the tool homes of the sysroot probe.
+const EMPTY_HOME: &str = "/var/empty";
 /// The fixture build's own line.
 const COMPILING: &str = "Compiling hq-fixture v0.1.0";
 /// Plain `heavy serve`'s refusal.
 const SERVE_REFUSED: &str = "heavy: serve: no trusted issuer in this build";
+/// The toolchain probes the demo runs, by the end of the name each record gives.
+const PROBES: [&str; 3] = [r#" ["--print", "sysroot"]"#, r#" ["-vV"]"#, r#" ["-V"]"#];
+/// The lock file's cargo, by the name its records give.
+const LOCKFILE: &str = "cargo generate-lockfile";
+
+/// The one way this file writes, links or removes anything. It refuses a path that is not
+/// absolute and plain (a `.` or `..` part), and any path at or under one of its refused roots, as
+/// written or as its existing parent folder resolves, so nothing this file does can reach the
+/// outer reservation or a real slot.
+#[derive(Clone)]
+struct Owned {
+    refused: Vec<PathBuf>,
+}
+
+impl Owned {
+    fn refusing(refused: Vec<PathBuf>) -> Self {
+        Self { refused }
+    }
+
+    /// Ok only for a path this helper may change.
+    fn check(&self, path: &Path) -> Result<(), String> {
+        let plain = path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, Component::CurDir | Component::ParentDir));
+        if !plain {
+            return Err(format!(
+                "{} is not an absolute plain path, so it is not touched",
+                path.display()
+            ));
+        }
+        let resolved = path
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .map(|parent| match path.file_name() {
+                Some(name) => parent.join(name),
+                None => parent,
+            });
+        for root in &self.refused {
+            let root_resolved = root.canonicalize().ok();
+            for candidate in [Some(path), resolved.as_deref()].into_iter().flatten() {
+                let under = candidate.starts_with(root)
+                    || root_resolved
+                        .as_deref()
+                        .is_some_and(|r| candidate.starts_with(r));
+                if under {
+                    return Err(format!(
+                        "{} lies at or under the reservation {}, which this test never changes",
+                        path.display(),
+                        root.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the folder `dir`, then fsyncs its parent so the new entry lasts a crash; one
+    /// already there is an error.
+    fn create_dir(&self, dir: &Path) -> Result<(), String> {
+        self.check(dir)?;
+        fs::create_dir(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        let parent = dir
+            .parent()
+            .ok_or_else(|| format!("{} has no parent folder", dir.display()))?;
+        File::open(parent)
+            .and_then(|p| p.sync_all())
+            .map_err(|e| format!("cannot sync {}: {e}", parent.display()))
+    }
+
+    /// Makes the new file `path`, owner-only; one already there is an error.
+    fn create_new(&self, path: &Path) -> Result<File, String> {
+        self.check(path)?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("cannot make {}: {e}", path.display()))
+    }
+
+    /// Publishes `bytes` as `dir/name`, never over a file already there: a temp file made new,
+    /// written and fsynced, hard-linked into place, which fails on a name already there where a
+    /// rename would replace it, the temp name removed, then the folder fsynced.
+    fn publish(&self, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let path = dir.join(name);
+        let temp = dir.join(format!(".{name}.tmp"));
+        self.check(&path)?;
+        self.check(&temp)?;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Err(format!("{} already exists", path.display())),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot check {}: {e}", path.display())),
+        }
+        let mut file = self.create_new(&temp)?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
+        drop(file);
+        let linked = fs::hard_link(&temp, &path).map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
+            _ => format!("cannot publish {}: {e}", path.display()),
+        });
+        let unlinked = self.remove_file(&temp);
+        linked?;
+        unlinked?;
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
+    }
+
+    /// Makes the link `link` to `target`.
+    fn symlink(&self, target: &Path, link: &Path) -> Result<(), String> {
+        self.check(link)?;
+        std::os::unix::fs::symlink(target, link)
+            .map_err(|e| format!("cannot link {}: {e}", link.display()))
+    }
+
+    fn remove_file(&self, path: &Path) -> Result<(), String> {
+        self.check(path)?;
+        fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))
+    }
+
+    /// Removes the empty folder `dir`.
+    fn remove_dir(&self, dir: &Path) -> Result<(), String> {
+        self.check(dir)?;
+        fs::remove_dir(dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))
+    }
+
+    /// Removes `path` and everything under it, each entry checked on its own and no link
+    /// followed; an entry refused stays, and so does every folder above it.
+    fn remove_tree(&self, path: &Path) -> Result<(), String> {
+        self.check(path)?;
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if !meta.is_dir() {
+            return self.remove_file(path);
+        }
+        let mut errors = Vec::new();
+        let entries =
+            fs::read_dir(path).map_err(|e| format!("cannot list {}: {e}", path.display()))?;
+        for entry in entries {
+            match entry {
+                Ok(entry) => {
+                    if let Err(e) = self.remove_tree(&entry.path()) {
+                        errors.push(e);
+                    }
+                }
+                Err(e) => errors.push(format!("cannot list {}: {e}", path.display())),
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("; "));
+        }
+        self.remove_dir(path)
+    }
+}
+
+/// Every real slot this file must never change: the build volume's, the named volume's, and the
+/// named reservation, whatever the case.
+fn real_slots() -> Vec<PathBuf> {
+    let mut volumes = vec![PathBuf::from(BUILD_VOLUME)];
+    volumes.extend(std::env::var_os(VOLUME_VAR).map(PathBuf::from));
+    let mut slots: Vec<PathBuf> = volumes
+        .iter()
+        .flat_map(|volume| LOCK_DIRS.iter().map(|name| volume.join(name)))
+        .collect();
+    slots.extend(std::env::var_os(RESERVATION_VAR).map(PathBuf::from));
+    slots
+}
+
+/// A folder of a refusal case's own in the system's temporary folder, made and removed through
+/// [`Owned`]. A case that panics keeps it and names it.
+struct Scratch {
+    owned: Owned,
+    path: PathBuf,
+}
+
+impl Scratch {
+    fn new() -> Result<Self, String> {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let owned = Owned::refusing(real_slots());
+        let temp = std::env::temp_dir()
+            .canonicalize()
+            .map_err(|e| format!("cannot resolve the temporary folder: {e}"))?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let path = temp.join(format!(
+            "hq-serve-fixture-case-{}-{nanos}-{}",
+            std::process::id(),
+            MADE.fetch_add(1, Ordering::SeqCst)
+        ));
+        owned.create_dir(&path)?;
+        Ok(Self { owned, path })
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("keeping {}: the case failed", self.path.display());
+            return;
+        }
+        if let Err(e) = self.owned.remove_tree(&self.path) {
+            eprintln!("cannot remove {}: {e}", self.path.display());
+        }
+    }
+}
+
+/// Publishes the record `name` in `evidence`, with the run's correlation.
+fn publish_record(
+    owned: &Owned,
+    evidence: &Path,
+    correlation: &str,
+    name: &str,
+    mut body: Value,
+) -> Result<(), String> {
+    body["correlation"] = json!(correlation);
+    let bytes =
+        serde_json::to_vec_pretty(&body).map_err(|e| format!("cannot encode {name}: {e}"))?;
+    owned.publish(evidence, name, &bytes)
+}
+
+/// When the live case panics: records the outcome `unresolved`, unless one is already
+/// published, and names the evidence folder. Nothing here removes anything.
+struct KeepOnPanic {
+    owned: Owned,
+    evidence: PathBuf,
+    correlation: String,
+}
+
+impl Drop for KeepOnPanic {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        let outcome = json!({
+            "record": "outcome",
+            "outcome": "unresolved",
+            "reasons": ["the case panicked"],
+        });
+        let published = publish_record(
+            &self.owned,
+            &self.evidence,
+            &self.correlation,
+            OUTCOME,
+            outcome,
+        );
+        if let Err(e) = published
+            && !e.ends_with("already exists")
+        {
+            eprintln!("the outcome record after the panic: {e}");
+        }
+        eprintln!(
+            "keeping {} on disk: the case panicked, so its run is unresolved; the reservation \
+             stays held for orch",
+            self.evidence.display()
+        );
+    }
+}
+
+/// The outer reservation orch took by hand: its folder and the line its holder file carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reservation {
+    dir: PathBuf,
+    line: String,
+}
+
+/// The reservation the variables name: `dir` exactly `<volume>/<one of LOCK_DIRS>`, and `line` one
+/// non-empty line.
+fn reservation_of(
+    volume: &Path,
+    dir: Option<OsString>,
+    line: Option<OsString>,
+) -> Result<Reservation, String> {
+    let dir = PathBuf::from(dir.ok_or_else(|| {
+        format!(
+            "{RESERVATION_VAR} is not set: name the slot folder orch took by hand, exactly \
+             {}/<one of {LOCK_DIRS:?}>; this case never runs without it",
+            volume.display()
+        )
+    })?);
+    if !LOCK_DIRS.iter().any(|name| dir == volume.join(name)) {
+        return Err(format!(
+            "{RESERVATION_VAR} {} is not exactly {}/<one of {LOCK_DIRS:?}>",
+            dir.display(),
+            volume.display()
+        ));
+    }
+    let line = line
+        .ok_or_else(|| {
+            format!(
+                "{LINE_VAR} is not set: name the line the reservation's holder file carries; \
+                 this case never runs without it"
+            )
+        })?
+        .into_string()
+        .map_err(|_| format!("{LINE_VAR} is not UTF-8"))?;
+    if line.is_empty() || line.contains(['\n', '\r', '\0']) {
+        return Err(format!("{LINE_VAR} is not one non-empty line"));
+    }
+    Ok(Reservation { dir, line })
+}
+
+/// The reservation is a folder, not a link, whose holder file reads exactly its line, with at most
+/// one trailing newline. It only reads.
+fn check_holder(reservation: &Reservation) -> Result<(), String> {
+    let dir = &reservation.dir;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("the reservation {} cannot be read: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("the reservation {} is not a folder", dir.display()));
+    }
+    let holder = dir.join(HOLDER_FILE);
+    let text = fs::read_to_string(&holder)
+        .map_err(|e| format!("the holder file {} cannot be read: {e}", holder.display()))?;
+    let found = text.strip_suffix('\n').unwrap_or(&text);
+    if found != reservation.line {
+        return Err(format!(
+            "the holder file {} reads {found:?}, not {LINE_VAR}; nothing was made",
+            holder.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The first 16 hex digits of the SHA-256 of `line`: the run's correlation, and its evidence
+/// folder's name.
+fn correlation(line: &str) -> String {
+    Sha256::digest(line.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The gate's real marker is absent, and the volume has the service's floor free.
+fn preflight(volume: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(GATE_MARKER) {
+        Ok(_) => {
+            return Err(format!(
+                "the gate's marker {GATE_MARKER} exists: its round runs"
+            ));
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "the gate's marker {GATE_MARKER} cannot be checked: {e}"
+            ));
+        }
+    }
+    let free = volume_free_bytes(volume)
+        .map_err(|e| format!("free space on {} cannot be read: {e}", volume.display()))?;
+    if free < FLOOR_GIB * GIB {
+        return Err(format!(
+            "{} has {} GiB free, below the floor of {FLOOR_GIB} GiB",
+            volume.display(),
+            free / GIB
+        ));
+    }
+    Ok(())
+}
 
 /// The pinned rustc `HQ_FIXTURE_RUSTC` names, made canonical, in no Cargo home and in no part of a
 /// rustup home but one installed toolchain.
-fn pinned_rustc() -> PathBuf {
-    let rustc = PathBuf::from(std::env::var_os(RUSTC_VAR).unwrap_or_else(|| {
-        panic!(
+fn pinned_rustc() -> Result<PathBuf, String> {
+    let rustc = PathBuf::from(std::env::var_os(RUSTC_VAR).ok_or_else(|| {
+        format!(
             "{RUSTC_VAR} is not set: name the exact installed 1.99.0 toolchain's bin/rustc \
              (no rustup proxy); this case is required and never passes without it"
         )
-    }));
+    })?);
     let rustc = rustc
         .canonicalize()
-        .unwrap_or_else(|e| panic!("{RUSTC_VAR} {} cannot be resolved: {e}", rustc.display()));
+        .map_err(|e| format!("{RUSTC_VAR} {} cannot be resolved: {e}", rustc.display()))?;
     if let Some(home) = personal_tool_state_in(&rustc) {
-        panic!(
+        return Err(format!(
             "{RUSTC_VAR} {} lies in a {home} folder outside one installed toolchain",
             rustc.display()
-        );
+        ));
     }
-    rustc
+    Ok(rustc)
 }
 
-/// `bin/cargo` in the pinned rustc's canonical sysroot, found once the rustc's bytes give the
-/// reviewed digest.
-fn pinned_cargo() -> &'static Path {
-    static CARGO: OnceLock<PathBuf> = OnceLock::new();
-    CARGO.get_or_init(|| {
-        let rustc = pinned_rustc();
-        check_digest(&rustc, &reviewed_rustc()).unwrap_or_else(|e| panic!("{e}"));
-        let home = tempfile::tempdir().unwrap();
-        let out = Command::new(&rustc)
-            .args(["--print", "sysroot"])
-            .env_clear()
-            .env("HOME", home.path())
-            .env("RUSTUP_HOME", home.path().join("rustup"))
-            .env("CARGO_HOME", home.path().join("cargo"))
-            .output()
-            .unwrap_or_else(|e| panic!("cannot run {} --print sysroot: {e}", rustc.display()));
-        assert!(
-            out.status.success(),
+/// `bin/cargo` in the pinned rustc's canonical sysroot, read once the rustc's bytes give the
+/// reviewed digest. The probe's tool homes are an empty folder that takes no write.
+fn pinned_cargo(rustc: &Path, reviewed: &str) -> Result<PathBuf, String> {
+    check_digest(rustc, reviewed)?;
+    let out = Command::new(rustc)
+        .args(["--print", "sysroot"])
+        .env_clear()
+        .env("HOME", EMPTY_HOME)
+        .env("RUSTUP_HOME", Path::new(EMPTY_HOME).join("rustup"))
+        .env("CARGO_HOME", Path::new(EMPTY_HOME).join("cargo"))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {} --print sysroot: {e}", rustc.display()))?;
+    if !out.status.success() {
+        return Err(format!(
             "{} --print sysroot failed with {}: {}",
             rustc.display(),
             out.status,
             String::from_utf8_lossy(&out.stderr)
-        );
-        let sysroot = String::from_utf8(out.stdout).expect("the sysroot path is UTF-8");
-        let tc = Path::new(sysroot.trim())
-            .canonicalize()
-            .unwrap_or_else(|e| panic!("cannot resolve the sysroot {}: {e}", sysroot.trim()));
-        tc.join("bin").join("cargo")
-    })
+        ));
+    }
+    let sysroot =
+        String::from_utf8(out.stdout).map_err(|_| "the sysroot path is not UTF-8".to_string())?;
+    let tc = Path::new(sysroot.trim())
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve the sysroot {}: {e}", sysroot.trim()))?;
+    Ok(tc.join("bin").join("cargo"))
 }
 
 /// The reviewed digest from `var` when set, else the digest of `binary` as it is now.
-fn reviewed_digest(var: &str, binary: &Path) -> String {
+fn reviewed_digest(var: &str, binary: &Path) -> Result<String, String> {
     match std::env::var(var) {
-        Ok(digest) => {
-            assert!(
-                valid_sha256(&digest),
-                "{var} is not 64 lowercase hex digits"
-            );
-            digest
-        }
-        Err(_) => sha256_file(binary)
-            .unwrap_or_else(|e| panic!("cannot take the digest of {}: {e}", binary.display())),
+        Ok(digest) if valid_sha256(&digest) => Ok(digest),
+        Ok(_) => Err(format!("{var} is not 64 lowercase hex digits")),
+        Err(_) => sha256_file(binary),
     }
 }
 
-fn reviewed_rustc() -> String {
-    reviewed_digest("HQ_FIXTURE_RUSTC_SHA256", &pinned_rustc())
-}
-
 /// The mounted build volume `HQ_FIXTURE_VOLUME` names, by its canonical path.
-fn volume() -> PathBuf {
-    let named = PathBuf::from(std::env::var_os(VOLUME_VAR).unwrap_or_else(|| {
-        panic!(
+fn volume() -> Result<PathBuf, String> {
+    let named = PathBuf::from(std::env::var_os(VOLUME_VAR).ok_or_else(|| {
+        format!(
             "{VOLUME_VAR} is not set: name the mounted build volume (on this Mac \
-             /Volumes/HyllaBuild); this case is required and never passes without it"
+             {BUILD_VOLUME}); this case is required and never passes without it"
         )
-    }));
+    })?);
     let found = named
         .canonicalize()
-        .unwrap_or_else(|e| panic!("{VOLUME_VAR} {} cannot be resolved: {e}", named.display()));
-    assert_eq!(found, named, "{VOLUME_VAR} is not a canonical path");
-    found
+        .map_err(|e| format!("{VOLUME_VAR} {} cannot be resolved: {e}", named.display()))?;
+    if found != named {
+        return Err(format!(
+            "{VOLUME_VAR} {} is not a canonical path",
+            named.display()
+        ));
+    }
+    Ok(found)
 }
 
-/// What one run of the built `heavy` did.
+/// A path as a TOML basic string; the paths here need no escape.
+fn quoted(path: &Path) -> Result<String, String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+    if text.contains(['"', '\\']) {
+        return Err(format!("{text} needs TOML escapes"));
+    }
+    Ok(format!("\"{text}\""))
+}
+
+/// Where one serve-fixture config puts things.
+struct Folders<'a> {
+    base: &'a Path,
+    disk: &'a Path,
+    gate_marker: &'a Path,
+    rustc: &'a Path,
+    digests: (&'a str, &'a str),
+    correlation: &'a str,
+}
+
+/// A serve-fixture config: the given folders under `base`, the given gate marker, the service's
+/// floor, the pinned rustc, the digests, the receipts folder and the
+/// correlation.
+fn config_text(f: &Folders<'_>) -> Result<String, String> {
+    Ok(format!(
+        "state_root = {}\n\
+         lock_root = {}\n\
+         disk = {}\n\
+         floor_gib = {FLOOR_GIB}\n\
+         gate_marker = {}\n\
+         fixture_rustc = {}\n\
+         fixture_rustc_sha256 = \"{}\"\n\
+         fixture_cargo_sha256 = \"{}\"\n\
+         receipt_dir = {}\n\
+         run_correlation = \"{}\"\n",
+        quoted(&f.base.join("state-root"))?,
+        quoted(&f.base.join("locks"))?,
+        quoted(f.disk)?,
+        quoted(f.gate_marker)?,
+        quoted(f.rustc)?,
+        f.digests.0,
+        f.digests.1,
+        quoted(&f.base.join("receipts"))?,
+        f.correlation,
+    ))
+}
+
+/// Starts the built `heavy` with `args`, a cleared environment and no stdin, its output in new
+/// files in `dir`.
+fn spawn_heavy<S: AsRef<OsStr>>(owned: &Owned, dir: &Path, args: &[S]) -> Result<Child, String> {
+    let stdout = owned.create_new(&dir.join("heavy.stdout"))?;
+    let stderr = owned.create_new(&dir.join("heavy.stderr"))?;
+    Command::new(env!("CARGO_BIN_EXE_heavy"))
+        .args(args)
+        .env_clear()
+        .env("LANG", "C")
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|e| format!("cannot start heavy: {e}"))
+}
+
+/// How a wait on heavy ended.
+enum Waited {
+    Ended(ExitStatus),
+    /// Still running at the limit: it was sent no signal and is left as it is.
+    Running,
+    /// Its state could not be read.
+    Unknown(String),
+}
+
+/// Waits for `child` up to `limit`, sending it nothing.
+fn wait_within(child: &mut Child, limit: Duration) -> Waited {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Waited::Ended(status),
+            Ok(None) if Instant::now() >= deadline => return Waited::Running,
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Waited::Unknown(e.to_string()),
+        }
+    }
+}
+
+/// What one quick run of `heavy` did.
 struct Ran {
     code: Option<i32>,
     stdout: String,
     stderr: String,
 }
 
-/// Runs the built `heavy` with `args`, a cleared environment and no stdin, its output in files
-/// under `dir` that it removes after. A run past [`RUN_LIMIT`] is killed, through its own child
-/// handle, and has no code.
-fn run_heavy<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Ran {
-    let out_path = dir.join("heavy.stdout");
-    let err_path = dir.join("heavy.stderr");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_heavy"))
-        .args(args)
-        .env_clear()
-        .env("LANG", "C")
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(File::create(&out_path).unwrap())
-        .stderr(File::create(&err_path).unwrap())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + RUN_LIMIT;
-    let code = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status.code();
+/// Runs `heavy` with `args` in `dir` for a refusal case, and removes its output files after.
+fn run_quick<S: AsRef<OsStr>>(owned: &Owned, dir: &Path, args: &[S]) -> Result<Ran, String> {
+    let mut child = spawn_heavy(owned, dir, args)?;
+    let code = match wait_within(&mut child, QUICK_LIMIT) {
+        Waited::Ended(status) => status.code(),
+        Waited::Running => {
+            return Err(format!(
+                "heavy pid {} did not end within {}s; it was sent no signal",
+                child.id(),
+                QUICK_LIMIT.as_secs()
+            ));
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        thread::sleep(Duration::from_millis(50));
+        Waited::Unknown(e) => return Err(format!("heavy's state cannot be read: {e}")),
     };
-    let stdout = fs::read_to_string(&out_path).unwrap_or_default();
-    let stderr = fs::read_to_string(&err_path).unwrap_or_default();
-    fs::remove_file(&out_path).unwrap();
-    fs::remove_file(&err_path).unwrap();
-    Ran {
+    let read = |name: &str| {
+        let path = dir.join(name);
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        owned.remove_file(&path)?;
+        Ok::<_, String>(text)
+    };
+    Ok(Ran {
         code,
-        stdout,
-        stderr,
-    }
-}
-
-/// A path as a TOML basic string; the paths here need no escape.
-fn quoted(path: &Path) -> String {
-    let text = path.to_str().expect("the path is UTF-8");
-    assert!(!text.contains(['"', '\\']), "{text} needs TOML escapes");
-    format!("\"{text}\"")
-}
-
-/// A serve-fixture config: the given folders, an owned gate marker, a 25 GiB floor, the pinned
-/// rustc and the digests.
-fn config_text(base: &Path, disk: &Path, rustc: &Path, digests: (&str, &str)) -> String {
-    format!(
-        "state_root = {}\n\
-         lock_root = {}\n\
-         disk = {}\n\
-         floor_gib = 25\n\
-         gate_marker = {}\n\
-         fixture_rustc = {}\n\
-         fixture_rustc_sha256 = \"{}\"\n\
-         fixture_cargo_sha256 = \"{}\"\n",
-        quoted(&base.join("state-root")),
-        quoted(&base.join("locks")),
-        quoted(disk),
-        quoted(&base.join("gate-e2e-running")),
-        quoted(rustc),
-        digests.0,
-        digests.1,
-    )
+        stdout: read("heavy.stdout")?,
+        stderr: read("heavy.stderr")?,
+    })
 }
 
 /// The position of the first of `lines` that `matches`, or why it is missing.
@@ -213,60 +678,10 @@ fn find(lines: &[&str], what: &str, matches: impl Fn(&str) -> bool) -> Result<us
         .ok_or_else(|| format!("no {what} line"))
 }
 
-#[test]
-fn serve_fixture_builds_once_through_a_private_service_and_stops_clean() {
-    let volume = volume();
-    let rustc = pinned_rustc();
-    let digests = (
-        reviewed_rustc(),
-        reviewed_digest("HQ_FIXTURE_CARGO_SHA256", pinned_cargo()),
-    );
-    let tmp = tempfile::Builder::new()
-        .prefix("hq-serve-fixture")
-        .tempdir_in(&volume)
-        .unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let state_root = base.join("state-root");
-    let lock_root = base.join("locks");
-    fs::create_dir(&state_root).unwrap();
-    fs::create_dir(&lock_root).unwrap();
-    let config = base.join("serve-fixture.toml");
-    fs::write(
-        &config,
-        config_text(&base, &volume, &rustc, (&digests.0, &digests.1)),
-    )
-    .unwrap();
-
-    let ran = run_heavy(
-        &base,
-        &[
-            OsStr::new("serve-fixture"),
-            OsStr::new("--config"),
-            config.as_os_str(),
-        ],
-    );
-    let shown = format!(
-        "exit {:?}\nstdout:\n{}\nstderr:\n{}",
-        ran.code, ran.stdout, ran.stderr
-    );
-    let checked = check_run(&ran, &volume, &state_root, &lock_root);
-    if let Err(why) = checked {
-        keep(
-            tmp,
-            demo_build_folder(&ran.stderr, &volume).as_deref(),
-            &why,
-        );
-        panic!("{why}\n{shown}");
-    }
-    eprintln!("{shown}");
-}
-
-/// Every check of a serve-fixture run that passed, or the first that failed.
-fn check_run(ran: &Ran, volume: &Path, state_root: &Path, lock_root: &Path) -> Result<(), String> {
-    if ran.code != Some(0) {
-        return Err(format!("serve-fixture exited {:?}, not 0", ran.code));
-    }
-    let lines: Vec<&str> = ran.stdout.lines().collect();
+/// The run id of a serve-fixture stdout whose lines all came, once each and in order, or the
+/// first that did not.
+fn check_lines(stdout: &str) -> Result<String, String> {
+    let lines: Vec<&str> = stdout.lines().collect();
     let ready = find(&lines, "ready", |l| l == "serve-fixture: ready")?;
     let submitted = find(&lines, "submitted", |l| {
         l.starts_with("serve-fixture: submitted ")
@@ -296,37 +711,70 @@ fn check_run(ran: &Ran, volume: &Path, state_root: &Path, lock_root: &Path) -> R
             lines.len()
         ));
     }
-    let fresh = state_folder(&ran.stderr).ok_or("stderr names no state folder")?;
-    if fresh.parent() != Some(state_root) {
-        return Err(format!("{} is not in the state root", fresh.display()));
+    Ok(id)
+}
+
+/// The names in `dir`.
+fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    let list = |e: std::io::Error| format!("cannot list {}: {e}", dir.display());
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(list)? {
+        names.push(
+            entry
+                .map_err(list)?
+                .file_name()
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
-    if fresh.exists() {
-        return Err(format!(
-            "the state folder {} is still there",
-            fresh.display()
-        ));
+    names.sort();
+    Ok(names)
+}
+
+/// Whether `path` is gone, read without following a link; an error when that cannot be told.
+fn gone(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("{} cannot be checked: {e}", path.display())),
     }
-    let left: Vec<_> = fs::read_dir(state_root).unwrap().collect();
-    if !left.is_empty() {
-        return Err(format!("the state root still holds {left:?}"));
+}
+
+/// Why `path` is not shown gone, if it is not.
+fn still_there(path: &Path, what: &str) -> Option<String> {
+    match gone(path) {
+        Ok(true) => None,
+        Ok(false) => Some(format!("{what} {} is still there", path.display())),
+        Err(e) => Some(e),
     }
-    let build = demo_build_folder(&ran.stderr, volume).ok_or("the state folder has no name")?;
-    if fs::symlink_metadata(&build).is_ok() {
-        return Err(format!(
-            "the build folder {} is still there",
-            build.display()
-        ));
+}
+
+/// What a serve-fixture run left that it should not have: the fresh state folder or anything in
+/// the state root, the demo's build folder, an inner slot not free, or anything in the lock root.
+fn check_left(stderr: &str, volume: &Path, state_root: &Path, lock_root: &Path) -> Vec<String> {
+    let mut left = Vec::new();
+    match state_folder(stderr) {
+        Some(fresh) if fresh.parent() == Some(state_root) => {
+            left.extend(still_there(&fresh, "the state folder"));
+        }
+        Some(fresh) => left.push(format!("{} is not in the state root", fresh.display())),
+        None => left.push("stderr names no state folder".into()),
+    }
+    match demo_build_folder(stderr, volume) {
+        Some(build) => left.extend(still_there(&build, "the build folder")),
+        None => left.push("the build folder is unknown: stderr names no state folder".into()),
     }
     for lock in LOCK_DIRS {
-        if fs::symlink_metadata(lock_root.join(lock)).is_ok() {
-            return Err(format!("the owned slot {lock} is not free"));
+        left.extend(still_there(&lock_root.join(lock), "the inner slot"));
+    }
+    for root in [state_root, lock_root] {
+        match names_in(root) {
+            Ok(names) if names.is_empty() => {}
+            Ok(names) => left.push(format!("{} still holds {names:?}", root.display())),
+            Err(e) => left.push(e),
         }
     }
-    let locks: Vec<_> = fs::read_dir(lock_root).unwrap().collect();
-    if !locks.is_empty() {
-        return Err(format!("the lock root still holds {locks:?}"));
-    }
-    Ok(())
+    left
 }
 
 /// The fresh state folder the command named on `stderr`.
@@ -346,67 +794,449 @@ fn demo_build_folder(stderr: &str, volume: &Path) -> Option<PathBuf> {
     Some(volume.join(format!("hylla-build-{name}")))
 }
 
-/// Keeps the test's folder on disk, since a run that did not stop cleanly may still use it, and
-/// names the demo's build folder on the volume, which lies outside it.
-fn keep(tmp: TempDir, build: Option<&Path>, why: &str) {
-    let path = tmp.keep();
-    eprintln!("keeping {} on disk: {why}", path.display());
-    match build {
-        Some(build) => eprintln!(
-            "the demo's build folder {} is outside it; remove it too once no run uses it",
-            build.display()
-        ),
-        None => eprintln!("stderr named no state folder, so the demo's build folder is unknown"),
+/// One child as its records name it: what, pid, process group and start time.
+type ChildKey = (String, i64, Option<i64>, Option<u64>);
+
+fn child_key(record: &Value) -> ChildKey {
+    (
+        record["what"].as_str().unwrap_or_default().to_string(),
+        record["pid"].as_i64().unwrap_or_default(),
+        record["pgid"].as_i64(),
+        record["start_time"].as_u64(),
+    )
+}
+
+/// Why the child records in `dir` do not account for every child of run `run`, none when they
+/// do: every record whole and carrying `correlation`; every start with a proven group and start
+/// time and exactly one reap of the same child, an exit 0 with its group empty after it; every reap
+/// with its start; and the starts exactly the three toolchain probes, the lock file's cargo and
+/// the one build of `run`.
+fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<String> {
+    let mut open = Vec::new();
+    let names = match names_in(dir) {
+        Ok(names) => names,
+        Err(e) => return vec![e],
+    };
+    let mut starts = Vec::new();
+    let mut reaps = Vec::new();
+    for name in &names {
+        let kind = match name.rsplit_once('-') {
+            _ if name.starts_with('.') => {
+                open.push(format!("{name} is a record left half written"));
+                continue;
+            }
+            Some((_, "start.json")) => "start",
+            Some((_, "reap.json")) => "reap",
+            _ => {
+                open.push(format!("{name} is not a child record"));
+                continue;
+            }
+        };
+        let path = dir.join(name);
+        let record: Value = match fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()))
+        {
+            Ok(record) => record,
+            Err(e) => {
+                open.push(format!("{} cannot be read: {e}", path.display()));
+                continue;
+            }
+        };
+        if record["correlation"] != correlation {
+            open.push(format!("{name} carries another run's correlation"));
+        }
+        if record["record"] != format!("child-{kind}") {
+            open.push(format!("{name} is not a {kind} record"));
+        }
+        if kind == "start" {
+            starts.push(record);
+        } else {
+            reaps.push(record);
+        }
+    }
+    for start in &starts {
+        let key = child_key(start);
+        let named = format!("{} pid {}", key.0, key.1);
+        if key.2.is_none() || key.3.is_none() {
+            open.push(format!(
+                "{named}: its process group or start time is unproven"
+            ));
+        }
+        let matched: Vec<&Value> = reaps.iter().filter(|r| child_key(r) == key).collect();
+        match matched.as_slice() {
+            [reap] => {
+                if reap["exit"] != 0 {
+                    open.push(format!(
+                        "{named}: its reap gives exit {}, not 0",
+                        reap["exit"]
+                    ));
+                }
+                if reap["group_empty"] != true {
+                    open.push(format!(
+                        "{named}: its group read after the reap gives {}, not empty",
+                        reap["group_empty"]
+                    ));
+                }
+            }
+            [] => open.push(format!("{named}: started, with no reap recorded")),
+            more => open.push(format!("{named}: {} reaps recorded", more.len())),
+        }
+    }
+    for reap in &reaps {
+        let key = child_key(reap);
+        if !starts.iter().any(|s| child_key(s) == key) {
+            open.push(format!("{} pid {}: reaped, with no start", key.0, key.1));
+        }
+    }
+    let whats: Vec<String> = starts.iter().map(|s| child_key(s).0).collect();
+    let count = |matches: &dyn Fn(&str) -> bool| whats.iter().filter(|w| matches(w)).count();
+    for probe in PROBES {
+        let n = count(&|w| w.ends_with(probe));
+        if n != 1 {
+            open.push(format!("{n} starts of the probe{probe}, not one"));
+        }
+    }
+    let n = count(&|w| w == LOCKFILE);
+    if n != 1 {
+        open.push(format!("{n} starts of {LOCKFILE}, not one"));
+    }
+    match run {
+        Some(run) => {
+            let n = count(&|w| w == run);
+            if n != 1 {
+                open.push(format!("{n} starts of the build of {run}, not one"));
+            }
+        }
+        None => open.push("the build's records cannot be matched: no run id came".into()),
+    }
+    if whats.len() != PROBES.len() + 2 {
+        open.push(format!(
+            "{} children started, not {}",
+            whats.len(),
+            PROBES.len() + 2
+        ));
+    }
+    open
+}
+
+/// The live case's own folders and records.
+struct Live {
+    owned: Owned,
+    volume: PathBuf,
+    reservation: Reservation,
+    correlation: String,
+    evidence: PathBuf,
+}
+
+impl Live {
+    fn config(&self) -> PathBuf {
+        self.evidence.join("serve-fixture.toml")
+    }
+
+    fn state_root(&self) -> PathBuf {
+        self.evidence.join("state-root")
+    }
+
+    fn lock_root(&self) -> PathBuf {
+        self.evidence.join("locks")
+    }
+
+    fn receipts(&self) -> PathBuf {
+        self.evidence.join("receipts")
+    }
+
+    /// Publishes the record `name` in the evidence folder, with the correlation.
+    fn record(&self, name: &str, body: Value) -> Result<(), String> {
+        publish_record(&self.owned, &self.evidence, &self.correlation, name, body)
+    }
+
+    /// Makes the demo's folders and config, records the intent, launches heavy, records its
+    /// identity, waits for it and checks what it did. Each reason the run is not completed goes
+    /// to `reasons`; the result says whether heavy was launched.
+    fn run(&self, rustc: &Path, digests: (&str, &str), reasons: &mut Vec<String>) -> bool {
+        for dir in [self.state_root(), self.lock_root(), self.receipts()] {
+            if let Err(e) = self.owned.create_dir(&dir) {
+                reasons.push(format!("not launched: {e}"));
+                return false;
+            }
+        }
+        let text = config_text(&Folders {
+            base: &self.evidence,
+            disk: &self.volume,
+            // The gate's real marker, so the demo's own admission holds the run while a gate
+            // round runs, as the preflight refused to start one.
+            gate_marker: Path::new(GATE_MARKER),
+            rustc,
+            digests,
+            correlation: &self.correlation,
+        });
+        let config = self.config();
+        let written = text.and_then(|text| {
+            self.owned
+                .publish(&self.evidence, "serve-fixture.toml", text.as_bytes())
+        });
+        if let Err(e) = written {
+            reasons.push(format!("not launched: the config: {e}"));
+            return false;
+        }
+        let test_pid = std::process::id();
+        let test_start = i32::try_from(test_pid)
+            .map_err(|_| format!("the test's pid {test_pid} is out of range"))
+            .and_then(process_start_time);
+        let intent = json!({
+            "record": "intent",
+            "reservation": self.reservation.dir.display().to_string(),
+            "line": self.reservation.line,
+            "test_pid": test_pid,
+            "test_start_time": test_start.as_ref().ok(),
+            "config": config.display().to_string(),
+            "state_root": self.state_root().display().to_string(),
+        });
+        let intended = test_start.and_then(|_| self.record(INTENT, intent));
+        if let Err(e) = intended {
+            reasons.push(format!("not launched: the intent record: {e}"));
+            return false;
+        }
+        let args = [
+            OsStr::new("serve-fixture"),
+            OsStr::new("--config"),
+            config.as_os_str(),
+        ];
+        let mut child = match spawn_heavy(&self.owned, &self.evidence, &args) {
+            Ok(child) => child,
+            Err(e) => {
+                reasons.push(format!("heavy did not start: {e}"));
+                return false;
+            }
+        };
+        let pid = child.id();
+        // From here a death of this test leaves the run uncertain, never not started.
+        let identity = i32::try_from(pid)
+            .map_err(|_| format!("heavy's pid {pid} is out of range"))
+            .and_then(process_start_time)
+            .and_then(|start| {
+                self.record(
+                    IDENTITY,
+                    json!({ "record": "identity", "heavy_pid": pid, "heavy_start_time": start }),
+                )
+            });
+        if let Err(e) = identity {
+            reasons.push(format!("heavy pid {pid}: its identity record: {e}"));
+        }
+        let status = match wait_within(&mut child, RUN_LIMIT) {
+            Waited::Ended(status) => status,
+            Waited::Running => {
+                reasons.push(format!(
+                    "heavy pid {pid} did not end within {}s; it was sent no signal and is left \
+                     as it is",
+                    RUN_LIMIT.as_secs()
+                ));
+                return true;
+            }
+            Waited::Unknown(e) => {
+                reasons.push(format!("heavy pid {pid}: its state cannot be read: {e}"));
+                return true;
+            }
+        };
+        let read = |name: &str| {
+            let path = self.evidence.join(name);
+            fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+        };
+        let (stdout, stderr) = match (read("heavy.stdout"), read("heavy.stderr")) {
+            (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+            (out, err) => {
+                reasons.extend(out.err());
+                reasons.extend(err.err());
+                return true;
+            }
+        };
+        eprintln!("heavy pid {pid} ended {status}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        if status.code() != Some(0) {
+            reasons.push(format!(
+                "serve-fixture ended {status}, not exit 0; its output is in heavy.stdout and \
+                 heavy.stderr"
+            ));
+        }
+        let run = match check_lines(&stdout) {
+            Ok(run) => Some(run),
+            Err(e) => {
+                reasons.push(e);
+                None
+            }
+        };
+        reasons.extend(check_left(
+            &stderr,
+            &self.volume,
+            &self.state_root(),
+            &self.lock_root(),
+        ));
+        reasons.extend(check_receipts(
+            &self.receipts(),
+            &self.correlation,
+            run.as_deref(),
+        ));
+        true
+    }
+
+    /// After a pass: removes the work it made and keeps the records.
+    fn tidy(&self) -> Result<(), String> {
+        for file in [
+            self.config(),
+            self.evidence.join("heavy.stdout"),
+            self.evidence.join("heavy.stderr"),
+        ] {
+            self.owned.remove_file(&file)?;
+        }
+        self.owned.remove_dir(&self.state_root())?;
+        self.owned.remove_dir(&self.lock_root())
     }
 }
 
 #[test]
+fn serve_fixture_builds_once_through_a_private_service_and_stops_clean() {
+    if let Err(why) = live_case() {
+        panic!("{why}");
+    }
+}
+
+/// The live case: every check before anything is made, then the run in its evidence folder.
+fn live_case() -> Result<(), String> {
+    let volume = volume()?;
+    let reservation = reservation_of(
+        &volume,
+        std::env::var_os(RESERVATION_VAR),
+        std::env::var_os(LINE_VAR),
+    )?;
+    check_holder(&reservation)?;
+    preflight(&volume)?;
+    let rustc = pinned_rustc()?;
+    let rustc_digest = reviewed_digest("HQ_FIXTURE_RUSTC_SHA256", &rustc)?;
+    let cargo = pinned_cargo(&rustc, &rustc_digest)?;
+    let cargo_digest = reviewed_digest("HQ_FIXTURE_CARGO_SHA256", &cargo)?;
+
+    let correlation = correlation(&reservation.line);
+    let evidence = volume.join(format!("{EVIDENCE_PREFIX}{correlation}"));
+    // Every real slot, the reservation among them, as the refusal cases' scratch refuses.
+    let owned = Owned::refusing(real_slots());
+    if !owned.refused.contains(&reservation.dir) {
+        return Err(format!(
+            "the reservation {} is not among the refused slots; nothing was made",
+            reservation.dir.display()
+        ));
+    }
+    // Read again after the digest work, right before the first thing is made.
+    check_holder(&reservation)?;
+    preflight(&volume)?;
+    owned.create_dir(&evidence).map_err(|e| {
+        format!("{e}; a folder of this line's run exists or cannot be made, so nothing was made")
+    })?;
+    let _kept = KeepOnPanic {
+        owned: owned.clone(),
+        evidence: evidence.clone(),
+        correlation: correlation.clone(),
+    };
+    eprintln!("serve-fixture case: evidence folder {}", evidence.display());
+    let live = Live {
+        owned,
+        volume,
+        reservation,
+        correlation,
+        evidence,
+    };
+
+    let mut reasons = Vec::new();
+    let launched = live.run(&rustc, (&rustc_digest, &cargo_digest), &mut reasons);
+    // Before the outcome, so a tidy that fails is one of its reasons.
+    if reasons.is_empty()
+        && let Err(e) = live.tidy()
+    {
+        reasons.push(format!(
+            "the run completed, but its work cannot be removed: {e}"
+        ));
+    }
+    let completed = reasons.is_empty();
+    let outcome = json!({
+        "record": "outcome",
+        "outcome": if completed { "completed" } else { "unresolved" },
+        "launched": launched,
+        "reasons": reasons,
+    });
+    if let Err(e) = live.record(OUTCOME, outcome) {
+        reasons.push(format!("the outcome record: {e}"));
+    }
+    let shown = live.evidence.display();
+    if reasons.is_empty() {
+        eprintln!(
+            "serve-fixture case: completed; {shown} keeps only its records, for orch to read \
+             before it releases the reservation and removes the folder"
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "{}\nkeeping {shown} on disk with everything in it; the reservation stays held. Leave \
+         both as they are, and tell orch this folder's path",
+        reasons.join("\n")
+    ))
+}
+
+#[test]
 fn a_config_with_a_service_key_is_refused_before_anything_is_made() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    fs::create_dir(base.join("state-root")).unwrap();
-    fs::create_dir(base.join("locks")).unwrap();
+    let scratch = Scratch::new().unwrap();
+    let base = &scratch.path;
+    let owned = &scratch.owned;
+    owned.create_dir(&base.join("state-root")).unwrap();
+    owned.create_dir(&base.join("locks")).unwrap();
     let digest = "a".repeat(64);
+    let text = config_text(&Folders {
+        base,
+        disk: base,
+        gate_marker: &base.join("gate-e2e-running"),
+        rustc: Path::new("/opt/tc/bin/rustc"),
+        digests: (&digest, &digest),
+        correlation: "0123456789abcdef",
+    })
+    .unwrap();
     let text = format!(
-        "{}[holders]\ndemo = {}\n",
-        config_text(
-            &base,
-            &base,
-            Path::new("/opt/tc/bin/rustc"),
-            (&digest, &digest)
-        ),
-        quoted(&base.join("lane"))
+        "{text}[holders]\ndemo = {}\n",
+        quoted(&base.join("lane")).unwrap()
     );
+    owned
+        .publish(base, "serve-fixture.toml", text.as_bytes())
+        .unwrap();
     let config = base.join("serve-fixture.toml");
-    fs::write(&config, text).unwrap();
-    let ran = run_heavy(
-        &base,
+    let ran = run_quick(
+        owned,
+        base,
         &[
             OsStr::new("serve-fixture"),
             OsStr::new("--config"),
             config.as_os_str(),
         ],
-    );
+    )
+    .unwrap();
     assert_eq!(ran.code, Some(64), "{}{}", ran.stdout, ran.stderr);
     assert!(
         ran.stderr.contains("`holders`") && ran.stderr.contains("service's config"),
         "{}",
         ran.stderr
     );
-    assert_eq!(fs::read_dir(base.join("state-root")).unwrap().count(), 0);
-    assert_eq!(fs::read_dir(base.join("locks")).unwrap().count(), 0);
+    assert_eq!(names_in(&base.join("state-root")).unwrap().len(), 0);
+    assert_eq!(names_in(&base.join("locks")).unwrap().len(), 0);
 }
 
 #[test]
 fn plain_serve_still_refuses_and_serve_fixture_takes_no_socket() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ran = run_heavy(tmp.path(), &["serve"]);
+    let scratch = Scratch::new().unwrap();
+    let base = &scratch.path;
+    let ran = run_quick(&scratch.owned, base, &["serve"]).unwrap();
     assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stderr.contains(SERVE_REFUSED), "{}", ran.stderr);
-    let config = tmp.path().join("serve-fixture.toml");
-    let socket = tmp.path().join("sock");
-    let ran = run_heavy(
-        tmp.path(),
+    let config = base.join("serve-fixture.toml");
+    let socket = base.join("sock");
+    let ran = run_quick(
+        &scratch.owned,
+        base,
         &[
             OsStr::new("--socket"),
             socket.as_os_str(),
@@ -414,8 +1244,251 @@ fn plain_serve_still_refuses_and_serve_fixture_takes_no_socket() {
             OsStr::new("--config"),
             config.as_os_str(),
         ],
-    );
+    )
+    .unwrap();
     assert_eq!(ran.code, Some(64), "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stderr.contains("takes no --socket"), "{}", ran.stderr);
-    assert!(!socket.exists());
+    assert!(gone(&socket).unwrap());
+}
+
+/// A stand-in volume in a scratch folder, with a stand-in reservation holding `line`.
+fn stand_in(scratch: &Scratch, line: &str) -> (PathBuf, Reservation) {
+    let volume = scratch.path.join("volume");
+    scratch.owned.create_dir(&volume).unwrap();
+    let dir = volume.join(LOCK_DIRS[0]);
+    scratch.owned.create_dir(&dir).unwrap();
+    scratch
+        .owned
+        .publish(&dir, HOLDER_FILE, line.as_bytes())
+        .unwrap();
+    (
+        volume,
+        Reservation {
+            dir,
+            line: line.trim_end().to_string(),
+        },
+    )
+}
+
+#[test]
+fn the_owned_helper_refuses_every_write_rename_and_remove_at_or_under_the_reservation() {
+    let scratch = Scratch::new().unwrap();
+    let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+    let res = &reservation.dir;
+    let holder = res.join(HOLDER_FILE);
+    let before = fs::read(&holder).unwrap();
+    scratch.owned.create_dir(&volume.join("beside")).unwrap();
+    let link = volume.join("link");
+    scratch.owned.symlink(res, &link).unwrap();
+    let climbing = volume
+        .join("beside")
+        .join("..")
+        .join(LOCK_DIRS[0])
+        .join("x");
+    let guarded = Owned::refusing(vec![res.clone()]);
+
+    let refused = [
+        guarded.create_dir(res),
+        guarded.create_dir(&res.join("inner")),
+        guarded.create_new(&holder).map(drop),
+        guarded.create_new(&res.join("new")).map(drop),
+        guarded.publish(res, HOLDER_FILE, b"other\n"),
+        guarded.publish(res, "new", b"other\n"),
+        guarded.symlink(&volume, &res.join("link")),
+        guarded.remove_file(&holder),
+        guarded.remove_dir(res),
+        guarded.remove_tree(res),
+        // Through a dot-dot part, a link to it, and a relative path.
+        guarded.create_new(&climbing).map(drop),
+        guarded.create_new(&link.join("x")).map(drop),
+        guarded.remove_file(&link.join(HOLDER_FILE)),
+        guarded.create_new(Path::new("relative")).map(drop),
+    ];
+    for (i, result) in refused.iter().enumerate() {
+        assert!(result.is_err(), "case {i} was not refused");
+    }
+    // A tree that holds the reservation loses what lies beside it and keeps the reservation.
+    assert!(guarded.remove_tree(&volume).is_err());
+    assert_eq!(fs::read(&holder).unwrap(), before);
+    assert_eq!(names_in(res).unwrap(), [HOLDER_FILE]);
+    assert!(gone(&volume.join("beside")).unwrap());
+    assert!(gone(&link).unwrap(), "a link is removed, never followed");
+}
+
+#[test]
+fn the_owned_helper_publishes_whole_records_beside_the_reservation_and_never_over_one() {
+    let scratch = Scratch::new().unwrap();
+    let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+    let guarded = Owned::refusing(vec![reservation.dir.clone()]);
+    let sibling = volume.join(format!("{}x", LOCK_DIRS[0]));
+    guarded.create_dir(&sibling).unwrap();
+    guarded.publish(&sibling, "record.json", b"{}").unwrap();
+    let again = guarded.publish(&sibling, "record.json", b"[]").unwrap_err();
+    assert!(again.contains("already exists"), "{again}");
+    assert_eq!(fs::read(sibling.join("record.json")).unwrap(), b"{}");
+    assert_eq!(names_in(&sibling).unwrap(), ["record.json"]);
+    guarded.remove_tree(&sibling).unwrap();
+    assert!(gone(&sibling).unwrap());
+}
+
+#[test]
+fn the_reservation_is_exactly_one_slot_folder_of_the_volume_and_one_line() {
+    let volume = Path::new("/Volumes/V");
+    let line = || Some(OsString::from("orch pid=1 token=00000000000000aa"));
+    let slot = |name: &str| Some(volume.join(name).into_os_string());
+    for name in LOCK_DIRS {
+        let found = reservation_of(volume, slot(name), line()).unwrap();
+        assert_eq!(found.dir, volume.join(name));
+    }
+    for dir in [
+        None,
+        slot("other.lock"),
+        Some(volume.join(LOCK_DIRS[0]).join(HOLDER_FILE).into_os_string()),
+        Some(Path::new("/Volumes/W").join(LOCK_DIRS[0]).into_os_string()),
+        Some(OsString::from(LOCK_DIRS[0])),
+    ] {
+        assert!(
+            reservation_of(volume, dir.clone(), line()).is_err(),
+            "{dir:?}"
+        );
+    }
+    for bad in [None, Some(""), Some("a\nb"), Some("a\n")] {
+        let bad = bad.map(OsString::from);
+        assert!(
+            reservation_of(volume, slot(LOCK_DIRS[1]), bad.clone()).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn the_holder_file_must_read_exactly_the_line() {
+    let scratch = Scratch::new().unwrap();
+    let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+    check_holder(&reservation).unwrap();
+    let other = Reservation {
+        line: "orch pid=1 token=00000000000000ab".into(),
+        ..reservation.clone()
+    };
+    assert!(check_holder(&other).is_err());
+    let holding = |name: &str, text: &[u8]| {
+        let dir = volume.join(name);
+        scratch.owned.create_dir(&dir).unwrap();
+        if !text.is_empty() {
+            scratch.owned.publish(&dir, HOLDER_FILE, text).unwrap();
+        }
+        Reservation {
+            dir,
+            line: reservation.line.clone(),
+        }
+    };
+    check_holder(&holding("bare", b"orch pid=1 token=00000000000000aa")).unwrap();
+    let doubled = holding("doubled", b"orch pid=1 token=00000000000000aa\n\n");
+    assert!(check_holder(&doubled).is_err());
+    assert!(check_holder(&holding("empty", b"")).is_err());
+    let link = volume.join("link");
+    scratch.owned.symlink(&reservation.dir, &link).unwrap();
+    assert!(
+        check_holder(&Reservation {
+            dir: link,
+            ..reservation
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn a_panic_after_the_evidence_folder_is_made_records_the_outcome_unresolved() {
+    let scratch = Scratch::new().unwrap();
+    let guard = |name: &str| {
+        let evidence = scratch.path.join(name);
+        scratch.owned.create_dir(&evidence).unwrap();
+        KeepOnPanic {
+            owned: scratch.owned.clone(),
+            evidence,
+            correlation: "0123456789abcdef".into(),
+        }
+    };
+    let kept = guard("panicked");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _kept = kept;
+        panic!("the case fails on purpose");
+    }));
+    assert!(panicked.is_err());
+    let path = scratch.path.join("panicked").join(OUTCOME);
+    let outcome: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(outcome["outcome"], "unresolved");
+    assert_eq!(outcome["correlation"], "0123456789abcdef");
+    // Control: a guard dropped with no panic records nothing.
+    drop(guard("passed"));
+    assert!(gone(&scratch.path.join("passed").join(OUTCOME)).unwrap());
+}
+
+#[test]
+fn the_evidence_folder_is_named_by_the_first_16_hex_digits_of_the_lines_digest() {
+    assert_eq!(correlation("abc"), "ba7816bf8f01cfea");
+    assert_eq!(correlation("abc").len(), 16);
+    assert_ne!(correlation("abc"), correlation("abd"));
+}
+
+#[test]
+fn child_records_account_for_every_child_only_when_each_start_has_its_clean_reap() {
+    let scratch = Scratch::new().unwrap();
+    let dir = &scratch.path;
+    let correlation = "0123456789abcdef";
+    let mut n = 0;
+    let mut publish = |kind: &str, what: &str, pid: i64, extra: Value| {
+        n += 1;
+        let mut body = json!({
+            "record": format!("child-{kind}"),
+            "correlation": correlation,
+            "what": what,
+            "pid": pid,
+            "pgid": pid,
+            "start_time": 1_800_000_000_000_000_u64 + pid as u64,
+        });
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        let name = format!("child-{n:04}-{kind}.json");
+        scratch
+            .owned
+            .publish(dir, &name, &serde_json::to_vec(&body).unwrap())
+            .unwrap();
+    };
+    let whats = [
+        r#"/tc/bin/rustc ["--print", "sysroot"]"#.to_string(),
+        r#"/tc/bin/rustc ["-vV"]"#.to_string(),
+        r#"/tc/bin/cargo ["-V"]"#.to_string(),
+        LOCKFILE.to_string(),
+        "r1".to_string(),
+    ];
+    for (i, what) in whats.iter().enumerate() {
+        let pid = 100 + i as i64;
+        publish("start", what, pid, json!({}));
+        publish("reap", what, pid, json!({ "exit": 0, "group_empty": true }));
+    }
+    let open = check_receipts(dir, correlation, Some("r1"));
+    assert!(open.is_empty(), "{open:?}");
+    assert!(!check_receipts(dir, "fedcba9876543210", Some("r1")).is_empty());
+    assert!(!check_receipts(dir, correlation, Some("r2")).is_empty());
+    publish("start", "r1", 200, json!({}));
+    let open = check_receipts(dir, correlation, Some("r1"));
+    assert!(
+        open.iter()
+            .any(|why| why.contains("pid 200") && why.contains("no reap")),
+        "{open:?}"
+    );
+    publish(
+        "reap",
+        "r1",
+        200,
+        json!({ "exit": 0, "group_empty": false }),
+    );
+    let open = check_receipts(dir, correlation, Some("r1"));
+    assert!(
+        open.iter()
+            .any(|why| why.contains("pid 200") && why.contains("not empty")),
+        "{open:?}"
+    );
 }

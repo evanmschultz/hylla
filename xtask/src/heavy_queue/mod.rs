@@ -28,10 +28,13 @@
 //!    `HQ_FIXTURE_RUSTC` unset each case fails and says why; none passes without it.
 //! 4. `cargo clippy --locked -p xtask --test heavy_serve_fixture -- -D warnings`, then
 //!    `cargo test --locked -p xtask --test heavy_serve_fixture -- --nocapture`, by name, with
-//!    `HQ_FIXTURE_RUSTC` as above and `HQ_FIXTURE_VOLUME` naming the mounted build volume: it runs
-//!    the built `heavy serve-fixture` (`demo`) with an owned lock root and state folder in a
-//!    temporary folder on that volume, under the real admission checks. That target sets
-//!    `test = false` too; all three cases are required.
+//!    `HQ_FIXTURE_RUSTC` as above, `HQ_FIXTURE_VOLUME` naming the mounted build volume, and the
+//!    outer reservation orch took by hand: `HQ_FIXTURE_RESERVATION`, exactly one of that volume's
+//!    slot folders, and `HQ_FIXTURE_RESERVATION_LINE`, the line its holder file reads. It runs the
+//!    built `heavy serve-fixture` (`demo`) with its own lock root and state root in an evidence
+//!    folder on that volume named by the line's digest, under the real admission checks, and only
+//!    reads the reservation, which stays held for orch. That target sets `test = false` too; all
+//!    ten cases are required.
 //!
 //! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
 //! driver library, same-user immutability or Ghostty timing. `heavy serve-fixture` (`demo`)

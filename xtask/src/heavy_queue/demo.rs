@@ -12,7 +12,8 @@
 //! submit does; nothing claims or delivers it, and it goes with the state folder.
 //!
 //! The config is fixture-only ([`DemoConfig`]): the folder fresh state goes under, the lock root,
-//! the build volume, its floor, the gate's marker and the pinned toolchain. Every other key is
+//! the build volume, its floor, the gate's marker, the pinned toolchain, the folder the child
+//! records go to and the run correlation they carry. Every other key is
 //! refused by name, the heavy queue service's own keys (holders, notices, the state folder and the
 //! rest) with their own reason, so no holder, checkout or notice setting is ever silently taken.
 //!
@@ -39,13 +40,28 @@
 //! only for an ok result with exit 0, one start, a recorded child and the fixture's own
 //! `Compiling hq-fixture v0.1.0` line in the tail.
 //!
+//! Every child the demo makes is accounted for by its own owner's records ([`Receipts`]), kept in
+//! the config's `receipt_dir` rather than in the fresh folder, so they outlive a clean stop and a
+//! caller finds them by the correlation it chose: each toolchain probe and the lock file's cargo,
+//! through the fixture runner's bounded runner, and the fixture build. Each child has a start
+//! record (pid, process group, start time) and, after its owner's own `waitpid`, a reap record
+//! (exit status, and whether one read of its process group after the reap, made with no signal,
+//! was empty). A record that cannot be persisted, a start with no reap, a reap that was not an
+//! exit, a group read that failed or found the group not empty, each leaves the demo unresolved.
+//!
+//! The service's stop is taken under the lock the scheduler decides each start under, so no new
+//! start begins once it has begun. A stop that times out with a start in flight names that run,
+//! and the demo is then unresolved: that run's child and reap are not accounted for.
+//!
 //! When the stop cannot be confirmed (an owner, a reader or a connection thread still running, a
-//! slot claim kept, a release unproven, a scheduler that panicked), the command exits 1, keeps the
+//! slot claim kept, a release unproven, a scheduler that panicked or a start in flight at the
+//! stop's bound, a child record missing or unresolved), the command exits 1, keeps the
 //! fresh folder and the build folder, and names on stderr what remains, with the recovery path. A
 //! clean stop of a run that failed keeps the fresh folder as the failed run's evidence, removes
 //! the build folder and exits 1. A failure before the service started removes what was made,
-//! unless a toolchain probe or the lock file's cargo ended uncertain: that child may still run in
-//! the fresh folder, so the command keeps both folders, names the child and exits 1.
+//! unless a toolchain probe or the lock file's cargo ended uncertain or is not accounted for by its
+//! records: that child may still run in the fresh folder, so the command keeps both folders, names
+//! the child and exits 1.
 //!
 //! No signal is handled. An interruption (Ctrl-C, SIGINT) ends the command at once, with no stop
 //! and no cleanup. The fixture build runs in its own process group, so the terminal's SIGINT does
@@ -61,9 +77,9 @@
 //! bridge or Ghostty timing.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, DirBuilder, File};
-use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -71,10 +87,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::config::{Assignment, Config, check_path, check_tool_path, valid_sha256};
 use super::facts::GitFactsReader;
-use super::fixture_runner::{self, FixtureJob, FixtureRunner, Layout};
+use super::fixture_runner::{
+    self, ChildLog, ChildReap, ChildStart, FixtureJob, FixtureRunner, Layout,
+};
 use super::identity::{Credential, Issuer, Principal, Refused};
 use super::lock_slots::LockSlots;
 use super::protocol::{self, Client, Op, Reply, exit};
@@ -85,7 +104,7 @@ use super::service::{
 use super::store::{Meta, RunId, State, random_hex};
 
 /// The keys a serve-fixture config takes, every one required.
-pub const KEYS: [&str; 8] = [
+pub const KEYS: [&str; 10] = [
     "state_root",
     "lock_root",
     "disk",
@@ -94,6 +113,8 @@ pub const KEYS: [&str; 8] = [
     "fixture_rustc",
     "fixture_rustc_sha256",
     "fixture_cargo_sha256",
+    "receipt_dir",
+    "run_correlation",
 ];
 
 /// The heavy queue service's own keys that a serve-fixture config does not take: the command makes
@@ -161,6 +182,11 @@ pub struct DemoConfig {
     pub fixture_rustc: PathBuf,
     pub fixture_rustc_sha256: String,
     pub fixture_cargo_sha256: String,
+    /// The existing folder each child record goes to; see [`Receipts`].
+    pub receipt_dir: PathBuf,
+    /// The caller's correlation of this run, 16 lowercase hex digits, carried by every child
+    /// record. It identifies the run and grants nothing.
+    pub run_correlation: String,
 }
 
 impl DemoConfig {
@@ -191,8 +217,15 @@ impl DemoConfig {
             ("lock_root", &config.lock_root),
             ("disk", &config.disk),
             ("gate_marker", &config.gate_marker),
+            ("receipt_dir", &config.receipt_dir),
         ] {
             check_path(key, path)?;
+        }
+        if !valid_correlation(&config.run_correlation) {
+            return Err(format!(
+                "has `run_correlation` {:?}, which is not exactly 16 lowercase hex digits",
+                config.run_correlation
+            ));
         }
         check_tool_path("fixture_rustc", &config.fixture_rustc)?;
         for (key, digest) in [
@@ -261,12 +294,18 @@ pub fn serve_fixture(config_file: &Path) -> i32 {
     finish(ending, kept)
 }
 
+/// A run correlation as the config takes it: exactly 16 of `[0-9a-f]`.
+pub fn valid_correlation(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The config's folders, each existing, canonical and of the characters the fixture's profile
 /// and configs take.
 struct Roots {
     state_root: PathBuf,
     lock_root: PathBuf,
     disk: PathBuf,
+    receipt_dir: PathBuf,
 }
 
 impl Roots {
@@ -275,6 +314,7 @@ impl Roots {
             state_root: canonical_folder("state_root", &config.state_root)?,
             lock_root: canonical_folder("lock_root", &config.lock_root)?,
             disk: canonical_folder("disk", &config.disk)?,
+            receipt_dir: canonical_folder("receipt_dir", &config.receipt_dir)?,
         })
     }
 }
@@ -438,11 +478,171 @@ impl Runner for CountingRunner {
     }
 }
 
+/// The durable records of every child the demo's fixture runs, in the config's `receipt_dir`: one
+/// file per start (`child-<n>-start.json`) and one per reap (`child-<n>-reap.json`), each with
+/// the run correlation, the child's pid, process group and start time, and for a reap its exit
+/// status and the group read after it. Each file is published whole ([`publish_new`]) and never
+/// written over. A record holds no credential.
+pub struct Receipts {
+    dir: PathBuf,
+    correlation: String,
+    seen: Mutex<Seen>,
+}
+
+/// What the receipts recorded, and what they could not.
+#[derive(Default)]
+struct Seen {
+    next: u64,
+    starts: Vec<ChildStart>,
+    reaps: Vec<ChildReap>,
+    failed: Vec<String>,
+}
+
+impl Receipts {
+    pub fn new(dir: PathBuf, correlation: String) -> Self {
+        Self {
+            dir,
+            correlation,
+            seen: Mutex::default(),
+        }
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Publishes one record of `kind`; a failure is kept as a reason the children are unresolved.
+    fn publish(
+        &self,
+        seen: &mut Seen,
+        kind: &str,
+        child: &ChildStart,
+        mut body: Value,
+    ) -> Result<(), String> {
+        seen.next += 1;
+        let name = format!("child-{:04}-{kind}.json", seen.next);
+        body["record"] = json!(format!("child-{kind}"));
+        body["correlation"] = json!(self.correlation);
+        body["what"] = json!(child.what);
+        body["pid"] = json!(child.pid);
+        body["pgid"] = json!(child.pgid);
+        body["start_time"] = json!(child.start_time);
+        let published = serde_json::to_vec(&body)
+            .map_err(|e| format!("cannot encode {name}: {e}"))
+            .and_then(|bytes| publish_new(&self.dir, &name, &bytes));
+        if let Err(e) = &published {
+            seen.failed
+                .push(format!("{} pid {}: {e}", child.what, child.pid));
+        }
+        published
+    }
+
+    /// Whether a reap of `what` with `pid` is recorded.
+    pub fn has_reap(&self, what: &str, pid: i32) -> bool {
+        self.seen()
+            .reaps
+            .iter()
+            .any(|reap| reap.child.what == what && reap.child.pid == pid)
+    }
+
+    /// Why the children are not all accounted for, none when they are: a record not persisted, a
+    /// start with an unproven identity or with no reap, a reap that was not an exit, or a group
+    /// read after a reap that failed or found the group not empty.
+    pub fn unresolved(&self) -> Vec<String> {
+        let seen = self.seen();
+        let mut open = seen.failed.clone();
+        for start in &seen.starts {
+            let name = format!("{} pid {}", start.what, start.pid);
+            if start.pgid.is_none() || start.start_time.is_none() {
+                open.push(format!(
+                    "{name}: its process group and start time are unproven"
+                ));
+            }
+            let Some(reap) = seen.reaps.iter().find(|reap| reap.child == *start) else {
+                open.push(format!("{name}: started, with no reap recorded"));
+                continue;
+            };
+            if reap.exit.is_none() {
+                open.push(format!("{name}: its reap was not an exit"));
+            }
+            match reap.group_empty {
+                Some(true) => {}
+                Some(false) => {
+                    open.push(format!("{name}: its group was not empty after the reap"));
+                }
+                None => open.push(format!(
+                    "{name}: its group could not be read after the reap"
+                )),
+            }
+        }
+        for reap in &seen.reaps {
+            if !seen.starts.contains(&reap.child) {
+                open.push(format!(
+                    "{} pid {}: reaped, with no start recorded",
+                    reap.child.what, reap.child.pid
+                ));
+            }
+        }
+        open
+    }
+}
+
+impl ChildLog for Receipts {
+    fn started(&self, child: &ChildStart) -> Result<(), String> {
+        let mut seen = self.seen();
+        seen.starts.push(child.clone());
+        self.publish(&mut seen, "start", child, json!({}))
+    }
+
+    fn reaped(&self, reap: &ChildReap) -> Result<(), String> {
+        let mut seen = self.seen();
+        seen.reaps.push(reap.clone());
+        let body = json!({ "exit": reap.exit, "group_empty": reap.group_empty });
+        self.publish(&mut seen, "reap", &reap.child, body)
+    }
+}
+
+/// Publishes `bytes` as `dir/name`, never over a file already there: a temp file made new, written
+/// and fsynced, hard-linked into place, which fails on a name already there where a rename would
+/// replace it, the temp name removed, then the folder fsynced, so a crash leaves either no record
+/// or the whole one.
+pub fn publish_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => return Err(format!("{} already exists", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot check {}: {e}", path.display())),
+    }
+    let temp = dir.join(format!(".{name}.tmp"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|e| format!("cannot make {}: {e}", temp.display()))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
+    drop(file);
+    let linked = fs::hard_link(&temp, &path).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
+        _ => format!("cannot publish {}: {e}", path.display()),
+    });
+    let unlinked =
+        fs::remove_file(&temp).map_err(|e| format!("cannot remove {}: {e}", temp.display()));
+    linked?;
+    unlinked?;
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
+}
+
 /// Makes the checkout, the build folder, the service config and the fixture job.
 fn prepare(
     config: &DemoConfig,
     roots: &Roots,
     kept: &mut Kept,
+    receipts: &Receipts,
 ) -> Result<(Config, FixtureJob), String> {
     let p = kept.places.clone();
     make_checkout(&p)?;
@@ -482,10 +682,11 @@ fn prepare(
     .checked()
     .map_err(|e| format!("the service config serve-fixture made {e}"))?;
     make_dir(&p.fixture_root)?;
-    let mut job = FixtureJob::from_config(&service_config, &p.fixture_root, &p.run)
+    let log = Some(receipts as &dyn ChildLog);
+    let mut job = FixtureJob::from_config_logged(&service_config, &p.fixture_root, &p.run, log)
         .map_err(|e| format!("the fixture cannot be prepared: {e}"))?;
     let files = write_package(job.layout())?;
-    job.generate_lockfile()
+    job.generate_lockfile_logged(log)
         .map_err(|e| format!("the fixture's lock file cannot be made: {e}"))?;
     for file in files.iter().chain([&job.layout().pkg.join("Cargo.lock")]) {
         fs::set_permissions(file, fs::Permissions::from_mode(0o444))
@@ -550,17 +751,27 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
 
 /// Prepares, starts the private service, talks to it over two private connections and stops it.
 fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
-    let (service_config, job) = match prepare(config, roots, kept) {
+    let receipts = Arc::new(Receipts::new(
+        roots.receipt_dir.clone(),
+        config.run_correlation.clone(),
+    ));
+    let (service_config, job) = match prepare(config, roots, kept, &receipts) {
         Ok(prepared) => prepared,
         Err(e) if fixture_runner::is_uncertain(&e) => return Ending::Uncertain(e),
-        Err(e) => return Ending::NotStarted(e),
+        Err(e) => {
+            let open = receipts.unresolved();
+            if open.is_empty() {
+                return Ending::NotStarted(e);
+            }
+            return Ending::Uncertain(format!("{e}; and {}", open.join("; ")));
+        }
     };
     let (issuer, credential) = match DemoIssuer::mint() {
         Ok(minted) => minted,
         Err(e) => return Ending::NotStarted(format!("cannot mint the credential: {e}")),
     };
     let runner = Arc::new(CountingRunner {
-        fixture: FixtureRunner::new(job),
+        fixture: FixtureRunner::new(job).with_child_log(Arc::clone(&receipts) as Arc<dyn ChildLog>),
         starts: Mutex::default(),
     });
     let slots = Arc::new(LockSlots::new(&service_config, roots.lock_root.clone()));
@@ -647,7 +858,14 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
             ));
         }
         match service.run_meta(id) {
-            Ok(Some(meta)) => check_record(&meta, slots.as_ref(), &mut failed, remains),
+            Ok(Some(meta)) => {
+                check_record(&meta, slots.as_ref(), &mut failed, remains);
+                if let Some(pid) = meta.child_pid
+                    && !receipts.has_reap(&id.to_string(), pid)
+                {
+                    remains.push(format!("the child {pid} of {id} has no reap record"));
+                }
+            }
             Ok(None) => remains.push(format!("the store has no record of {id}")),
             Err(e) => remains.push(format!("the record of {id} cannot be read: {e:#}")),
         }
@@ -664,6 +882,10 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
             }
             Err(e) => failed.push(e),
         }
+    }
+    // Read once every owner is joined, so each child that ended has its reap recorded.
+    for why in receipts.unresolved() {
+        remains.push(format!("a child is not accounted for: {why}"));
     }
     drop(service);
     Ending::Stopped { failed }
@@ -1003,7 +1225,9 @@ mod tests {
              gate_marker = \"/Volumes/HyllaGate/gate-e2e-running\"\n\
              fixture_rustc = \"/opt/tc/bin/rustc\"\n\
              fixture_rustc_sha256 = \"{}\"\n\
-             fixture_cargo_sha256 = \"{}\"\n",
+             fixture_cargo_sha256 = \"{}\"\n\
+             receipt_dir = \"/Volumes/HyllaBuild/hq-serve-fixture-0123456789abcdef/receipts\"\n\
+             run_correlation = \"0123456789abcdef\"\n",
             "a".repeat(64),
             "b".repeat(64)
         )
@@ -1149,5 +1373,120 @@ mod tests {
                 .admin
                 .starts_with(places.main.join(".git").join("worktrees"))
         );
+    }
+    #[test]
+    fn a_run_correlation_that_is_not_16_lowercase_hex_digits_is_refused() {
+        for bad in [
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789ABCDEF",
+            "0123456789abcdeg",
+        ] {
+            let text = good().replacen("0123456789abcdef\"\n", &format!("{bad}\"\n"), 1);
+            let err = DemoConfig::parse(&text).unwrap_err();
+            assert!(err.contains("`run_correlation`"), "{bad}: {err}");
+        }
+        assert_eq!(
+            DemoConfig::parse(&good()).unwrap().run_correlation,
+            "0123456789abcdef"
+        );
+    }
+
+    fn child(what: &str, pid: i32) -> ChildStart {
+        ChildStart {
+            what: what.into(),
+            pid,
+            pgid: Some(pid),
+            start_time: Some(1_800_000_000_000_000),
+        }
+    }
+
+    fn reap(child: &ChildStart, exit: Option<i32>, group_empty: Option<bool>) -> ChildReap {
+        ChildReap {
+            child: child.clone(),
+            exit,
+            group_empty,
+        }
+    }
+
+    #[test]
+    fn each_child_record_is_published_whole_with_the_correlation_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipts = Receipts::new(dir.path().to_path_buf(), "0123456789abcdef".into());
+        let probe = child("rustc -vV", 41);
+        receipts.started(&probe).unwrap();
+        receipts.reaped(&reap(&probe, Some(0), Some(true))).unwrap();
+        assert!(
+            receipts.unresolved().is_empty(),
+            "{:?}",
+            receipts.unresolved()
+        );
+        let mut names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["child-0001-start.json", "child-0002-reap.json"]);
+        let start: Value =
+            serde_json::from_slice(&fs::read(dir.path().join(&names[0])).unwrap()).unwrap();
+        assert_eq!(start["record"], "child-start");
+        assert_eq!(start["correlation"], "0123456789abcdef");
+        assert_eq!(
+            (start["pid"].as_i64(), start["pgid"].as_i64()),
+            (Some(41), Some(41))
+        );
+        let reaped: Value =
+            serde_json::from_slice(&fs::read(dir.path().join(&names[1])).unwrap()).unwrap();
+        assert_eq!(reaped["record"], "child-reap");
+        assert_eq!(reaped["exit"], 0);
+        assert_eq!(reaped["group_empty"], true);
+        let again = publish_new(dir.path(), &names[0], b"{}").unwrap_err();
+        assert!(again.contains("already exists"), "{again}");
+        assert_eq!(
+            fs::read(dir.path().join(&names[0])).unwrap(),
+            serde_json::to_vec(&start).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_child_with_no_reap_a_reap_that_is_no_exit_or_a_group_not_read_empty_is_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipts = Receipts::new(dir.path().to_path_buf(), "0123456789abcdef".into());
+        let unreaped = child("cargo generate-lockfile", 51);
+        let killed = child("rustc -V", 52);
+        let unread = child("r1", 53);
+        for started in [&unreaped, &killed, &unread] {
+            receipts.started(started).unwrap();
+        }
+        receipts.reaped(&reap(&killed, None, Some(true))).unwrap();
+        receipts.reaped(&reap(&unread, Some(0), None)).unwrap();
+        let open = receipts.unresolved();
+        assert_eq!(open.len(), 3, "{open:?}");
+        assert!(
+            open[0].contains("pid 51") && open[0].contains("no reap"),
+            "{open:?}"
+        );
+        assert!(
+            open[1].contains("pid 52") && open[1].contains("not an exit"),
+            "{open:?}"
+        );
+        assert!(
+            open[2].contains("pid 53") && open[2].contains("could not be read"),
+            "{open:?}"
+        );
+        assert!(!receipts.has_reap("cargo generate-lockfile", 51));
+        assert!(receipts.has_reap("r1", 53));
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_published_leaves_the_child_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let receipts = Receipts::new(dir.path().join("missing"), "0123456789abcdef".into());
+        let probe = child("rustc -vV", 61);
+        assert!(receipts.started(&probe).is_err());
+        assert!(receipts.reaped(&reap(&probe, Some(0), Some(true))).is_err());
+        let open = receipts.unresolved();
+        assert!(open.iter().any(|why| why.contains("pid 61")), "{open:?}");
+        assert_eq!(open.len(), 2, "{open:?}");
     }
 }
