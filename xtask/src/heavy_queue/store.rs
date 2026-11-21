@@ -327,8 +327,8 @@ pub enum SlotEvidence {
         /// The admission's failure.
         why: String,
     },
-    /// The runner was called, and affirmed that its dispatch check failed before it attempted any
-    /// spawn: no process, no file outside its own scratch, and its completion let go of.
+    /// The runner was called, and affirmed that a step before any spawn failed, such as its
+    /// dispatch check: no process, no file outside its own scratch, and its completion let go of.
     SpawnNotAttempted {
         lock_line: String,
         at: u64,

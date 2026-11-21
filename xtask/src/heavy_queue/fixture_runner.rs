@@ -52,11 +52,14 @@
 //! is `RUN`, and its parent's entry of that name is a folder with the handle's device and inode.
 //! The spawn changes into that handle, held from this check through the spawn. Last, the job's
 //! program, arguments and environment are built, refusing a NUL byte or a bad variable name. The
-//! check only reads, and runs before the kqueue, the output file, the reader thread and the spawn,
-//! so its failure is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]):
-//! the service ends the run failed and frees its slot on that proof. Any failure after the check
-//! is an uncertain start, which keeps the slot held, and so is a spawn error from the OS. A
-//! same-user writer can still change an input between the check and the spawn.
+//! check only reads. Then the output pipe is made and the spawn is prepared: its file actions and
+//! attributes are built and checked, and a descriptor at 0 to 2 (the folder handle or an output)
+//! and an empty argv are refused, with no process started. The check, the pipe and the preparation all run before the kqueue, the output
+//! file, the reader thread and the spawn, and what they make is dropped on a failure, so a failure
+//! of any of them is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]):
+//! the service ends the run failed and frees its slot on that proof. Any failure after the
+//! preparation is an uncertain start, which keeps the slot held, and so is a spawn error from the
+//! OS. A same-user writer can still change an input between the check and the spawn.
 //!
 //! # The profile
 //!
@@ -700,6 +703,11 @@ pub fn invocation_jobs(args: &[OsString], env: &[(&str, OsString)]) -> Result<u3
 /// step follows it.
 const RUN_FOLDER_REFUSED: &str = "dispatch check run-folder: the run folder could not be proved to be the folder the job was \
      made in, so no process was started";
+
+/// A dispatch's refusal when the output pipe cannot be made or the spawn cannot be prepared; the
+/// cause follows it.
+const SPAWN_SETUP_REFUSED: &str =
+    "spawn setup: the spawn could not be prepared, so no process was started";
 
 /// The sandbox launcher every sandboxed fixture command runs.
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -2029,8 +2037,10 @@ impl FixtureRunner {
         }
     }
 
-    /// Every error after the dispatch check, the run-folder check and the exec build is uncertain:
-    /// a kqueue, a file or a thread may exist.
+    /// An error from the dispatch check, the run-folder check, the exec build, the pipe or the
+    /// spawn's preparation affirms no spawn was attempted: none of them starts a process, and
+    /// what they made is dropped on return. Every later error is uncertain: a kqueue, a file or a
+    /// thread may exist.
     fn launch(
         &self,
         id: RunId,
@@ -2053,6 +2063,14 @@ impl FixtureRunner {
             .job
             .build_exec()
             .map_err(StartError::SpawnNotAttempted)?;
+        // Before the kqueue, the output file and the reader, so a pipe that cannot be made or a
+        // spawn that cannot be prepared leaves only values dropped on return. The prepared spawn
+        // borrows the folder handle and the write end until it runs.
+        let (pipe, writer) = io::pipe().map_err(|e| {
+            StartError::SpawnNotAttempted(format!("{SPAWN_SETUP_REFUSED}: no pipe: {e}"))
+        })?;
+        let prepared = spawn::prepare(&run_dir, &exec, writer.as_fd(), writer.as_fd())
+            .map_err(|e| StartError::SpawnNotAttempted(format!("{SPAWN_SETUP_REFUSED}: {e}")))?;
         let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue: {e}"))?);
         let decision = Arc::new(Decision::default());
         let mut sys = RealSys::new(Arc::clone(&kq), Arc::clone(&decision));
@@ -2067,27 +2085,18 @@ impl FixtureRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, output.to_path_buf());
-        let (pipe, writer) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
         // Started before the child, so a full pipe never blocks it, and after every step that can
         // fail without a child, so no reader is left unjoined.
         let reader = spawn_reader(pipe, out, Arc::clone(&kq))
             .map_err(|e| format!("cannot start the output reader: {e}"))?;
-        let spawned = spawn::spawn_in(
-            &run_dir,
-            &exec.program,
-            &exec.argv,
-            &exec.envp,
-            writer.as_fd(),
-            writer.as_fd(),
-        );
+        let spawned = prepared.spawn();
         // Our write end and the folder handle close here on both paths, leaving only the child's
         // copies of the pipe, so the reader sees end of file once the child's side closes.
         drop(writer);
         drop(run_dir);
         // A spawn error stays uncertain: a nonzero posix_spawn result says no child was made,
-        // but that is the OS's report, not a proof this runner holds, so the slot stays held. A
-        // failure before posix_spawn made no child either, but the kqueue, the output file and
-        // the reader already exist, which a start whose spawn was not attempted never leaves.
+        // but that is the OS's report, not a proof this runner holds, and the kqueue, the output
+        // file and the reader already exist, so the slot stays held.
         let pid = match spawned {
             Ok(pid) => pid,
             Err(e) => {

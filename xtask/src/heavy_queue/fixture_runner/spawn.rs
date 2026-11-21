@@ -188,26 +188,37 @@ fn signal_set(signals: &[libc::c_int]) -> io::Result<libc::sigset_t> {
     Ok(unsafe { set.assume_init() })
 }
 
-/// Spawns `program` (an absolute path, run as given, never searched in `PATH`) with `argv`
-/// and exactly `envp`, in the folder `dir` holds, with stdin `/dev/null` and stdout and
-/// stderr on `stdout` and `stderr`. Returns the child's pid.
+/// Everything `posix_spawn` needs for one job, built and checked, with no process started. It
+/// borrows the run folder handle, the output descriptors and the exec's strings for `'a`, so each
+/// stays open and in place until the spawn has run. Dropping it without a spawn destroys the
+/// actions and attributes and leaves nothing else behind.
+pub(super) struct Prepared<'a> {
+    exec: &'a Exec,
+    /// Null-terminated arrays of pointers into `exec`'s strings.
+    argv: Vec<*mut libc::c_char>,
+    envp: Vec<*mut libc::c_char>,
+    actions: FileActions<'a>,
+    attrs: Attrs,
+}
+
+/// Prepares the spawn of `exec.program` (an absolute path, run as given, never searched in
+/// `PATH`) with `exec.argv` and exactly `exec.envp`, in the folder `dir` holds, with stdin
+/// `/dev/null` and stdout and stderr on `stdout` and `stderr`.
 ///
 /// The file actions run in the child in this order: the open of `/dev/null` at 0, the dup2s
 /// onto 1 and 2, then the fchdir. The fchdir is last so no earlier action is resolved against the
 /// run folder (`/dev/null` is absolute anyway). Every source descriptor must be above 2, or an
-/// earlier action would replace it before a later one reads it; one at 0 to 2 is refused.
+/// earlier action would replace it before a later one reads it; one at 0 to 2 is refused, as is an
+/// empty argv, before any action or attribute is built.
 ///
-/// Any failure to build the actions or attributes returns before `posix_spawn` is called, so no
-/// child exists then. A nonzero `posix_spawn` result is returned as that error number. Every
-/// path drops the actions and attributes, which destroys them.
-pub(super) fn spawn_in(
-    dir: &File,
-    program: &CStr,
-    argv: &[CString],
-    envp: &[CString],
-    stdout: BorrowedFd<'_>,
-    stderr: BorrowedFd<'_>,
-) -> io::Result<libc::pid_t> {
+/// No call here starts a process, so any error it returns is a failure before a spawn was
+/// attempted. Every path drops what it built, which destroys it.
+pub(super) fn prepare<'a>(
+    dir: &'a File,
+    exec: &'a Exec,
+    stdout: BorrowedFd<'a>,
+    stderr: BorrowedFd<'a>,
+) -> io::Result<Prepared<'a>> {
     let dir = dir.as_fd();
     if [dir, stdout, stderr].iter().any(|fd| fd.as_raw_fd() <= 2) {
         return Err(io::Error::new(
@@ -215,7 +226,7 @@ pub(super) fn spawn_in(
             "a descriptor the spawn hands on is 0, 1 or 2",
         ));
     }
-    if argv.is_empty() {
+    if exec.argv.is_empty() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "argv is empty"));
     }
     let mut actions = FileActions::new()?;
@@ -224,24 +235,37 @@ pub(super) fn spawn_in(
     actions.adddup2(stderr, libc::STDERR_FILENO)?;
     actions.addfchdir(dir)?;
     let attrs = Attrs::job()?;
-    let argv = null_terminated(argv);
-    let envp = null_terminated(envp);
-    let mut pid: libc::pid_t = 0;
-    // SAFETY: `program` is NUL-terminated; `argv` and `envp` are null-terminated arrays of
-    // NUL-terminated strings that outlive the call, which does not write through them; the actions
-    // and attributes are initialised; every descriptor the actions name is borrowed past the call.
-    let rc = unsafe {
-        libc::posix_spawn(
-            &mut pid,
-            program.as_ptr(),
-            actions.as_ptr(),
-            attrs.as_ptr(),
-            argv.as_ptr(),
-            envp.as_ptr(),
-        )
-    };
-    returned(rc)?;
-    Ok(pid)
+    Ok(Prepared {
+        exec,
+        argv: null_terminated(&exec.argv),
+        envp: null_terminated(&exec.envp),
+        actions,
+        attrs,
+    })
+}
+
+impl Prepared<'_> {
+    /// Calls `posix_spawn` and nothing else. Returns the child's pid; a nonzero result is
+    /// returned as that error number. The actions and attributes are destroyed on return.
+    pub(super) fn spawn(self) -> io::Result<libc::pid_t> {
+        let mut pid: libc::pid_t = 0;
+        // SAFETY: `program` is NUL-terminated; `argv` and `envp` are null-terminated arrays of
+        // NUL-terminated strings borrowed from `exec`, which outlives the call, and the call does
+        // not write through them; the actions and attributes are initialised; every descriptor
+        // the actions name is borrowed past the call.
+        let rc = unsafe {
+            libc::posix_spawn(
+                &mut pid,
+                self.exec.program.as_ptr(),
+                self.actions.as_ptr(),
+                self.attrs.as_ptr(),
+                self.argv.as_ptr(),
+                self.envp.as_ptr(),
+            )
+        };
+        returned(rc)?;
+        Ok(pid)
+    }
 }
 
 fn null_terminated(strings: &[CString]) -> Vec<*mut libc::c_char> {
@@ -458,6 +482,7 @@ mod tests {
     fn a_nul_byte_or_a_bad_variable_name_is_refused() {
         let env = |name: &'static str, value: &str| vec![(name, OsString::from(value))];
         let none: [&str; 0] = [];
+        assert!(Exec::new(Path::new("/bin/\0x"), &none, &[]).is_err());
         assert!(Exec::new(Path::new("/bin/x"), &["a\0b"], &[]).is_err());
         assert!(Exec::new(Path::new("/bin/x"), &none, &env("A", "x\0")).is_err());
         assert!(Exec::new(Path::new("/bin/x"), &none, &env("A=B", "x")).is_err());
@@ -487,6 +512,31 @@ mod tests {
 
     fn minimal_env() -> Vec<CString> {
         vec![CString::new("PATH=/usr/bin:/bin").unwrap()]
+    }
+
+    fn sh_exec(script: &str) -> Exec {
+        Exec {
+            program: CString::from(c"/bin/sh"),
+            argv: sh(script),
+            envp: minimal_env(),
+        }
+    }
+
+    /// Prepares and spawns in one step, as `launch()` does with its other steps between.
+    fn spawn_in(
+        dir: &File,
+        program: &CStr,
+        argv: &[CString],
+        envp: &[CString],
+        stdout: BorrowedFd<'_>,
+        stderr: BorrowedFd<'_>,
+    ) -> io::Result<libc::pid_t> {
+        let exec = Exec {
+            program: program.to_owned(),
+            argv: argv.to_vec(),
+            envp: envp.to_vec(),
+        };
+        prepare(dir, &exec, stdout, stderr)?.spawn()
     }
 
     /// Reaps `pid` and returns its wait status; only an interrupted wait is retried.
@@ -536,7 +586,7 @@ mod tests {
         libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
     }
 
-    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    /// Direct helper: calls the test's `spawn_in`, not a run through the service's `launch()`.
     #[test]
     fn a_child_spawned_in_the_opened_run_folder_reads_its_witness_by_relative_path() {
         let (_tmp, base) = canonical_tmp();
@@ -548,7 +598,7 @@ mod tests {
         assert!(exited_zero(status), "status {status:#x}");
     }
 
-    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    /// Direct helper: calls the test's `spawn_in`, not a run through the service's `launch()`.
     #[test]
     fn a_held_handle_runs_the_child_in_the_original_folder_after_its_path_names_a_replacement() {
         let (_tmp, base) = canonical_tmp();
@@ -595,7 +645,7 @@ mod tests {
         );
     }
 
-    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    /// Direct helper: calls the test's `spawn_in`, not a run through the service's `launch()`.
     ///
     /// The parent holds three sentinels, each a dup of its own file with its own content
     /// (`sentinel-A`, `sentinel-B`, `sentinel-C`), with close-on-exec clear, and the parent
@@ -706,7 +756,7 @@ mod tests {
         drop(sentinels);
     }
 
-    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    /// Direct helper: calls the test's `spawn_in`, not a run through the service's `launch()`.
     ///
     /// No signal is sent. The child, a `/bin/sh`, waits until the file `go` exists in its run
     /// folder (at most about 60 s), then exits 0 by itself. So the parent, not a timer, decides
@@ -765,13 +815,14 @@ mod tests {
     // it), not measured at run time: no test here induces SIGPIPE, and `proc_bsdinfo` carries no
     // signal set. Whether the pinned libc declares a struct that does is not established here.
 
-    /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
+    /// Pure: calls `prepare` only, which starts no process.
     #[test]
-    fn a_standard_descriptor_as_an_output_is_refused_before_any_child_exists() {
+    fn prepare_refuses_a_standard_descriptor_as_an_output() {
         let (_tmp, base) = canonical_tmp();
         let run = base.join("run");
         folder_with_witness(&run, "original");
         let dir = open_run_dir(&run).unwrap();
+        let exec = sh_exec("exit 0");
         let (_reader, writer) = io::pipe().unwrap();
         let stdout = io::stdout();
         let stderr = io::stderr();
@@ -779,19 +830,50 @@ mod tests {
             (stdout.as_fd(), writer.as_fd()),
             (writer.as_fd(), stderr.as_fd()),
         ] {
-            match spawn_in(&dir, c"/bin/sh", &sh("exit 0"), &minimal_env(), out, err) {
-                Ok(pid) => {
-                    reap(pid);
-                    panic!("a spawn with a standard descriptor as an output made a child");
-                }
-                Err(e) => {
-                    assert_eq!(e.kind(), ErrorKind::InvalidInput);
-                    assert_eq!(
-                        e.to_string(),
-                        "a descriptor the spawn hands on is 0, 1 or 2"
-                    );
-                }
-            }
+            let Err(e) = prepare(&dir, &exec, out, err) else {
+                panic!("a standard descriptor as an output was prepared");
+            };
+            assert_eq!(e.kind(), ErrorKind::InvalidInput);
+            assert_eq!(
+                e.to_string(),
+                "a descriptor the spawn hands on is 0, 1 or 2"
+            );
         }
+    }
+
+    /// Pure: calls `prepare` only, which starts no process.
+    #[test]
+    fn prepare_refuses_an_empty_argv() {
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        let exec = Exec {
+            argv: Vec::new(),
+            ..sh_exec("exit 0")
+        };
+        let (_reader, writer) = io::pipe().unwrap();
+        let Err(e) = prepare(&dir, &exec, writer.as_fd(), writer.as_fd()) else {
+            panic!("an empty argv was prepared");
+        };
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(e.to_string(), "argv is empty");
+    }
+
+    /// Pure: a prepared spawn dropped without being spawned, as when a later step of the start
+    /// fails, destroys what it built and starts nothing.
+    #[test]
+    fn a_prepared_spawn_drops_without_spawning() {
+        let (_tmp, base) = canonical_tmp();
+        let run = base.join("run");
+        folder_with_witness(&run, "original");
+        let dir = open_run_dir(&run).unwrap();
+        let exec = sh_exec("exit 0");
+        let (_reader, writer) = io::pipe().unwrap();
+        let prepared = prepare(&dir, &exec, writer.as_fd(), writer.as_fd()).unwrap();
+        assert_eq!(prepared.argv.len(), exec.argv.len() + 1);
+        assert_eq!(prepared.argv.last(), Some(&std::ptr::null_mut()));
+        assert_eq!(prepared.envp.len(), exec.envp.len() + 1);
+        drop(prepared);
     }
 }
