@@ -29,7 +29,8 @@ fn submit(service: &PrivateService, h: &Harness, holder: &str, key: &str) -> Run
 }
 
 /// A runner whose start tells the test it began, then waits until the test lets it go, and then
-/// hands the start to `then` when one is given.
+/// hands the start to `then` when one is given. Only an explicit release goes on: a dropped sender
+/// ends the wait without the start, so a failing test unwinds and no start goes on by a timeout.
 struct HeldStart {
     began: Mutex<mpsc::Sender<RunId>>,
     go: Mutex<mpsc::Receiver<()>>,
@@ -39,8 +40,13 @@ struct HeldStart {
 impl Runner for HeldStart {
     fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), StartError> {
         let _ = self.began.lock().unwrap().send(run.id);
-        // Bounded, so a test that fails never leaves the scheduler in the start.
-        let _ = self.go.lock().unwrap().recv_timeout(PATIENCE);
+        if self.go.lock().unwrap().recv().is_err() {
+            // Let go by the test's cleanup, not released: the start never goes on.
+            drop(done);
+            return Err(StartError::SpawnNotAttempted(
+                "the test let the start go without releasing it".into(),
+            ));
+        }
         match &self.then {
             Some(then) => then.start(run, done),
             None => {
@@ -73,7 +79,8 @@ impl Drop for LetGo {
 }
 
 /// Slots that hold every head while `busy`, then take a slot only once the test lets the take go:
-/// the take runs under the service's lock, so the test can hold the start decision there.
+/// the take runs under the service's lock, so the test can hold the start decision there. Only an
+/// explicit release takes the slot: a dropped sender ends the wait with no slot taken.
 struct HeldTake {
     busy: AtomicBool,
     began: Mutex<mpsc::Sender<()>>,
@@ -89,8 +96,10 @@ impl Slots for HeldTake {
 
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
         let _ = self.began.lock().unwrap().send(());
-        // Bounded, so a test that fails never leaves the scheduler in the take.
-        let _ = self.go.lock().unwrap().recv_timeout(PATIENCE);
+        if self.go.lock().unwrap().recv().is_err() {
+            // Let go by the test's cleanup, not released: no slot is taken.
+            return Ok(None);
+        }
         Ok(Some((
             PathBuf::from("/fake-slot-0"),
             format!("{holder} pid=1"),
@@ -177,7 +186,7 @@ fn a_stop_waits_for_a_start_decision_under_way_and_names_the_start_it_decided() 
     }));
     assert!(
         stopped.recv_timeout(Duration::from_millis(200)).is_err(),
-        "the stop did not wait for the take, which holds the service's lock"
+        "the stop returned while the take held the service's lock"
     );
     fakes.take.take().unwrap().send(()).unwrap();
     assert_eq!(start_began.recv_timeout(PATIENCE).unwrap(), a);
@@ -244,6 +253,13 @@ fn a_start_in_flight_when_the_stop_times_out_leaves_the_stop_unresolved_and_name
         then: None,
     });
     let mut service = start_private(parts).unwrap();
+    // Declared after the service, so a failing assert lets the held start go before the service
+    // stops.
+    let mut fakes = LetGo {
+        take: None,
+        start: Some(go),
+        stopper: None,
+    };
     let a = submit(&service, &h, "ada", "k1");
     assert_eq!(began.recv_timeout(PATIENCE).unwrap(), a);
 
@@ -258,7 +274,7 @@ fn a_start_in_flight_when_the_stop_times_out_leaves_the_stop_unresolved_and_name
         "a later stop confirms nothing more"
     );
 
-    go.send(()).unwrap();
+    fakes.start.take().unwrap().send(()).unwrap();
     // The scheduler, let go unjoined, ends once the start returns; then only the service holds
     // its shared state, and the folder can go.
     let deadline = Instant::now() + PATIENCE;
