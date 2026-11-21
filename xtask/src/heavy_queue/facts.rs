@@ -102,6 +102,16 @@
 //! rights, lets the next names be looked up there. And everything inside the roots is a mutable
 //! input owned by that same user: such a writer may change it between two looks.
 //!
+//! Worktree registrations: the admin files are read from the listed handle, which gives handle
+//! continuity. After the reads, the `worktrees` handle and each admin handle read from are checked
+//! once more: each must still lie inside the common git folder and be owned by the service's
+//! effective user, as the common folder's handle must be when it is opened. That is authorization
+//! at that moment. A rename inside the common folder is allowed; a handle that has left it, or a
+//! place or owner that cannot be read, refuses admission. The folder now standing at the old path
+//! is never used in its place. This recheck is no proof against concurrent mutation: a writer with
+//! the service user's rights can move a folder between the check and a later use. Live submissions
+//! stay off for that reason too. Open limit: a checkout's own files have no owner check yet.
+//!
 //! Dependencies: a repository job is qualified only with separately provisioned, verified
 //! read-only dependency inputs. None exist yet, so this reader marks every repository job
 //! unqualified ([`NO_OFFLINE_INPUTS`]); nothing here fetches or copies dependencies. A reader made
@@ -132,7 +142,7 @@ use super::request::{
     BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, Request, RunHome,
     own_build_folder, toml_jobs,
 };
-use super::service::FactsReader;
+use super::service::{FactsReader, effective_uid};
 
 /// The gate checkout's marker, relative to a checkout. The binary's `gate_checkout::MARKER` names
 /// the same file; this library cannot reach the binary's modules.
@@ -530,12 +540,20 @@ fn pointed(bases: &[PathBuf], text: &str) -> Vec<PathBuf> {
 /// opened from that same `worktrees` handle, and its `gitdir` and `commondir` are read from the
 /// admin folder's own handle ([`registrations`], [`read_admin_file`]): the files read are those
 /// of the very folder that was listed, even after a rename moves it, never those of whatever stands
-/// at its path by then. The common folder's own handle is still acquired by its path, so a folder
-/// above it swapped for a link at that moment opens an outside folder before the handle check
-/// ([`open_root`]) refuses it.
+/// at its path by then. That is handle continuity, not authorization: after the last read, the
+/// `worktrees` handle and each admin handle read from must still lie inside the common folder and
+/// be owned by the service's effective user ([`still_authorized`]), and the common folder's handle
+/// is held to the same owner when it is opened. A rename inside the common folder passes; a folder
+/// moved out of it, or a place or owner that cannot be read, refuses the whole read with a fixed
+/// text naming only the common folder, and `worktrees` is never reopened by path in its place.
+/// The recheck is no proof against concurrent mutation: a writer with the service user's rights
+/// can move a folder between the check and a later use. The common folder's own handle is still
+/// acquired by its path, so a folder above it swapped for a link at that moment opens an outside
+/// folder before the handle check ([`open_root`]) refuses it.
 ///
 /// Limit: the metadata inside the operator's roots is a mutable input. Whoever writes there as the
-/// same user can still register a holder's checkout or drop one, though never add a root.
+/// same user can still register a holder's checkout or drop one, though never add a root. A
+/// checkout's own files have no owner check yet.
 fn worktrees(
     main: &Authorized,
     holders: &[Authorized],
@@ -602,6 +620,11 @@ fn worktrees(
         None => open_root(common_root, &common.canonical)
             .map_err(|e| format!("{} cannot be read ({e})", common.given.display()))?,
     };
+    // The common folder is owned by the service's user, the same rule [`still_authorized`] holds
+    // its `worktrees` and admin folders to after their reads.
+    if !owner_of(&common_handle).is_ok_and(|uid| owned_by(uid, effective_uid())) {
+        return Err(not_owned(&common));
+    }
     let mut checkouts: Vec<&Authorized> = holders.iter().collect();
     let mut found = Vec::new();
     if bare {
@@ -648,6 +671,11 @@ fn worktrees(
             )));
         };
         check_commondir(&admin, &common).map_err(no_main)?;
+        // `commondir` was read after [`registrations`] checked its handles, so the main admin
+        // folder and its list are checked again after this last read.
+        if let Some(listed) = &admin_folder {
+            still_authorized(listed, [&admin.folder], &common, effective_uid())?;
+        }
     }
     found.sort();
     found.dedup();
@@ -659,6 +687,10 @@ fn worktrees(
 struct Admin {
     /// Its path in both spellings of the common folder, as metadata names it.
     paths: [PathBuf; 2],
+    /// Where the listed folder stood when this entry was opened, joined with its name: the
+    /// operator's reasons name this, not the path metadata names, so a renamed folder is never
+    /// reported at a place it has left.
+    shown: PathBuf,
     folder: File,
 }
 
@@ -671,6 +703,12 @@ struct Admin {
 /// wherever a rename has since put it, and never those of whatever now stands at its path. A name
 /// gone since the listing is skipped; anything else there but a folder is an error naming the
 /// entry's path inside the common folder.
+///
+/// Reading from the listed handle gives handle continuity, not authorization. So before the first
+/// entry is read `listed`, and once every entry is read `listed` and each admin handle opened from
+/// it, must still lie inside the common folder
+/// and be owned by the service's user ([`still_authorized`]); otherwise the whole read is refused,
+/// with no registration kept and nothing reopened by path.
 fn registrations<'a>(
     listed: &File,
     names: &[OsString],
@@ -684,21 +722,95 @@ fn registrations<'a>(
             common.canonical.join("worktrees").display()
         )
     })?;
+    // Checked before any entry is read, so a listed folder already outside the common folder is
+    // refused with the fixed text rather than by whatever its entries hold.
+    still_authorized(listed, std::iter::empty(), common, effective_uid())?;
     let mut entries = Vec::new();
+    // Admin folders read but registering no checkout: their reads count too.
+    let mut unused = Vec::new();
     for name in names {
         let paths = common.joined(Path::new("worktrees").join(name));
+        let shown = listed_at.join(name);
         let folder = match child_inside(listed, &listed_at, root, name) {
             Ok(Child::Folder(folder)) => folder,
-            Ok(_) => return Err(format!("{} is not a folder", paths[1].display())),
+            Ok(_) => return Err(format!("{} is not a folder", shown.display())),
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("{} cannot be read ({e})", paths[1].display())),
+            Err(e) => return Err(format!("{} cannot be read ({e})", shown.display())),
         };
-        let admin = Admin { paths, folder };
-        if let Some(tree) = registered(&admin, checkouts)? {
-            entries.push((admin, tree));
+        let admin = Admin {
+            paths,
+            shown,
+            folder,
+        };
+        match registered(&admin, checkouts)? {
+            Some(tree) => entries.push((admin, tree)),
+            None => unused.push(admin.folder),
         }
     }
+    let read = entries
+        .iter()
+        .map(|(admin, _)| &admin.folder)
+        .chain(&unused);
+    still_authorized(listed, read, common, effective_uid())?;
     Ok(entries)
+}
+
+/// Checks, at this moment, that the listed `worktrees` handle and each admin handle in `admins`
+/// still lie inside the canonical common folder ([`under`], by components) and are owned by
+/// `service`, the service's effective uid. A rename inside the common folder keeps a handle
+/// authorized, whatever its new name; one that has left the folder, a path the system cannot give,
+/// or an owner that cannot be read or is another user refuses. The refusal is a fixed text naming
+/// only the common folder, for the operator alone.
+///
+/// Limit: this is a recheck, not proof against concurrent mutation. A writer with the service
+/// user's rights can move a folder between this check and any later use.
+fn still_authorized<'f>(
+    listed: &'f File,
+    admins: impl IntoIterator<Item = &'f File>,
+    common: &Authorized,
+    service: libc::uid_t,
+) -> Result<(), String> {
+    let root = Root::common(&common.canonical);
+    for handle in std::iter::once(listed).chain(admins) {
+        let inside =
+            opened_path(handle).is_ok_and(|path| under(&path, root, &common.canonical).is_some());
+        if !inside {
+            return Err(left_common(common));
+        }
+        if !owner_of(handle).is_ok_and(|uid| owned_by(uid, service)) {
+            return Err(not_owned(common));
+        }
+    }
+    Ok(())
+}
+
+/// The refusal for a held folder no longer inside the common folder, or whose place cannot be
+/// read. It names the common folder only, never where the folder went.
+fn left_common(common: &Authorized) -> String {
+    format!(
+        "a worktree folder read from {} no longer lies inside it, or its place cannot be read, \
+         so no registration is proven",
+        common.canonical.display()
+    )
+}
+
+/// The refusal for the common folder, or a folder read from it, not owned by the service's user.
+fn not_owned(common: &Authorized) -> String {
+    format!(
+        "{} or a worktree folder read from it is not owned by the service's user, so no \
+         registration is proven",
+        common.canonical.display()
+    )
+}
+
+/// Whether a file owned by `owner` is the service's, whose effective uid is `service`.
+fn owned_by(owner: libc::uid_t, service: libc::uid_t) -> bool {
+    owner == service
+}
+
+/// The owner of the open `file`, from fstat(2) on its handle.
+fn owner_of(file: &File) -> io::Result<libc::uid_t> {
+    Ok(file.metadata()?.uid())
 }
 
 /// The checkout among `checkouts` that the held admin folder `admin` registers: its `gitdir`,
@@ -713,7 +825,7 @@ fn registered<'a>(
     checkouts: &[&'a Authorized],
 ) -> Result<Option<&'a Authorized>, String> {
     let admins = &admin.paths;
-    let gitdir = admins[1].join("gitdir");
+    let gitdir = admin.shown.join("gitdir");
     let text = match read_admin_file(&admin.folder, "gitdir") {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -745,7 +857,7 @@ fn registered<'a>(
 /// file, never its text.
 fn check_commondir(admin: &Admin, common: &Authorized) -> Result<(), String> {
     let admins = &admin.paths;
-    let file = admins[1].join("commondir");
+    let file = admin.shown.join("commondir");
     let text = match read_admin_file(&admin.folder, "commondir") {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -3200,8 +3312,24 @@ mod tests {
         ));
     }
 
+    /// The listed `worktrees` handle of `common`, opened as [`worktrees`] opens it, and the admin
+    /// folder names listed from it.
+    fn listed_worktrees(common: &Authorized) -> (File, Vec<OsString>) {
+        let root = Root::common(&common.canonical);
+        let handle = open_root(root, &common.canonical).unwrap();
+        let Child::Folder(listed) =
+            child_inside(&handle, &common.canonical, root, "worktrees").unwrap()
+        else {
+            panic!("worktrees is a folder");
+        };
+        let names = folders_in(&listed).unwrap();
+        (listed, names)
+    }
+
+    /// Handle continuity only: the listed folder stays inside the common folder here, so this
+    /// shows which folder's files are read, not that the folder is still authorized.
     #[test]
-    fn admin_files_are_read_from_the_listed_folder_after_another_folder_takes_its_path() {
+    fn handle_continuity_admin_files_come_from_the_listed_folder_after_another_takes_its_path() {
         let mut t = tree();
         let ada = t.lane("ada");
         let bob = t.lane("bob");
@@ -3246,6 +3374,83 @@ mod tests {
         assert_eq!(t.read("bob", &bob).worktrees, [bob.clone(), t.main.clone()]);
     }
 
+    #[test]
+    fn a_listed_worktrees_folder_renamed_inside_the_common_folder_still_registers() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap()];
+        let checkouts: Vec<&Authorized> = checkouts.iter().collect();
+        let (listed, names) = listed_worktrees(&common);
+        assert_eq!(names, [OsString::from("wt-ada")]);
+        // In a fixed order, no race: the listed folder takes another name inside the common
+        // folder, which keeps it authorized.
+        fs::rename(&t.admin_root, common.canonical.join("worktrees-moved")).unwrap();
+        let held: Vec<PathBuf> = registrations(&listed, &names, &common, &checkouts)
+            .unwrap()
+            .into_iter()
+            .map(|(_, tree)| tree.canonical.clone())
+            .collect();
+        assert_eq!(held, [ada]);
+    }
+
+    #[test]
+    fn a_listed_worktrees_folder_moved_out_of_the_common_folder_is_refused_and_its_replacement_unused()
+     {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bob = t.lane("bob");
+        // bob's admin entry goes, so only ada's is listed.
+        fs::remove_dir_all(t.admin("bob")).unwrap();
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bob).unwrap()];
+        let checkouts: Vec<&Authorized> = checkouts.iter().collect();
+        let (listed, names) = listed_worktrees(&common);
+        assert_eq!(names, [OsString::from("wt-ada")]);
+        // In a fixed order, no race: the listed folder moves out of the common folder to a folder
+        // of the same tempdir, and a replacement at its old path registers bob both ways.
+        let outside = t.root.join("outside-worktrees");
+        fs::rename(&t.admin_root, &outside).unwrap();
+        t.link(&bob, &t.admin("ada"));
+        // Read afresh by path, the replacement alone registers bob.
+        assert_eq!(t.read("bob", &bob).worktrees, [bob.clone(), t.main.clone()]);
+        let Err(why) = registrations(&listed, &names, &common, &checkouts) else {
+            panic!("a folder moved out of the common folder registers no checkout");
+        };
+        // Refused whole: neither the moved folder's ada nor the replacement's bob is registered.
+        assert_eq!(why, left_common(&common));
+        assert!(
+            why.contains(&common.canonical.display().to_string()),
+            "{why}"
+        );
+        assert!(!why.contains("outside-worktrees"), "{why}");
+    }
+
+    /// No folder owned by another user can be made without root, so the owner rule is covered by
+    /// its pure helper and by the check given another uid as the service's, never by chown.
+    #[test]
+    fn a_held_folder_counts_only_when_the_services_user_owns_it() {
+        assert!(owned_by(501, 501));
+        assert!(!owned_by(0, 501));
+        assert!(!owned_by(501, 0));
+        let t = tree();
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let (listed, _) = listed_worktrees(&common);
+        let me = owner_of(&listed).unwrap();
+        assert_eq!(me, effective_uid(), "the test user owns its tempdir");
+        assert_eq!(
+            still_authorized(&listed, Vec::<&File>::new(), &common, me),
+            Ok(())
+        );
+        assert_eq!(
+            still_authorized(&listed, Vec::<&File>::new(), &common, me.wrapping_add(1)),
+            Err(not_owned(&common))
+        );
+    }
+
+    /// Handle continuity only, as in
+    /// [`handle_continuity_admin_files_come_from_the_listed_folder_after_another_takes_its_path`]:
+    /// the listed folder stays inside the common folder.
     #[test]
     fn a_bare_layouts_commondir_is_read_from_the_listed_main_admin_folder_after_another_takes_its_path()
      {
