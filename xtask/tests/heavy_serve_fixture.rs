@@ -9,9 +9,9 @@
 //!
 //! Only the cases that run the built `heavy` live here: the live case and the refusal cases. A
 //! refusal case runs `heavy` in a scratch folder of its own in the system's temporary folder,
-//! made and removed through the library's [`Owned`], which refuses every real slot. The cases
-//! that check the library's checks and records alone, with no built binary and no variable, are
-//! unit tests in `xtask/src/heavy_queue/acceptance.rs`.
+//! made new by that case and removed by it. The cases that check the library's checks and records
+//! alone, with no built binary and no variable, are unit tests in
+//! `xtask/src/heavy_queue/acceptance.rs`.
 //!
 //! No default test run selects this target (`test = false`): it runs only by name under
 //! `cargo test` (`--test heavy_serve_fixture`), as the heavy queue's verification steps in
@@ -19,42 +19,37 @@
 #![cfg(target_os = "macos")]
 
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use xtask::heavy_queue::acceptance::{
-    BUILD_VOLUME, CARGO_SHA256_VAR, Folders, LINE_VAR, LiveInputs, Outcome, Owned, RESERVATION_VAR,
-    RUSTC_SHA256_VAR, RUSTC_VAR, VOLUME_VAR, Waited, config_text, gone, names_in, quoted,
-    real_slots, run_live, spawn_heavy, wait_within,
+    BUILD_VOLUME, CARGO_SHA256_VAR, LINE_VAR, LiveInputs, Outcome, RESERVATION_VAR,
+    RUSTC_SHA256_VAR, RUSTC_VAR, VOLUME_VAR, run_live,
 };
+use xtask::heavy_queue::lock_slots::FLOOR_GIB;
 
 /// The longest a refusal case waits on heavy, which refuses at once.
 const QUICK_LIMIT: Duration = Duration::from_secs(60);
 /// Plain `heavy serve`'s refusal.
 const SERVE_REFUSED: &str = "heavy: serve: no trusted issuer in this build";
 
-/// Every real slot no case may change: the build volume's, the named volume's, and the named
-/// reservation, as the variables give them now.
-fn real_slots_now() -> Vec<PathBuf> {
-    let volume = std::env::var_os(VOLUME_VAR).map(PathBuf::from);
-    let reservation = std::env::var_os(RESERVATION_VAR).map(PathBuf::from);
-    real_slots(volume.as_deref(), reservation.as_deref())
-}
-
-/// A folder of a refusal case's own in the system's temporary folder, made and removed through
-/// [`Owned`]. A case that panics keeps it and names it.
+/// A folder of a refusal case's own in the system's temporary folder, made new under a name no
+/// other case or run takes, so removing it removes only what the case made. A case that panics
+/// keeps it and names it.
 struct Scratch {
-    owned: Owned,
     path: PathBuf,
 }
 
 impl Scratch {
     fn new() -> Result<Self, String> {
         static MADE: AtomicUsize = AtomicUsize::new(0);
-        let owned = Owned::refusing(real_slots_now());
         let temp = std::env::temp_dir()
             .canonicalize()
             .map_err(|e| format!("cannot resolve the temporary folder: {e}"))?;
@@ -66,8 +61,8 @@ impl Scratch {
             std::process::id(),
             MADE.fetch_add(1, Ordering::SeqCst)
         ));
-        owned.create_dir(&path)?;
-        Ok(Self { owned, path })
+        fs::create_dir(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+        Ok(Self { path })
     }
 }
 
@@ -77,7 +72,8 @@ impl Drop for Scratch {
             eprintln!("keeping {}: the case failed", self.path.display());
             return;
         }
-        if let Err(e) = self.owned.remove_tree(&self.path) {
+        // No link is followed, so nothing outside the folder is removed.
+        if let Err(e) = fs::remove_dir_all(&self.path) {
             eprintln!("cannot remove {}: {e}", self.path.display());
         }
     }
@@ -110,25 +106,56 @@ struct Ran {
     stderr: String,
 }
 
-/// Runs `heavy` with `args` in `dir` for a refusal case, and removes its output files after.
-fn run_quick<S: AsRef<OsStr>>(owned: &Owned, dir: &Path, args: &[S]) -> Result<Ran, String> {
-    let mut child = spawn_heavy(owned, Path::new(env!("CARGO_BIN_EXE_heavy")), dir, args)?;
-    let code = match wait_within(&mut child, QUICK_LIMIT) {
-        Waited::Ended(status) => status.code(),
-        Waited::Running => {
-            return Err(format!(
-                "heavy pid {} did not end within {}s; it was sent no signal",
-                child.id(),
-                QUICK_LIMIT.as_secs()
-            ));
+/// A new owner-only file at `path`, as the live run makes its files; an error when one is there.
+fn new_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// A new file `name` in `dir` for one of heavy's outputs.
+fn output_file(dir: &Path, name: &str) -> Result<File, String> {
+    let path = dir.join(name);
+    new_file(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))
+}
+
+/// Runs `heavy` with `args` in `dir` for a refusal case, and removes its output files after. It
+/// runs as the live run does: a cleared environment, no stdin, its output in new files in `dir`,
+/// and its own process group, so no signal to the caller's group reaches it.
+fn run_quick<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<Ran, String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_heavy"))
+        .args(args)
+        .env_clear()
+        .env("LANG", "C")
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(output_file(dir, "heavy.stdout")?)
+        .stderr(output_file(dir, "heavy.stderr")?)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot start heavy: {e}"))?;
+    let deadline = Instant::now() + QUICK_LIMIT;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if Instant::now() >= deadline => {
+                return Err(format!(
+                    "heavy pid {} did not end within {}s; it was sent no signal",
+                    child.id(),
+                    QUICK_LIMIT.as_secs()
+                ));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("heavy's state cannot be read: {e}")),
         }
-        Waited::Unknown(e) => return Err(format!("heavy's state cannot be read: {e}")),
     };
     let read = |name: &str| {
         let path = dir.join(name);
         let text = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        owned.remove_file(&path)?;
+        fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
         Ok::<_, String>(text)
     };
     Ok(Ran {
@@ -136,6 +163,67 @@ fn run_quick<S: AsRef<OsStr>>(owned: &Owned, dir: &Path, args: &[S]) -> Result<R
         stdout: read("heavy.stdout")?,
         stderr: read("heavy.stderr")?,
     })
+}
+
+/// The names in `dir`.
+fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    let list = |e: std::io::Error| format!("cannot list {}: {e}", dir.display());
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(list)? {
+        names.push(
+            entry
+                .map_err(list)?
+                .file_name()
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Whether `path` is gone, read without following a link; an error when that cannot be told.
+fn gone(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("{} cannot be checked: {e}", path.display())),
+    }
+}
+
+/// A path as a TOML basic string; the paths here need no escape.
+fn quoted(path: &Path) -> Result<String, String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+    if text.contains(['"', '\\']) {
+        return Err(format!("{text} needs TOML escapes"));
+    }
+    Ok(format!("\"{text}\""))
+}
+
+/// A serve-fixture config whose folders and gate marker lie under `base`, with the service's
+/// floor, a stand-in rustc, `digest` as both reviewed digests and a fixed correlation: every
+/// key the service reads, so the case reaches the check it is about.
+fn config_text(base: &Path, digest: &str) -> Result<String, String> {
+    Ok(format!(
+        "state_root = {}\n\
+         lock_root = {}\n\
+         disk = {}\n\
+         floor_gib = {FLOOR_GIB}\n\
+         gate_marker = {}\n\
+         fixture_rustc = {}\n\
+         fixture_rustc_sha256 = \"{digest}\"\n\
+         fixture_cargo_sha256 = \"{digest}\"\n\
+         receipt_dir = {}\n\
+         run_correlation = \"0123456789abcdef\"\n",
+        quoted(&base.join("state-root"))?,
+        quoted(&base.join("locks"))?,
+        quoted(base)?,
+        quoted(&base.join("gate-e2e-running"))?,
+        quoted(Path::new("/opt/tc/bin/rustc"))?,
+        quoted(&base.join("receipts"))?,
+    ))
 }
 
 #[test]
@@ -174,29 +262,19 @@ fn live_case() -> Result<(), String> {
 fn a_config_with_a_service_key_is_refused_before_anything_is_made() {
     let scratch = Scratch::new().unwrap();
     let base = &scratch.path;
-    let owned = &scratch.owned;
-    owned.create_dir(&base.join("state-root")).unwrap();
-    owned.create_dir(&base.join("locks")).unwrap();
+    fs::create_dir(base.join("state-root")).unwrap();
+    fs::create_dir(base.join("locks")).unwrap();
     let digest = "a".repeat(64);
-    let text = config_text(&Folders {
-        base,
-        disk: base,
-        gate_marker: &base.join("gate-e2e-running"),
-        rustc: Path::new("/opt/tc/bin/rustc"),
-        digests: (&digest, &digest),
-        correlation: "0123456789abcdef",
-    })
-    .unwrap();
+    let text = config_text(base, &digest).unwrap();
     let text = format!(
         "{text}[holders]\ndemo = {}\n",
         quoted(&base.join("lane")).unwrap()
     );
-    owned
-        .publish(base, "serve-fixture.toml", text.as_bytes())
-        .unwrap();
     let config = base.join("serve-fixture.toml");
+    new_file(&config)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .unwrap();
     let ran = run_quick(
-        owned,
         base,
         &[
             OsStr::new("serve-fixture"),
@@ -219,13 +297,12 @@ fn a_config_with_a_service_key_is_refused_before_anything_is_made() {
 fn plain_serve_still_refuses_and_serve_fixture_takes_no_socket() {
     let scratch = Scratch::new().unwrap();
     let base = &scratch.path;
-    let ran = run_quick(&scratch.owned, base, &["serve"]).unwrap();
+    let ran = run_quick(base, &["serve"]).unwrap();
     assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stderr.contains(SERVE_REFUSED), "{}", ran.stderr);
     let config = base.join("serve-fixture.toml");
     let socket = base.join("sock");
     let ran = run_quick(
-        &scratch.owned,
         base,
         &[
             OsStr::new("--socket"),

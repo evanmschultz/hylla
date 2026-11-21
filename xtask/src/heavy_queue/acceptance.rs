@@ -1,10 +1,10 @@
 //! **Fixture proof only.** The live acceptance of `heavy serve-fixture` as an operator runs it:
 //! the built `heavy` binary with a config of its own, a private service with no socket, one
 //! in-memory requester and the fixture runner's fixed offline job, under the real admission
-//! checks. It lives in the library so its checks and records have one home that the
-//! `heavy_serve_fixture` test target calls; it takes plain values and reads no variable. The cases
-//! that check those checks and records alone are unit tests at the end of this file; the cases
-//! that run the built `heavy` stay in that target.
+//! checks. It lives in the library so its checks and records have one home that the live case of
+//! the `heavy_serve_fixture` test target calls; it takes plain values and reads no variable. The
+//! cases that check those checks and records alone are unit tests at the end of this file; the
+//! cases that run the built `heavy` stay in that target.
 //!
 //! # The outer reservation
 //!
@@ -13,7 +13,7 @@
 //! its holder file carries. [`run_live`] refuses any other path, either value missing, and a
 //! holder file that does not read exactly that line (with at most one trailing newline), before it
 //! makes anything, and reads the holder again right before the first thing is made. It only reads
-//! the reservation: every write, link and remove here goes through [`Owned`], which refuses any
+//! the reservation: every write, link and remove here goes through [`Scratch`], which refuses any
 //! path at or under the reservation or any other real slot, and the reservation stays held when
 //! the run ends, pass or fail. The line is a correlation identifier, not a credential.
 //!
@@ -106,36 +106,35 @@ const EVIDENCE_PREFIX: &str = "hq-serve-fixture-";
 const INTENT: &str = "intent.json";
 const IDENTITY: &str = "identity.json";
 const HEAVY_REAP: &str = "heavy-reap.json";
-/// The outcome record's name; public so the tests can find the record a run published.
-pub const OUTCOME: &str = "outcome.json";
+/// The outcome record's name.
+const OUTCOME: &str = "outcome.json";
 /// The longest the live run waits on one serve-fixture run; past it, it keeps everything and
 /// records the run unresolved.
 /// Above the demo's own worst case within its limits (three probes, the lock file's cargo, the
 /// run's wait, the owners' and the stop's joins and the connections' joins, about 680 s), so a
 /// slow run the demo still bounds is never cut short.
-pub const RUN_LIMIT: Duration = Duration::from_secs(900);
+const RUN_LIMIT: Duration = Duration::from_secs(900);
 /// A folder that exists, is empty and takes no write, for the tool homes of the sysroot probe.
 const EMPTY_HOME: &str = "/var/empty";
 /// The fixture build's own line.
 const COMPILING: &str = "Compiling hq-fixture v0.1.0";
 /// The toolchain probes the demo runs, by the end of the name each record gives.
 const PROBES: [&str; 3] = [r#" ["--print", "sysroot"]"#, r#" ["-vV"]"#, r#" ["-V"]"#];
-/// The lock file's cargo, by the name its records give; public so the tests can build records
-/// that name it.
-pub const LOCKFILE: &str = "cargo generate-lockfile";
+/// The lock file's cargo, by the name its records give.
+const LOCKFILE: &str = "cargo generate-lockfile";
 
 /// The one way the acceptance writes, links or removes anything. It refuses a path that is not
 /// absolute and plain (a `.` or `..` part), and any path at or under one of its refused roots, as
 /// written or as its existing parent folder resolves, so nothing it does can reach the outer
 /// reservation or a real slot.
 #[derive(Clone)]
-pub struct Owned {
+struct Scratch {
     refused: Vec<PathBuf>,
 }
 
-impl Owned {
+impl Scratch {
     /// A helper that refuses every path at or under one of `refused`.
-    pub fn refusing(refused: Vec<PathBuf>) -> Self {
+    fn refusing(refused: Vec<PathBuf>) -> Self {
         Self { refused }
     }
 
@@ -179,7 +178,7 @@ impl Owned {
 
     /// Makes the folder `dir`, then fsyncs its parent so the new entry lasts a crash; one
     /// already there is an error.
-    pub fn create_dir(&self, dir: &Path) -> Result<(), String> {
+    fn create_dir(&self, dir: &Path) -> Result<(), String> {
         self.check(dir)?;
         fs::create_dir(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         let parent = dir
@@ -191,7 +190,7 @@ impl Owned {
     }
 
     /// Makes the new file `path`, owner-only; one already there is an error.
-    pub fn create_new(&self, path: &Path) -> Result<File, String> {
+    fn create_new(&self, path: &Path) -> Result<File, String> {
         self.check(path)?;
         OpenOptions::new()
             .write(true)
@@ -204,7 +203,7 @@ impl Owned {
     /// Publishes `bytes` as `dir/name`, never over a file already there: a temp file made new,
     /// written and fsynced, hard-linked into place, which fails on a name already there where a
     /// rename would replace it, the temp name removed, then the folder fsynced.
-    pub fn publish(&self, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    fn publish(&self, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         let path = dir.join(name);
         let temp = dir.join(format!(".{name}.tmp"));
         self.check(&path)?;
@@ -232,27 +231,29 @@ impl Owned {
     }
 
     /// Makes the link `link` to `target`.
-    pub fn symlink(&self, target: &Path, link: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    fn symlink(&self, target: &Path, link: &Path) -> Result<(), String> {
         self.check(link)?;
         std::os::unix::fs::symlink(target, link)
             .map_err(|e| format!("cannot link {}: {e}", link.display()))
     }
 
     /// Removes the file or link `path`.
-    pub fn remove_file(&self, path: &Path) -> Result<(), String> {
+    fn remove_file(&self, path: &Path) -> Result<(), String> {
         self.check(path)?;
         fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))
     }
 
     /// Removes the empty folder `dir`.
-    pub fn remove_dir(&self, dir: &Path) -> Result<(), String> {
+    fn remove_dir(&self, dir: &Path) -> Result<(), String> {
         self.check(dir)?;
         fs::remove_dir(dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))
     }
 
     /// Removes `path` and everything under it, each entry checked on its own and no link
     /// followed; an entry refused stays, and so does every folder above it.
-    pub fn remove_tree(&self, path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    fn remove_tree(&self, path: &Path) -> Result<(), String> {
         self.check(path)?;
         let meta = fs::symlink_metadata(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -281,7 +282,7 @@ impl Owned {
 
 /// Every real slot the acceptance must never change: the build volume's, the named volume's, and
 /// the named reservation, whatever the case.
-pub fn real_slots(named_volume: Option<&Path>, reservation: Option<&Path>) -> Vec<PathBuf> {
+fn real_slots(named_volume: Option<&Path>, reservation: Option<&Path>) -> Vec<PathBuf> {
     let mut volumes = vec![PathBuf::from(BUILD_VOLUME)];
     volumes.extend(named_volume.map(Path::to_path_buf));
     let mut slots: Vec<PathBuf> = volumes
@@ -294,7 +295,7 @@ pub fn real_slots(named_volume: Option<&Path>, reservation: Option<&Path>) -> Ve
 
 /// Publishes the record `name` in `evidence`, with the run's correlation.
 fn publish_record(
-    owned: &Owned,
+    scratch: &Scratch,
     evidence: &Path,
     correlation: &str,
     name: &str,
@@ -303,18 +304,18 @@ fn publish_record(
     body["correlation"] = json!(correlation);
     let bytes =
         serde_json::to_vec_pretty(&body).map_err(|e| format!("cannot encode {name}: {e}"))?;
-    owned.publish(evidence, name, &bytes)
+    scratch.publish(evidence, name, &bytes)
 }
 
 /// When the live run panics: records the outcome `unresolved`, unless one is already
 /// published, and names the evidence folder. Nothing here removes anything.
-pub struct KeepOnPanic {
+struct KeepOnPanic {
     /// The helper the outcome record is published through.
-    pub owned: Owned,
+    scratch: Scratch,
     /// The evidence folder the outcome record goes in.
-    pub evidence: PathBuf,
+    evidence: PathBuf,
     /// The run's correlation, carried by the outcome record.
-    pub correlation: String,
+    correlation: String,
 }
 
 impl Drop for KeepOnPanic {
@@ -328,7 +329,7 @@ impl Drop for KeepOnPanic {
             "reasons": ["the case panicked"],
         });
         let published = publish_record(
-            &self.owned,
+            &self.scratch,
             &self.evidence,
             &self.correlation,
             OUTCOME,
@@ -349,16 +350,16 @@ impl Drop for KeepOnPanic {
 
 /// The outer reservation orch took by hand: its folder and the line its holder file carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reservation {
+struct Reservation {
     /// The slot folder.
-    pub dir: PathBuf,
+    dir: PathBuf,
     /// The line its holder file carries.
-    pub line: String,
+    line: String,
 }
 
 /// The reservation `dir` and `line` name, as the variables give them: `dir` exactly
 /// `<volume>/<one of LOCK_DIRS>`, and `line` one non-empty line.
-pub fn reservation_of(
+fn reservation_of(
     volume: &Path,
     dir: Option<OsString>,
     line: Option<OsString>,
@@ -394,7 +395,7 @@ pub fn reservation_of(
 
 /// The reservation is a folder, not a link, whose holder file reads exactly its line, with at most
 /// one trailing newline. It only reads.
-pub fn check_holder(reservation: &Reservation) -> Result<(), String> {
+fn check_holder(reservation: &Reservation) -> Result<(), String> {
     let dir = &reservation.dir;
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("the reservation {} cannot be read: {e}", dir.display()))?;
@@ -416,14 +417,14 @@ pub fn check_holder(reservation: &Reservation) -> Result<(), String> {
 
 /// Adds a reason when the reservation is no longer the one the run started under: a run under
 /// another holder proves nothing, so its outcome is unresolved.
-pub fn recheck_holder(reservation: &Reservation, reasons: &mut Vec<String>) {
+fn recheck_holder(reservation: &Reservation, reasons: &mut Vec<String>) {
     if let Err(e) = check_holder(reservation) {
         reasons.push(format!("the reservation changed during the run: {e}"));
     }
 }
 
 /// heavy's reap record: its pid and start time, and its end as the wait gave it, raw.
-pub fn heavy_reap(pid: u32, start: Option<&u64>, status: ExitStatus) -> Value {
+fn heavy_reap(pid: u32, start: Option<&u64>, status: ExitStatus) -> Value {
     json!({
         "record": "heavy-reap",
         "heavy_pid": pid,
@@ -436,7 +437,7 @@ pub fn heavy_reap(pid: u32, start: Option<&u64>, status: ExitStatus) -> Value {
 
 /// The first 16 hex digits of the SHA-256 of `line`: the run's correlation, and its evidence
 /// folder's name.
-pub fn correlation(line: &str) -> String {
+fn correlation(line: &str) -> String {
     Sha256::digest(line.as_bytes())
         .iter()
         .take(8)
@@ -532,7 +533,7 @@ fn reviewed_digest(var: &str, given: Option<String>, binary: &Path) -> Result<St
 }
 
 /// A path as a TOML basic string; the paths here need no escape.
-pub fn quoted(path: &Path) -> Result<String, String> {
+fn quoted(path: &Path) -> Result<String, String> {
     let text = path
         .to_str()
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
@@ -543,24 +544,24 @@ pub fn quoted(path: &Path) -> Result<String, String> {
 }
 
 /// Where one serve-fixture config puts things.
-pub struct Folders<'a> {
+struct Folders<'a> {
     /// The folder the state root, lock root and receipts folder go under.
-    pub base: &'a Path,
+    base: &'a Path,
     /// The disk whose free space the demo checks.
-    pub disk: &'a Path,
+    disk: &'a Path,
     /// The gate marker the demo's admission reads.
-    pub gate_marker: &'a Path,
+    gate_marker: &'a Path,
     /// The pinned rustc.
-    pub rustc: &'a Path,
+    rustc: &'a Path,
     /// The reviewed rustc and cargo digests.
-    pub digests: (&'a str, &'a str),
+    digests: (&'a str, &'a str),
     /// The run's correlation.
-    pub correlation: &'a str,
+    correlation: &'a str,
 }
 
 /// A serve-fixture config: the given folders under `base`, the given gate marker, the service's
 /// floor, the pinned rustc, the digests, the receipts folder and the correlation.
-pub fn config_text(f: &Folders<'_>) -> Result<String, String> {
+fn config_text(f: &Folders<'_>) -> Result<String, String> {
     Ok(format!(
         "state_root = {}\n\
          lock_root = {}\n\
@@ -586,14 +587,14 @@ pub fn config_text(f: &Folders<'_>) -> Result<String, String> {
 
 /// Starts the built `heavy` at `heavy` with `args`, a cleared environment and no stdin, its output
 /// in new files in `dir`, in its own process group, so no signal to the caller's group reaches it.
-pub fn spawn_heavy<S: AsRef<OsStr>>(
-    owned: &Owned,
+fn spawn_heavy<S: AsRef<OsStr>>(
+    scratch: &Scratch,
     heavy: &Path,
     dir: &Path,
     args: &[S],
 ) -> Result<Child, String> {
-    let stdout = owned.create_new(&dir.join("heavy.stdout"))?;
-    let stderr = owned.create_new(&dir.join("heavy.stderr"))?;
+    let stdout = scratch.create_new(&dir.join("heavy.stdout"))?;
+    let stderr = scratch.create_new(&dir.join("heavy.stderr"))?;
     Command::new(heavy)
         .args(args)
         .env_clear()
@@ -608,7 +609,7 @@ pub fn spawn_heavy<S: AsRef<OsStr>>(
 }
 
 /// How a wait on heavy ended.
-pub enum Waited {
+enum Waited {
     /// It ended so.
     Ended(ExitStatus),
     /// Still running at the limit: it was sent no signal and is left as it is.
@@ -618,7 +619,7 @@ pub enum Waited {
 }
 
 /// Waits for `child` up to `limit`, sending it nothing.
-pub fn wait_within(child: &mut Child, limit: Duration) -> Waited {
+fn wait_within(child: &mut Child, limit: Duration) -> Waited {
     let deadline = Instant::now() + limit;
     loop {
         match child.try_wait() {
@@ -675,7 +676,7 @@ fn check_lines(stdout: &str) -> Result<String, String> {
 }
 
 /// The names in `dir`.
-pub fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+fn names_in(dir: &Path) -> Result<Vec<String>, String> {
     let list = |e: std::io::Error| format!("cannot list {}: {e}", dir.display());
     let mut names = Vec::new();
     for entry in fs::read_dir(dir).map_err(list)? {
@@ -692,7 +693,7 @@ pub fn names_in(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Whether `path` is gone, read without following a link; an error when that cannot be told.
-pub fn gone(path: &Path) -> Result<bool, String> {
+fn gone(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
@@ -771,7 +772,7 @@ fn child_key(record: &Value) -> ChildKey {
 /// time and exactly one reap of the same child, an exit 0 with its group empty after it; every reap
 /// with its start; and the starts exactly the three toolchain probes, the lock file's cargo and
 /// the one build of `run`.
-pub fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<String> {
+fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<String> {
     let mut open = Vec::new();
     let names = match names_in(dir) {
         Ok(names) => names,
@@ -882,7 +883,7 @@ pub fn check_receipts(dir: &Path, correlation: &str, run: Option<&str>) -> Vec<S
 
 /// The live run's own folders and records.
 struct Live {
-    owned: Owned,
+    scratch: Scratch,
     heavy: PathBuf,
     volume: PathBuf,
     reservation: Reservation,
@@ -909,7 +910,7 @@ impl Live {
 
     /// Publishes the record `name` in the evidence folder, with the correlation.
     fn record(&self, name: &str, body: Value) -> Result<(), String> {
-        publish_record(&self.owned, &self.evidence, &self.correlation, name, body)
+        publish_record(&self.scratch, &self.evidence, &self.correlation, name, body)
     }
 
     /// Makes the demo's folders and config, records the intent, launches heavy, records its
@@ -917,7 +918,7 @@ impl Live {
     /// to `reasons`; the result says whether heavy was launched.
     fn run(&self, rustc: &Path, digests: (&str, &str), reasons: &mut Vec<String>) -> bool {
         for dir in [self.state_root(), self.lock_root(), self.receipts()] {
-            if let Err(e) = self.owned.create_dir(&dir) {
+            if let Err(e) = self.scratch.create_dir(&dir) {
                 reasons.push(format!("not launched: {e}"));
                 return false;
             }
@@ -934,7 +935,7 @@ impl Live {
         });
         let config = self.config();
         let written = text.and_then(|text| {
-            self.owned
+            self.scratch
                 .publish(&self.evidence, "serve-fixture.toml", text.as_bytes())
         });
         if let Err(e) = written {
@@ -964,7 +965,7 @@ impl Live {
             OsStr::new("--config"),
             config.as_os_str(),
         ];
-        let mut child = match spawn_heavy(&self.owned, &self.heavy, &self.evidence, &args) {
+        let mut child = match spawn_heavy(&self.scratch, &self.heavy, &self.evidence, &args) {
             Ok(child) => child,
             Err(e) => {
                 reasons.push(format!("heavy did not start: {e}"));
@@ -1052,10 +1053,10 @@ impl Live {
             self.evidence.join("heavy.stdout"),
             self.evidence.join("heavy.stderr"),
         ] {
-            self.owned.remove_file(&file)?;
+            self.scratch.remove_file(&file)?;
         }
-        self.owned.remove_dir(&self.state_root())?;
-        self.owned.remove_dir(&self.lock_root())
+        self.scratch.remove_dir(&self.state_root())?;
+        self.scratch.remove_dir(&self.lock_root())
     }
 }
 
@@ -1114,8 +1115,8 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
     let correlation = correlation(&reservation.line);
     let evidence = volume.join(format!("{EVIDENCE_PREFIX}{correlation}"));
     // Every real slot, the reservation among them.
-    let owned = Owned::refusing(real_slots(Some(&volume), Some(&reservation.dir)));
-    if !owned.refused.contains(&reservation.dir) {
+    let scratch = Scratch::refusing(real_slots(Some(&volume), Some(&reservation.dir)));
+    if !scratch.refused.contains(&reservation.dir) {
         return Err(format!(
             "the reservation {} is not among the refused slots; nothing was made",
             reservation.dir.display()
@@ -1124,17 +1125,17 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
     // Read again after the digest work, right before the first thing is made.
     check_holder(&reservation).map_err(|e| format!("{e}; nothing was made"))?;
     preflight(&volume)?;
-    owned.create_dir(&evidence).map_err(|e| {
+    scratch.create_dir(&evidence).map_err(|e| {
         format!("{e}; a folder of this line's run exists or cannot be made, so nothing was made")
     })?;
     let _kept = KeepOnPanic {
-        owned: owned.clone(),
+        scratch: scratch.clone(),
         evidence: evidence.clone(),
         correlation: correlation.clone(),
     };
     eprintln!("serve-fixture case: evidence folder {}", evidence.display());
     let live = Live {
-        owned,
+        scratch,
         heavy,
         volume,
         reservation,
@@ -1189,17 +1190,17 @@ mod tests {
     use super::*;
 
     /// A folder of a case's own in the system's temporary folder, made and removed through
-    /// [`Owned`], which refuses every real slot of the build volume. A case that panics keeps it
+    /// [`Scratch`], which refuses every real slot of the build volume. A case that panics keeps it
     /// and names it.
-    struct Scratch {
-        owned: Owned,
+    struct TestDirs {
+        guard: Scratch,
         path: PathBuf,
     }
 
-    impl Scratch {
+    impl TestDirs {
         fn new() -> Result<Self, String> {
             static MADE: AtomicUsize = AtomicUsize::new(0);
-            let owned = Owned::refusing(real_slots(None, None));
+            let guard = Scratch::refusing(real_slots(None, None));
             let temp = std::env::temp_dir()
                 .canonicalize()
                 .map_err(|e| format!("cannot resolve the temporary folder: {e}"))?;
@@ -1211,31 +1212,31 @@ mod tests {
                 std::process::id(),
                 MADE.fetch_add(1, Ordering::SeqCst)
             ));
-            owned.create_dir(&path)?;
-            Ok(Self { owned, path })
+            guard.create_dir(&path)?;
+            Ok(Self { guard, path })
         }
     }
 
-    impl Drop for Scratch {
+    impl Drop for TestDirs {
         fn drop(&mut self) {
             if thread::panicking() {
                 eprintln!("keeping {}: the case failed", self.path.display());
                 return;
             }
-            if let Err(e) = self.owned.remove_tree(&self.path) {
+            if let Err(e) = self.guard.remove_tree(&self.path) {
                 eprintln!("cannot remove {}: {e}", self.path.display());
             }
         }
     }
 
     /// A stand-in volume in a scratch folder, with a stand-in reservation holding `line`.
-    fn stand_in(scratch: &Scratch, line: &str) -> (PathBuf, Reservation) {
+    fn stand_in(scratch: &TestDirs, line: &str) -> (PathBuf, Reservation) {
         let volume = scratch.path.join("volume");
-        scratch.owned.create_dir(&volume).unwrap();
+        scratch.guard.create_dir(&volume).unwrap();
         let dir = volume.join(LOCK_DIRS[0]);
-        scratch.owned.create_dir(&dir).unwrap();
+        scratch.guard.create_dir(&dir).unwrap();
         scratch
-            .owned
+            .guard
             .publish(&dir, HOLDER_FILE, line.as_bytes())
             .unwrap();
         (
@@ -1249,20 +1250,20 @@ mod tests {
 
     #[test]
     fn the_owned_helper_refuses_every_write_rename_and_remove_at_or_under_the_reservation() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
         let res = &reservation.dir;
         let holder = res.join(HOLDER_FILE);
         let before = fs::read(&holder).unwrap();
-        scratch.owned.create_dir(&volume.join("beside")).unwrap();
+        scratch.guard.create_dir(&volume.join("beside")).unwrap();
         let link = volume.join("link");
-        scratch.owned.symlink(res, &link).unwrap();
+        scratch.guard.symlink(res, &link).unwrap();
         let climbing = volume
             .join("beside")
             .join("..")
             .join(LOCK_DIRS[0])
             .join("x");
-        let guarded = Owned::refusing(vec![res.clone()]);
+        let guarded = Scratch::refusing(vec![res.clone()]);
 
         let refused = [
             guarded.create_dir(res),
@@ -1294,9 +1295,9 @@ mod tests {
 
     #[test]
     fn the_owned_helper_publishes_whole_records_beside_the_reservation_and_never_over_one() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
-        let guarded = Owned::refusing(vec![reservation.dir.clone()]);
+        let guarded = Scratch::refusing(vec![reservation.dir.clone()]);
         let sibling = volume.join(format!("{}x", LOCK_DIRS[0]));
         guarded.create_dir(&sibling).unwrap();
         guarded.publish(&sibling, "record.json", b"{}").unwrap();
@@ -1340,7 +1341,7 @@ mod tests {
 
     #[test]
     fn the_holder_file_must_read_exactly_the_line() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
         check_holder(&reservation).unwrap();
         let other = Reservation {
@@ -1350,9 +1351,9 @@ mod tests {
         assert!(check_holder(&other).is_err());
         let holding = |name: &str, text: &[u8]| {
             let dir = volume.join(name);
-            scratch.owned.create_dir(&dir).unwrap();
+            scratch.guard.create_dir(&dir).unwrap();
             if !text.is_empty() {
-                scratch.owned.publish(&dir, HOLDER_FILE, text).unwrap();
+                scratch.guard.publish(&dir, HOLDER_FILE, text).unwrap();
             }
             Reservation {
                 dir,
@@ -1364,7 +1365,7 @@ mod tests {
         assert!(check_holder(&doubled).is_err());
         assert!(check_holder(&holding("empty", b"")).is_err());
         let link = volume.join("link");
-        scratch.owned.symlink(&reservation.dir, &link).unwrap();
+        scratch.guard.symlink(&reservation.dir, &link).unwrap();
         assert!(
             check_holder(&Reservation {
                 dir: link,
@@ -1376,7 +1377,7 @@ mod tests {
 
     #[test]
     fn a_holder_changed_during_the_run_is_a_reason_and_the_same_holder_is_none() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let (_volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
         let mut reasons = Vec::new();
         recheck_holder(&reservation, &mut reasons);
@@ -1410,12 +1411,12 @@ mod tests {
 
     #[test]
     fn a_panic_after_the_evidence_folder_is_made_records_the_outcome_unresolved() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let guard = |name: &str| {
             let evidence = scratch.path.join(name);
-            scratch.owned.create_dir(&evidence).unwrap();
+            scratch.guard.create_dir(&evidence).unwrap();
             KeepOnPanic {
-                owned: scratch.owned.clone(),
+                scratch: scratch.guard.clone(),
                 evidence,
                 correlation: "0123456789abcdef".into(),
             }
@@ -1444,13 +1445,13 @@ mod tests {
 
     #[test]
     fn child_records_account_for_every_child_only_when_each_start_has_its_clean_reap() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let dir = &scratch.path;
         let correlation = "0123456789abcdef";
         let mut n = 0;
         let mut publish = |kind: &str, what: &str, pid: i64, extra: Value| {
             n += 1;
-            publish_child(&scratch.owned, dir, n, kind, what, pid, extra);
+            publish_child(&scratch.guard, dir, n, kind, what, pid, extra);
         };
         let whats = [
             r#"/tc/bin/rustc ["--print", "sysroot"]"#.to_string(),
@@ -1492,7 +1493,7 @@ mod tests {
     /// Publishes the child record number `n` of `kind` for `what` with `pid` in `dir`, as the demo
     /// names and fills it, with `extra` added.
     fn publish_child(
-        owned: &Owned,
+        scratch: &Scratch,
         dir: &Path,
         n: usize,
         kind: &str,
@@ -1512,7 +1513,7 @@ mod tests {
             body.extend(extra.clone());
         }
         let name = format!("child-{n:04}-{kind}.json");
-        owned
+        scratch
             .publish(dir, &name, &serde_json::to_vec(&body).unwrap())
             .unwrap();
     }
@@ -1520,9 +1521,9 @@ mod tests {
     /// A new folder `name` in `scratch` with a start and a reap of every child the demo runs: each
     /// reap an exit 0 with its group empty, but the build `r1`'s, which is `build_reap`. Gives the
     /// folder and the next record number.
-    fn every_child(scratch: &Scratch, name: &str, build_reap: Value) -> (PathBuf, usize) {
+    fn every_child(scratch: &TestDirs, name: &str, build_reap: Value) -> (PathBuf, usize) {
         let dir = scratch.path.join(name);
-        scratch.owned.create_dir(&dir).unwrap();
+        scratch.guard.create_dir(&dir).unwrap();
         let whats = [
             r#"/tc/bin/rustc ["--print", "sysroot"]"#,
             r#"/tc/bin/rustc ["-vV"]"#,
@@ -1539,16 +1540,16 @@ mod tests {
                 json!({ "exit": 0, "group_empty": true })
             };
             n += 1;
-            publish_child(&scratch.owned, &dir, n, "start", what, pid, json!({}));
+            publish_child(&scratch.guard, &dir, n, "start", what, pid, json!({}));
             n += 1;
-            publish_child(&scratch.owned, &dir, n, "reap", what, pid, reap);
+            publish_child(&scratch.guard, &dir, n, "reap", what, pid, reap);
         }
         (dir, n + 1)
     }
 
     #[test]
     fn a_reap_with_a_non_zero_exit_a_null_group_or_no_start_leaves_the_children_unresolved() {
-        let scratch = Scratch::new().unwrap();
+        let scratch = TestDirs::new().unwrap();
         let correlation = "0123456789abcdef";
         let clean = json!({ "exit": 0, "group_empty": true });
         // Control: every child with its clean reap is accounted for.
@@ -1581,7 +1582,7 @@ mod tests {
         );
 
         let (dir, n) = every_child(&scratch, "no-start", clean.clone());
-        publish_child(&scratch.owned, &dir, n, "reap", "r1", 300, clean);
+        publish_child(&scratch.guard, &dir, n, "reap", "r1", 300, clean);
         let open = check_receipts(&dir, correlation, Some("r1"));
         assert!(
             open.iter()
