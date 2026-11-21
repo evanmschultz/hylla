@@ -80,7 +80,7 @@ pub struct Request {
 pub struct Facts {
     /// The main checkout, canonical.
     pub main_checkout: PathBuf,
-    /// The request's checkout, canonical; `None` when it does not resolve.
+    /// The request's checkout, canonical; `None` when it names none of the operator's checkouts.
     pub checkout: Option<PathBuf>,
     /// The main checkout and every worktree its git metadata names, canonical, as read for this
     /// check.
@@ -429,7 +429,7 @@ fn check_checkout<'a>(
     }
     let Some(checkout) = facts.checkout.as_deref() else {
         return deny(format!(
-            "checkout {} does not resolve",
+            "checkout {} is none of the service's checkouts",
             echo_path(&request.checkout)
         ));
     };
@@ -1340,7 +1340,11 @@ mod tests {
         assert!(denied(&config(), &req, &facts()).contains("absolute"));
         let mut facts = facts();
         facts.checkout = None;
-        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("does not resolve"));
+        let reason = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(
+            reason.contains("is none of the service's checkouts"),
+            "{reason}"
+        );
     }
 
     #[test]

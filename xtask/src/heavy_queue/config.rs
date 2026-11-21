@@ -1,12 +1,13 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
-//! Every key but the three `fixture_*` keys is required and no other key is allowed. Every path is
-//! absolute with no `..` part: a relative path would mean a different place to each reader, so it
-//! is refused, never resolved. No path lies in a `.cargo` or `.rustup` folder: those are a Cargo
-//! or rustup home, most often the operator's, whose binaries, proxies and config neither the
-//! service nor its jobs may use. The one exception is `fixture_rustc`, which may name a binary
-//! inside one installed toolchain, `.rustup/toolchains/<name>/`: that compiler distribution is a
-//! read-only tool input, not personal state, and only its exact configured path is used.
+//! Every key but the three `fixture_*` keys and `git_common_dir` is required and no other key is
+//! allowed. Every path is absolute with no `..` part: a relative path would mean a different place
+//! to each reader, so it is refused, never resolved. No path lies in a `.cargo` or `.rustup`
+//! folder: those are a Cargo or rustup home, most often the operator's, whose binaries, proxies and
+//! config neither the service nor its jobs may use. The one exception is `fixture_rustc`, which may
+//! name a binary inside one installed toolchain, `.rustup/toolchains/<name>/`: that compiler
+//! distribution is a read-only tool input, not personal state, and only its exact configured path
+//! is used.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -59,6 +60,13 @@ pub struct Config {
     /// `fixture_rustc_sha256`.
     #[serde(default)]
     pub fixture_cargo_sha256: Option<String>,
+    /// The repository's common git folder, which the facts reader trusts as a root. Optional:
+    /// when the main checkout's `.git` is a folder, that folder is the common git folder, and
+    /// this, when set, must be it. When `.git` is a file (a bare repository whose worktree the
+    /// main checkout is), only this names the common folder, since git metadata never nominates
+    /// a root it is read from; without it such a layout admits nothing.
+    #[serde(default)]
+    pub git_common_dir: Option<PathBuf>,
 }
 
 /// Where a holder's run notices go: the session addressed and the card they are written on.
@@ -87,6 +95,9 @@ impl Config {
             ("node_bin", &self.node_bin),
         ] {
             check_path(key, path)?;
+        }
+        if let Some(common) = &self.git_common_dir {
+            check_path("git_common_dir", common)?;
         }
         if let Some(rustc) = &self.fixture_rustc {
             if rustc.as_os_str().as_encoded_bytes().contains(&0) {
@@ -451,6 +462,28 @@ card = "lane-bo"
             let text = format!("{key} = 7\n{GOOD}");
             let err = Config::parse(&text).unwrap_err();
             assert!(err.contains("cannot be parsed"), "{key} = 7: {err}");
+        }
+    }
+
+    #[test]
+    fn git_common_dir_is_optional_absolute_and_free_of_parent_parts() {
+        assert_eq!(Config::parse(GOOD).unwrap().git_common_dir, None);
+        let text = format!("git_common_dir = \"/repo\"\n{GOOD}");
+        assert_eq!(
+            Config::parse(&text).unwrap().git_common_dir,
+            Some(PathBuf::from("/repo"))
+        );
+        for (value, says) in [
+            ("repo", "not an absolute path"),
+            ("/repo/../other", "contains `..`"),
+            ("", "empty"),
+        ] {
+            let text = format!("git_common_dir = \"{value}\"\n{GOOD}");
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("git_common_dir") && err.contains(says),
+                "{value}: {err}"
+            );
         }
     }
 

@@ -4,14 +4,23 @@
 //! size, so a read just before a run takes a slot stays short. The service makes it with its lock
 //! let go.
 //!
-//! Worktrees: the main checkout's `.git` is either the repository's own git folder, or, when the
-//! repository is bare, a file naming the main checkout's admin folder, whose `commondir` names the
-//! bare repository. Either way the common git folder's `worktrees` holds one admin folder per
-//! linked worktree, whose `gitdir` file names that worktree's `.git` file (relative to the admin
-//! folder when not absolute). A worktree counts only when its own `.git` file points back at that
-//! same folder, so a stale entry, a removed worktree or a copied `.git` file names none. The main
-//! checkout counts too, as `git worktree list` names it; in the bare layout it must itself be one
-//! of the worktrees the common folder names back.
+//! Worktrees: only the operator names a trusted root. Those are the main checkout, each holder's
+//! checkout in the config's `[holders]` and the repository's common git folder: the main
+//! checkout's `.git` when it is a folder, or, when it is a file (a bare repository whose worktree
+//! the main checkout is), the config's `git_common_dir`, without which a bare layout registers
+//! nothing. These roots are canonicalized once per read and kept in both spellings. Git metadata
+//! only confirms a registration between them, compared in memory: an admin folder in the common
+//! folder's `worktrees` names a checkout's `.git` in its `gitdir` (relative to the admin folder
+//! when not absolute), and that `.git` file names the admin folder back. A stale entry, a removed
+//! worktree, a copied `.git` file or a pointer to any other folder names none, and nothing a
+//! pointer names outside the roots is looked up. The main checkout counts too, as `git worktree
+//! list` names it; in the bare layout it must itself be confirmed so, and its admin folder's
+//! `commondir` must name the common folder. The request's checkout is matched in memory against
+//! the main and holder checkouts and never looked up: any other path has no facts read.
+//!
+//! Limit: the metadata files inside the authorized roots are mutable inputs owned by the same
+//! user as the service. A writer with that user's rights can register or unregister a holder's
+//! checkout, but never make a folder outside the operator's roots count.
 //!
 //! The run: the reader names its one working directory, the canonical checkout, and its one
 //! environment ([`JobEnv`]): the allow-listed keys of the service's env, `PATH` from config, an
@@ -49,20 +58,22 @@
 //! main checkout's byte for byte, either present in both or absent in both.
 //!
 //! Any other shape, or a file that cannot be read or parsed, proves no cap, and the reason says
-//! which, naming the file by its path inside the checkout. A parse error is reported by its file, line and column only: a parser's own message
-//! quotes the source line, and the reason reaches the requester and the audit log.
+//! which, naming the file by its path inside the checkout. A parse error is reported by its file,
+//! line and column only: a parser's own message quotes the source line, and the reason reaches the
+//! requester and the audit log.
 //!
 //! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's
 //! files from the checkout, the main checkout's from the main checkout, a worktree admin folder's
 //! from the repository's common git folder and a worktree's `.git` file from that worktree. A path
 //! is walked one name at a time from an open handle on that folder, and a symbolic link is
-//! resolved from its own text, so a link that leads out of the folder is refused before anything
-//! outside is opened or looked up. The opened handle's own path is checked too, and a file with a
+//! resolved from its own text, so in a tree that stays still, a link that leads out of the folder
+//! is refused before anything outside is opened or looked up. The opened handle's own path is
+//! checked too, and a file with a
 //! second name is refused, so neither a symbolic nor a hard link leads out of that folder, and no
-//! line of the file it leads to reaches a reason. The checkout's files are read only once git names the checkout a worktree. An input
-//! outside the checkout that the reader cannot read, or a run's owned folder it cannot prove
-//! fresh, reaches only the operator's audit log, since its path lies outside the checkout; the
-//! requester hears a fixed reason.
+//! line of the file it leads to reaches a reason. The checkout's files are read only once git names
+//! the checkout a worktree. An input outside the checkout that the reader cannot read, or a run's
+//! owned folder it cannot prove fresh, reaches only the operator's audit log, since its path lies
+//! outside the checkout; the requester hears a fixed reason.
 //!
 //! Dependencies: a repository job is qualified only with separately provisioned, verified
 //! read-only dependency inputs. None exist yet, so this reader marks every repository job
@@ -78,7 +89,7 @@
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
 //! service exists, so only tests construct it.
 
-use std::ffi::{CStr, CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::mem::MaybeUninit;
@@ -157,6 +168,9 @@ const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
 /// The most bytes the reader reads from one file: far above any real cargo config, toolchain file
 /// or git pointer, and small enough that one read stays short.
 const READ_MAX: u64 = 1 << 20;
+/// Why a request's checkout has no facts read: it is none of the operator's checkouts, or git does
+/// not register it.
+const NO_WORKTREE: &str = "the checkout is no worktree git names";
 /// What stands in a reason for an input outside the checkout the reader could not prove. Its
 /// entry in `unreadable` denies first, so no requester hears this.
 const OUTSIDE_UNPROVEN: &str = "an input outside the checkout is not proven";
@@ -235,40 +249,51 @@ impl FactsReader for GitFactsReader {
     fn read(&self, config: &Config, request: &Request) -> Facts {
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
-        let main_checkout = match self.main.canonicalize() {
-            Ok(main) => main,
+        let main = match Authorized::of(&self.main) {
+            Ok(main) => Some(main),
             Err(e) => {
                 unreadable.push(format!(
                     "the main checkout {} cannot be resolved ({e})",
                     self.main.display()
                 ));
-                self.main.clone()
+                None
             }
         };
-        let worktrees = worktrees(&main_checkout).unwrap_or_else(|why| {
-            unreadable.push(why);
-            Vec::new()
-        });
-        let checkout = request.checkout.canonicalize().ok();
+        let main_checkout = main
+            .as_ref()
+            .map_or_else(|| self.main.clone(), |main| main.canonical.clone());
+        // A holder checkout that does not resolve is no root: a removed lane names nothing.
+        let holders: Vec<Authorized> = config
+            .holders
+            .values()
+            .filter_map(|checkout| Authorized::of(checkout).ok())
+            .collect();
+        let worktrees = match &main {
+            None => Vec::new(),
+            Some(main) => worktrees(main, &holders, config.git_common_dir.as_deref())
+                .unwrap_or_else(|why| {
+                    unreadable.push(why);
+                    Vec::new()
+                }),
+        };
+        // The request's path is matched in memory against the operator's roots and never looked
+        // up, so what lies at a path no root names cannot change the facts.
+        let checkout = main
+            .iter()
+            .chain(&holders)
+            .find(|root| root.names(&request.checkout))
+            .map(|root| root.canonical.clone());
         // The checkout's own files are read only once git names it a worktree: a folder the
         // request names authorizes no read by itself.
         let authorized = checkout.as_ref().filter(|root| worktrees.contains(root));
         // A cargo run starts in the checkout itself; the argv check refuses every other program.
         let job = match &checkout {
-            None => Err("the checkout does not resolve".to_string()),
+            None => Err(NO_WORKTREE.to_string()),
             Some(root) => fresh_job(JobEnv::new(config, request, root.clone(), &service_env))
                 .map_err(|why| outside(&mut unreadable, why)),
         };
         let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match authorized {
-            None => (
-                false,
-                None,
-                false,
-                Err(match &checkout {
-                    None => "the checkout does not resolve".to_string(),
-                    Some(_) => "the checkout is no worktree git names".to_string(),
-                }),
-            ),
+            None => (false, None, false, Err(NO_WORKTREE.to_string())),
             Some(root) => {
                 let gate_marked = gate_mark(root).unwrap_or_else(|why| {
                     unreadable.push(why);
@@ -337,162 +362,258 @@ fn fresh_job(job: JobEnv) -> Result<JobEnv, String> {
     }
 }
 
-/// The main checkout and every worktree its git metadata names and that names it back,
-/// canonical and sorted. The main checkout's `.git` is the common git folder itself, or, in a
-/// bare repository's layout, a file naming the main checkout's admin folder there.
-fn worktrees(main: &Path) -> Result<Vec<PathBuf>, String> {
-    let git = main.join(".git");
+/// A folder the operator names: the main checkout, a holder's checkout or the common git folder.
+/// Only these are trusted roots. It is canonicalized once per read, and both spellings are kept: a
+/// path git metadata names counts only when it equals one of them in memory.
+#[derive(Debug, Clone)]
+struct Authorized {
+    given: PathBuf,
+    canonical: PathBuf,
+}
+
+impl Authorized {
+    /// `given`, an operator's setting, in its own spelling and canonical. A `..` part is refused:
+    /// files are opened through the given spelling, and a `..` after a link there names a folder
+    /// other than the one its in-memory form names.
+    fn of(given: &Path) -> io::Result<Self> {
+        if given.components().any(|part| part == Component::ParentDir) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "a `..` part is refused, never resolved",
+            ));
+        }
+        Ok(Self {
+            canonical: given.canonicalize()?,
+            given: lexical(given),
+        })
+    }
+
+    fn spellings(&self) -> [&Path; 2] {
+        [&self.given, &self.canonical]
+    }
+
+    /// Whether `path`, normalized in memory, names this folder in either spelling.
+    fn names(&self, path: &Path) -> bool {
+        let path = lexical(path);
+        self.spellings().contains(&path.as_path())
+    }
+
+    /// This folder's `name`, in either spelling.
+    fn joined(&self, name: impl AsRef<Path>) -> [PathBuf; 2] {
+        self.spellings().map(|spelling| spelling.join(&name))
+    }
+}
+
+/// `path` with each `.` dropped and each `..` taking off the name before it, in memory only:
+/// nothing is looked up, so what lies at a path metadata names cannot change the result. A `..`
+/// at the root stays there, as the system resolves it.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The paths a pointer's `text` names from the folder `bases` spells, normalized in memory: the
+/// text itself when absolute, else the text read from each spelling of its folder.
+fn pointed(bases: &[PathBuf], text: &str) -> Vec<PathBuf> {
+    let named = Path::new(text.trim_end_matches(['\n', '\r']));
+    if named.is_absolute() {
+        vec![lexical(named)]
+    } else {
+        bases
+            .iter()
+            .map(|base| lexical(&base.join(named)))
+            .collect()
+    }
+}
+
+/// The checkouts git registers, canonical and sorted.
+///
+/// Every root comes from the operator: the main checkout, the holders' checkouts and the common
+/// git folder. That folder is the main checkout's `.git` when it is a folder; when `.git` is a
+/// file (a bare repository's layout) only the config's `git_common_dir` names it, and without that
+/// key nothing is registered. Git metadata only confirms a registration between these roots: an
+/// admin folder in the common folder's `worktrees` names a checkout's `.git` in its `gitdir`, and
+/// that `.git` file names the admin folder back, each compared in memory with a root's spellings.
+/// A `gitdir` that names no root is skipped with nothing looked up there, and a `.git` that names
+/// an admin folder outside the common folder confirms nothing, so metadata never nominates a root
+/// of its own. The main checkout counts by its `.git` folder; in the bare layout it must be
+/// confirmed as a worktree too, and its admin folder's `commondir` must name the common folder.
+///
+/// Each refusal names an operator's root or a metadata file inside one, never a pointer's text,
+/// and reads alike whether a path a pointer names exists or not.
+///
+/// Limit: the metadata inside the operator's roots is a mutable input. Whoever writes there as the
+/// same user can still register a holder's checkout or drop one, though never add a root.
+fn worktrees(
+    main: &Authorized,
+    holders: &[Authorized],
+    common_setting: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    let no_main = |why: String| format!("{why}, so {} is no main checkout", main.given.display());
+    let git = main.given.join(".git");
     let kind = match fs::symlink_metadata(&git) {
         Ok(meta) => meta.file_type(),
         Err(e) => return Err(format!("{} cannot be read ({e})", git.display())),
     };
-    let (common, mut found) = if kind.is_dir() {
-        let common = git
-            .canonicalize()
-            .map_err(|e| format!("{} cannot be resolved ({e})", git.display()))?;
-        (common, vec![main.to_path_buf()])
-    } else if kind.is_file() {
-        (bare_common(main, &git)?, Vec::new())
-    } else {
-        return Err(format!(
-            "{} is neither a folder nor a file, so {} is no main checkout",
-            git.display(),
-            main.display()
-        ));
+    if !kind.is_dir() && !kind.is_file() {
+        return Err(no_main(format!(
+            "{} is neither a folder nor a file",
+            git.display()
+        )));
+    }
+    let bare = kind.is_file();
+    let setting = common_setting
+        .map(|dir| {
+            Authorized::of(dir).map_err(|e| {
+                format!(
+                    "the config's git_common_dir {} cannot be resolved ({e})",
+                    dir.display()
+                )
+            })
+        })
+        .transpose()?;
+    let common = match setting {
+        Some(common) if bare => common,
+        None if bare => {
+            return Err(no_main(format!(
+                "{} is a file, as in a bare repository's layout, and the config names no \
+                 git_common_dir; only the operator names the common git folder",
+                git.display()
+            )));
+        }
+        setting => {
+            let common = Authorized::of(&git)
+                .map_err(|e| format!("{} cannot be resolved ({e})", git.display()))?;
+            if setting.is_some_and(|named| named.canonical != common.canonical) {
+                return Err(format!(
+                    "the config's git_common_dir is not {}, the main checkout's git folder",
+                    git.display()
+                ));
+            }
+            common
+        }
     };
-    let admin_root = common.join("worktrees");
-    let entries = match fs::read_dir(&admin_root) {
-        Ok(entries) => Some(entries),
+    let mut checkouts: Vec<&Authorized> = holders.iter().collect();
+    let mut found = Vec::new();
+    if bare {
+        checkouts.push(main);
+    } else {
+        found.push(main.canonical.clone());
+    }
+    let admin_root = common.given.join("worktrees");
+    // The admin folders are listed only when `worktrees` is a folder of the common folder itself.
+    let entries = match fs::symlink_metadata(&admin_root) {
+        Ok(meta) if meta.is_dir() => Some(
+            fs::read_dir(&admin_root)
+                .map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?,
+        ),
+        Ok(_) => return Err(format!("{} is not a folder", admin_root.display())),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{} cannot be read ({e})", admin_root.display())),
     };
+    let mut main_admin = None;
     for entry in entries.into_iter().flatten() {
         let entry = entry.map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?;
-        let admin = entry.path();
+        let admins = common.joined(Path::new("worktrees").join(entry.file_name()));
         let kind = entry
             .file_type()
-            .map_err(|e| format!("{} cannot be read ({e})", admin.display()))?;
+            .map_err(|e| format!("{} cannot be read ({e})", admins[0].display()))?;
         if !kind.is_dir() {
             continue;
         }
-        if let Some(tree) = worktree_of(&admin, &common)? {
-            found.push(tree);
+        let Some(tree) = registered(&admins, &common, &checkouts)? else {
+            continue;
+        };
+        // A holder bound to the main checkout's path is the main checkout here too.
+        if bare && tree.canonical == main.canonical {
+            main_admin = Some(admins);
         }
+        found.push(tree.canonical.clone());
+    }
+    if bare {
+        let Some(admins) = main_admin else {
+            return Err(no_main(format!(
+                "{} names no worktree at {}",
+                admin_root.display(),
+                main.given.display()
+            )));
+        };
+        check_commondir(&admins, &common).map_err(no_main)?;
     }
     found.sort();
     found.dedup();
-    if !found.iter().any(|tree| tree == main) {
-        return Err(format!(
-            "{} names no worktree at {}, so {} is no main checkout",
-            admin_root.display(),
-            main.display(),
-            main.display()
-        ));
-    }
     Ok(found)
 }
 
-/// The common git folder of a main checkout whose `.git` is the file `git`: the bare repository
-/// whose `worktrees` holds the admin folder it names, once that admin folder names the main
-/// checkout back and its `commondir` names that same repository. The admin folder's files are
-/// read only from that repository.
-fn bare_common(main: &Path, git: &Path) -> Result<PathBuf, String> {
-    let no_main = |why: String| format!("{why}, so {} is no main checkout", main.display());
-    let text = read_bounded_string(git, Root::main_checkout(main))
-        .map_err(|e| format!("{} cannot be read ({e})", git.display()))?;
-    let Some(pointer) = text.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
-        return Err(no_main(format!("{} names no gitdir", git.display())));
-    };
-    let named = resolve(main, pointer);
-    // Names only the file: its pointer text is never echoed.
-    let not_named_back = || {
-        no_main(format!(
-            "{} names a folder that does not name it back",
-            git.display()
-        ))
-    };
-    let Ok(admin) = named.canonicalize() else {
-        return Err(not_named_back());
-    };
-    let Some(common) = admin
-        .parent()
-        .filter(|parent| parent.file_name() == Some(OsStr::new("worktrees")))
-        .and_then(Path::parent)
-    else {
-        return Err(no_main(format!(
-            "{} is not in a repository's worktrees",
-            admin.display()
-        )));
-    };
-    let common = common.to_path_buf();
-    if worktree_of(&admin, &common)?.as_deref() != Some(main) {
-        return Err(not_named_back());
-    }
-    let commondir = admin.join("commondir");
-    let text = match read_bounded_string(&commondir, Root::common(&common)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(no_main(format!("{} is missing", commondir.display())));
-        }
-        Err(e) => return Err(format!("{} cannot be read ({e})", commondir.display())),
-    };
-    // Names only the file: its text is never echoed, since it may be any file in the common folder.
-    let named_common = resolve(&admin, text.trim_end_matches(['\n', '\r']))
-        .canonicalize()
-        .map_err(|_| {
-            no_main(format!(
-                "{} names a folder that does not resolve",
-                commondir.display()
-            ))
-        })?;
-    if named_common != common {
-        return Err(no_main(format!(
-            "{} names a repository other than the one holding {}",
-            commondir.display(),
-            admin.display()
-        )));
-    }
-    Ok(common)
-}
-
-/// The worktree the admin folder `admin` in the common git folder `common` names, canonical,
-/// when that worktree's `.git` file names `admin` back. A worktree that is gone, or whose `.git`
-/// file is missing, points elsewhere or leads out of the worktree, is none; an admin folder whose
-/// `gitdir` cannot be read from `common` is an error.
-fn worktree_of(admin: &Path, common: &Path) -> Result<Option<PathBuf>, String> {
-    let gitdir_file = admin.join("gitdir");
-    let text = match read_bounded_string(&gitdir_file, Root::common(common)) {
+/// The checkout among `checkouts` that the admin folder `admins` (both spellings) registers:
+/// its `gitdir`, read from the common folder, names that checkout's `.git`, and that `.git` file,
+/// read from the checkout, names the admin folder back. A `gitdir` that names no checkout of the
+/// operator's is none, and nothing it names is looked up. A checkout whose `.git` is missing,
+/// unreadable or names another folder is none. An admin folder whose `gitdir` cannot be read from
+/// the common folder is an error.
+fn registered<'a>(
+    admins: &[PathBuf; 2],
+    common: &Authorized,
+    checkouts: &[&'a Authorized],
+) -> Result<Option<&'a Authorized>, String> {
+    let gitdir = admins[0].join("gitdir");
+    let text = match read_bounded_string(&gitdir, Root::common(&common.given)) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{} cannot be read ({e})", gitdir_file.display())),
+        Err(e) => return Err(format!("{} cannot be read ({e})", gitdir.display())),
     };
-    let dot_git = resolve(admin, text.trim_end_matches(['\n', '\r']));
-    let Some(tree) = dot_git.parent() else {
+    let named = pointed(admins, &text);
+    let Some(tree) = checkouts.iter().copied().find(|tree| {
+        let dot_git = tree.joined(".git");
+        named.iter().any(|path| dot_git.contains(path))
+    }) else {
         return Ok(None);
     };
-    let Ok(tree) = tree.canonicalize() else {
-        return Ok(None);
-    };
-    let Ok(back) = read_bounded_string(&tree.join(".git"), Root::worktree(&tree)) else {
+    let Ok(back) = read_bounded_string(&tree.given.join(".git"), Root::worktree(&tree.given))
+    else {
         return Ok(None);
     };
     let Some(pointer) = back.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
         return Ok(None);
     };
-    let same = match (resolve(&tree, pointer).canonicalize(), admin.canonicalize()) {
-        (Ok(pointed), Ok(admin)) => pointed == admin,
-        _ => false,
-    };
-    Ok(same.then_some(tree))
+    let back = pointed(&tree.spellings().map(Path::to_path_buf), pointer);
+    Ok(back
+        .iter()
+        .any(|path| admins.contains(path))
+        .then_some(tree))
 }
 
-fn resolve(base: &Path, path: &str) -> PathBuf {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
+/// The main checkout's admin folder `admins` (both spellings) has a `commondir` that names the
+/// common folder, compared in memory. The reason names the file, never its text.
+fn check_commondir(admins: &[PathBuf; 2], common: &Authorized) -> Result<(), String> {
+    let file = admins[0].join("commondir");
+    let text = match read_bounded_string(&file, Root::common(&common.given)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(format!("{} is missing", file.display()));
+        }
+        Err(e) => return Err(format!("{} cannot be read ({e})", file.display())),
+    };
+    if pointed(admins, &text).iter().any(|path| common.names(path)) {
+        return Ok(());
     }
+    Err(format!(
+        "{} names a folder other than the config's git_common_dir",
+        file.display()
+    ))
 }
 
 /// Whether anything stands at the checkout's gate marker path.
@@ -832,19 +953,20 @@ const LINKS_MAX: usize = 32;
 /// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the file lies
 /// inside `root` and has no other name.
 ///
-/// Confinement comes before any open. The path is walked from an open handle on the canonical
-/// `root`, one name at a time, and the system follows no link on the way ([`open_inside`]). A
-/// link is resolved from its own text, so a link that leads out of `root` is refused before
+/// The path is walked from an open handle on the canonical `root`, one name at a time, and the
+/// system follows no link on the way ([`open_inside`]). A link is resolved from its own text. In a
+/// tree that stays still while it is read, a link that leads out of `root` is refused before
 /// anything outside is opened or looked up, and the refusal is the same whether its target exists
-/// or not. The last name must be a regular file before it is opened, so a FIFO or a device is
-/// refused unopened. The opened handle is checked again: a regular file, one name only, and a
+/// or not. The last name must be a regular file by `fstatat` before it is opened. The opened handle is checked again: a regular file, one name only, and a
 /// path the system holds inside `root` ([`confine`]). At most one byte past the cap is read, so
 /// a file that grows while it is read is still refused, never read without end.
 ///
-/// Limit: the files and links inside `root` are mutable inputs owned by the same user as the
-/// service. A writer with that user's rights may change a file between two reads, or swap a link
-/// inside `root` while it is walked. That is a mutable-input limit, not a confinement gap: every
-/// name the walk opens is still inside `root`, and the handle check still holds.
+/// Limits: the guarantee above holds only for a tree that stays still. The root handle is opened by
+/// path, so a folder above `root` swapped for a link in that moment opens an outside folder before
+/// the handle check refuses it. A folder the walk already holds, renamed out of `root` by a writer
+/// with the service user's rights, lets the next names be looked up, and a last file there be
+/// opened, before [`confine`] refuses it; nothing is read from it. The files inside `root` are
+/// mutable inputs too: such a writer may change one between two reads.
 fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
     let dir = root
         .dir
@@ -1178,7 +1300,7 @@ mod tests {
     /// This repository's layout: the owned root holds a bare repository, the main checkout at
     /// `main/` is one of its linked worktrees, and the lanes sit at `lanes/wt-<name>`.
     fn bare_tree() -> Tree {
-        let t = tree_with(Path::to_path_buf);
+        let mut t = tree_with(Path::to_path_buf);
         fs::create_dir_all(&t.main).unwrap();
         fs::write(
             t.root.join("HEAD"),
@@ -1194,6 +1316,7 @@ mod tests {
         )
         .unwrap();
         t.link(&t.main, &t.admin_root.join("main"));
+        t.config.git_common_dir = Some(t.root.clone());
         t
     }
 
@@ -2411,6 +2534,182 @@ mod tests {
         assert!(t.only_unqualified("ada", &ada));
     }
 
+    #[test]
+    fn an_outside_tree_and_admin_folder_that_name_each_other_are_never_counted_or_read() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let before = t.read("ada", &ada);
+        // An admin folder in the common git folder and a tree no holder is bound to name each
+        // other, as git writes a real registration.
+        let elsewhere = TempDir::new().unwrap();
+        let outside = elsewhere.path().canonicalize().unwrap().join("tree");
+        fs::create_dir_all(&outside).unwrap();
+        t.link(&outside, &t.admin("eve"));
+        let consistent = t.read("ada", &ada);
+        assert_eq!(consistent.worktrees, [ada.clone(), t.main.clone()]);
+        assert_eq!(consistent, before, "metadata nominates no root of its own");
+        // A lookup in the tree would now fail with the system's error, and with the tree gone it
+        // would find nothing: the facts are the same, so it is never looked at.
+        {
+            let _guard = Unreadable::new(&outside);
+            assert_eq!(t.read("ada", &ada), before);
+        }
+        fs::remove_dir_all(&outside).unwrap();
+        assert_eq!(t.read("ada", &ada), before);
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_bare_main_registered_in_another_repository_is_denied() {
+        let mut t = bare_tree();
+        let ada = t.lane("ada");
+        assert!(t.only_unqualified("ada", &ada));
+        // Another repository registers the main checkout, consistently both ways, and its
+        // commondir names that repository: it is not the operator's common git folder.
+        let elsewhere = TempDir::new().unwrap();
+        let other = elsewhere.path().canonicalize().unwrap();
+        fs::write(other.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        t.link(&t.main, &other.join("worktrees").join("main"));
+        let why = t.denied_unread("ada", &ada);
+        assert!(why.contains("no main checkout"), "{why}");
+        assert!(!why.contains(&other.display().to_string()), "{why}");
+        // Without the operator's common git folder a bare layout registers nothing.
+        t.link(&t.main, &t.admin_root.join("main"));
+        assert!(t.only_unqualified("ada", &ada));
+        let common = t.config.git_common_dir.take();
+        let why = t.denied_unread("ada", &ada);
+        assert!(why.contains("git_common_dir"), "{why}");
+        assert!(why.contains("no main checkout"), "{why}");
+        // A setting that names a folder other than a normal layout's own git folder denies too.
+        let mut n = tree();
+        let bo = n.lane("bo");
+        n.config.git_common_dir = common;
+        let why = n.denied_unread("bo", &bo);
+        assert!(why.contains("git_common_dir"), "{why}");
+    }
+
+    #[test]
+    fn a_pointer_to_an_outside_path_reads_alike_whether_that_path_exists() {
+        let elsewhere = TempDir::new().unwrap();
+        let base = elsewhere.path().canonicalize().unwrap();
+        let present = base.join("present");
+        let absent = base.join("absent");
+        // The present folder holds what each pointer would find there: a tree whose .git names
+        // the admin folder, an admin folder naming the lane, and a repository.
+        fs::create_dir_all(present.join("worktrees").join("wt-ada")).unwrap();
+        fs::create_dir_all(present.join("worktrees").join("main")).unwrap();
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let gitdir = t.admin("ada").join("gitdir");
+        let dot_git = ada.join(".git");
+        let real_gitdir = fs::read_to_string(&gitdir).unwrap();
+        let real_dot_git = fs::read_to_string(&dot_git).unwrap();
+        let mut seen = Vec::new();
+        for target in [&present, &absent] {
+            fs::write(
+                present.join(".git"),
+                format!("gitdir: {}\n", t.admin("ada").display()),
+            )
+            .unwrap();
+            fs::write(
+                present.join("worktrees").join("wt-ada").join("gitdir"),
+                format!("{}\n", dot_git.display()),
+            )
+            .unwrap();
+            fs::write(&gitdir, format!("{}\n", target.join(".git").display())).unwrap();
+            let by_gitdir = (t.read("ada", &ada), t.denied("ada", &ada));
+            fs::write(&gitdir, &real_gitdir).unwrap();
+            let admin = target.join("worktrees").join("wt-ada");
+            fs::write(&dot_git, format!("gitdir: {}\n", admin.display())).unwrap();
+            let by_dot_git = (t.read("ada", &ada), t.denied("ada", &ada));
+            fs::write(&dot_git, &real_dot_git).unwrap();
+            assert!(!by_gitdir.0.worktrees.contains(&ada));
+            assert!(!by_dot_git.0.worktrees.contains(&ada));
+            seen.push((by_gitdir, by_dot_git));
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert!(t.only_unqualified("ada", &ada));
+
+        let mut b = bare_tree();
+        let ada = b.lane("ada");
+        let main_git = b.main.join(".git");
+        let commondir = b.admin_root.join("main").join("commondir");
+        let mut seen = Vec::new();
+        for target in [&present, &absent] {
+            let admin = target.join("worktrees").join("main");
+            fs::write(&main_git, format!("gitdir: {}\n", admin.display())).unwrap();
+            let by_main = b.denied_unread("ada", &ada);
+            b.link(&b.main, &b.admin_root.join("main"));
+            fs::write(&commondir, format!("{}\n", target.display())).unwrap();
+            let by_commondir = b.denied_unread("ada", &ada);
+            fs::write(&commondir, "../..\n").unwrap();
+            assert!(!by_main.contains(&base.display().to_string()), "{by_main}");
+            assert!(
+                !by_commondir.contains(&base.display().to_string()),
+                "{by_commondir}"
+            );
+            seen.push((by_main, by_commondir));
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert!(b.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_request_checkout_no_configured_root_names_is_refused_unresolved() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let fixed = |facts: &Facts| {
+            assert_eq!(facts.checkout, None);
+            assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+            assert_eq!(facts.job, Err(NO_WORKTREE.to_string()));
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        };
+        // A link to the holder's checkout resolves to it, yet the request is not the holder's.
+        let alias = t.root.join("ada-alias");
+        std::os::unix::fs::symlink(&ada, &alias).unwrap();
+        fixed(&t.read("ada", &alias));
+        assert!(
+            t.denied("ada", &alias)
+                .contains("is none of the service's checkouts")
+        );
+        // Under a folder that refuses every lookup, a resolution would fail with the system's
+        // error; the facts are the same fixed ones.
+        let locked = t.root.join("locked");
+        fs::create_dir(&locked).unwrap();
+        let hidden = locked.join("ada-alias");
+        std::os::unix::fs::symlink(&ada, &hidden).unwrap();
+        fs::create_dir(locked.join("stray")).unwrap();
+        let _guard = Unreadable::new(&locked);
+        for path in [hidden, locked.join("stray"), locked.join("gone")] {
+            fixed(&t.read("ada", &path));
+            assert!(
+                t.denied("ada", &path)
+                    .contains("is none of the service's checkouts")
+            );
+        }
+        // A spelling with `.` and `..` that names the holder's checkout in memory is the holder's.
+        let dotted = ada.join(".").join("..").join("wt-ada");
+        assert_eq!(t.read("ada", &dotted).checkout, Some(ada.clone()));
+        assert!(t.only_unqualified("ada", &dotted));
+    }
+
+    #[test]
+    fn a_holder_whose_git_file_names_another_holders_admin_folder_is_not_counted() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        fs::write(
+            bo.join(".git"),
+            format!("gitdir: {}\n", t.admin("ada").display()),
+        )
+        .unwrap();
+        let facts = t.read("bo", &bo);
+        assert_eq!(facts.worktrees, [ada.clone(), t.main.clone()]);
+        assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+        assert!(t.denied("bo", &bo).contains("worktree list"));
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
     /// An owned folder holding `root`, the folder files are read from, and room outside it.
     fn rooted() -> (TempDir, PathBuf, PathBuf) {
         let tmp = TempDir::new().unwrap();
@@ -2462,7 +2761,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_to_an_outside_fifo_is_refused_unopened() {
+    fn a_link_to_an_outside_fifo_is_refused() {
         let (_tmp, base, root) = rooted();
         let locked = base.join("locked");
         fs::create_dir(&locked).unwrap();
@@ -2473,10 +2772,11 @@ mod tests {
         let link = root.join("fifo-link");
         std::os::unix::fs::symlink(&fifo, &link).unwrap();
         // The FIFO's folder refuses every lookup, so a read that followed the link out of the root
-        // would fail with the system's permission error instead of the fixed refusal.
+        // would fail with the system's permission error instead of the fixed refusal. This checks
+        // the refusal only, not that no open was tried.
         let _guard = Unreadable::new(&locked);
         assert_eq!(refusal(&link, &root), OUTSIDE);
-        // A FIFO inside the root is refused by its type, also unopened.
+        // A FIFO inside the root is refused by its type.
         let inner = root.join("fifo");
         let name = CString::new(inner.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `name` is NUL-terminated.
