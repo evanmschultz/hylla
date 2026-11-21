@@ -139,6 +139,17 @@
 //! it; and when the owner thread cannot be spawned,
 //! the owner runs inside `start` and blocks the scheduler for the whole build.
 //!
+//! # Children outside a dispatch
+//!
+//! The toolchain probes and `cargo generate-lockfile` run in their own process group, each within
+//! its limit ([`PROBE_LIMIT`], [`LOCKFILE_LIMIT`]), so a hung cargo or rustc cannot hold its
+//! caller. Each reads its child's identity as a dispatch does, and ends clean only when the child
+//! exited, was reaped, left a clean group scan and closed its output. A child past its limit is
+//! sent no signal and left unreaped, as a dispatch's owner sends no signal while it waits for an
+//! exit. Every other end is an error that says `uncertain`, names the pid, process group and start
+//! time, and removes no file; [`is_uncertain`] tells a caller to keep every file such a child may
+//! still use.
+//!
 //! The syscalls go through [`Sys`], so unit tests drive identity mismatches, late exits, scan
 //! failures and an owner that panics with no process at all.
 
@@ -155,7 +166,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -173,6 +184,14 @@ mod spawn;
 pub const PINNED_RELEASE: &str = "1.99.0";
 /// How long the output pipe may stay open after the leader is reaped.
 pub const EOF_BOUND: Duration = Duration::from_secs(5);
+/// How long `cargo generate-lockfile` may run: an offline lock of a dependency-free package takes
+/// seconds, so a cargo still running then is hung.
+pub const LOCKFILE_LIMIT: Duration = Duration::from_secs(120);
+/// How long one toolchain probe may run: a version or sysroot print is immediate, so one still
+/// running then is hung.
+pub const PROBE_LIMIT: Duration = Duration::from_secs(30);
+/// The end of every uncertain error of a bounded child, which [`is_uncertain`] looks for.
+const NO_FILE_REMOVED: &str = "; no file removed";
 
 /// Held reasons, as the end of a run records them.
 pub const NOT_EXITED: &str = "not-exited";
@@ -752,30 +771,208 @@ fn fixture_env(layout: &Layout, tc: Option<&Path>) -> Vec<(&'static str, OsStrin
     env
 }
 
-/// Runs a pre-run probe outside the sandbox and returns its stdout; a failure is an error.
+/// Runs a pre-run probe outside the sandbox, bounded by [`PROBE_LIMIT`], and returns its stdout; a
+/// failure is an error.
 fn probe(
     program: &Path,
     args: &[&str],
     layout: &Layout,
     tc: Option<&Path>,
 ) -> Result<String, String> {
-    let out = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .env_clear()
         .envs(fixture_env(layout, tc))
-        .current_dir(&layout.run)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
-    if !out.status.success() {
+        .current_dir(&layout.run);
+    let what = format!("{} {args:?}", program.display());
+    let out = run_bounded(cmd, &what, PROBE_LIMIT)?;
+    if out.code != 0 {
         return Err(format!(
-            "{} {args:?} failed with {}: {}",
-            program.display(),
-            out.status,
+            "{what} failed with exit code {}: {}",
+            out.code,
             String::from_utf8_lossy(&out.stderr)
         ));
     }
     String::from_utf8(out.stdout).map_err(|_| format!("{} printed no UTF-8", program.display()))
+}
+
+/// What a bounded child left once its end was proven clean.
+struct Bounded {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Runs `cmd` in its own process group with stdin null, and ends clean only when the child exited
+/// within `limit`, was reaped and left a clean group, and its outputs closed within
+/// [`EOF_BOUND`]. Any other end is an uncertain error that names the child and removes nothing.
+fn run_bounded(mut cmd: Command, what: &str, limit: Duration) -> Result<Bounded, String> {
+    let kq = Arc::new(Kqueue::new().map_err(|e| format!("cannot make a kqueue for {what}: {e}"))?);
+    let mut sys = RealSys::new(kq, Arc::new(Decision::default()));
+    // Before the spawn, so a kernel that would reap the child for us refuses with nothing started.
+    check_children_kept(&mut sys)?;
+    cmd.process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run {what}: {e}"))?;
+    // Read from the start, so a full pipe never holds the child.
+    let stdout = drain(child.stdout.take(), "child-stdout");
+    let stderr = drain(child.stderr.take(), "child-stderr");
+    let pid = i32::try_from(child.id()).map_err(|_| {
+        format!(
+            "{what} uncertain: its pid {} is out of range; pgid unproven, start time \
+             unproven{NO_FILE_REMOVED}",
+            child.id()
+        )
+    })?;
+    // The std handle never waits: the raw reap below alone reaps the child.
+    let (code, info) = bounded_end(&mut sys, pid, what, limit)?;
+    let read = |name: &str, rx: mpsc::Receiver<io::Result<Vec<u8>>>| {
+        let reason = match rx.recv_timeout(EOF_BOUND) {
+            Ok(Ok(bytes)) => return Ok(bytes),
+            Ok(Err(e)) => format!("its {name} could not be read: {e}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => format!("its {name} stayed open"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => format!("its {name} reader did not start"),
+        };
+        Err(uncertain(what, &reason, pid, Identity::Proven(info)))
+    };
+    let stdout = read("stdout", stdout)?;
+    let stderr = read("stderr", stderr)?;
+    Ok(Bounded {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
+/// Reads `pipe` to its end on its own thread. The receiver gets the bytes, or is dropped with no
+/// answer when the thread cannot start.
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    name: &str,
+) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        let _ = thread::Builder::new()
+            .name(format!("hq-fixture-{name}"))
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let _ = tx.send(pipe.read_to_end(&mut buf).map(|_| buf));
+            });
+    }
+    rx
+}
+
+/// Waits up to `limit` for child `pid` of a bounded run to exit, then reaps it and scans its group.
+/// Its identity is read as a dispatch reads its child's: its parent is us and its group is its own
+/// pid. Ok, with its exit code and that identity, only when it exited, was reaped, and
+/// [`group_clean`] holds. A timeout sends no signal, as a dispatch's owner sends no signal while it
+/// waits for an exit, and leaves the child unreaped. Every other end is an uncertain error.
+fn bounded_end(
+    sys: &mut dyn Sys,
+    pid: i32,
+    what: &str,
+    limit: Duration,
+) -> Result<(i32, ProcInfo), String> {
+    let own = sys.own_pid();
+    let identity = match sys.proc_info(pid) {
+        Ok(info) if info.ppid == own && info.pgid == pid => Identity::Proven(info),
+        Ok(_) => Identity::Mismatch,
+        Err(_) => Identity::Unreadable,
+    };
+    let mut exited = match sys.watch_exit(pid) {
+        Ok(()) => false,
+        Err(libc::ESRCH) => true,
+        // A blocking reap could wait forever, so the end stays unproven.
+        Err(errno) => {
+            return Err(uncertain(
+                what,
+                &format!("its exit could not be watched (errno {errno})"),
+                pid,
+                identity,
+            ));
+        }
+    };
+    let deadline = Instant::now() + limit;
+    while !exited {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match sys.next_event(Some(left)) {
+            Ok(Some(Event::Exit)) => exited = true,
+            // Nothing posts a cancel or an end of file to this kqueue.
+            Ok(Some(Event::Cancel | Event::Eof)) => {}
+            Ok(None) => {
+                return Err(uncertain(
+                    what,
+                    &format!("it did not exit within {limit:?} and was sent no signal"),
+                    pid,
+                    identity,
+                ));
+            }
+            Err(errno) => {
+                return Err(uncertain(
+                    what,
+                    &format!("its exit watch failed (errno {errno})"),
+                    pid,
+                    identity,
+                ));
+            }
+        }
+    }
+    let code = match sys.reap(pid) {
+        Ok(Wait::Exited(code)) => code,
+        Ok(Wait::NotExited) => {
+            return Err(uncertain(
+                what,
+                "it was reaped but did not exit",
+                pid,
+                identity,
+            ));
+        }
+        Err(errno) => {
+            return Err(uncertain(
+                what,
+                &format!("it could not be reaped (errno {errno})"),
+                pid,
+                identity,
+            ));
+        }
+    };
+    let Identity::Proven(info) = identity else {
+        return Err(uncertain(
+            what,
+            "its parent and group were not proven, so its group was not scanned",
+            pid,
+            identity,
+        ));
+    };
+    if !group_clean(sys, info.pgid) {
+        return Err(uncertain(
+            what,
+            "its process group was not proven clean",
+            pid,
+            identity,
+        ));
+    }
+    Ok((code, info))
+}
+
+/// A bounded child's uncertain end: why, then its pid, process group and start time, so an
+/// operator can find what may still run.
+fn uncertain(what: &str, reason: &str, pid: i32, identity: Identity) -> String {
+    let (pgid, start) = match identity {
+        Identity::Proven(info) => (info.pgid.to_string(), info.start.to_string()),
+        Identity::Mismatch | Identity::Unreadable => ("unproven".into(), "unproven".into()),
+    };
+    format!(
+        "{what} uncertain: {reason}; pid {pid}, pgid {pgid}, start time {start}{NO_FILE_REMOVED}"
+    )
+}
+
+/// Whether `err` carries a bounded child's uncertain end. Such a child may still run in the files
+/// its caller made, so the caller keeps them and reports the child it names.
+pub fn is_uncertain(err: &str) -> bool {
+    err.contains(" uncertain: ") && err.contains(NO_FILE_REMOVED)
 }
 
 /// What the profile is rendered from: the four canonical roots of one fixture.
@@ -1116,18 +1313,17 @@ impl FixtureJob {
     }
 
     /// Writes `PKG/Cargo.lock` with the pinned cargo, outside the sandbox, with cwd `PKG`, once
-    /// both binaries still give their reviewed digests.
+    /// both binaries still give their reviewed digests. The cargo is bounded by
+    /// [`LOCKFILE_LIMIT`]; an end not proven clean is an error that says `uncertain`.
     pub fn generate_lockfile(&self) -> Result<(), String> {
         self.toolchain.check_digests()?;
-        let out = self
-            .unsandboxed(Tool::Cargo, &["generate-lockfile", "--offline"])
-            .current_dir(&self.layout.pkg)
-            .output()
-            .map_err(|e| format!("cannot run cargo generate-lockfile: {e}"))?;
-        if !out.status.success() {
+        let mut cmd = self.unsandboxed(Tool::Cargo, &["generate-lockfile", "--offline"]);
+        cmd.current_dir(&self.layout.pkg);
+        let out = run_bounded(cmd, "cargo generate-lockfile", LOCKFILE_LIMIT)?;
+        if out.code != 0 {
             return Err(format!(
-                "cargo generate-lockfile failed with {}: {}",
-                out.status,
+                "cargo generate-lockfile failed with exit code {}: {}",
+                out.code,
                 String::from_utf8_lossy(&out.stderr)
             ));
         }

@@ -43,7 +43,9 @@
 //! slot claim kept, a release unproven, a scheduler that panicked), the command exits 1, keeps the
 //! fresh folder and the build folder, and names on stderr what remains, with the recovery path. A
 //! clean stop of a run that failed keeps the fresh folder as the failed run's evidence, removes
-//! the build folder and exits 1. A failure before the service started removes what was made.
+//! the build folder and exits 1. A failure before the service started removes what was made,
+//! unless a toolchain probe or the lock file's cargo ended uncertain: that child may still run in
+//! the fresh folder, so the command keeps both folders, names the child and exits 1.
 //!
 //! No signal is handled. An interruption (Ctrl-C, SIGINT) ends the command at once, with no stop
 //! and no cleanup. The fixture build runs in its own process group, so the terminal's SIGINT does
@@ -367,6 +369,9 @@ struct Kept {
 enum Ending {
     /// The service never started, so no run exists; the text says why.
     NotStarted(String),
+    /// The service never started, but a child the preparation ran may still run in the fresh
+    /// folder; the text names it.
+    Uncertain(String),
     /// The service ran and was stopped; each text says why the demo did not pass, none when it did.
     Stopped { failed: Vec<String> },
 }
@@ -547,6 +552,7 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
 fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
     let (service_config, job) = match prepare(config, roots, kept) {
         Ok(prepared) => prepared,
+        Err(e) if fixture_runner::is_uncertain(&e) => return Ending::Uncertain(e),
         Err(e) => return Ending::NotStarted(e),
     };
     let (issuer, credential) = match DemoIssuer::mint() {
@@ -873,6 +879,16 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
             }
             exit::ERROR
         }
+        Ending::Uncertain(why) => {
+            eprintln!("serve-fixture: failed before the service started: {why}");
+            eprintln!(
+                "serve-fixture: kept {fresh}{}, since the child named above may still run in it. \
+                 Leave the folders as they are, and tell orch that child's pid, pgid and start \
+                 time and this folder's path",
+                built_too(&kept)
+            );
+            exit::ERROR
+        }
         Ending::Stopped { failed } if kept.remains.is_empty() => {
             if failed.is_empty() {
                 return match remove_made(&kept, true) {
@@ -905,14 +921,7 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
             for what in &kept.remains {
                 eprintln!("serve-fixture: remains: {what}");
             }
-            let build = if kept.build_folder_made {
-                format!(
-                    " and the build folder {}",
-                    kept.places.build_folder.display()
-                )
-            } else {
-                String::new()
-            };
+            let build = built_too(&kept);
             eprintln!(
                 "serve-fixture: kept {fresh}{build}, since the stop is not confirmed. Leave the \
                  lock and these folders as they are, and tell orch the run ID printed after \
@@ -922,6 +931,18 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
             );
             exit::ERROR
         }
+    }
+}
+
+/// Names the build folder after the fresh folder when this demo made it, for a kept ending.
+fn built_too(kept: &Kept) -> String {
+    if kept.build_folder_made {
+        format!(
+            " and the build folder {}",
+            kept.places.build_folder.display()
+        )
+    } else {
+        String::new()
     }
 }
 

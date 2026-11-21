@@ -51,7 +51,8 @@ use tempfile::TempDir;
 use xtask::heavy_queue::Config;
 use xtask::heavy_queue::config::{personal_tool_state_in, valid_sha256};
 use xtask::heavy_queue::fixture_runner::{
-    CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, sha256_file,
+    CHECK_CARGO_CONFIG, FixtureJob, FixtureRunner, Layout, Tool, check_digest, is_uncertain,
+    sha256_file,
 };
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::lock_slots::{LockSlots, Probe};
@@ -260,6 +261,16 @@ fn package_files(layout: &Layout) -> [PathBuf; 3] {
     ]
 }
 
+/// Fails a test on a preparation error. An uncertain end keeps `tmp` on disk and names it, since
+/// the child the error names may still run in it.
+fn fail_keeping(tmp: TempDir, what: &str, err: &str) -> ! {
+    if is_uncertain(err) {
+        let path = tmp.keep();
+        panic!("{what}: {err}; kept {} on disk", path.display());
+    }
+    panic!("{what}: {err}");
+}
+
 /// Every path under `root`, without following links.
 fn tree(root: &Path) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
@@ -308,11 +319,14 @@ impl Prepared {
         );
         // One level between ROOT and RUN, owned, for the ancestor config test.
         let run = root.join("a").join("run");
-        let mut job = FixtureJob::from_config(config, &root, &run)
-            .unwrap_or_else(|e| panic!("the fixture cannot be prepared: {e}"));
+        let mut job = match FixtureJob::from_config(config, &root, &run) {
+            Ok(job) => job,
+            Err(e) => fail_keeping(tmp, "the fixture cannot be prepared", &e),
+        };
         write_package(job.layout(), body);
-        job.generate_lockfile()
-            .unwrap_or_else(|e| panic!("the lock file cannot be made: {e}"));
+        if let Err(e) = job.generate_lockfile() {
+            fail_keeping(tmp, "the lock file cannot be made", &e);
+        }
         let mut hashes = BTreeMap::new();
         for file in package_files(job.layout()) {
             fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
@@ -857,6 +871,7 @@ fn a_wrong_reviewed_digest_in_the_config_makes_no_job() {
         let run = root.join("a").join("run");
         let err = match FixtureJob::from_config(&config, &root, &run) {
             Ok(_) => panic!("a job was made with the wrong digest for {names}"),
+            Err(e) if is_uncertain(&e) => fail_keeping(tmp, "a probe ended uncertain", &e),
             Err(e) => e,
         };
         assert!(

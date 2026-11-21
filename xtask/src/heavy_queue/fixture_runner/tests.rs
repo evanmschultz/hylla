@@ -48,6 +48,8 @@ struct Fake {
     groups: VecDeque<Group>,
     capacities: Vec<usize>,
     reap: Result<Wait, i32>,
+    /// What adding the exit watch answers.
+    watch: Result<(), i32>,
     kept: Result<bool, i32>,
     kills: Vec<i32>,
     log: Vec<&'static str>,
@@ -73,6 +75,7 @@ impl Fake {
             groups: VecDeque::new(),
             capacities: Vec::new(),
             reap: Ok(Wait::Exited(0)),
+            watch: Ok(()),
             kept: Ok(true),
             kills: Vec::new(),
             log: Vec::new(),
@@ -123,7 +126,7 @@ impl Sys for Fake {
     }
 
     fn watch_exit(&mut self, _pid: i32) -> Result<(), i32> {
-        Ok(())
+        self.watch
     }
 
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32> {
@@ -1335,4 +1338,118 @@ fn a_configured_rustc_that_differs_from_its_reviewed_digest_is_refused_before_an
     names_both_digests(&err, &rustc, &wrong);
     assert!(!root.join("pkg").exists(), "something was made");
     assert!(!root.join("run").exists(), "something was made");
+}
+
+/// The pid, group and start time a bounded child's uncertain end must name.
+fn names_the_child(err: &str) {
+    assert!(err.contains("uncertain"), "{err}");
+    assert!(err.contains(&format!("pid {PID}")), "{err}");
+    assert!(err.contains(&format!("pgid {PID}")), "{err}");
+    assert!(err.contains(&format!("start time {START}")), "{err}");
+}
+
+#[test]
+fn a_bounded_child_that_exits_reaped_with_a_clean_group_ends_clean() {
+    let mut sys = Fake::new(&[EXIT]);
+    sys.reap = Ok(Wait::Exited(101));
+    let (code, identity) = bounded_end(&mut sys, PID, "probe", BOUND).unwrap();
+    assert_eq!(code, 101);
+    assert_eq!(identity, info(SRUN));
+    assert_eq!(sys.log, ["exit-event", "reap"]);
+    assert_eq!(sys.capacities, [SCAN_START]);
+    assert_eq!(sys.blocking_waits, 0);
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn a_bounded_child_past_its_limit_is_uncertain_unsignalled_and_unreaped() {
+    let mut sys = Fake::new(&[]);
+    let err = bounded_end(&mut sys, PID, "probe", BOUND).unwrap_err();
+    names_the_child(&err);
+    assert!(err.contains("did not exit"), "{err}");
+    assert!(sys.kills.is_empty(), "a timeout sent a signal");
+    assert!(!sys.log.contains(&"reap"), "a timeout reaped");
+    assert!(sys.capacities.is_empty(), "a timeout scanned the group");
+    assert_eq!(sys.blocking_waits, 0);
+}
+
+#[test]
+fn a_bounded_child_whose_group_still_runs_is_uncertain() {
+    let mut sys = Fake::new(&[EXIT])
+        .groups(vec![Group::Pids(vec![77])])
+        .infos(77, &[Ok(info(SRUN))]);
+    let err = bounded_end(&mut sys, PID, "probe", BOUND).unwrap_err();
+    names_the_child(&err);
+    assert!(
+        err.contains("its process group was not proven clean"),
+        "{err}"
+    );
+    assert_eq!(sys.log, ["exit-event", "reap"]);
+    assert_eq!(sys.capacities, [SCAN_START], "the group was not scanned");
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn a_bounded_child_gone_before_its_watch_counts_as_exited_and_is_reaped() {
+    let mut sys = Fake::new(&[]);
+    sys.watch = Err(libc::ESRCH);
+    let (code, identity) = bounded_end(&mut sys, PID, "probe", BOUND).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(identity, info(SRUN));
+    assert_eq!(sys.log, ["reap"]);
+    assert_eq!(sys.capacities, [SCAN_START]);
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn a_bounded_child_whose_exit_cannot_be_watched_is_uncertain_and_unreaped() {
+    let mut sys = Fake::new(&[EXIT]);
+    sys.watch = Err(libc::EBADF);
+    let err = bounded_end(&mut sys, PID, "probe", BOUND).unwrap_err();
+    names_the_child(&err);
+    assert!(err.contains("could not be watched"), "{err}");
+    assert!(!sys.log.contains(&"reap"), "an unwatched child was reaped");
+    assert!(
+        sys.capacities.is_empty(),
+        "an unwatched child's group was scanned"
+    );
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn only_a_bounded_childs_uncertain_end_reads_as_uncertain() {
+    let err = bounded_end(&mut Fake::new(&[]), PID, "probe", BOUND).unwrap_err();
+    assert!(
+        is_uncertain(&format!("the fixture cannot be prepared: {err}")),
+        "{err}"
+    );
+    assert!(!is_uncertain(
+        "cargo generate-lockfile failed with exit code 101: no"
+    ));
+    assert!(!is_uncertain(WATCH_UNCERTAIN));
+}
+
+#[test]
+fn a_bounded_child_of_unproven_identity_is_uncertain_and_never_scanned() {
+    let mut sys = Fake::new(&[EXIT]).infos(
+        PID,
+        &[Ok(ProcInfo {
+            ppid: OWN + 1,
+            ..info(SRUN)
+        })],
+    );
+    let err = bounded_end(&mut sys, PID, "probe", BOUND).unwrap_err();
+    assert!(err.contains("uncertain"), "{err}");
+    assert!(err.contains("pgid unproven"), "{err}");
+    assert!(sys.capacities.is_empty(), "an unproven group was scanned");
+    assert!(sys.kills.is_empty());
+}
+
+#[test]
+fn a_bounded_child_reaped_without_an_exit_is_uncertain() {
+    let mut sys = Fake::new(&[EXIT]);
+    sys.reap = Ok(Wait::NotExited);
+    let err = bounded_end(&mut sys, PID, "probe", BOUND).unwrap_err();
+    names_the_child(&err);
+    assert!(sys.capacities.is_empty());
 }
