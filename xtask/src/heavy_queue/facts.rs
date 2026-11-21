@@ -2245,6 +2245,10 @@ fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
 fn read_bounded_within(path: &Path, root: Root<'_>, handles: usize) -> io::Result<Vec<u8>> {
     let dir = resolved(root)?;
     let file = open_inside(path, root, &dir, handles)?;
+    // The handle's own type and link count come first: a file with a second name has a path the
+    // system may report as either name, so checking the path first would let that choice decide
+    // which refusal is given.
+    one_regular_name(&file)?;
     confine(&file, root, &dir)?;
     read_open(file)
 }
@@ -2254,10 +2258,8 @@ fn read_bounded_within(path: &Path, root: Root<'_>, handles: usize) -> io::Resul
 const FILE_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
 
-/// The bytes of the opened `file`, at most [`READ_MAX`] of them, once its handle shows a regular
-/// file with one name only. At most one byte past the cap is read, so a file that grows while it
-/// is read is still refused, never read without end.
-fn read_open(file: File) -> io::Result<Vec<u8>> {
+/// Refuses the opened `file` unless its handle shows a regular file with one name only.
+fn one_regular_name(file: &File) -> io::Result<()> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(not_regular());
@@ -2269,6 +2271,14 @@ fn read_open(file: File) -> io::Result<Vec<u8>> {
             "it has more than one link, so the folder it lies in is not proven",
         ));
     }
+    Ok(())
+}
+
+/// The bytes of the opened `file`, at most [`READ_MAX`] of them, once its handle shows a regular
+/// file with one name only. At most one byte past the cap is read, so a file that grows while it
+/// is read is still refused, never read without end.
+fn read_open(file: File) -> io::Result<Vec<u8>> {
+    one_regular_name(&file)?;
     let mut bytes = Vec::new();
     file.take(READ_MAX + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > READ_MAX {
