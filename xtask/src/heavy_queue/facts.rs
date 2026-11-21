@@ -724,7 +724,8 @@ struct Admin {
 /// refused whole before any of them is opened ([`too_many_admins`]), with no partial set. What
 /// bounds the listing itself is `limits.entries`, counted over entries of every kind: when
 /// `listed` holds more, the scan is refused whole the same way ([`too_many_entries`]). Production
-/// passes [`SCAN_LIMITS`]; a test passes small ones.
+/// passes [`SCAN_LIMITS`]; a test passes small ones. `limits.walk` bounds the folder handles one
+/// read of a holder's `.git` holds at once ([`registered`]), apart from the admin handles above.
 fn registrations<'a>(
     listed: &File,
     common: &Authorized,
@@ -773,7 +774,7 @@ fn registrations<'a>(
             shown,
             folder,
         };
-        match registered(&admin, checkouts)? {
+        match registered(&admin, checkouts, limits.walk)? {
             Some(tree) => entries.push((admin, tree)),
             None => unused.push(admin.folder),
         }
@@ -828,6 +829,17 @@ fn too_many_admins(common: &Authorized, max: usize) -> String {
     )
 }
 
+/// The refusal for a holder's `.git` at `dot_git`, in the operator's configured checkout, whose
+/// read would hold more than `max` folder handles at once. It names that path and the bound, for
+/// the operator alone.
+fn too_deep_dot_git(dot_git: &Path, max: usize) -> String {
+    format!(
+        "{} lies under more than {max} nested folders, the most one read holds open, so no \
+         registration is proven",
+        dot_git.display()
+    )
+}
+
 /// The refusal for a `worktrees` folder, last observed at `shown`, that holds more than `max`
 /// entries of any kind. It names that folder and the bound, for the operator alone.
 fn too_many_entries(shown: &Path, max: usize) -> String {
@@ -871,12 +883,22 @@ fn owner_of(file: &File) -> io::Result<libc::uid_t> {
 /// read from the admin folder's handle ([`read_admin_file`]), names that checkout's `.git`, and
 /// that `.git` file, read from the checkout, names the admin folder back by one of its paths. A
 /// missing `gitdir` registers none. A `gitdir` that names no checkout of the operator's is none,
-/// and nothing it names is looked up. A checkout whose `.git` is missing, unreadable or names
-/// another folder is none. A `gitdir` that cannot be read, a link there among them, is an error
-/// naming only its path inside the common folder.
+/// and nothing it names is looked up. A checkout whose `.git` is missing, unreadable for any
+/// reason but the walk bound below, or names another folder is none. A `gitdir` that cannot be
+/// read, a link there among them, is an error naming only its path inside the common folder.
+///
+/// The checkout's `.git` is read by a walk that holds at most `walk` folder handles at once. A
+/// `.git` the walk refuses by that bound ([`walk_too_deep`]) is not `None` but an error,
+/// [`too_deep_dot_git`], naming only that `.git`'s path in the operator's configured checkout,
+/// so the operator's log tells a refused read from a missing registration. Like every scan error
+/// it refuses the whole scan, so the facts are unreadable for every requester. A requester whose
+/// holder and key pass their syntax checks hears only the fixed unreadable reason: one holder's
+/// `.git` linked into a deep tree denies every well-formed request, the same as one bad admin
+/// entry does.
 fn registered<'a>(
     admin: &Admin,
     checkouts: &[&'a Authorized],
+    walk: usize,
 ) -> Result<Option<&'a Authorized>, String> {
     let admins = &admin.paths;
     let gitdir = admin.shown.join("gitdir");
@@ -897,9 +919,11 @@ fn registered<'a>(
     }) else {
         return Ok(None);
     };
-    let Ok(back) = read_bounded_string(&tree.given.join(".git"), Root::worktree(&tree.given))
-    else {
-        return Ok(None);
+    let dot_git = tree.given.join(".git");
+    let back = match read_bounded_string_within(&dot_git, Root::worktree(&tree.given), walk) {
+        Ok(back) => back,
+        Err(e) if is_walk_too_deep(&e) => return Err(too_deep_dot_git(&dot_git, walk)),
+        Err(_) => return Ok(None),
     };
     let Some(pointer) = back.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
         return Ok(None);
@@ -1299,12 +1323,51 @@ impl<'a> Root<'a> {
 /// Symbolic links one read follows at most, as the system's own `MAXSYMLINKS`.
 const LINKS_MAX: usize = 32;
 
+/// Folder handles one walk ([`Walk`]) holds open at once, its root's handle aside. A walk keeps a
+/// handle on each folder it has walked into below its root, and a relative link adds its target's
+/// names to that stack, so a link into a deeply nested tree inside the root would otherwise hold
+/// one handle per level. A path inside a checkout or the common folder is rarely deeper than tens
+/// of folders, so this bound sits well above real paths and keeps one walk's handles a small,
+/// fixed number. Past it the walk is refused before it opens the next folder ([`walk_too_deep`]).
+/// This bound is separate from [`ADMIN_ENTRIES_MAX`], which counts the admin folder handles one
+/// registration scan holds.
+const WALK_HANDLES_MAX: usize = 64;
+
+/// Why a walk that would hold more than its folder handle bound is refused. The text is fixed and
+/// names no path.
+const WALK_TOO_DEEP: &str = "it lies under more nested folders than one read holds open, so the \
+                             file it names is not proven";
+
+/// The marker an [`io::Error`] carries for a walk refused by its folder handle bound, so callers
+/// tell it apart from a missing or unreadable file ([`is_walk_too_deep`]).
+#[derive(Debug)]
+struct WalkTooDeep;
+
+impl std::fmt::Display for WalkTooDeep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(WALK_TOO_DEEP)
+    }
+}
+
+impl std::error::Error for WalkTooDeep {}
+
+/// The refusal of a walk whose next folder would pass its folder handle bound.
+fn walk_too_deep() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, WalkTooDeep)
+}
+
+/// Whether `e` is the refusal of a walk by its folder handle bound ([`walk_too_deep`]).
+fn is_walk_too_deep(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<WalkTooDeep>())
+}
+
 /// Admin folders one registration scan considers at most ([`registrations`]). A scan holds one
 /// handle per admin folder until its final check, so a writer with the service user's rights could
 /// otherwise make the scan open folders until the process runs out of descriptors and every
 /// request is refused. Above this bound the whole scan is refused before any admin folder is
 /// opened, so the handles alive at once stay at this bound plus the few the scan holds besides
-/// (the main checkout's, the common folder's, `worktrees`, and those one file read opens). Real use
+/// (the main checkout's, the common folder's, `worktrees`, and one walk's handles, at most
+/// [`WALK_HANDLES_MAX`] folders besides its root and the file it opens). Real use
 /// keeps tens of lanes, well under it. The bound is kept small so the scan's handles stay a small
 /// share of the descriptors a process is given and leave room for the service's others. The
 /// process's own limit is not read here: a process started with a limit below this bound plus
@@ -1321,19 +1384,23 @@ const ADMIN_ENTRIES_MAX: usize = 128;
 /// whole.
 const ENTRIES_MAX: usize = 1024;
 
-/// The bounds one registration scan keeps while it lists the `worktrees` folder.
+/// The bounds one registration scan keeps: while it lists the `worktrees` folder, and while it
+/// reads each holder's `.git`.
 #[derive(Clone, Copy, Debug)]
 struct ScanLimits {
     /// Entries of every kind inspected at most.
     entries: usize,
     /// Admin folders kept at most.
     admins: usize,
+    /// Folder handles one walk to a holder's `.git` holds at once, as [`WALK_HANDLES_MAX`].
+    walk: usize,
 }
 
 /// The bounds a production scan keeps.
 const SCAN_LIMITS: ScanLimits = ScanLimits {
     entries: ENTRIES_MAX,
     admins: ADMIN_ENTRIES_MAX,
+    walk: WALK_HANDLES_MAX,
 };
 
 /// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the file lies
@@ -1355,8 +1422,14 @@ const SCAN_LIMITS: ScanLimits = ScanLimits {
 /// opened, before [`confine`] refuses it; nothing is read from it. The files inside `root` are
 /// mutable inputs too: such a writer may change one between two reads.
 fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
+    read_bounded_within(path, root, WALK_HANDLES_MAX)
+}
+
+/// [`read_bounded`] by a walk that holds at most `handles` folder handles at once below its root
+/// ([`WALK_HANDLES_MAX`] in production); a deeper path is refused with [`walk_too_deep`].
+fn read_bounded_within(path: &Path, root: Root<'_>, handles: usize) -> io::Result<Vec<u8>> {
     let dir = resolved(root)?;
-    let file = open_inside(path, root, &dir)?;
+    let file = open_inside(path, root, &dir, handles)?;
     confine(&file, root, &dir)?;
     read_open(file)
 }
@@ -1395,6 +1468,11 @@ fn read_open(file: File) -> io::Result<Vec<u8>> {
 /// [`read_bounded`], as UTF-8 text.
 fn read_bounded_string(path: &Path, root: Root<'_>) -> io::Result<String> {
     utf8(read_bounded(path, root)?)
+}
+
+/// [`read_bounded_within`], as UTF-8 text.
+fn read_bounded_string_within(path: &Path, root: Root<'_>, handles: usize) -> io::Result<String> {
+    utf8(read_bounded_within(path, root, handles)?)
 }
 
 /// `bytes` as UTF-8 text; the error quotes none of them.
@@ -1449,9 +1527,10 @@ fn read_admin_file(folder: &File, name: &str) -> io::Result<String> {
 /// without becoming a controlling terminal.
 ///
 /// A missing name inside `root` is [`ErrorKind::NotFound`]. A path or link that leads out of
-/// `root` gets one fixed refusal, the same whether its target exists, can be read, or not.
-fn open_inside(path: &Path, root: Root<'_>, dir: &Path) -> io::Result<File> {
-    let mut walk = Walk::start(path, root, dir)?;
+/// `root` gets one fixed refusal, the same whether its target exists, can be read, or not. The walk
+/// holds at most `handles` folder handles at once below `dir`.
+fn open_inside(path: &Path, root: Root<'_>, dir: &Path, handles: usize) -> io::Result<File> {
+    let mut walk = Walk::within(path, root, dir, handles)?;
     let Some((name, kind)) = walk.resolve()? else {
         // The path names `root` itself or a folder in it.
         return Err(not_regular());
@@ -1689,6 +1768,10 @@ impl Drop for Stream {
 /// target must lie under `root`, spelled as given or canonical, and restarts from `dir`; a relative
 /// one goes on from the link's own folder. A `..` steps back one folder, and a `..` at `dir`
 /// itself is refused. So every name the walk touches lies inside `root`.
+///
+/// The walk holds its root's handle and at most `handles` folder handles below it at once. A folder
+/// that would pass that bound is refused before it is opened ([`walk_too_deep`]); the handles held
+/// are closed when the walk drops, refused or not.
 struct Walk<'a> {
     root: Root<'a>,
     dir: &'a Path,
@@ -1699,12 +1782,19 @@ struct Walk<'a> {
     pending: Vec<OsString>,
     /// The links followed so far.
     follows: usize,
+    /// Folder handles held in `folders` at most.
+    handles: usize,
 }
 
 impl<'a> Walk<'a> {
     /// A walk of `path` from an open handle on `dir`; a path not under `root` is refused before
-    /// anything is opened.
+    /// anything is opened. It holds at most [`WALK_HANDLES_MAX`] folder handles below `dir`.
     fn start(path: &Path, root: Root<'a>, dir: &'a Path) -> io::Result<Self> {
+        Self::within(path, root, dir, WALK_HANDLES_MAX)
+    }
+
+    /// [`Walk::start`], holding at most `handles` folder handles below `dir` at once.
+    fn within(path: &Path, root: Root<'a>, dir: &'a Path, handles: usize) -> io::Result<Self> {
         let rel = under(path, root, dir).ok_or_else(|| leaves_root(root))?;
         let base = open_root(root, dir)?;
         Ok(Self {
@@ -1714,6 +1804,7 @@ impl<'a> Walk<'a> {
             folders: Vec::new(),
             pending: steps(rel).rev().collect(),
             follows: 0,
+            handles,
         })
     }
 
@@ -1750,6 +1841,10 @@ impl<'a> Walk<'a> {
             }
             if kind != libc::S_IFDIR {
                 return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+            }
+            // Checked before the open, so a refused walk never holds more than its bound.
+            if self.folders.len() >= self.handles {
+                return Err(walk_too_deep());
             }
             let flags = libc::O_RDONLY
                 | libc::O_NOFOLLOW
@@ -3460,6 +3555,7 @@ mod tests {
         ScanLimits {
             entries: ENTRIES_MAX,
             admins,
+            walk: WALK_HANDLES_MAX,
         }
     }
 
@@ -3580,6 +3676,7 @@ mod tests {
         let limits = ScanLimits {
             entries: 8,
             admins: 3,
+            walk: WALK_HANDLES_MAX,
         };
         assert_eq!(listed_names(&common).len(), 3);
         assert_eq!(
@@ -3618,6 +3715,7 @@ mod tests {
         let limits = ScanLimits {
             entries: 16,
             admins: 3,
+            walk: WALK_HANDLES_MAX,
         };
         assert_eq!(
             registered_within(&common, &checkouts, limits),
@@ -3637,6 +3735,7 @@ mod tests {
         let limits = ScanLimits {
             entries: 8,
             admins: 3,
+            walk: WALK_HANDLES_MAX,
         };
         assert_eq!(
             registered_within(&common, &checkouts, limits),
@@ -3664,6 +3763,7 @@ mod tests {
         let limits = ScanLimits {
             entries: 5,
             admins: 2,
+            walk: WALK_HANDLES_MAX,
         };
         let mut both = vec![t.main.clone(), ada.clone()];
         both.sort();
@@ -4305,6 +4405,148 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// The folder handle bound the walk tests inject.
+    const WALK_TEST_HANDLES: usize = 3;
+
+    /// Folders `n` nested `depth` deep under `dir`, made if missing; the deepest one.
+    fn nested_folders(dir: &Path, depth: usize) -> PathBuf {
+        let mut deepest = dir.to_path_buf();
+        for _ in 0..depth {
+            deepest.push("n");
+        }
+        fs::create_dir_all(&deepest).unwrap();
+        deepest
+    }
+
+    /// [`MARKER`] in `f.toml` at the bottom of [`nested_folders`]; the file's path.
+    fn nested_marker(root: &Path, depth: usize) -> PathBuf {
+        let file = nested_folders(root, depth).join("f.toml");
+        fs::write(&file, MARKER).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_walk_at_its_handle_bound_reads_and_one_folder_deeper_is_refused_before_its_open() {
+        let (_tmp, _base, root) = rooted();
+        let bound = WALK_TEST_HANDLES;
+        let at_bound = nested_marker(&root, bound);
+        assert_eq!(
+            read_bounded_within(&at_bound, Root::checkout(&root), bound).unwrap(),
+            MARKER.as_bytes()
+        );
+        let deeper = nested_marker(&root, bound + 1);
+        {
+            // The folder past the bound is locked, so an open of it would fail with the system's
+            // permission error: the fixed refusal shows the walk stopped before that open.
+            let _guard = Unreadable::new(deeper.parent().unwrap());
+            let err = read_bounded_within(&deeper, Root::checkout(&root), bound).unwrap_err();
+            assert!(is_walk_too_deep(&err), "{err}");
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
+            assert_eq!(err.to_string(), WALK_TOO_DEEP);
+        }
+        // Ordinary reads after the refusal succeed: the refused walk left nothing behind.
+        assert_eq!(
+            read_bounded_within(&at_bound, Root::checkout(&root), bound).unwrap(),
+            MARKER.as_bytes()
+        );
+        assert_eq!(
+            read_bounded(&root.join("real.toml"), Root::checkout(&root)).unwrap(),
+            MARKER.as_bytes()
+        );
+        // The production bound reads the deeper file.
+        assert_eq!(
+            read_bounded(&deeper, Root::checkout(&root)).unwrap(),
+            MARKER.as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_relative_link_that_deepens_the_walk_past_its_handle_bound_is_refused() {
+        let (_tmp, _base, root) = rooted();
+        let bound = WALK_TEST_HANDLES;
+        nested_marker(&root, bound);
+        nested_marker(&root, bound + 1);
+        // The walk holds two folder handles at `n/n`; each relative link adds its target below
+        // them.
+        let two = nested_folders(&root, 2);
+        std::os::unix::fs::symlink("n", two.join("one")).unwrap();
+        std::os::unix::fs::symlink("n/n", two.join("two")).unwrap();
+        // A chain of two relative links, neither past the bound alone from `n/n`.
+        std::os::unix::fs::symlink("one/n", two.join("hop")).unwrap();
+        let within = two.join("one").join("f.toml");
+        assert_eq!(
+            read_bounded_within(&within, Root::checkout(&root), bound).unwrap(),
+            MARKER.as_bytes()
+        );
+        for link in ["two", "hop"] {
+            let path = two.join(link).join("f.toml");
+            let err = read_bounded_within(&path, Root::checkout(&root), bound).unwrap_err();
+            assert!(is_walk_too_deep(&err), "{link}: {err}");
+            assert_eq!(err.to_string(), WALK_TOO_DEEP, "{link}");
+            assert_eq!(
+                read_bounded(&path, Root::checkout(&root)).unwrap(),
+                MARKER.as_bytes(),
+                "{link} at the production bound"
+            );
+        }
+    }
+
+    /// The `.git` pointer `pointer` of the checkout `lane`, moved into folders nested `depth`
+    /// deep inside it, with `lane`'s `.git` made a relative link to it.
+    fn deep_dot_git(lane: &Path, pointer: &[u8], depth: usize) {
+        let dot_git = lane.join(".git");
+        fs::remove_file(&dot_git).unwrap();
+        fs::write(nested_folders(lane, depth).join("git"), pointer).unwrap();
+        let target: PathBuf = std::iter::repeat_n("n", depth).chain(["git"]).collect();
+        std::os::unix::fs::symlink(target, &dot_git).unwrap();
+    }
+
+    #[test]
+    fn a_holders_dot_git_past_the_walk_bound_refuses_the_scan_apart_from_no_registration() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bo).unwrap()];
+        let bound = WALK_TEST_HANDLES;
+        let limits = ScanLimits {
+            entries: ENTRIES_MAX,
+            admins: ADMIN_ENTRIES_MAX,
+            walk: bound,
+        };
+        let dot_git = ada.join(".git");
+        let pointer = fs::read(&dot_git).unwrap();
+        // At the bound, the linked `.git` registers as a plain one does.
+        deep_dot_git(&ada, &pointer, bound);
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Ok(vec![ada.clone(), bo.clone()])
+        );
+        // One folder deeper, the scan is refused with a reason that names ada's `.git` only.
+        deep_dot_git(&ada, &pointer, bound + 1);
+        let why = too_deep_dot_git(&dot_git, bound);
+        assert_eq!(
+            registered_within(&common, &checkouts, limits),
+            Err(why.clone())
+        );
+        assert!(why.contains(&dot_git.display().to_string()), "{why}");
+        assert!(
+            why.contains(&format!("more than {bound} nested folders")),
+            "{why}"
+        );
+        // The production bound registers both.
+        assert_eq!(
+            registered_within(&common, &checkouts, SCAN_LIMITS),
+            Ok(vec![ada.clone(), bo.clone()])
+        );
+        // A missing `.git` is still no registration, not a refusal.
+        fs::remove_file(bo.join(".git")).unwrap();
+        assert_eq!(
+            registered_within(&common, &checkouts, SCAN_LIMITS),
+            Ok(vec![ada])
+        );
     }
 
     /// Every pairing of a marker or config file outside the checkout being there or not with its
