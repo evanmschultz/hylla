@@ -70,8 +70,9 @@
 //!
 //! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's
 //! files from the checkout, the main checkout's from the main checkout, a worktree admin folder's
-//! from the repository's common git folder and a worktree's `.git` file from that worktree. A path
-//! is walked one name at a time from an open handle on that folder, and a symbolic link is
+//! `gitdir` and `commondir` from the handle on the common git folder's `worktrees` that was
+//! listed, never by path (a link at either is refused unread), and a worktree's `.git` file from
+//! that worktree. Any other path is walked one name at a time from an open handle on that folder, and a symbolic link is
 //! resolved from its own text, so in a tree that stays still, a link that leads out of the folder
 //! is refused before anything outside is opened or looked up. The opened handle's own path is
 //! checked too, and a file with a second name is refused, so neither a symbolic nor a hard link
@@ -117,12 +118,12 @@
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
 //! service exists, so only tests construct it.
 
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -525,7 +526,13 @@ fn pointed(bases: &[PathBuf], text: &str) -> Vec<PathBuf> {
 /// and each handle must stand at the canonical path it was selected for ([`child_inside`]). The
 /// admin folders are listed from the `worktrees` handle itself ([`folders_in`]). A `.git` or
 /// `worktrees` that is a link is refused, so a folder outside the roots never becomes the common
-/// folder or its list, and the refusal reaches only the operator's audit log.
+/// folder or its list, and the refusal reaches only the operator's audit log. Each admin folder is
+/// opened from that same `worktrees` handle, and its `gitdir` and `commondir` are read from the
+/// admin folder's own handle ([`registrations`], [`read_admin_file`]): the files read are those
+/// of the very folder that was listed, even after a rename moves it, never those of whatever stands
+/// at its path by then. The common folder's own handle is still acquired by its path, so a folder
+/// above it swapped for a link at that moment opens an outside folder before the handle check
+/// ([`open_root`]) refuses it.
 ///
 /// Limit: the metadata inside the operator's roots is a mutable input. Whoever writes there as the
 /// same user can still register a holder's checkout or drop one, though never add a root.
@@ -618,49 +625,96 @@ fn worktrees(
         Some(folder) => folders_in(folder)
             .map_err(|e| format!("{} cannot be read ({e})", admin_root.display()))?,
     };
+    // Each admin folder is opened from the listed handle and its files are read from the admin
+    // folder's handle, so names and contents come from one folder.
+    let entries = match &admin_folder {
+        None => Vec::new(),
+        Some(folder) => registrations(folder, &names, &common, &checkouts)?,
+    };
     let mut main_admin = None;
-    for name in names {
-        let admins = common.joined(Path::new("worktrees").join(name));
-        // Each admin folder's files are read by [`read_bounded`] under the common folder: that
-        // walk starts from a handle it holds to the same check, at the canonical path selected
-        // above, and confines the file it opens to that folder.
-        let Some(tree) = registered(&admins, &common, &checkouts)? else {
-            continue;
-        };
+    for (admin, tree) in entries {
         // A holder bound to the main checkout's path is the main checkout here too.
         if bare && tree.canonical == main.canonical {
-            main_admin = Some(admins);
+            main_admin = Some(admin);
         }
         found.push(tree.canonical.clone());
     }
     if bare {
-        let Some(admins) = main_admin else {
+        let Some(admin) = main_admin else {
             return Err(no_main(format!(
                 "{} names no worktree at {}",
                 admin_root.display(),
                 main.given.display()
             )));
         };
-        check_commondir(&admins, &common).map_err(no_main)?;
+        check_commondir(&admin, &common).map_err(no_main)?;
     }
     found.sort();
     found.dedup();
     Ok(found)
 }
 
-/// The checkout among `checkouts` that the admin folder `admins` (both spellings) registers:
-/// its `gitdir`, read from the common folder, names that checkout's `.git`, and that `.git` file,
-/// read from the checkout, names the admin folder back. A `gitdir` that names no checkout of the
-/// operator's is none, and nothing it names is looked up. A checkout whose `.git` is missing,
-/// unreadable or names another folder is none. An admin folder whose `gitdir` cannot be read from
-/// the common folder is an error.
-fn registered<'a>(
-    admins: &[PathBuf; 2],
+/// One admin folder of the listed `worktrees`, held by its handle.
+#[derive(Debug)]
+struct Admin {
+    /// Its path in both spellings of the common folder, as metadata names it.
+    paths: [PathBuf; 2],
+    folder: File,
+}
+
+/// The admin folders `names` of the `worktrees` folder `listed` holds, each with the checkout
+/// among `checkouts` it registers ([`registered`]); an entry that registers none is left out.
+///
+/// Each admin folder is opened from `listed` itself, without following a link, and kept only when
+/// its handle stands in the folder `listed` stands in at that moment ([`child_inside`]). Its files
+/// are then read from that admin handle, so they are the files of the folder that was listed,
+/// wherever a rename has since put it, and never those of whatever now stands at its path. A name
+/// gone since the listing is skipped; anything else there but a folder is an error naming the
+/// entry's path inside the common folder.
+fn registrations<'a>(
+    listed: &File,
+    names: &[OsString],
     common: &Authorized,
     checkouts: &[&'a Authorized],
+) -> Result<Vec<(Admin, &'a Authorized)>, String> {
+    let root = Root::common(&common.canonical);
+    let listed_at = opened_path(listed).map_err(|e| {
+        format!(
+            "{} cannot be read ({e})",
+            common.canonical.join("worktrees").display()
+        )
+    })?;
+    let mut entries = Vec::new();
+    for name in names {
+        let paths = common.joined(Path::new("worktrees").join(name));
+        let folder = match child_inside(listed, &listed_at, root, name) {
+            Ok(Child::Folder(folder)) => folder,
+            Ok(_) => return Err(format!("{} is not a folder", paths[1].display())),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{} cannot be read ({e})", paths[1].display())),
+        };
+        let admin = Admin { paths, folder };
+        if let Some(tree) = registered(&admin, checkouts)? {
+            entries.push((admin, tree));
+        }
+    }
+    Ok(entries)
+}
+
+/// The checkout among `checkouts` that the held admin folder `admin` registers: its `gitdir`,
+/// read from the admin folder's handle ([`read_admin_file`]), names that checkout's `.git`, and
+/// that `.git` file, read from the checkout, names the admin folder back by one of its paths. A
+/// missing `gitdir` registers none. A `gitdir` that names no checkout of the operator's is none,
+/// and nothing it names is looked up. A checkout whose `.git` is missing, unreadable or names
+/// another folder is none. A `gitdir` that cannot be read, a link there among them, is an error
+/// naming only its path inside the common folder.
+fn registered<'a>(
+    admin: &Admin,
+    checkouts: &[&'a Authorized],
 ) -> Result<Option<&'a Authorized>, String> {
+    let admins = &admin.paths;
     let gitdir = admins[1].join("gitdir");
-    let text = match read_bounded_string(&gitdir, Root::common(&common.canonical)) {
+    let text = match read_admin_file(&admin.folder, "gitdir") {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} cannot be read ({e})", gitdir.display())),
@@ -686,11 +740,13 @@ fn registered<'a>(
         .then_some(tree))
 }
 
-/// The main checkout's admin folder `admins` (both spellings) has a `commondir` that names the
-/// common folder, compared in memory. The reason names the file, never its text.
-fn check_commondir(admins: &[PathBuf; 2], common: &Authorized) -> Result<(), String> {
+/// The main checkout's held admin folder `admin` has a `commondir`, read from its handle
+/// ([`read_admin_file`]), that names the common folder, compared in memory. The reason names the
+/// file, never its text.
+fn check_commondir(admin: &Admin, common: &Authorized) -> Result<(), String> {
+    let admins = &admin.paths;
     let file = admins[1].join("commondir");
-    let text = match read_bounded_string(&file, Root::common(&common.canonical)) {
+    let text = match read_admin_file(&admin.folder, "commondir") {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(format!("{} is missing", file.display()));
@@ -1089,6 +1145,18 @@ fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
     let dir = resolved(root)?;
     let file = open_inside(path, root, &dir)?;
     confine(&file, root, &dir)?;
+    read_open(file)
+}
+
+/// The flags every file is opened with: never through a link at its last name, without blocking
+/// on a FIFO and without becoming a controlling terminal.
+const FILE_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+
+/// The bytes of the opened `file`, at most [`READ_MAX`] of them, once its handle shows a regular
+/// file with one name only. At most one byte past the cap is read, so a file that grows while it
+/// is read is still refused, never read without end.
+fn read_open(file: File) -> io::Result<Vec<u8>> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(not_regular());
@@ -1113,8 +1181,54 @@ fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
 
 /// [`read_bounded`], as UTF-8 text.
 fn read_bounded_string(path: &Path, root: Root<'_>) -> io::Result<String> {
-    String::from_utf8(read_bounded(path, root)?)
+    utf8(read_bounded(path, root)?)
+}
+
+/// `bytes` as UTF-8 text; the error quotes none of them.
+fn utf8(bytes: Vec<u8>) -> io::Result<String> {
+    String::from_utf8(bytes)
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+}
+
+/// Why a link at an admin folder's `gitdir` or `commondir` is refused. The text is fixed, so it
+/// names neither the link's target nor anything there; it reaches only the operator's audit log.
+const LINKED_METADATA: &str =
+    "it is a link, and git writes its registration files as regular files, so it is refused unread";
+
+/// The refusal of a link at an admin folder's registration file ([`LINKED_METADATA`]).
+fn linked_metadata() -> io::Error {
+    io::Error::new(ErrorKind::PermissionDenied, LINKED_METADATA)
+}
+
+/// The text of the registration file `name` (`gitdir` or `commondir`) directly in the admin
+/// folder `folder` holds, never looked up by path.
+///
+/// It is looked at from the handle without following a link and must be a regular file there; a
+/// link is refused with [`LINKED_METADATA`], since git never writes one, whether its target lies
+/// inside the common folder or not. It is then opened from the same handle with [`FILE_FLAGS`] and
+/// read by [`read_open`]: a regular file, one name only, at most [`READ_MAX`] bytes. A missing
+/// file is [`ErrorKind::NotFound`].
+fn read_admin_file(folder: &File, name: &str) -> io::Result<String> {
+    let c_name = CString::new(name)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+    match kind_at(folder.as_raw_fd(), &c_name)? {
+        libc::S_IFREG => {}
+        libc::S_IFLNK => {
+            return Err(linked_metadata());
+        }
+        _ => return Err(not_regular()),
+    }
+    // A link put there after the look is refused by `O_NOFOLLOW`, and worded as the link it is.
+    let file = File::from(
+        open_at(folder.as_raw_fd(), &c_name, FILE_FLAGS).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                linked_metadata()
+            } else {
+                e
+            }
+        })?,
+    );
+    utf8(read_open(file)?)
 }
 
 /// Opens the regular file at `path` by a walk that never leaves `dir`, the canonical `root`
@@ -1132,9 +1246,7 @@ fn open_inside(path: &Path, root: Root<'_>, dir: &Path) -> io::Result<File> {
     if kind != libc::S_IFREG {
         return Err(not_regular());
     }
-    let flags =
-        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
-    Ok(File::from(open_at(walk.at(), &name, flags)?))
+    Ok(File::from(open_at(walk.at(), &name, FILE_FLAGS)?))
 }
 
 /// What stands at a path's last name, as [`kind_inside`] reports it.
@@ -1248,17 +1360,18 @@ enum Child {
 /// without following a link. A folder is opened from `at` with `O_NOFOLLOW` and kept only when
 /// the path the system holds for its handle is `at_path/name`, the same check as a root's
 /// ([`open_root`]). A missing name is [`ErrorKind::NotFound`].
-fn child_inside(at: &File, at_path: &Path, root: Root<'_>, name: &str) -> io::Result<Child> {
-    let c_name = CString::new(name)
+fn child_inside(
+    at: &File,
+    at_path: &Path,
+    root: Root<'_>,
+    name: impl AsRef<OsStr>,
+) -> io::Result<Child> {
+    let name = name.as_ref();
+    let c_name = CString::new(name.as_bytes())
         .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
     match kind_at(at.as_raw_fd(), &c_name)? {
         libc::S_IFDIR => {
-            let flags = libc::O_RDONLY
-                | libc::O_NOFOLLOW
-                | libc::O_CLOEXEC
-                | libc::O_NONBLOCK
-                | libc::O_NOCTTY
-                | libc::O_DIRECTORY;
+            let flags = FILE_FLAGS | libc::O_DIRECTORY;
             let folder = File::from(open_at(at.as_raw_fd(), &c_name, flags)?);
             if opened_path(&folder)? != at_path.join(name) {
                 return Err(leaves_root(root));
@@ -2888,20 +3001,71 @@ mod tests {
         let mut t = tree();
         let ada = t.lane("ada");
         let gitdir = t.admin("ada").join("gitdir");
-        // The outside file names the lane as the real one does, so only the confinement refuses it.
+        // The outside file names the lane as the real one does, so only the link itself is refused.
         let outside = t.root.join("outside-gitdir");
         fs::write(&outside, format!("{}\n", ada.join(".git").display())).unwrap();
         fs::remove_file(&gitdir).unwrap();
         std::os::unix::fs::symlink(&outside, &gitdir).unwrap();
         let facts = t.read("ada", &ada);
         let why = facts.unreadable.join("; ");
-        assert!(
-            why.contains("resolves outside the repository's common git folder"),
-            "{why}"
-        );
+        assert!(why.contains(LINKED_METADATA), "{why}");
         assert!(why.contains(&gitdir.display().to_string()), "{why}");
         let detail = t.denied_unread("ada", &ada);
         assert!(!detail.contains("outside-gitdir"), "{detail}");
+    }
+
+    #[test]
+    fn a_worktree_gitdir_linked_inside_the_common_git_folder_is_refused_to_the_operator_alone() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let gitdir = t.admin("ada").join("gitdir");
+        // The linked file lies in the common git folder and names the lane as the real one does,
+        // so only the link itself is refused.
+        let inside = t.main.join(".git").join("copied-gitdir");
+        fs::write(&inside, format!("{}\n", ada.join(".git").display())).unwrap();
+        fs::remove_file(&gitdir).unwrap();
+        std::os::unix::fs::symlink(&inside, &gitdir).unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(!facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        let why = facts.unreadable.join("; ");
+        assert!(why.contains(LINKED_METADATA), "{why}");
+        assert!(why.contains(&gitdir.display().to_string()), "{why}");
+        let detail = t.denied_unread("ada", &ada);
+        assert!(!detail.contains("copied-gitdir"), "{detail}");
+        let told = t.denied("ada", &ada);
+        assert!(!told.contains(&gitdir.display().to_string()), "{told}");
+        fs::remove_file(&gitdir).unwrap();
+        fs::rename(&inside, &gitdir).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_worktree_gitdir_over_the_read_cap_or_with_a_second_name_is_refused_to_the_operator() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let gitdir = t.admin("ada").join("gitdir");
+        let real = fs::read(&gitdir).unwrap();
+        let mut over = real.clone();
+        over.resize(READ_MAX as usize + 1, b'\n');
+        fs::write(&gitdir, &over).unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(!facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        let why = facts.unreadable.join("; ");
+        assert!(why.contains("longer than"), "{why}");
+        assert!(why.contains(&gitdir.display().to_string()), "{why}");
+        fs::write(&gitdir, &real).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
+        // A second name, even inside the common git folder, proves no folder the file lies in.
+        let second = t.main.join(".git").join("second-gitdir");
+        fs::hard_link(&gitdir, &second).unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(!facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        let why = facts.unreadable.join("; ");
+        assert!(why.contains("more than one link"), "{why}");
+        assert!(why.contains(&gitdir.display().to_string()), "{why}");
+        assert!(!why.contains("second-gitdir"), "{why}");
+        fs::remove_file(&second).unwrap();
+        assert!(t.only_unqualified("ada", &ada));
     }
 
     #[test]
@@ -2909,7 +3073,7 @@ mod tests {
         let mut t = bare_tree();
         let ada = t.lane("ada");
         let commondir = t.admin_root.join("main").join("commondir");
-        // The outside file says what the real one says, so only the confinement refuses it.
+        // The outside file says what the real one says, so only the link itself is refused.
         let elsewhere = TempDir::new().unwrap();
         let outside = elsewhere.path().join("commondir");
         fs::write(&outside, "../..\n").unwrap();
@@ -2917,10 +3081,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &commondir).unwrap();
         // The operator's detail names the file; the requester's reason names no path.
         let detail = t.denied_unread("ada", &ada);
-        assert!(
-            detail.contains("resolves outside the repository's common git folder"),
-            "{detail}"
-        );
+        assert!(detail.contains(LINKED_METADATA), "{detail}");
         assert!(
             detail.contains(&commondir.display().to_string()),
             "{detail}"
@@ -3037,6 +3198,97 @@ mod tests {
             child_inside(&handle, &common, root, "worktrees").unwrap(),
             Child::Other
         ));
+    }
+
+    #[test]
+    fn admin_files_are_read_from_the_listed_folder_after_another_folder_takes_its_path() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bob = t.lane("bob");
+        // bob's admin entry goes, so only ada's is listed.
+        fs::remove_dir_all(t.admin("bob")).unwrap();
+        let common = Authorized::of(&t.main.join(".git")).unwrap();
+        let checkouts = [Authorized::of(&ada).unwrap(), Authorized::of(&bob).unwrap()];
+        let checkouts: Vec<&Authorized> = checkouts.iter().collect();
+        let root = Root::common(&common.canonical);
+        let handle = open_root(root, &common.canonical).unwrap();
+        let Child::Folder(listed) =
+            child_inside(&handle, &common.canonical, root, "worktrees").unwrap()
+        else {
+            panic!("worktrees is a folder");
+        };
+        let names = folders_in(&listed).unwrap();
+        assert_eq!(names, [OsString::from("wt-ada")]);
+        // In a fixed order, no race: the listed folder moves away, and a real folder at its path
+        // holds an entry of the same name that registers bob both ways instead.
+        fs::rename(&t.admin_root, t.main.join(".git").join("moved")).unwrap();
+        let swapped = t.admin("ada");
+        fs::create_dir_all(&swapped).unwrap();
+        fs::write(
+            swapped.join("gitdir"),
+            format!("{}\n", bob.join(".git").display()),
+        )
+        .unwrap();
+        fs::write(swapped.join("commondir"), "../..\n").unwrap();
+        fs::write(bob.join(".git"), format!("gitdir: {}\n", swapped.display())).unwrap();
+        let held: Vec<PathBuf> = registrations(&listed, &names, &common, &checkouts)
+            .unwrap()
+            .into_iter()
+            .map(|(_, tree)| tree.canonical.clone())
+            .collect();
+        assert_eq!(
+            held,
+            std::slice::from_ref(&ada),
+            "the listed folder's own gitdir names ada"
+        );
+        // Read afresh by path, the new folder alone registers bob, so the result above came from
+        // the folder that was listed.
+        assert_eq!(t.read("bob", &bob).worktrees, [bob.clone(), t.main.clone()]);
+    }
+
+    #[test]
+    fn a_bare_layouts_commondir_is_read_from_the_listed_main_admin_folder_after_another_takes_its_path()
+     {
+        let mut t = bare_tree();
+        let ada = t.lane("ada");
+        let common = Authorized::of(&t.root).unwrap();
+        let main = Authorized::of(&t.main).unwrap();
+        let checkouts = [&main];
+        let root = Root::common(&common.canonical);
+        let handle = open_root(root, &common.canonical).unwrap();
+        let Child::Folder(listed) =
+            child_inside(&handle, &common.canonical, root, "worktrees").unwrap()
+        else {
+            panic!("worktrees is a folder");
+        };
+        let names = folders_in(&listed).unwrap();
+        assert!(names.contains(&OsString::from("main")), "{names:?}");
+        // In a fixed order, no race: the listed folder moves away, and a real folder at its path
+        // holds a main admin entry that registers the main checkout but names another repository.
+        fs::rename(&t.admin_root, t.root.join("moved")).unwrap();
+        fs::create_dir_all(t.root.join("other")).unwrap();
+        let swapped = t.admin_root.join("main");
+        fs::create_dir_all(&swapped).unwrap();
+        fs::write(
+            swapped.join("gitdir"),
+            format!("{}\n", t.main.join(".git").display()),
+        )
+        .unwrap();
+        fs::write(swapped.join("commondir"), "../../other\n").unwrap();
+        let entries = registrations(&listed, &names, &common, &checkouts).unwrap();
+        let (admin, _) = entries
+            .iter()
+            .find(|(_, tree)| tree.canonical == main.canonical)
+            .expect("the listed folder registers the main checkout");
+        assert_eq!(
+            check_commondir(admin, &common),
+            Ok(()),
+            "the listed folder's own commondir names the common folder"
+        );
+        // Read afresh by path, the new folder's commondir names another repository, so the result
+        // above came from the folder that was listed.
+        let why = t.denied_unread("ada", &ada);
+        assert!(why.contains("no main checkout"), "{why}");
     }
 
     #[test]
