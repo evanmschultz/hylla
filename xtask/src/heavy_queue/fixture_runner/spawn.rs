@@ -720,11 +720,9 @@ mod tests {
         assert!(exited_zero(status), "status {status:#x}");
     }
 
-    // SIGPIPE's disposition in the child is not measured here. Reading a child's ignored-signal
-    // set without signalling it needs `kinfo_proc` (`kp_proc.p_sigignore`) through
-    // `sysctl(KERN_PROC_PID)`. The pinned libc does not declare `kinfo_proc` or `extern_proc` for
-    // Apple (docs.rs for 0.2.186 on x86_64-apple-darwin has no page for either), `proc_bsdinfo`
-    // and `proc_taskallinfo` carry no signal set, and the struct is not declared by hand here.
+    // SIGPIPE's disposition in the child is source-reviewed (`Attrs::job` sets `SETSIGDEF` for
+    // it), not measured at run time: no test here induces SIGPIPE, and `proc_bsdinfo` carries no
+    // signal set. Whether the pinned libc declares a struct that does is not established here.
 
     /// Direct helper: calls `spawn_in` itself, not a run through the service's `launch()`.
     #[test]
