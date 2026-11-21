@@ -54,10 +54,12 @@
 //!
 //! Every file is read only from the folder it is authorized under ([`Root`]): the checkout's
 //! files from the checkout, the main checkout's from the main checkout, a worktree admin folder's
-//! from the repository's common git folder and a worktree's `.git` file from that worktree. The
-//! opened handle's own path is checked, and a file with a second name is refused, so neither a
-//! symbolic nor a hard link leads out of that folder, and no line of the file it leads to reaches
-//! a reason. The checkout's files are read only once git names the checkout a worktree. An input
+//! from the repository's common git folder and a worktree's `.git` file from that worktree. A path
+//! is walked one name at a time from an open handle on that folder, and a symbolic link is
+//! resolved from its own text, so a link that leads out of the folder is refused before anything
+//! outside is opened or looked up. The opened handle's own path is checked too, and a file with a
+//! second name is refused, so neither a symbolic nor a hard link leads out of that folder, and no
+//! line of the file it leads to reaches a reason. The checkout's files are read only once git names the checkout a worktree. An input
 //! outside the checkout that the reader cannot read, or a run's owned folder it cannot prove
 //! fresh, reaches only the operator's audit log, since its path lies outside the checkout; the
 //! requester hears a fixed reason.
@@ -76,13 +78,14 @@
 //! Nothing reachable from a live socket builds this reader: `heavy serve` refuses before any
 //! service exists, so only tests construct it.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
-use std::os::fd::AsRawFd;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::config::Config;
 use super::request::{
@@ -823,25 +826,35 @@ impl<'a> Root<'a> {
     }
 }
 
-/// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the opened file
-/// lies inside `root` and has no other name. The open does not block, and the opened handle is
-/// checked, so a FIFO, a device or a folder in a file's place is refused at once, never waited
-/// on, and a link that leads out of `root` is refused before a byte is read. At most one byte
-/// past the cap is read, so a file that grows while it is read is still refused, never read
-/// without end.
+/// Symbolic links one read follows at most, as the system's own `MAXSYMLINKS`.
+const LINKS_MAX: usize = 32;
+
+/// The bytes of the regular file at `path`, at most [`READ_MAX`] of them, once the file lies
+/// inside `root` and has no other name.
+///
+/// Confinement comes before any open. The path is walked from an open handle on the canonical
+/// `root`, one name at a time, and the system follows no link on the way ([`open_inside`]). A
+/// link is resolved from its own text, so a link that leads out of `root` is refused before
+/// anything outside is opened or looked up, and the refusal is the same whether its target exists
+/// or not. The last name must be a regular file before it is opened, so a FIFO or a device is
+/// refused unopened. The opened handle is checked again: a regular file, one name only, and a
+/// path the system holds inside `root` ([`confine`]). At most one byte past the cap is read, so
+/// a file that grows while it is read is still refused, never read without end.
+///
+/// Limit: the files and links inside `root` are mutable inputs owned by the same user as the
+/// service. A writer with that user's rights may change a file between two reads, or swap a link
+/// inside `root` while it is walked. That is a mutable-input limit, not a confinement gap: every
+/// name the walk opens is still inside `root`, and the handle check still holds.
 fn read_bounded(path: &Path, root: Root<'_>) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)?;
-    // Confined first, so a refusal says nothing of what lies outside `root`.
-    confine(&file, root)?;
+    let dir = root
+        .dir
+        .canonicalize()
+        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))?;
+    let file = open_inside(path, root, &dir)?;
+    confine(&file, root, &dir)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
+        return Err(not_regular());
     }
     // The handle's path is one of the file's names; a second name may lie outside `root`.
     if meta.nlink() != 1 {
@@ -867,24 +880,191 @@ fn read_bounded_string(path: &Path, root: Root<'_>) -> io::Result<String> {
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
 }
 
-/// Refuses `file` unless the path the system holds for the open handle lies inside the canonical
-/// `root`. The check is on the handle, so nothing can swap the file between check and read. The
-/// refusal names only the rule, never the path the file resolved to or its bytes.
-fn confine(file: &File, root: Root<'_>) -> io::Result<()> {
-    let dir = root
-        .dir
-        .canonicalize()
-        .map_err(|e| io::Error::other(format!("{} cannot be resolved ({e})", root.name)))?;
-    if opened_path(file)?.starts_with(&dir) {
-        return Ok(());
+/// Opens the regular file at `path` by a walk that never leaves `dir`, the canonical `root`.
+///
+/// `path` must lie lexically under `root`, spelled as given or canonical. The walk starts from
+/// an open handle on `dir` and opens each name with `O_NOFOLLOW` through `openat`. Each name is
+/// looked at first without following it. A folder is opened and walked into. A link is read and
+/// its target replaces it in the walk: an absolute target must lie under `root`, spelled as given
+/// or canonical, and restarts from `dir`; a relative one goes on from the link's own folder. A
+/// `..` steps back one folder, and a `..` at `dir` itself is refused. So every name the walk
+/// touches lies inside `root`. The last name must be a regular file before it is opened, without
+/// blocking and without becoming a controlling terminal.
+///
+/// A missing name inside `root` is [`ErrorKind::NotFound`]. A path or link that leads out of
+/// `root` gets one fixed refusal, the same whether its target exists, can be read, or not.
+fn open_inside(path: &Path, root: Root<'_>, dir: &Path) -> io::Result<File> {
+    let rel = under(path, root, dir).ok_or_else(|| leaves_root(root))?;
+    let base = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir)?;
+    // A folder above `root` swapped for a link after `dir` was resolved would move the whole walk
+    // outside; the handle must name `dir` itself before any name is looked up from it.
+    if opened_path(&base)? != dir {
+        return Err(leaves_root(root));
     }
-    Err(io::Error::new(
+    // The names still to walk, the next one last.
+    let mut pending: Vec<OsString> = steps(rel).rev().collect();
+    // The folders walked into below `dir`, the current one last.
+    let mut folders: Vec<OwnedFd> = Vec::new();
+    let mut follows = 0;
+    loop {
+        let at = folders
+            .last()
+            .map_or_else(|| base.as_raw_fd(), AsRawFd::as_raw_fd);
+        let Some(name) = pending.pop() else {
+            // The path names `root` itself or a folder in it.
+            return Err(not_regular());
+        };
+        if name == ".." {
+            if folders.pop().is_none() {
+                return Err(leaves_root(root));
+            }
+            continue;
+        }
+        let name = CString::new(name.into_vec())
+            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "a name holds a NUL byte"))?;
+        let kind = kind_at(at, &name)?;
+        if kind == libc::S_IFLNK {
+            follows += 1;
+            if follows > LINKS_MAX {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "it passes more than {LINKS_MAX} symbolic links, so the file it names is \
+                         not proven"
+                    ),
+                ));
+            }
+            let target = link_at(at, &name)?;
+            // The system resolves an empty link target to no file at all.
+            if target.as_os_str().is_empty() {
+                return Err(io::Error::from_raw_os_error(libc::ENOENT));
+            }
+            if target.is_absolute() {
+                let rel = under(&target, root, dir).ok_or_else(|| leaves_root(root))?;
+                pending.extend(steps(rel).rev());
+                folders.clear();
+            } else {
+                pending.extend(steps(&target).rev());
+            }
+            continue;
+        }
+        let last = pending.is_empty();
+        if last && kind != libc::S_IFREG {
+            return Err(not_regular());
+        }
+        if !last && kind != libc::S_IFDIR {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+        let mut flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+        if !last {
+            flags |= libc::O_DIRECTORY;
+        }
+        let fd = open_at(at, &name, flags)?;
+        if last {
+            return Ok(File::from(fd));
+        }
+        folders.push(fd);
+    }
+}
+
+/// `path` relative to `root`, when it lies lexically under `root` spelled as given or as the
+/// canonical `dir`. Components are compared byte for byte, never as string prefixes, and nothing is
+/// looked up. A spelling that differs only in case or Unicode form is refused as outside, even on a
+/// volume that would find the same folder: this fails closed.
+fn under<'p>(path: &'p Path, root: Root<'_>, dir: &Path) -> Option<&'p Path> {
+    [dir, root.dir]
+        .into_iter()
+        .find_map(|spelling| path.strip_prefix(spelling).ok())
+}
+
+/// The names of the relative path `rel`, with `..` kept as itself and `.` dropped.
+fn steps(rel: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
+    rel.components().filter_map(|part| match part {
+        Component::Normal(name) => Some(name.to_os_string()),
+        Component::ParentDir => Some(OsString::from("..")),
+        Component::CurDir | Component::RootDir | Component::Prefix(_) => None,
+    })
+}
+
+/// The refusal for a path that leads out of `root`. It names only the rule, never the path the
+/// file would resolve to, and is the same whatever lies there.
+fn leaves_root(root: Root<'_>) -> io::Error {
+    io::Error::new(
         ErrorKind::PermissionDenied,
         format!(
             "it resolves outside {}, the only folder it is read from",
             root.name
         ),
-    ))
+    )
+}
+
+fn not_regular() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "not a regular file")
+}
+
+/// The file type bits of `name` in the folder `at`, not following a link.
+fn kind_at(at: RawFd, name: &CStr) -> io::Result<libc::mode_t> {
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is NUL-terminated, `stat` has room for one `struct stat`, and `at` stays
+    // open for the call.
+    let rc = unsafe {
+        libc::fstatat(
+            at,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fstatat returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    Ok(stat.st_mode & libc::S_IFMT)
+}
+
+/// The target text of the link `name` in the folder `at`. Nothing the target names is looked up.
+fn link_at(at: RawFd, name: &CStr) -> io::Result<PathBuf> {
+    let mut buf = vec![0u8; libc::PATH_MAX as usize + 1];
+    // SAFETY: `name` is NUL-terminated, `buf` holds `buf.len()` bytes, and `at` stays open for
+    // the call.
+    let n = unsafe { libc::readlinkat(at, name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+    if n >= buf.len() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "a link's target is longer than a path may be",
+        ));
+    }
+    buf.truncate(n);
+    Ok(PathBuf::from(OsString::from_vec(buf)))
+}
+
+/// Opens `name` in the folder `at` with `flags`, as an owned descriptor.
+fn open_at(at: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: `name` is NUL-terminated and `at` stays open for the call. No flag creates a file,
+    // so openat reads no mode argument.
+    let fd = unsafe { libc::openat(at, name.as_ptr(), flags) };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Refuses `file` unless the path the system holds for the open handle lies inside `dir`, the
+/// canonical `root`. [`open_inside`] already confines the walk; this check on the handle stays as
+/// a second, independent proof. The refusal names only the rule, never the path the file resolved
+/// to or its bytes.
+fn confine(file: &File, root: Root<'_>, dir: &Path) -> io::Result<()> {
+    if opened_path(file)?.starts_with(dir) {
+        return Ok(());
+    }
+    Err(leaves_root(root))
 }
 
 /// The path the system holds for the open `file`, through fcntl(2)'s `F_GETPATH`.
@@ -2229,5 +2409,174 @@ mod tests {
         fs::remove_file(&commondir).unwrap();
         fs::write(&commondir, "../..\n").unwrap();
         assert!(t.only_unqualified("ada", &ada));
+    }
+
+    /// An owned folder holding `root`, the folder files are read from, and room outside it.
+    fn rooted() -> (TempDir, PathBuf, PathBuf) {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("real.toml"), MARKER).unwrap();
+        (tmp, base, root)
+    }
+
+    fn refusal(path: &Path, root: &Path) -> String {
+        let err = read_bounded(path, Root::checkout(root)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
+        err.to_string()
+    }
+
+    const OUTSIDE: &str = "it resolves outside the checkout, the only folder it is read from";
+
+    #[test]
+    fn a_link_out_of_the_root_is_refused_alike_whatever_lies_outside() {
+        let (_tmp, base, root) = rooted();
+        let present = base.join("present.toml");
+        fs::write(&present, MARKER).unwrap();
+        let locked = base.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("x.toml"), MARKER).unwrap();
+        let _guard = Unreadable::new(&locked);
+        let targets = [
+            base.join("absent.toml"),
+            present,
+            locked.join("x.toml"),
+            base.join("absent").join("deeper.toml"),
+        ];
+        for (i, target) in targets.iter().enumerate() {
+            let link = root.join(format!("link-{i}"));
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(refusal(&link, &root), OUTSIDE, "{}", target.display());
+        }
+        // A path that is not under the root at all gets the same refusal, before any open.
+        assert_eq!(refusal(&base.join("absent.toml"), &root), OUTSIDE);
+        assert_eq!(refusal(&base.join("present.toml"), &root), OUTSIDE);
+        assert_eq!(
+            refusal(&root.join("..").join("present.toml"), &root),
+            OUTSIDE
+        );
+        // A missing name inside the root is missing.
+        let err = read_bounded(&root.join("gone.toml"), Root::checkout(&root)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound, "{err}");
+    }
+
+    #[test]
+    fn a_link_to_an_outside_fifo_is_refused_unopened() {
+        let (_tmp, base, root) = rooted();
+        let locked = base.join("locked");
+        fs::create_dir(&locked).unwrap();
+        let fifo = locked.join("fifo");
+        let name = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `name` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let link = root.join("fifo-link");
+        std::os::unix::fs::symlink(&fifo, &link).unwrap();
+        // The FIFO's folder refuses every lookup, so a read that followed the link out of the root
+        // would fail with the system's permission error instead of the fixed refusal.
+        let _guard = Unreadable::new(&locked);
+        assert_eq!(refusal(&link, &root), OUTSIDE);
+        // A FIFO inside the root is refused by its type, also unopened.
+        let inner = root.join("fifo");
+        let name = CString::new(inner.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `name` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let err = read_bounded(&inner, Root::checkout(&root)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn a_relative_link_is_read_only_while_its_dots_stay_inside_the_root() {
+        let (_tmp, base, root) = rooted();
+        fs::write(base.join("outside.toml"), MARKER).unwrap();
+        let escape = root.join("sub").join("escape");
+        std::os::unix::fs::symlink("../../outside.toml", &escape).unwrap();
+        assert_eq!(refusal(&escape, &root), OUTSIDE);
+        let deep = root.join("sub").join("deep");
+        std::os::unix::fs::symlink("../sub/../../root/real.toml", &deep).unwrap();
+        assert_eq!(
+            refusal(&deep, &root),
+            OUTSIDE,
+            "a pop above the root is refused"
+        );
+        for (name, target) in [("up", "../real.toml"), ("round", "../sub/./../real.toml")] {
+            let link = root.join("sub").join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(
+                read_bounded(&link, Root::checkout(&root)).unwrap(),
+                MARKER.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn an_absolute_link_inside_the_root_is_read_in_either_spelling_of_the_root() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("real").join("root")).unwrap();
+        std::os::unix::fs::symlink("real", base.join("alias")).unwrap();
+        // The root has two spellings whatever the temporary folder is: through the alias link, and
+        // canonical.
+        let given = base.join("alias").join("root");
+        let canonical = given.canonicalize().unwrap();
+        assert_ne!(given, canonical);
+        fs::write(canonical.join("real.toml"), MARKER).unwrap();
+        for (name, spelling) in [("canonical", &canonical), ("given", &given)] {
+            std::os::unix::fs::symlink(spelling.join("real.toml"), canonical.join(name)).unwrap();
+            for root in [&given, &canonical] {
+                let link = root.join(name);
+                if name == "given" && root == &canonical {
+                    // A spelling the caller did not hand over is not resolved: it fails closed.
+                    assert_eq!(refusal(&link, root), OUTSIDE);
+                    continue;
+                }
+                assert_eq!(
+                    read_bounded(&link, Root::checkout(root)).unwrap(),
+                    MARKER.as_bytes(),
+                    "{name} read under {}",
+                    root.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_on_the_way_linked_out_of_the_root_is_refused() {
+        let (_tmp, base, root) = rooted();
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("x.toml"), MARKER).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("via")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", root.join("via-rel")).unwrap();
+        for via in ["via", "via-rel"] {
+            assert_eq!(refusal(&root.join(via).join("x.toml"), &root), OUTSIDE);
+            assert_eq!(refusal(&root.join(via).join("gone.toml"), &root), OUTSIDE);
+        }
+        // A folder on the way linked inside the root is walked.
+        std::os::unix::fs::symlink("sub/..", root.join("here")).unwrap();
+        assert_eq!(
+            read_bounded(&root.join("here").join("real.toml"), Root::checkout(&root)).unwrap(),
+            MARKER.as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_link_loop_is_refused_with_the_fixed_loop_text() {
+        let (_tmp, _base, root) = rooted();
+        std::os::unix::fs::symlink("b", root.join("a")).unwrap();
+        std::os::unix::fs::symlink("a", root.join("b")).unwrap();
+        std::os::unix::fs::symlink("self", root.join("self")).unwrap();
+        for name in ["a", "self"] {
+            let err = read_bounded(&root.join(name), Root::checkout(&root)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "it passes more than {LINKS_MAX} symbolic links, so the file it names is not \
+                     proven"
+                )
+            );
+        }
     }
 }
