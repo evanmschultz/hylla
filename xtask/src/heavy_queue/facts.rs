@@ -26,6 +26,22 @@
 //! Registration reads each holder's `.git`; beyond that, none of another checkout's run inputs are
 //! read: only the requesting holder's own bound checkout has them read.
 //!
+//! Held holder roots: once a holder's path resolves to itself, the read opens that folder once as a
+//! directory handle, checks the path the system holds for the handle is the canonical path
+//! ([`open_root`]), and takes the folder's device and inode from that same handle (fstat(2)), never
+//! from a separate look at the path. Holders whose handles show one device and inode are each
+//! refused as holders sharing one canonical path are, even when their canonical paths differ, with
+//! a detail that says the match was by device and inode; every other holder is read as before
+//! ([`ambiguous_groups`]). Every later read under that holder's checkout in the same read walks
+//! from that retained handle and never reopens the path: the registration read of its `.git` and
+//! the requesting holder's own run inputs (the gate marker, the cargo config chain, the configs
+//! between the working directory and the checkout, the toolchain files). An open of a holder's
+//! folder the system refuses for lack of resources refuses the whole scan as unavailable, as
+//! resolution does; any other failed open unbinds that holder alone, and the holders sharing its
+//! canonical path are still refused with it. Aliases a fixture cannot make
+//! (a firmlink, the same volume mounted twice) are tested only through injected identities, never
+//! through a real alias.
+//!
 //! A holder's `.git` is that holder's evidence alone. A read of it refused by a read budget (more
 //! nested folders than one walk holds open, more symbolic links than one read follows, more bytes
 //! than one read takes) or by any other refusal of that one file, save a lack of system
@@ -121,6 +137,10 @@
 //! Limits of every walk: they hold for a tree that stays still. Each root (the checkout, the main
 //! checkout, the common git folder, the build volume) is opened by its path, so a folder above it
 //! swapped for a link in that moment opens an outside folder before the handle check refuses it. A
+//! holder's checkout is opened by its path once per read too, under the same check. A held
+//! checkout moved after that open is still read from the folder its handle holds: the handle
+//! proves continuity with the folder opened, not that the folder is still where the operator named
+//! it. Nothing here proves who the requester is. A
 //! folder the walk already holds, renamed out of its root by a writer with the service user's
 //! rights, lets the next names be looked up there. And everything inside the roots is a mutable
 //! input owned by that same user: such a writer may change it between two looks.
@@ -159,6 +179,7 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use super::config::Config;
 use super::request::{
@@ -318,9 +339,24 @@ impl FactsReader for GitFactsReader {
 /// [`Authorized::of`]; a test injects an error at this step.
 type Resolve = dyn Fn(&Path) -> io::Result<Authorized>;
 
+/// How a read opens a holder's resolved canonical checkout as the folder handle it keeps.
+/// Production opens with [`open_holder_root`]; a test injects an error at this step.
+type OpenRoot<'a> = dyn Fn(&Path) -> io::Result<File> + 'a;
+
 impl GitFactsReader {
     /// [`FactsReader::read`], resolving each holder's configured checkout with `resolve`.
     fn read_with(&self, config: &Config, request: &Request, resolve: &Resolve) -> Facts {
+        self.read_opening(config, request, resolve, &open_holder_root)
+    }
+
+    /// [`GitFactsReader::read_with`], opening each resolved holder checkout with `open`.
+    fn read_opening(
+        &self,
+        config: &Config,
+        request: &Request,
+        resolve: &Resolve,
+        open: &OpenRoot<'_>,
+    ) -> Facts {
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
         let main = match Authorized::of(&self.main) {
@@ -337,25 +373,43 @@ impl GitFactsReader {
             .as_ref()
             .map_or_else(|| self.main.clone(), |main| main.canonical.clone());
         // A holder's checkout is a root only when its configured path resolves to itself
-        // ([`holder_root`]) and no other holder's resolves to the same folder
+        // ([`holder_root`]), its folder opens as the handle this read keeps ([`hold`]), and no
+        // other holder's has the same canonical path or the same device and inode
         // ([`refuse_shared_roots`]): a removed lane, one configured through a link, or one two
-        // holders share names nothing. The requesting holder's own root is kept from the same one
-        // resolution. A resolution the system refuses for lack of resources says nothing about
-        // that holder, so it refuses the whole scan instead of unbinding the holder.
+        // holders share names nothing. The requesting holder's own root, with its handle, is kept
+        // from the same one resolution. A resolution or open the system refuses for lack of
+        // resources says nothing about that holder, so it refuses the whole scan instead of
+        // unbinding the holder.
         let mut short = Vec::new();
         let resolved = refuse_shared_roots(
             config
                 .holders
                 .iter()
                 .map(|(holder, path)| {
-                    let root = holder_root(path, resolve).map_err(|why| {
-                        if let HolderRootError::Unresolved(e) = &why
-                            && scan_unavailable(e)
-                        {
-                            short.push(no_resources_resolving(holder, path, e));
+                    let root = match holder_root(path, resolve) {
+                        Ok(root) => {
+                            // A failed open keeps the canonical path, so the holder still counts
+                            // in its canonical-path group.
+                            let canonical = root.canonical.clone();
+                            hold(root, open).map_err(|e| {
+                                if scan_unavailable(&e) {
+                                    short.push(no_resources_opening(holder, path, &e));
+                                }
+                                (
+                                    Some(canonical),
+                                    format!("cannot be opened as a folder ({e})"),
+                                )
+                            })
                         }
-                        why.to_string()
-                    });
+                        Err(why) => {
+                            if let HolderRootError::Unresolved(e) = &why
+                                && scan_unavailable(e)
+                            {
+                                short.push(no_resources_resolving(holder, path, e));
+                            }
+                            Err((None, why.to_string()))
+                        }
+                    };
                     (holder.as_str(), root)
                 })
                 .collect(),
@@ -363,6 +417,8 @@ impl GitFactsReader {
         let scan_short = !short.is_empty();
         unreadable.extend(short);
         let mut bound = Err("is not in the config's [holders]".to_string());
+        // The requesting holder's own retained handle: its run inputs are read from it.
+        let mut own_held: Option<Arc<File>> = None;
         let mut holders: Vec<Authorized> = Vec::new();
         for (holder, root) in resolved {
             if holder == request.holder {
@@ -370,6 +426,7 @@ impl GitFactsReader {
                     .as_ref()
                     .map(|own| own.canonical.clone())
                     .map_err(Clone::clone);
+                own_held = root.as_ref().ok().and_then(|own| own.held.clone());
             }
             if let Ok(root) = root {
                 holders.push(root);
@@ -419,11 +476,13 @@ impl GitFactsReader {
         let (gate_marked, build_folder, build_folder_is_dir, config_jobs) = match authorized {
             None => (false, None, false, Err(NO_WORKTREE.to_string())),
             Some(root) => {
-                let gate_marked = gate_mark(root).unwrap_or_else(|why| {
+                // `root` is the requester's bound checkout, so `own_held` is its handle.
+                let checkout = Root::checkout(root).held_by(own_held.as_deref());
+                let gate_marked = gate_mark(checkout).unwrap_or_else(|why| {
                     unreadable.push(why);
                     true
                 });
-                let chain = build_table(root).and_then(|(from, build)| {
+                let chain = build_table(checkout).and_then(|(from, build)| {
                     let folder = target_dir(root, &from, &build)?;
                     Ok((folder, from, build))
                 });
@@ -436,10 +495,10 @@ impl GitFactsReader {
                             folder_state(folder, own.as_deref(), &config.disk, &mut unreadable);
                         let jobs = jobs_cap(from, &build).and_then(|cap| {
                             let job = job.as_ref().map_err(Clone::clone)?;
-                            check_outer_configs(root, &job.cwd)?;
+                            check_outer_configs(checkout, &job.cwd)?;
                             check_owned_cargo_home(&job.home)
                                 .map_err(|why| outside(&mut unreadable, why))?;
-                            check_toolchain(&main_checkout, root, &mut unreadable)?;
+                            check_toolchain(&main_checkout, checkout, &mut unreadable)?;
                             Ok(cap)
                         });
                         (gate_marked, Some(folder), is_dir, jobs)
@@ -527,48 +586,125 @@ impl std::fmt::Display for HolderRootError {
     }
 }
 
-/// `resolved`, each holder's [`holder_root`], with every root two or more holders share refused
-/// for each of them. Each holder needs its own worktree, and a shared one would let one holder's
-/// requests run in the lane another holder's work is in, so none of them is a root: none registers
-/// anything, and every request of any of them gets the reason an unbound checkout gets. The error names
-/// the shared canonical path and the other holders, for the operator alone; it completes "the
-/// configured path for holder X". Every other holder's root is kept as it was.
-fn refuse_shared_roots(
-    resolved: Vec<(&str, Result<Authorized, String>)>,
-) -> Vec<(&str, Result<Authorized, String>)> {
-    let roots: Vec<(&str, Option<PathBuf>)> = resolved
+/// `root`, a holder's checkout from [`holder_root`], with its folder opened once by `open` and
+/// kept as [`Authorized::held`], and the device and inode fstat(2) gives for that same handle.
+/// The identity comes from the handle every later read walks from, never from a separate look at
+/// the path.
+fn hold(mut root: Authorized, open: &OpenRoot<'_>) -> io::Result<(Authorized, Identity)> {
+    let file = open(&root.canonical)?;
+    let meta = file.metadata()?;
+    root.held = Some(Arc::new(file));
+    Ok((root, (meta.dev(), meta.ino())))
+}
+
+/// A held folder's device and inode, from fstat(2) on its handle.
+type Identity = (u64, u64);
+
+/// The production open of a holder's canonical checkout `dir`: [`open_root`], whose check that
+/// the handle's path is `dir` itself refuses a folder above it swapped for a link.
+fn open_holder_root(dir: &Path) -> io::Result<File> {
+    open_root(Root::checkout(dir), dir)
+}
+
+/// A holder that is no root: the canonical checkout [`holder_root`] accepted, when only the open
+/// by [`hold`] failed, and why it is no root.
+type Unheld = (Option<PathBuf>, String);
+
+/// A holder whose root was resolved and opened, with that handle's identity, or why not.
+type Held = Result<(Authorized, Identity), Unheld>;
+
+/// `resolved`, each holder's [`holder_root`] held by [`hold`], with every holder of an
+/// ambiguous group ([`ambiguous_groups`]) refused. A holder whose open failed still counts in its
+/// canonical-path group, so its partners are refused whether or not that open succeeded; it keeps
+/// its own open error. Each holder needs its own worktree, and a
+/// shared one would let one holder's requests run in the lane another holder's work is in, so none
+/// of them is a root: none registers anything, and every request of any of them gets the reason an
+/// unbound checkout gets. The error is the group's detail, for the operator alone; it completes
+/// "the configured path for holder X". Every other holder's root is kept as it was.
+fn refuse_shared_roots(resolved: Vec<(&str, Held)>) -> Vec<(&str, Result<Authorized, String>)> {
+    let held: Vec<(usize, &str, &Path, Option<Identity>)> = resolved
         .iter()
-        .map(|(holder, root)| {
-            let canonical = root.as_ref().ok().map(|root| root.canonical.clone());
-            (*holder, canonical)
+        .enumerate()
+        .filter_map(|(i, (holder, root))| match root {
+            Ok((root, id)) => Some((i, *holder, root.canonical.as_path(), Some(*id))),
+            Err((Some(canonical), _)) => Some((i, *holder, canonical.as_path(), None)),
+            Err((None, _)) => None,
         })
         .collect();
+    let groups = ambiguous_groups(
+        &held
+            .iter()
+            .map(|(_, holder, path, id)| (*holder, *path, *id))
+            .collect::<Vec<_>>(),
+    );
+    let mut refused: Vec<Option<String>> = vec![None; resolved.len()];
+    for ((i, ..), why) in held.iter().zip(groups) {
+        refused[*i] = why;
+    }
     resolved
         .into_iter()
+        .zip(refused)
+        .map(|((holder, root), why)| match (root, why) {
+            (Ok(_), Some(why)) => (holder, Err(why)),
+            (Ok((root, _)), None) => (holder, Ok(root)),
+            (Err((_, why)), _) => (holder, Err(why)),
+        })
+        .collect()
+}
+
+/// For each of `holders` (its name, its canonical checkout and the device and inode of the
+/// handle held on it, or `None` when its open failed), why it is refused, or `None` when no other
+/// holder names the same folder. A holder is refused when another has the same canonical path, and
+/// then the detail names that path and those holders; otherwise when another's handle has the same
+/// device and inode under a different canonical path (a firmlink, a second mount of one volume),
+/// and then the detail says the match was by device and inode. A holder without a handle matches by
+/// canonical path only. Every holder of such a group is refused. Kept apart from any file system so
+/// a test can give two canonical paths one identity: a real alias is not made by the tests, so that
+/// case is tested only through injected identities.
+fn ambiguous_groups(holders: &[(&str, &Path, Option<Identity>)]) -> Vec<Option<String>> {
+    let listed = |others: Vec<String>| match others.as_slice() {
+        [one] => format!("holder {one}"),
+        more => format!("holders {}", more.join(", ")),
+    };
+    holders
+        .iter()
         .enumerate()
-        .map(|(i, (holder, root))| {
-            let Some(own) = &roots[i].1 else {
-                return (holder, root);
+        .map(|(i, (_, path, id))| {
+            // The other holders with this holder's canonical path, or else its identity.
+            let others = |by_path: bool| -> Vec<String> {
+                holders
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, (_, other_path, other_id))| {
+                        *j != i
+                            && if by_path {
+                                other_path == path
+                            } else {
+                                other_id.is_some() && other_id == id
+                            }
+                    })
+                    .map(|(_, (other, ..))| format!("{other:?}"))
+                    .collect()
             };
-            let others: Vec<String> = roots
-                .iter()
-                .enumerate()
-                .filter(|(j, (_, other))| *j != i && other.as_ref() == Some(own))
-                .map(|(_, (other, _))| format!("{other:?}"))
-                .collect();
-            if others.is_empty() {
-                return (holder, root);
+            let by_path = others(true);
+            if !by_path.is_empty() {
+                return Some(format!(
+                    "shares its canonical checkout {} with {}; each holder needs its own \
+                     worktree",
+                    path.display(),
+                    listed(by_path)
+                ));
             }
-            let named = match others.as_slice() {
-                [one] => format!("holder {one}"),
-                more => format!("holders {}", more.join(", ")),
-            };
-            let why = format!(
-                "shares its canonical checkout {} with {named}; each holder needs its own \
-                 worktree",
-                own.display()
-            );
-            (holder, Err(why))
+            let by_identity = others(false);
+            if !by_identity.is_empty() {
+                return Some(format!(
+                    "opens the same folder, by device and inode, as the checkout of {}, though \
+                     its canonical checkout {} is another path; each holder needs its own worktree",
+                    listed(by_identity),
+                    path.display()
+                ));
+            }
+            None
         })
         .collect()
 }
@@ -580,6 +716,10 @@ fn refuse_shared_roots(
 struct Authorized {
     given: PathBuf,
     canonical: PathBuf,
+    /// For a holder's checkout, the folder handle the read opened once ([`hold`]): every later
+    /// read under that checkout in the same read walks from it. `None` for every other root,
+    /// which each read opens by its path.
+    held: Option<Arc<File>>,
 }
 
 impl Authorized {
@@ -596,6 +736,7 @@ impl Authorized {
         Ok(Self {
             canonical: given.canonicalize()?,
             given: lexical(given),
+            held: None,
         })
     }
 
@@ -744,6 +885,7 @@ fn worktrees(
             let common = Authorized {
                 given: git.clone(),
                 canonical: main.canonical.join(".git"),
+                held: None,
             };
             if setting.is_some_and(|named| named.canonical != common.canonical) {
                 return Err(format!(
@@ -1132,7 +1274,9 @@ fn registered<'a>(
         return Ok(Registration::NotRegistered);
     };
     let dot_git = tree.given.join(".git");
-    let back = match read_dot_git(&dot_git, Root::worktree(&tree.given), walk) {
+    // Walked from the handle the read holds on the checkout, never by reopening its path.
+    let checkout = Root::worktree(&tree.given).held_by(tree.held.as_deref());
+    let back = match read_dot_git(&dot_git, checkout, walk) {
         Ok(back) => back,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Registration::NotRegistered),
         Err(e) if scan_unavailable(&e) => return Err(no_resources(&dot_git, &e)),
@@ -1227,6 +1371,19 @@ fn no_resources_resolving(holder: &str, path: &Path, e: &io::Error) -> String {
     )
 }
 
+/// The refusal of a whole registration scan whose open of `holder`'s resolved checkout, at its
+/// configured `path`, the system refused for lack of resources ([`scan_unavailable`]). It names
+/// that path, the holder and the error's name, for the operator alone.
+fn no_resources_opening(holder: &str, path: &Path, e: &io::Error) -> String {
+    scan_short_of(
+        &format!(
+            "the configured path {} for holder {holder:?} cannot be opened as a folder",
+            path.display()
+        ),
+        e,
+    )
+}
+
 /// `what` failed for lack of the system resource `e` names, so no registration is proven.
 fn scan_short_of(what: &str, e: &io::Error) -> String {
     format!(
@@ -1265,9 +1422,9 @@ fn check_commondir(admin: &Admin, common: &Authorized) -> Result<(), String> {
 
 /// Whether anything stands at the checkout's gate marker path, looked at from the checkout
 /// ([`kind_inside`]): a folder on the way linked out of the checkout is refused, never followed.
-fn gate_mark(root: &Path) -> Result<bool, String> {
-    let marker = root.join(GATE_CHECKOUT);
-    kind_inside(&marker, Root::checkout(root))
+fn gate_mark(checkout: Root<'_>) -> Result<bool, String> {
+    let marker = checkout.dir.join(GATE_CHECKOUT);
+    kind_inside(&marker, checkout)
         .map(|kind| kind.is_some())
         .map_err(|e| format!("{} cannot be read ({e})", marker.display()))
 }
@@ -1276,8 +1433,8 @@ fn gate_mark(root: &Path) -> Result<bool, String> {
 /// relative to the checkout, once the chain that brings it to cargo is proven. Every reason names
 /// a file by its path inside the checkout. Every file in the chain is looked at or read from the
 /// checkout ([`kind_inside`], [`read_bounded`]).
-fn build_table(root: &Path) -> Result<(PathBuf, toml::Table), String> {
-    let checkout = Root::checkout(root);
+fn build_table(checkout: Root<'_>) -> Result<(PathBuf, toml::Table), String> {
+    let root = checkout.dir;
     let legacy = root.join(CARGO_CONFIG_LEGACY);
     match kind_inside(&legacy, checkout) {
         Ok(Some(_)) => {
@@ -1421,11 +1578,11 @@ fn named(key: &str, known: &[&'static str]) -> Option<&'static str> {
 /// [`JOBS_ENV`] in `[env]`, or includes another file. Nothing above `root` is looked at, since a
 /// folder there may be the operator's home, and each file is looked for from `root`
 /// ([`kind_inside`]), so a folder on the way linked out of it is refused, never followed.
-fn check_outer_configs(root: &Path, cwd: &Path) -> Result<(), String> {
+fn check_outer_configs(checkout: Root<'_>, cwd: &Path) -> Result<(), String> {
+    let root = checkout.dir;
     if !cwd.starts_with(root) {
         return Err("the run would start outside the checkout".to_string());
     }
-    let checkout = Root::checkout(root);
     for folder in cwd.ancestors().take_while(|dir| *dir != root) {
         for name in ["config", "config.toml"] {
             let path = folder.join(".cargo").join(name);
@@ -1499,12 +1656,17 @@ fn check_outer(path: &Path, config: &toml::Table) -> Result<(), String> {
 }
 
 /// The checkout's toolchain files are the main checkout's, byte for byte. A main checkout file
-/// that cannot be read goes to `unreadable`, since its path lies outside the checkout.
-fn check_toolchain(main: &Path, root: &Path, unreadable: &mut Vec<String>) -> Result<(), String> {
+/// that cannot be read goes to `unreadable`, since its path lies outside the checkout. The main
+/// checkout's files are read by its path; the checkout's from `checkout`.
+fn check_toolchain(
+    main: &Path,
+    checkout: Root<'_>,
+    unreadable: &mut Vec<String>,
+) -> Result<(), String> {
     for name in TOOLCHAIN_FILES {
         let reviewed = read_optional(&main.join(name), Root::main_checkout(main))
             .map_err(|why| outside(unreadable, why))?;
-        let found = read_optional(&root.join(name), Root::checkout(root))?;
+        let found = read_optional(&checkout.dir.join(name), checkout)?;
         if reviewed != found {
             return Err(format!(
                 "the checkout's {name} is not the main checkout's {name}, so rustup may pick \
@@ -1561,6 +1723,10 @@ struct Root<'a> {
     /// A reason names a file under this folder by its path inside it: the checkout's reasons
     /// reach the requester. Every other folder's reach only the operator's audit log, whole.
     relative: bool,
+    /// The handle the read opened on `dir` once ([`hold`]). When set, every walk starts from a
+    /// duplicate of it and `dir` is never looked up again, so the folder read is the one opened,
+    /// even after its path has been given to another folder.
+    held: Option<&'a File>,
 }
 
 impl<'a> Root<'a> {
@@ -1570,6 +1736,7 @@ impl<'a> Root<'a> {
             name: "the checkout",
             relative: true,
             pinned: false,
+            held: None,
         }
     }
 
@@ -1579,6 +1746,7 @@ impl<'a> Root<'a> {
             name: "the main checkout",
             relative: false,
             pinned: false,
+            held: None,
         }
     }
 
@@ -1589,6 +1757,7 @@ impl<'a> Root<'a> {
             name: "the repository's common git folder",
             relative: false,
             pinned: true,
+            held: None,
         }
     }
 
@@ -1598,6 +1767,7 @@ impl<'a> Root<'a> {
             name: "the worktree",
             relative: false,
             pinned: false,
+            held: None,
         }
     }
 
@@ -1609,7 +1779,13 @@ impl<'a> Root<'a> {
             name: "the build volume",
             relative: false,
             pinned: false,
+            held: None,
         }
+    }
+
+    /// This root, walked from `held` when it is set: the handle the read keeps on this folder.
+    fn held_by(self, held: Option<&'a File>) -> Self {
+        Self { held, ..self }
     }
 
     /// `path` as a reason names it: inside the checkout, its path there.
@@ -1682,15 +1858,15 @@ fn walk_too_deep() -> io::Error {
 
 /// Admin folders one registration scan considers at most ([`registrations`]). A scan holds one
 /// handle per admin folder until its final check, so a writer with the service user's rights could
-/// otherwise make the scan open folders until the process runs out of descriptors and every
-/// request is refused. Above this bound the whole scan is refused before any admin folder is
-/// opened, so the handles alive at once stay at this bound plus the few the scan holds besides
-/// (the main checkout's, the common folder's, `worktrees`, and one walk's handles, at most
-/// [`WALK_HANDLES_MAX`] folders besides its root and the file it opens). Real use
-/// keeps tens of lanes, well under it. The bound is kept small so the scan's handles stay a small
-/// share of the descriptors a process is given and leave room for the service's others. The
-/// process's own limit is not read here: a process started with a limit below this bound plus
-/// those few still meets the system's refusal first.
+/// otherwise make the scan open folders until the process runs out of descriptors and every request
+/// is refused. Above this bound the whole scan is refused before any admin folder is opened, so the
+/// handles alive at once stay at this bound plus the few the scan holds besides (the main
+/// checkout's, the common folder's, `worktrees`, one per configured holder's checkout ([`hold`]),
+/// and one walk's handles, at most [`WALK_HANDLES_MAX`] folders besides its root and the file it
+/// opens). Real use keeps tens of lanes, well under it. The bound is kept small so the scan's
+/// handles stay a small share of the descriptors a process is given and leave room for the
+/// service's others. The process's own limit is not read here: a process started with a limit below
+/// this bound plus those few still meets the system's refusal first.
 const ADMIN_ENTRIES_MAX: usize = 128;
 
 /// Entries of every kind one registration scan inspects at most in the `worktrees` folder:
@@ -1928,8 +2104,12 @@ fn look_inside<T>(
     at_last(&mut walk, Some((&name, kind))).map(Some)
 }
 
-/// `root`'s folder, canonical: the one folder a walk starts from.
+/// `root`'s folder, canonical: the one folder a walk starts from. A held root's `dir` is the
+/// canonical path its handle was opened and checked at ([`hold`]), and it is not looked up again.
 fn resolved(root: Root<'_>) -> io::Result<PathBuf> {
+    if root.held.is_some() {
+        return Ok(root.dir.to_path_buf());
+    }
     let dir = root.dir.canonicalize().map_err(|e| unresolved(root, e))?;
     if root.pinned && dir != root.dir {
         return Err(leaves_root(root));
@@ -2119,7 +2299,12 @@ impl<'a> Walk<'a> {
     /// [`Walk::start`], holding at most `handles` folder handles below `dir` at once.
     fn within(path: &Path, root: Root<'a>, dir: &'a Path, handles: usize) -> io::Result<Self> {
         let rel = under(path, root, dir).ok_or_else(|| leaves_root(root))?;
-        let base = open_root(root, dir)?;
+        // A held root's walk starts from a duplicate of the handle the read keeps, so its path is
+        // never reopened; any other root is opened by its path here.
+        let base = match root.held {
+            Some(held) => held.try_clone()?,
+            None => open_root(root, dir)?,
+        };
         Ok(Self {
             root,
             dir,
@@ -2304,11 +2489,16 @@ fn open_at(at: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
 }
 
 /// Refuses `file` unless the path the system holds for the open handle lies inside `dir`, the
-/// canonical `root`. [`open_inside`] already confines the walk; this check on the handle stays as
-/// a second, independent proof. The refusal names only the rule, never the path the file resolved
-/// to or its bytes.
+/// canonical `root`, or, for a held root, inside the path the system holds now for the held
+/// handle, wherever that folder has been moved. [`open_inside`] already confines the walk; this
+/// check on the handle stays as a second, independent proof. The refusal names only the rule,
+/// never the path the file resolved to or its bytes.
 fn confine(file: &File, root: Root<'_>, dir: &Path) -> io::Result<()> {
-    if opened_path(file)?.starts_with(dir) {
+    let base = match root.held {
+        Some(held) => opened_path(held)?,
+        None => dir.to_path_buf(),
+    };
+    if opened_path(file)?.starts_with(&base) {
         return Ok(());
     }
     Err(leaves_root(root))
@@ -3127,7 +3317,7 @@ mod tests {
                     ("[alias\n", "cannot be parsed"),
                 ] {
                     fs::write(&path, text).unwrap();
-                    let err = check_outer_configs(&ada, &cwd).unwrap_err();
+                    let err = check_outer_configs(Root::checkout(&ada), &cwd).unwrap_err();
                     assert!(err.contains(why), "{}: {text}: {err}", path.display());
                     assert_named_inside(&err, &ada, &path);
                 }
@@ -3138,7 +3328,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(
-                    check_outer_configs(&ada, &cwd),
+                    check_outer_configs(Root::checkout(&ada), &cwd),
                     Ok(()),
                     "{}",
                     path.display()
@@ -3169,7 +3359,7 @@ mod tests {
         assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
         assert_eq!(facts.config_jobs.unwrap().jobs, 6);
         assert!(t.only_unqualified("ada", &ada));
-        assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
+        assert_eq!(check_outer_configs(Root::checkout(&ada), &ada), Ok(()));
         // The fixture's reader does not look there either.
         let request = request_for("ada", &ada);
         let reader = t.reader().fixture_job_only();
@@ -3276,7 +3466,7 @@ mod tests {
             fs::remove_file(&path).unwrap();
         }
         assert_eq!(check_owned_cargo_home(&home), Ok(()));
-        assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
+        assert_eq!(check_outer_configs(Root::checkout(&ada), &ada), Ok(()));
     }
 
     #[test]
@@ -3287,16 +3477,16 @@ mod tests {
         fs::create_dir_all(inner.join(".cargo")).unwrap();
         let path = inner.join(".cargo").join("config.toml");
         fs::write(&path, "[alias]\nnextest = \"build -j 64\"\n").unwrap();
-        let why = check_outer_configs(&ada, &inner).unwrap_err();
+        let why = check_outer_configs(Root::checkout(&ada), &inner).unwrap_err();
         assert!(why.contains("sets alias.nextest"), "{why}");
         assert_named_inside(&why, &ada, &path);
         // The checkout's own config is proven apart, never as an outer one.
-        assert_eq!(check_outer_configs(&ada, &ada), Ok(()));
+        assert_eq!(check_outer_configs(Root::checkout(&ada), &ada), Ok(()));
         fs::create_dir_all(ada.join("app").join(".cargo")).unwrap();
         let between = ada.join("app").join(".cargo").join("config");
         fs::write(&between, "[env]\nCARGO_BUILD_JOBS = \"9\"\n").unwrap();
         fs::remove_file(&path).unwrap();
-        let why = check_outer_configs(&ada, &inner).unwrap_err();
+        let why = check_outer_configs(Root::checkout(&ada), &inner).unwrap_err();
         assert_named_inside(&why, &ada, &between);
         fs::remove_file(&between).unwrap();
         // The walk stops at the checkout: a file above it is never looked at.
@@ -3308,9 +3498,9 @@ mod tests {
         )
         .unwrap();
         let _guard = Unreadable::new(&above);
-        assert_eq!(check_outer_configs(&ada, &inner), Ok(()));
+        assert_eq!(check_outer_configs(Root::checkout(&ada), &inner), Ok(()));
         // A working directory outside the checkout is refused, not walked.
-        let why = check_outer_configs(&ada, &t.root).unwrap_err();
+        let why = check_outer_configs(Root::checkout(&ada), &t.root).unwrap_err();
         assert!(why.contains("outside the checkout"), "{why}");
         // Through the reader, every cargo run starts in the checkout itself, so this test drives
         // the walk directly for a working directory below it.
@@ -5213,6 +5403,382 @@ mod tests {
     }
 
     #[test]
+    fn holders_of_one_folder_by_canonical_path_or_by_identity_are_each_refused_and_others_kept() {
+        // A real alias (a firmlink, one volume mounted twice) is not made here: two canonical
+        // paths with one device and inode are injected.
+        let ada = Path::new("/lanes/wt-ada");
+        let alias = Path::new("/elsewhere/wt-ada");
+        let cy = Path::new("/lanes/wt-cy");
+        let groups = ambiguous_groups(&[
+            ("ada", ada, Some((1, 10))),
+            ("bo", alias, Some((1, 10))),
+            ("cy", cy, Some((1, 11))),
+        ]);
+        assert_eq!(
+            groups,
+            [
+                Some(format!(
+                    "opens the same folder, by device and inode, as the checkout of holder \
+                     \"bo\", though its canonical checkout {} is another path; each holder needs \
+                     its own worktree",
+                    ada.display()
+                )),
+                Some(format!(
+                    "opens the same folder, by device and inode, as the checkout of holder \
+                     \"ada\", though its canonical checkout {} is another path; each holder needs \
+                     its own worktree",
+                    alias.display()
+                )),
+                None,
+            ]
+        );
+        // One canonical path is refused whatever the identities say.
+        let groups = ambiguous_groups(&[
+            ("ada", ada, Some((1, 10))),
+            ("bo", ada, Some((2, 20))),
+            ("cy", cy, Some((1, 11))),
+        ]);
+        for (i, other) in [(0, "bo"), (1, "ada")] {
+            assert_eq!(
+                groups[i],
+                Some(format!(
+                    "shares its canonical checkout {} with holder {other:?}; each holder needs \
+                     its own worktree",
+                    ada.display()
+                ))
+            );
+        }
+        assert_eq!(groups[2], None);
+        // One inode number on another device is another folder.
+        let groups = ambiguous_groups(&[("ada", ada, Some((1, 10))), ("bo", alias, Some((2, 10)))]);
+        assert_eq!(groups, [None::<String>, None]);
+        // A holder whose open failed has no identity: it still groups by canonical path, and never
+        // by identity.
+        let groups = ambiguous_groups(&[
+            ("ada", ada, Some((1, 10))),
+            ("bo", ada, None),
+            ("cy", cy, None),
+            ("di", alias, None),
+        ]);
+        assert!(groups[0].is_some() && groups[1].is_some(), "{groups:?}");
+        assert_eq!(groups[2..], [None, None]);
+        // Every holder of a group is refused, each naming the rest.
+        let groups = ambiguous_groups(&[
+            ("ada", ada, Some((1, 10))),
+            ("bo", alias, Some((1, 10))),
+            ("di", Path::new("/third/wt-ada"), Some((1, 10))),
+            ("cy", cy, Some((1, 11))),
+        ]);
+        assert!(
+            groups[0]
+                .as_deref()
+                .is_some_and(|why| why.contains("holders \"bo\", \"di\"")),
+            "{groups:?}"
+        );
+        assert!(groups[1].is_some() && groups[2].is_some(), "{groups:?}");
+        assert_eq!(groups[3], None);
+    }
+
+    #[test]
+    fn each_holder_root_is_held_once_per_read_and_both_holders_keep_their_usual_outcome() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let opened = std::cell::RefCell::new(Vec::new());
+        let open = |path: &Path| {
+            opened.borrow_mut().push(path.to_path_buf());
+            open_holder_root(path)
+        };
+        let mut both = vec![ada.clone(), bo.clone()];
+        both.sort();
+        for (holder, lane) in [("ada", &ada), ("bo", &bo)] {
+            opened.borrow_mut().clear();
+            let request = request_for(holder, lane);
+            let facts = t
+                .reader()
+                .read_opening(&t.config, &request, &Authorized::of, &open);
+            let mut seen = opened.borrow().clone();
+            seen.sort();
+            assert_eq!(seen, both, "{holder}");
+            assert!(
+                facts.unreadable.is_empty(),
+                "{holder}: {:?}",
+                facts.unreadable
+            );
+            assert!(facts.worktrees.contains(&ada), "{holder}");
+            assert!(facts.worktrees.contains(&bo), "{holder}");
+            assert_eq!(facts.bound, Ok(lane.clone()), "{holder}");
+            assert_eq!(
+                facts.config_jobs.as_ref().map(|cap| cap.jobs),
+                Ok(6),
+                "{holder}"
+            );
+            let denied = request::check(&t.config, &request, &facts).unwrap_err();
+            assert_eq!(denied.reason, unqualified(), "{holder}");
+        }
+    }
+
+    #[test]
+    fn a_holder_whose_open_fails_still_refuses_the_holder_sharing_its_canonical_checkout() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        // A `.` part resolves to ada's canonical path; [`Config::parse`] refuses it beside ada's,
+        // so the config is built here.
+        let twin = t.root.join("lanes").join(".").join("wt-ada");
+        t.config.holders.insert("bo".into(), twin.clone());
+        // Holders are opened in name order: ada's open of the shared folder succeeds, bo's is
+        // refused as if the folder had gone between the two.
+        let opens = std::cell::Cell::new(0);
+        let open = |path: &Path| {
+            opens.set(opens.get() + 1);
+            if opens.get() == 2 {
+                Err(io::Error::from_raw_os_error(libc::ENOENT))
+            } else {
+                open_holder_root(path)
+            }
+        };
+        let e = io::Error::from_raw_os_error(libc::ENOENT);
+        let shared = format!(
+            "shares its canonical checkout {} with holder \"bo\"; each holder needs its own \
+             worktree",
+            ada.display()
+        );
+        for (holder, path, bound) in [
+            ("ada", &ada, shared),
+            ("bo", &twin, format!("cannot be opened as a folder ({e})")),
+        ] {
+            opens.set(0);
+            let request = request_for(holder, path);
+            let facts = t
+                .reader()
+                .read_opening(&t.config, &request, &Authorized::of, &open);
+            assert_eq!(facts.bound, Err(bound), "{holder}");
+            assert!(
+                facts.unreadable.is_empty(),
+                "{holder}: {:?}",
+                facts.unreadable
+            );
+            assert!(
+                !facts.worktrees.contains(&ada),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            assert_eq!(facts.checkout, None, "{holder}");
+            let denied = request::check(&t.config, &request, &facts).unwrap_err();
+            assert!(
+                denied
+                    .reason
+                    .contains("is not the worktree the service binds to holder"),
+                "{holder}: {denied:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn holders_whose_held_handles_open_one_folder_are_each_refused_by_identity_and_a_third_kept() {
+        // A real alias is not made here: bo's open is given a handle on ada's folder, so the two
+        // handles show one device and inode under two canonical paths.
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let cy = t.lane("cy");
+        let open = |path: &Path| {
+            if path == bo {
+                open_holder_root(&ada)
+            } else {
+                open_holder_root(path)
+            }
+        };
+        let read = |holder: &str, lane: &Path| {
+            let request = request_for(holder, lane);
+            let facts = t
+                .reader()
+                .read_opening(&t.config, &request, &Authorized::of, &open);
+            let decision = request::check(&t.config, &request, &facts);
+            (facts, decision)
+        };
+        for (holder, lane, other) in [("ada", &ada, "bo"), ("bo", &bo, "ada")] {
+            let (facts, decision) = read(holder, lane);
+            let why = facts.bound.clone().expect_err(holder);
+            assert!(why.contains("by device and inode"), "{holder}: {why}");
+            assert!(why.contains(&format!("{other:?}")), "{holder}: {why}");
+            assert!(
+                facts.unreadable.is_empty(),
+                "{holder}: {:?}",
+                facts.unreadable
+            );
+            assert!(
+                !facts.worktrees.contains(&ada),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            assert!(
+                !facts.worktrees.contains(&bo),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            assert!(
+                facts.worktrees.contains(&cy),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            let detail = decision
+                .unwrap_err()
+                .detail
+                .expect("the operator hears the cause");
+            assert!(detail.contains("by device and inode"), "{holder}: {detail}");
+        }
+        let (facts, decision) = read("cy", &cy);
+        assert_eq!(facts.bound, Ok(cy.clone()));
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(facts.worktrees.contains(&cy), "{:?}", facts.worktrees);
+        assert_eq!(decision.unwrap_err().reason, unqualified());
+    }
+
+    #[test]
+    fn a_holders_dot_git_and_run_inputs_are_read_from_its_held_handle_never_its_path() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        // A copy of ada's lane whose own cargo-build.toml caps at 4 and which alone holds a gate
+        // marker; ada's own `.git` goes, so only a read from the handle finds her registration.
+        let decoy = t.root.join("decoy");
+        fs::create_dir_all(decoy.join(".cargo")).unwrap();
+        fs::create_dir_all(decoy.join(".hylla")).unwrap();
+        fs::copy(ada.join(".git"), decoy.join(".git")).unwrap();
+        fs::write(decoy.join(CARGO_CONFIG), TRACKED).unwrap();
+        t.cargo_build(
+            &decoy,
+            &format!(
+                "[build]\ntarget-dir = \"{}\"\njobs = 4\n",
+                t.folder("ada").display()
+            ),
+        );
+        fs::write(decoy.join(GATE_CHECKOUT), "").unwrap();
+        fs::remove_file(ada.join(".git")).unwrap();
+        let open = |path: &Path| {
+            if path == ada {
+                open_holder_root(&decoy)
+            } else {
+                open_holder_root(path)
+            }
+        };
+        let request = request_for("ada", &ada);
+        let facts = t
+            .reader()
+            .read_opening(&t.config, &request, &Authorized::of, &open);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.bound, Ok(ada.clone()));
+        assert!(facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        assert!(facts.worktrees.contains(&bo), "{:?}", facts.worktrees);
+        assert!(facts.gate_marked);
+        assert_eq!(facts.config_jobs.as_ref().map(|cap| cap.jobs), Ok(4));
+        // Control: held on its own folder, the lane has no `.git` and is not registered.
+        let by_own =
+            t.reader()
+                .read_opening(&t.config, &request, &Authorized::of, &open_holder_root);
+        assert!(!by_own.worktrees.contains(&ada), "{:?}", by_own.worktrees);
+        assert!(!by_own.gate_marked);
+    }
+
+    #[test]
+    fn a_held_root_is_read_from_the_folder_its_handle_opened_after_its_path_is_given_to_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("lane");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("config.toml"), "first").unwrap();
+        fs::write(root.join("only-first"), "").unwrap();
+        // Ordered: the handle is opened, the folder renamed, a replacement made at its path.
+        let held = open_holder_root(&root).unwrap();
+        fs::rename(&root, base.join("moved")).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("config.toml"), "second").unwrap();
+        let path = root.join("config.toml");
+        let marker = root.join("only-first");
+        let from_held = Root::checkout(&root).held_by(Some(&held));
+        assert_eq!(read_bounded(&path, from_held).unwrap(), b"first");
+        assert_eq!(kind_inside(&marker, from_held).unwrap(), Some(Kind::File));
+        // The same reads by path find the replacement.
+        let by_path = Root::checkout(&root);
+        assert_eq!(read_bounded(&path, by_path).unwrap(), b"second");
+        assert_eq!(kind_inside(&marker, by_path).unwrap(), None);
+    }
+
+    /// Opens as [`open_holder_root`] does, save at `at`, whose open the system refuses with
+    /// `errno`.
+    fn opening_failing_at(at: PathBuf, errno: i32) -> impl Fn(&Path) -> io::Result<File> {
+        move |path: &Path| {
+            if path == at {
+                Err(io::Error::from_raw_os_error(errno))
+            } else {
+                open_holder_root(path)
+            }
+        }
+    }
+
+    #[test]
+    fn a_holder_open_short_of_resources_refuses_the_scan_other_errors_unbind_that_holder() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let decide = |holder: &str, lane: &Path, open: &OpenRoot<'_>| {
+            let request = request_for(holder, lane);
+            let facts = t
+                .reader()
+                .read_opening(&t.config, &request, &Authorized::of, open);
+            let decision = request::check(&t.config, &request, &facts);
+            (facts, decision)
+        };
+        let e = io::Error::from_raw_os_error(libc::EMFILE);
+        let expected = no_resources_opening("bo", &bo, &e);
+        let open: &OpenRoot<'_> = &opening_failing_at(bo.clone(), libc::EMFILE);
+        for (holder, lane) in [("ada", ada.as_path()), ("bo", bo.as_path())] {
+            let (facts, decision) = decide(holder, lane, open);
+            assert_eq!(
+                facts.unreadable,
+                std::slice::from_ref(&expected),
+                "{holder}"
+            );
+            assert!(
+                facts.worktrees.is_empty(),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            let denied = decision.unwrap_err();
+            assert_eq!(denied.reason, UNREADABLE_FACTS, "{holder}");
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(detail.contains("EMFILE"), "{holder}: {detail}");
+            assert!(
+                detail.contains("the registration scan is unavailable"),
+                "{holder}: {detail}"
+            );
+        }
+        let e = io::Error::from_raw_os_error(libc::ENOENT);
+        let open: &OpenRoot<'_> = &opening_failing_at(bo.clone(), libc::ENOENT);
+        let (facts, decision) = decide("bo", &bo, open);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(
+            facts.bound,
+            Err(format!("cannot be opened as a folder ({e})"))
+        );
+        assert_eq!(facts.checkout, None);
+        assert!(!facts.worktrees.contains(&bo));
+        let denied = decision.unwrap_err();
+        assert!(
+            denied
+                .reason
+                .contains("is not the worktree the service binds to holder"),
+            "{denied:?}"
+        );
+        let (facts, decision) = decide("ada", &ada, open);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(facts.worktrees.contains(&ada), "{:?}", facts.worktrees);
+        assert!(!facts.worktrees.contains(&bo), "{:?}", facts.worktrees);
+        assert_eq!(decision.unwrap_err().reason, unqualified());
+    }
+
+    #[test]
     fn a_resource_error_resolving_a_root_keeps_its_errno_and_any_other_is_wrapped() {
         let root = Root::checkout(Path::new("/nowhere"));
         for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
@@ -5453,7 +6019,7 @@ mod tests {
                 fs::write(between.join("config"), "[env]\nCARGO_BUILD_JOBS = \"9\"\n").unwrap();
             }
             let guard = lock.then(|| Unreadable::new(&locked));
-            let why = check_outer_configs(&ada, &cwd);
+            let why = check_outer_configs(Root::checkout(&ada), &cwd);
             drop(guard);
             if present {
                 fs::remove_file(between.join("config")).unwrap();
