@@ -111,6 +111,13 @@ pub struct Facts {
     /// nothing: a link there must never lend the holder another lane, so the check refuses every
     /// request of that holder as unbound.
     pub bound: Result<PathBuf, String>,
+    /// The operator's diagnostic when the requesting holder's own checkout is not registered
+    /// because its `.git` is there but its read was refused (a read budget or another refusal of
+    /// that one file), so the registration is not proven; `None` otherwise, a missing `.git`
+    /// among them. It concerns this holder alone: nothing about another holder's `.git` is kept
+    /// here. The requester hears the one reason a missing registration gets, and this goes only
+    /// to the denial's [`Denied::detail`].
+    pub holder_unproven: Option<String>,
     /// Whether the job's dependencies come from verified offline inputs, or why not. A job whose
     /// inputs are not proven is never qualified to run. A reader that qualifies a repository job
     /// must also prove every cargo config above the run's working directory, which the production
@@ -496,10 +503,18 @@ fn check_checkout<'a>(
         ));
     }
     if !facts.worktrees.iter().any(|w| w == checkout) {
-        return deny(format!(
-            "checkout {} is not in the worktree list",
-            echo_path(&request.checkout)
-        ));
+        // One reason whether the holder's `.git` is missing or its read was refused: which one
+        // it was reaches only the operator's detail.
+        return Err(Denied {
+            reason: format!(
+                "checkout {} is not in the worktree list",
+                echo_path(&request.checkout)
+            ),
+            detail: facts
+                .holder_unproven
+                .as_deref()
+                .map(|why| cut_to(why, UNREADABLE_ENTRY_MAX)),
+        });
     }
     Ok(checkout)
 }
@@ -999,6 +1014,7 @@ mod tests {
             .to_vec(),
             job: Ok(job()),
             bound: Ok(ADA.into()),
+            holder_unproven: None,
             dependency_inputs: Ok(()),
         }
     }
@@ -1429,6 +1445,33 @@ mod tests {
         let mut facts = facts();
         facts.worktrees.retain(|w| w != Path::new(ADA));
         assert!(denied(&config(), &request(CARGO_OK), &facts).contains("worktree list"));
+    }
+
+    #[test]
+    fn an_unproven_own_registration_gets_the_missing_registration_reason_and_its_detail_alone() {
+        let mut missing = facts();
+        missing.worktrees.retain(|w| w != Path::new(ADA));
+        let mut unproven = missing.clone();
+        let why = format!("{ADA}/.git is longer than 1048576 bytes");
+        unproven.holder_unproven = Some(why.clone());
+        let missing = check(&config(), &request(CARGO_OK), &missing).unwrap_err();
+        let unproven = check(&config(), &request(CARGO_OK), &unproven).unwrap_err();
+        assert_eq!(unproven.reason, missing.reason);
+        assert_eq!(
+            missing.reason,
+            format!("checkout {ADA} is not in the worktree list")
+        );
+        assert_eq!(missing.detail, None);
+        assert_eq!(unproven.detail, Some(why));
+        let mut long = facts();
+        long.worktrees.retain(|w| w != Path::new(ADA));
+        long.holder_unproven = Some("x".repeat(UNREADABLE_ENTRY_MAX * 2));
+        let detail = check(&config(), &request(CARGO_OK), &long)
+            .unwrap_err()
+            .detail
+            .unwrap();
+        assert_eq!(detail.len(), UNREADABLE_ENTRY_MAX);
+        assert!(detail.ends_with(CUT_MARK), "{detail}");
     }
 
     #[test]

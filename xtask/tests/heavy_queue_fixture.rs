@@ -463,6 +463,7 @@ impl FactsReader for LaneFacts {
                 .get(&request.holder)
                 .cloned()
                 .ok_or_else(|| "is not in the config's [holders]".to_string()),
+            holder_unproven: None,
             // The fixture runner starts only its dependency-free fixture job.
             dependency_inputs: Ok(()),
         }

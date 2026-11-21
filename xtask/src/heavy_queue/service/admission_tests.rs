@@ -338,6 +338,7 @@ impl FactsReader for LaneFacts {
                 .get(&request.holder)
                 .cloned()
                 .ok_or_else(|| "is not in the config's [holders]".to_string()),
+            holder_unproven: None,
             // The stand-in runner starts nothing, so nothing needs a dependency.
             dependency_inputs: Ok(()),
         }

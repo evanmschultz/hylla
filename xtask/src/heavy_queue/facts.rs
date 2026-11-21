@@ -24,6 +24,17 @@
 //! `.git`; beyond that, none of another checkout's run inputs are read: only the requesting
 //! holder's own bound checkout has them read.
 //!
+//! A holder's `.git` is that holder's evidence alone. A read of it refused by a read budget (more
+//! nested folders than one walk holds open, more symbolic links than one read follows, more bytes
+//! than one read takes) or by any other refusal of that one file leaves that holder unproven: it is
+//! not registered, so its requests are refused as a missing registration is, and only its own
+//! denial's operator detail names which refusal it was. Every other requester's facts, reasons and
+//! details stay as they are. A missing `.git`, or one that names no admin folder or another one,
+//! is plainly not registered, with no diagnostic. What all holders share (the common folder, its
+//! `worktrees` listing and its bounds, an admin folder's `gitdir` and `commondir`, the recheck
+//! of the held folders, and the bare layout's main checkout) still refuses the whole scan when it
+//! cannot be trusted. No limit is changed by this.
+//!
 //! Limit: the metadata files inside the authorized roots are mutable inputs owned by the same
 //! user as the service. A writer with that user's rights can register or unregister a holder's
 //! checkout, but never make a folder outside the operator's roots count.
@@ -140,7 +151,7 @@ use std::path::{Component, Path, PathBuf};
 use super::config::Config;
 use super::request::{
     BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, Request, RunHome,
-    own_build_folder, toml_jobs,
+    UNREADABLE_ENTRY_MAX, cut_to, own_build_folder, toml_jobs,
 };
 use super::service::{FactsReader, effective_uid};
 
@@ -319,13 +330,25 @@ impl FactsReader for GitFactsReader {
                 holders.push(root);
             }
         }
-        let worktrees = match &main {
-            None => Vec::new(),
-            Some(main) => worktrees(main, &holders, config.git_common_dir.as_deref())
-                .unwrap_or_else(|why| {
+        let (worktrees, holder_unproven) = match &main {
+            None => (Vec::new(), None),
+            Some(main) => match worktrees(main, &holders, config.git_common_dir.as_deref()) {
+                Ok(scan) => {
+                    // Only the requesting holder's own diagnostic is kept: whether another
+                    // holder's `.git` could be read must not change what this requester hears.
+                    let own = bound.as_ref().ok();
+                    let diagnostic = scan
+                        .unproven
+                        .into_iter()
+                        .find(|(tree, _)| Some(tree) == own)
+                        .map(|(_, why)| why);
+                    (scan.trees, diagnostic)
+                }
+                Err(why) => {
                     unreadable.push(why);
-                    Vec::new()
-                }),
+                    (Vec::new(), None)
+                }
+            },
         };
         // The request's path is matched in memory against the operator's roots and never looked
         // up, so what lies at a path no root names cannot change the facts.
@@ -391,6 +414,7 @@ impl FactsReader for GitFactsReader {
             service_env,
             job,
             bound,
+            holder_unproven,
             dependency_inputs: match self.job {
                 JobKind::Repository => Err(NO_OFFLINE_INPUTS.to_string()),
                 JobKind::Fixture => Ok(()),
@@ -553,6 +577,11 @@ fn pointed(bases: &[PathBuf], text: &str) -> Vec<PathBuf> {
 /// acquired by its path, so a folder above it swapped for a link at that moment opens an outside
 /// folder before the handle check ([`open_root`]) refuses it.
 ///
+/// A holder whose own `.git` could not be read to prove its registration ([`registered`]) is
+/// left out of the list and kept apart, with its diagnostic, in [`Worktrees::unproven`]; the rest
+/// of the list stands. In the bare layout the main checkout is every holder's evidence, so its own
+/// `.git` left unproven refuses the whole read, naming that refusal.
+///
 /// Limit: the metadata inside the operator's roots is a mutable input. Whoever writes there as the
 /// same user can still register a holder's checkout or drop one, though never add a root. A
 /// checkout's own files have no owner check yet.
@@ -560,7 +589,7 @@ fn worktrees(
     main: &Authorized,
     holders: &[Authorized],
     common_setting: Option<&Path>,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Worktrees, String> {
     let no_main = |why: String| format!("{why}, so {} is no main checkout", main.given.display());
     let git = main.given.join(".git");
     let main_root = Root::main_checkout(&main.given);
@@ -647,12 +676,20 @@ fn worktrees(
     };
     // The admin folders are listed from the held handle and each is opened from it, and its files
     // are read from the admin folder's handle, so names and contents come from one folder.
-    let entries = match &admin_folder {
-        None => Vec::new(),
+    let scan = match &admin_folder {
+        None => Scan {
+            entries: Vec::new(),
+            unproven: Vec::new(),
+        },
         Some(folder) => registrations(folder, &common, &checkouts, SCAN_LIMITS)?,
     };
+    let unproven: Vec<(PathBuf, String)> = scan
+        .unproven
+        .into_iter()
+        .map(|(tree, why)| (tree.canonical.clone(), why))
+        .collect();
     let mut main_admin = None;
-    for (admin, tree) in entries {
+    for (admin, tree) in scan.entries {
         // A holder bound to the main checkout's path is the main checkout here too.
         if bare && tree.canonical == main.canonical {
             main_admin = Some(admin);
@@ -661,6 +698,9 @@ fn worktrees(
     }
     if bare {
         let Some(admin) = main_admin else {
+            if let Some((_, why)) = unproven.iter().find(|(tree, _)| *tree == main.canonical) {
+                return Err(no_main(why.clone()));
+            }
             return Err(no_main(format!(
                 "{} names no worktree at {}",
                 admin_root.display(),
@@ -676,7 +716,21 @@ fn worktrees(
     }
     found.sort();
     found.dedup();
-    Ok(found)
+    Ok(Worktrees {
+        trees: found,
+        unproven,
+    })
+}
+
+/// What one read of the worktree registrations proves ([`worktrees`]).
+#[derive(Debug)]
+struct Worktrees {
+    /// The main checkout and every checkout registered, canonical, sorted.
+    trees: Vec<PathBuf>,
+    /// Each checkout an admin folder names whose own `.git` could not be read to prove or
+    /// disprove that registration, canonical, with the operator's diagnostic
+    /// ([`unproven_dot_git`]). None of these is in `trees`.
+    unproven: Vec<(PathBuf, String)>,
 }
 
 /// An operator's `reason` that names a place inside a held folder, marked as where that folder was
@@ -726,12 +780,15 @@ struct Admin {
 /// `listed` holds more, the scan is refused whole the same way ([`too_many_entries`]). Production
 /// passes [`SCAN_LIMITS`]; a test passes small ones. `limits.walk` bounds the folder handles one
 /// read of a holder's `.git` holds at once ([`registered`]), apart from the admin handles above.
+/// When `limits.walk`, another read budget, or any other refusal of that one read leaves a
+/// holder's `.git` unproven, the holder goes to [`Scan::unproven`] and nothing else is refused;
+/// its admin folder still counts in the final check.
 fn registrations<'a>(
     listed: &File,
     common: &Authorized,
     checkouts: &[&'a Authorized],
     limits: ScanLimits,
-) -> Result<Vec<(Admin, &'a Authorized)>, String> {
+) -> Result<Scan<'a>, String> {
     let root = Root::common(&common.canonical);
     let listed_at = opened_path(listed).map_err(|e| {
         format!(
@@ -753,6 +810,7 @@ fn registrations<'a>(
         Unlisted::Folders => too_many_admins(common, limits.admins),
     })?;
     let mut entries = Vec::new();
+    let mut unproven = Vec::new();
     // Admin folders read but registering no checkout: their reads count too.
     let mut unused = Vec::new();
     for name in &names {
@@ -775,8 +833,12 @@ fn registrations<'a>(
             folder,
         };
         match registered(&admin, checkouts, limits.walk)? {
-            Some(tree) => entries.push((admin, tree)),
-            None => unused.push(admin.folder),
+            Registration::Registered(tree) => entries.push((admin, tree)),
+            Registration::NotRegistered => unused.push(admin.folder),
+            Registration::HolderUnproven { tree, why } => {
+                unproven.push((tree, why));
+                unused.push(admin.folder);
+            }
         }
     }
     let read = entries
@@ -784,7 +846,17 @@ fn registrations<'a>(
         .map(|(admin, _)| &admin.folder)
         .chain(&unused);
     still_authorized(listed, read, common, effective_uid())?;
-    Ok(entries)
+    Ok(Scan { entries, unproven })
+}
+
+/// What one registration scan proves ([`registrations`]).
+#[derive(Debug)]
+struct Scan<'a> {
+    /// Each admin folder kept, with the checkout it registers.
+    entries: Vec<(Admin, &'a Authorized)>,
+    /// Each checkout an admin folder names whose own `.git` could not be read to prove or
+    /// disprove that registration, with the operator's diagnostic ([`unproven_dot_git`]).
+    unproven: Vec<(&'a Authorized, String)>,
 }
 
 /// Checks, at this moment, that the listed `worktrees` handle and each admin handle in `admins`
@@ -829,7 +901,7 @@ fn too_many_admins(common: &Authorized, max: usize) -> String {
     )
 }
 
-/// The refusal for a holder's `.git` at `dot_git`, in the operator's configured checkout, whose
+/// The diagnostic for a holder's `.git` at `dot_git`, in the operator's configured checkout, whose
 /// read would hold more than `max` folder handles at once. It names that path and the bound, for
 /// the operator alone.
 fn too_deep_dot_git(dot_git: &Path, max: usize) -> String {
@@ -879,32 +951,36 @@ fn owner_of(file: &File) -> io::Result<libc::uid_t> {
     Ok(file.metadata()?.uid())
 }
 
-/// The checkout among `checkouts` that the held admin folder `admin` registers: its `gitdir`,
+/// What the held admin folder `admin` proves about the checkouts among `checkouts`: its `gitdir`,
 /// read from the admin folder's handle ([`read_admin_file`]), names that checkout's `.git`, and
-/// that `.git` file, read from the checkout, names the admin folder back by one of its paths. A
-/// missing `gitdir` registers none. A `gitdir` that names no checkout of the operator's is none,
-/// and nothing it names is looked up. A checkout whose `.git` is missing, unreadable for any
-/// reason but the walk bound below, or names another folder is none. A `gitdir` that cannot be
-/// read, a link there among them, is an error naming only its path inside the common folder.
+/// that `.git` file, read from the checkout, names the admin folder back by one of its paths.
 ///
-/// The checkout's `.git` is read by a walk that holds at most `walk` folder handles at once. A
-/// `.git` the walk refuses by that bound ([`walk_too_deep`]) is not `None` but an error,
-/// [`too_deep_dot_git`], naming only that `.git`'s path in the operator's configured checkout,
-/// so the operator's log tells a refused read from a missing registration. Like every scan error
-/// it refuses the whole scan, so the facts are unreadable for every requester. A requester whose
-/// holder and key pass their syntax checks hears only the fixed unreadable reason: one holder's
-/// `.git` linked into a deep tree denies every well-formed request, the same as one bad admin
-/// entry does.
+/// [`Registration::NotRegistered`]: a missing `gitdir`; a `gitdir` that names no checkout of the
+/// operator's, with nothing it names looked up; a checkout whose `.git` is missing, does not
+/// start with `gitdir: `, or names another folder. That `.git` was read whole, or is not there,
+/// so it proves the checkout is not this folder's.
+///
+/// [`Registration::HolderUnproven`]: the checkout's `.git` is there, but its read was refused, so
+/// it proves nothing either way. The read holds at most `walk` folder handles at once, follows at
+/// most [`LINKS_MAX`] links and takes at most [`READ_MAX`] bytes; a refusal by one of these
+/// budgets ([`ReadLimit`]) or by any other check of that one file (a second name, not a regular
+/// file, a link out of the checkout, not UTF-8, an error of the system) concerns that holder
+/// alone. The diagnostic ([`unproven_dot_git`]) names only that `.git`'s path in the operator's
+/// configured checkout and which refusal it was, so the operator tells it from a missing pointer.
+///
+/// An error, which refuses the whole scan: a `gitdir` that cannot be read, a link there among
+/// them, naming only its path inside the common folder. That file is evidence every holder's
+/// registration shares.
 fn registered<'a>(
     admin: &Admin,
     checkouts: &[&'a Authorized],
     walk: usize,
-) -> Result<Option<&'a Authorized>, String> {
+) -> Result<Registration<'a>, String> {
     let admins = &admin.paths;
     let gitdir = admin.shown.join("gitdir");
     let text = match read_admin_file(&admin.folder, "gitdir") {
         Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Registration::NotRegistered),
         Err(e) => {
             return Err(last_seen(format!(
                 "{} cannot be read ({e})",
@@ -917,22 +993,61 @@ fn registered<'a>(
         let dot_git = tree.joined(".git");
         named.iter().any(|path| dot_git.contains(path))
     }) else {
-        return Ok(None);
+        return Ok(Registration::NotRegistered);
     };
     let dot_git = tree.given.join(".git");
     let back = match read_bounded_string_within(&dot_git, Root::worktree(&tree.given), walk) {
         Ok(back) => back,
-        Err(e) if is_walk_too_deep(&e) => return Err(too_deep_dot_git(&dot_git, walk)),
-        Err(_) => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Registration::NotRegistered),
+        Err(e) => {
+            return Ok(Registration::HolderUnproven {
+                tree,
+                why: unproven_dot_git(&dot_git, &e, walk),
+            });
+        }
     };
     let Some(pointer) = back.trim_end_matches(['\n', '\r']).strip_prefix("gitdir: ") else {
-        return Ok(None);
+        return Ok(Registration::NotRegistered);
     };
     let back = pointed(&tree.spellings().map(Path::to_path_buf), pointer);
-    Ok(back
-        .iter()
-        .any(|path| admins.contains(path))
-        .then_some(tree))
+    if back.iter().any(|path| admins.contains(path)) {
+        Ok(Registration::Registered(tree))
+    } else {
+        Ok(Registration::NotRegistered)
+    }
+}
+
+/// What one admin folder proves about the operator's checkouts ([`registered`]).
+#[derive(Debug)]
+enum Registration<'a> {
+    /// The admin folder and this checkout's `.git` name each other.
+    Registered(&'a Authorized),
+    /// It registers no checkout.
+    NotRegistered,
+    /// It names `tree`'s `.git`, whose read was refused, so whether it registers `tree` is not
+    /// proven. `why` is the operator's diagnostic.
+    HolderUnproven { tree: &'a Authorized, why: String },
+}
+
+/// The operator's diagnostic for the holder's `.git` at `dot_git`, in the operator's configured
+/// checkout, whose read `e` refused, `walk` being that read's folder handle bound: which read
+/// budget fired ([`ReadLimit`]), or the read's own refusal. It names that path and the budget,
+/// never a byte of the file, and is cut to [`UNREADABLE_ENTRY_MAX`].
+fn unproven_dot_git(dot_git: &Path, e: &io::Error, walk: usize) -> String {
+    let shown = dot_git.display();
+    let text = match read_limit(e) {
+        Some(ReadLimit::Walk) => too_deep_dot_git(dot_git, walk),
+        Some(ReadLimit::Links) => format!(
+            "{shown} passes more than {LINKS_MAX} symbolic links, the most one read follows, so \
+             no registration is proven"
+        ),
+        Some(ReadLimit::Bytes) => format!(
+            "{shown} is longer than {READ_MAX} bytes, the most one read takes, so no \
+             registration is proven"
+        ),
+        None => format!("{shown} cannot be read ({e}), so no registration is proven"),
+    };
+    cut_to(&text, UNREADABLE_ENTRY_MAX)
 }
 
 /// The main checkout's held admin folder `admin` has a `commondir`, read from its handle
@@ -1338,27 +1453,45 @@ const WALK_HANDLES_MAX: usize = 64;
 const WALK_TOO_DEEP: &str = "it lies under more nested folders than one read holds open, so the \
                              file it names is not proven";
 
-/// The marker an [`io::Error`] carries for a walk refused by its folder handle bound, so callers
-/// tell it apart from a missing or unreadable file ([`is_walk_too_deep`]).
-#[derive(Debug)]
-struct WalkTooDeep;
+/// The read budget a refusal names, carried as the marker of its [`io::Error`] so callers tell a
+/// budget refusal apart from a missing or unreadable file ([`read_limit`]). Each shows a fixed
+/// text that names no path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadLimit {
+    /// More nested folders than one walk holds open ([`WALK_TOO_DEEP`]).
+    Walk,
+    /// More than [`LINKS_MAX`] symbolic links followed.
+    Links,
+    /// More than [`READ_MAX`] bytes.
+    Bytes,
+}
 
-impl std::fmt::Display for WalkTooDeep {
+impl std::fmt::Display for ReadLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(WALK_TOO_DEEP)
+        match self {
+            Self::Walk => f.write_str(WALK_TOO_DEEP),
+            Self::Links => write!(
+                f,
+                "it passes more than {LINKS_MAX} symbolic links, so the file it names is not \
+                 proven"
+            ),
+            Self::Bytes => write!(f, "longer than {READ_MAX} bytes"),
+        }
     }
 }
 
-impl std::error::Error for WalkTooDeep {}
+impl std::error::Error for ReadLimit {}
+
+/// The read budget that refused `e`, when a budget did.
+fn read_limit(e: &io::Error) -> Option<ReadLimit> {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<ReadLimit>())
+        .copied()
+}
 
 /// The refusal of a walk whose next folder would pass its folder handle bound.
 fn walk_too_deep() -> io::Error {
-    io::Error::new(ErrorKind::InvalidInput, WalkTooDeep)
-}
-
-/// Whether `e` is the refusal of a walk by its folder handle bound ([`walk_too_deep`]).
-fn is_walk_too_deep(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|inner| inner.is::<WalkTooDeep>())
+    io::Error::new(ErrorKind::InvalidInput, ReadLimit::Walk)
 }
 
 /// Admin folders one registration scan considers at most ([`registrations`]). A scan holds one
@@ -1457,10 +1590,7 @@ fn read_open(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(READ_MAX + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > READ_MAX {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("longer than {READ_MAX} bytes"),
-        ));
+        return Err(io::Error::new(ErrorKind::InvalidData, ReadLimit::Bytes));
     }
     Ok(bytes)
 }
@@ -1877,13 +2007,7 @@ impl<'a> Walk<'a> {
     fn follow(&mut self, name: &CStr) -> io::Result<()> {
         self.follows += 1;
         if self.follows > LINKS_MAX {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "it passes more than {LINKS_MAX} symbolic links, so the file it names is not \
-                     proven"
-                ),
-            ));
+            return Err(io::Error::new(ErrorKind::InvalidInput, ReadLimit::Links));
         }
         let target = link_at(self.at(), name)?;
         // The system resolves an empty link target to no file at all.
@@ -3565,7 +3689,7 @@ mod tests {
         common: &Authorized,
         checkouts: &[&'a Authorized],
     ) -> Result<Vec<(Admin, &'a Authorized)>, String> {
-        registrations(listed, common, checkouts, SCAN_LIMITS)
+        registrations(listed, common, checkouts, SCAN_LIMITS).map(|scan| scan.entries)
     }
 
     /// The checkouts a scan of `common`'s `worktrees` within `limits` registers, sorted, or its
@@ -3575,14 +3699,35 @@ mod tests {
         checkouts: &[Authorized],
         limits: ScanLimits,
     ) -> Result<Vec<PathBuf>, String> {
+        scanned_within(common, checkouts, limits).map(|(held, _)| held)
+    }
+
+    /// The checkouts a scan registers, and those it leaves unproven with their diagnostics.
+    type Scanned = (Vec<PathBuf>, Vec<(PathBuf, String)>);
+
+    /// The checkouts a scan of `common`'s `worktrees` within `limits` registers, and those it
+    /// leaves unproven with their diagnostics, each sorted, or its refusal.
+    fn scanned_within(
+        common: &Authorized,
+        checkouts: &[Authorized],
+        limits: ScanLimits,
+    ) -> Result<Scanned, String> {
         let checkouts: Vec<&Authorized> = checkouts.iter().collect();
         let listed = listed_worktrees(common);
-        let mut held: Vec<PathBuf> = registrations(&listed, common, &checkouts, limits)?
+        let scan = registrations(&listed, common, &checkouts, limits)?;
+        let mut held: Vec<PathBuf> = scan
+            .entries
             .into_iter()
             .map(|(_, tree)| tree.canonical.clone())
             .collect();
         held.sort();
-        Ok(held)
+        let mut unproven: Vec<(PathBuf, String)> = scan
+            .unproven
+            .into_iter()
+            .map(|(tree, why)| (tree.canonical.clone(), why))
+            .collect();
+        unproven.sort();
+        Ok((held, unproven))
     }
 
     #[test]
@@ -4442,7 +4587,7 @@ mod tests {
             // permission error: the fixed refusal shows the walk stopped before that open.
             let _guard = Unreadable::new(deeper.parent().unwrap());
             let err = read_bounded_within(&deeper, Root::checkout(&root), bound).unwrap_err();
-            assert!(is_walk_too_deep(&err), "{err}");
+            assert_eq!(read_limit(&err), Some(ReadLimit::Walk), "{err}");
             assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
             assert_eq!(err.to_string(), WALK_TOO_DEEP);
         }
@@ -4483,7 +4628,7 @@ mod tests {
         for link in ["two", "hop"] {
             let path = two.join(link).join("f.toml");
             let err = read_bounded_within(&path, Root::checkout(&root), bound).unwrap_err();
-            assert!(is_walk_too_deep(&err), "{link}: {err}");
+            assert_eq!(read_limit(&err), Some(ReadLimit::Walk), "{link}: {err}");
             assert_eq!(err.to_string(), WALK_TOO_DEEP, "{link}");
             assert_eq!(
                 read_bounded(&path, Root::checkout(&root)).unwrap(),
@@ -4504,7 +4649,8 @@ mod tests {
     }
 
     #[test]
-    fn a_holders_dot_git_past_the_walk_bound_refuses_the_scan_apart_from_no_registration() {
+    fn a_holders_dot_git_past_the_walk_bound_leaves_that_holder_unproven_and_the_other_registered()
+    {
         let mut t = tree();
         let ada = t.lane("ada");
         let bo = t.lane("bo");
@@ -4516,20 +4662,22 @@ mod tests {
             admins: ADMIN_ENTRIES_MAX,
             walk: bound,
         };
-        let dot_git = ada.join(".git");
+        let both = vec![ada.clone(), bo.clone()];
+        let dot_git = bo.join(".git");
         let pointer = fs::read(&dot_git).unwrap();
         // At the bound, the linked `.git` registers as a plain one does.
-        deep_dot_git(&ada, &pointer, bound);
+        deep_dot_git(&bo, &pointer, bound);
         assert_eq!(
-            registered_within(&common, &checkouts, limits),
-            Ok(vec![ada.clone(), bo.clone()])
+            scanned_within(&common, &checkouts, limits),
+            Ok((both.clone(), Vec::new()))
         );
-        // One folder deeper, the scan is refused with a reason that names ada's `.git` only.
-        deep_dot_git(&ada, &pointer, bound + 1);
+        // One folder deeper, bo alone is unproven, with a diagnostic that names bo's `.git` and
+        // the bound; ada stays registered and the scan is not refused.
+        deep_dot_git(&bo, &pointer, bound + 1);
         let why = too_deep_dot_git(&dot_git, bound);
         assert_eq!(
-            registered_within(&common, &checkouts, limits),
-            Err(why.clone())
+            scanned_within(&common, &checkouts, limits),
+            Ok((vec![ada.clone()], vec![(bo.clone(), why.clone())]))
         );
         assert!(why.contains(&dot_git.display().to_string()), "{why}");
         assert!(
@@ -4538,15 +4686,123 @@ mod tests {
         );
         // The production bound registers both.
         assert_eq!(
-            registered_within(&common, &checkouts, SCAN_LIMITS),
-            Ok(vec![ada.clone(), bo.clone()])
+            scanned_within(&common, &checkouts, SCAN_LIMITS),
+            Ok((both.clone(), Vec::new()))
         );
-        // A missing `.git` is still no registration, not a refusal.
-        fs::remove_file(bo.join(".git")).unwrap();
+        // A missing `.git` is not registered, with no diagnostic.
+        fs::remove_file(&dot_git).unwrap();
         assert_eq!(
-            registered_within(&common, &checkouts, SCAN_LIMITS),
-            Ok(vec![ada])
+            scanned_within(&common, &checkouts, limits),
+            Ok((vec![ada.clone()], Vec::new()))
         );
+        // Restored, bo registers again.
+        fs::write(&dot_git, &pointer).unwrap();
+        assert_eq!(
+            scanned_within(&common, &checkouts, limits),
+            Ok((both, Vec::new()))
+        );
+    }
+
+    /// Makes `lane`'s `.git`, which must be missing, the head of a chain of relative links inside
+    /// it, one more than [`LINKS_MAX`] in all, that ends at a file holding `pointer`.
+    fn chained_dot_git(lane: &Path, pointer: &[u8]) {
+        let dot_git = lane.join(".git");
+        fs::write(lane.join("pointer"), pointer).unwrap();
+        let mut next = "pointer".to_string();
+        for i in 0..LINKS_MAX {
+            let name = format!("chain-{i}");
+            std::os::unix::fs::symlink(&next, lane.join(&name)).unwrap();
+            next = name;
+        }
+        std::os::unix::fs::symlink(&next, &dot_git).unwrap();
+    }
+
+    #[test]
+    fn a_holders_dot_git_over_a_read_budget_refuses_that_holder_alone_with_an_operator_detail() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let dot_git = bo.join(".git");
+        let pointer = fs::read(&dot_git).unwrap();
+        // With bo's `.git` fine, both pass every check but the one no repository job passes.
+        let ada_fine = t.check("ada", &ada).unwrap_err();
+        assert_eq!(ada_fine.reason, unqualified());
+        assert!(t.only_unqualified("bo", &bo));
+        let ada_fine_facts = t.read("ada", &ada);
+        // A missing pointer: bo is not registered, and its denial has no detail.
+        fs::remove_file(&dot_git).unwrap();
+        let ada_facts = t.read("ada", &ada);
+        assert_eq!(ada_facts.holder_unproven, None);
+        // Ada's facts differ from the run with bo's `.git` fine only in the worktree list, which
+        // holds bo only while bo registers.
+        assert_eq!(
+            ada_fine_facts.worktrees.len(),
+            ada_facts.worktrees.len() + 1
+        );
+        assert!(
+            ada_facts
+                .worktrees
+                .iter()
+                .all(|w| ada_fine_facts.worktrees.contains(w))
+        );
+        assert_eq!(
+            Facts {
+                worktrees: ada_facts.worktrees.clone(),
+                ..ada_fine_facts.clone()
+            },
+            ada_facts
+        );
+        assert_eq!(t.check("ada", &ada).unwrap_err(), ada_fine);
+        let missing = t.check("bo", &bo).unwrap_err();
+        let not_listed = format!(
+            "checkout {} is not in the worktree list",
+            request::echo_path(&bo)
+        );
+        assert_eq!(missing.reason, not_listed);
+        assert_eq!(missing.detail, None);
+        let shown = dot_git.display().to_string();
+        // Each read budget bo's `.git` passes: the link count by a real chain, the byte cap by a
+        // file one byte over it.
+        let link_text = format!("more than {LINKS_MAX} symbolic links");
+        let byte_text = format!("longer than {READ_MAX} bytes");
+        for (chain, text) in [(true, &link_text), (false, &byte_text)] {
+            if chain {
+                chained_dot_git(&bo, &pointer);
+            } else {
+                fs::remove_file(&dot_git).unwrap();
+                fs::write(&dot_git, vec![b'#'; READ_MAX as usize + 1]).unwrap();
+            }
+            // Ada's facts, reason and detail are what they are with bo's pointer missing, and her
+            // denial is what it is with bo's `.git` fine.
+            assert_eq!(t.read("ada", &ada), ada_facts, "{text}");
+            assert_eq!(t.check("ada", &ada).unwrap_err(), ada_fine, "{text}");
+            // Bo's request is refused with the missing registration's reason, and only its
+            // detail names the budget and bo's `.git`.
+            let facts = t.read("bo", &bo);
+            assert!(
+                facts.unreadable.is_empty(),
+                "{text}: {:?}",
+                facts.unreadable
+            );
+            let denied = t.check("bo", &bo).unwrap_err();
+            assert_eq!(denied.reason, not_listed, "{text}");
+            let detail = denied
+                .detail
+                .expect("the operator hears which budget fired");
+            assert!(detail.contains(&shown), "{text}: {detail}");
+            assert!(detail.contains(text.as_str()), "{text}: {detail}");
+            assert!(detail.len() <= request::UNREADABLE_ENTRY_MAX, "{detail}");
+            for other in [&link_text, &byte_text].into_iter().filter(|o| *o != text) {
+                assert!(!detail.contains(other.as_str()), "{text}: {detail}");
+            }
+        }
+        // Restored, bo registers again and ada is unchanged.
+        fs::remove_file(&dot_git).unwrap();
+        fs::write(&dot_git, &pointer).unwrap();
+        assert!(t.only_unqualified("bo", &bo));
+        assert_eq!(t.read("bo", &bo).holder_unproven, None);
+        assert_eq!(t.read("ada", &ada), ada_fine_facts);
+        assert_eq!(t.check("ada", &ada).unwrap_err(), ada_fine);
     }
 
     /// Every pairing of a marker or config file outside the checkout being there or not with its
