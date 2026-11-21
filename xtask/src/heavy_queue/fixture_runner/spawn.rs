@@ -601,9 +601,13 @@ mod tests {
     /// (`sentinel-A`, `sentinel-B`, `sentinel-C`), with close-on-exec clear, and the parent
     /// reads each content back through its dup. The child, a `/bin/sh`, then tries `cat <&N` at
     /// each sentinel's number. What this measures: no sentinel's content is readable at its own
-    /// number in the child, and descriptors 0, 1 and 2 are open there. Its limits: it does not
-    /// show that no sentinel object sits at some other number, and an empty read at a number
-    /// does not say whether that number is closed or holds another object.
+    /// number in the child, the run folder's handle is not duplicable at its own number, and
+    /// descriptors 0, 1 and 2 are open there. Each negative check is followed, in the same child,
+    /// by an accept control at the same number with the same redirection (a read of known bytes
+    /// at each sentinel number, a duplicate of the run folder's number once the shell populates
+    /// it), so a silent negative is not an unsupported redirection. Its limits: it reports those
+    /// numbers only, not a full inventory, and says nothing of the state before the shell
+    /// started.
     #[test]
     fn direct_helper_the_childs_sentinel_numbers_do_not_read_the_parents_inheritable_objects() {
         use std::os::unix::fs::FileExt;
@@ -647,27 +651,53 @@ mod tests {
             "(exec 9>&1) && echo 'open 1'".to_string(),
             "(exec 9>&2) && echo 'open 2'".to_string(),
         ];
+        // Negative checks first, at each tested number: a sentinel's content must not be readable
+        // there, and the run folder's handle must not be duplicable there.
         script.extend(
             sentinels
                 .iter()
                 .map(|s| format!("(cat <&{}) 2>/dev/null", s.as_raw_fd())),
         );
-        // The run folder's own handle, which the fchdir action names, must not be open at its
-        // number in the child either. A probe descriptor other than that number is used.
         let held = dir.as_raw_fd();
         let probe = if held == 9 { 8 } else { 9 };
         script.push(format!(
             "(exec {probe}<&{held}) 2>/dev/null && echo 'held {held}'"
         ));
+        // Then accept controls at the same numbers, with the same redirections, in the same
+        // child: each number is populated by the shell itself only after its negative check, so
+        // a silent negative means that number held nothing at exec, not that the shell could not
+        // parse the redirection. A missing control fails the test.
+        for (sentinel, content) in sentinels.iter().zip(contents) {
+            let n = sentinel.as_raw_fd();
+            let control = base.join(format!("control-{n}.txt"));
+            std::fs::write(&control, format!("control-{content}")).unwrap();
+            script.push(format!("exec {n}<'{}'", control.display()));
+            script.push(format!("(cat <&{n}) 2>/dev/null; echo"));
+            script.push(format!("exec {n}<&-"));
+        }
+        script.push(format!("exec {held}</dev/null"));
+        script.push(format!(
+            "(exec {probe}<&{held}) 2>/dev/null && echo 'control held {held}'"
+        ));
         let (out, status) = run_in(&dir, &script.join("\n"));
         assert!(
-            !out.contains("held "),
+            !out.lines().any(|l| l.starts_with("held ")),
             "the run folder's handle reached the child: {out}"
         );
+        assert!(
+            out.contains(&format!("control held {held}")),
+            "the shell could not duplicate number {held} once populated: {out}"
+        );
+        for content in contents {
+            assert!(
+                out.contains(&format!("control-{content}")),
+                "the shell could not read the control at {content}'s number: {out}"
+            );
+        }
         let open: Vec<&str> = out.lines().filter(|l| l.starts_with("open ")).collect();
         assert_eq!(open, ["open 0", "open 1", "open 2"], "whole output: {out}");
         assert!(
-            !out.contains("sentinel-"),
+            !out.lines().any(|l| l.starts_with("sentinel-")),
             "a sentinel reached the child: {out}"
         );
         // Only a normal exit is asserted: the last `cat` fails on its number, so the status is
