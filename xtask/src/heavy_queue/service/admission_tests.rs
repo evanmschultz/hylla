@@ -332,6 +332,12 @@ impl FactsReader for LaneFacts {
             unreadable: self.unreadable.lock().unwrap().clone(),
             service_env,
             job,
+            // The harness configures canonical lane paths, so each resolves to itself.
+            bound: config
+                .holders
+                .get(&request.holder)
+                .cloned()
+                .ok_or_else(|| "is not in the config's [holders]".to_string()),
             // The stand-in runner starts nothing, so nothing needs a dependency.
             dependency_inputs: Ok(()),
         }

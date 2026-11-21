@@ -293,6 +293,12 @@ impl FactsReader for FakeFacts {
             unreadable: Vec::new(),
             service_env,
             job,
+            // The harness configures canonical lane paths, so each resolves to itself.
+            bound: config
+                .holders
+                .get(&request.holder)
+                .cloned()
+                .ok_or_else(|| "is not in the config's [holders]".to_string()),
             // The fixture runner starts only its dependency-free fixture job.
             dependency_inputs: Ok(()),
         }

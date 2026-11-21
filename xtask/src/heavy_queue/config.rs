@@ -42,7 +42,9 @@ pub struct Config {
     pub node_bin: PathBuf,
     /// The ci-job names a request may run.
     pub ci_jobs: Vec<String>,
-    /// Each holder's one worktree.
+    /// Each holder's one worktree, by its canonical path. A path that resolves elsewhere, through
+    /// a link (`/tmp` for `/private/tmp`), binds no checkout: every request from that holder is
+    /// refused.
     pub holders: BTreeMap<String, PathBuf>,
     /// Each holder's notice destination. A request never names one, so a submit cannot send a
     /// notice anywhere its holder is not assigned.

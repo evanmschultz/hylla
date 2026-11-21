@@ -106,6 +106,11 @@ pub struct Facts {
     /// The run's controlled working directory and environment, as the reader computed them and
     /// checked cargo's config against, or why it could not.
     pub job: Result<JobEnv, String>,
+    /// The requesting holder's configured checkout, canonical, when that path resolves to itself;
+    /// otherwise why not, for the operator alone. A configured path that resolves elsewhere binds
+    /// nothing: a link there must never lend the holder another lane, so the check refuses every
+    /// request of that holder as unbound.
+    pub bound: Result<PathBuf, String>,
     /// Whether the job's dependencies come from verified offline inputs, or why not. A job whose
     /// inputs are not proven is never qualified to run. A reader that qualifies a repository job
     /// must also prove every cargo config above the run's working directory, which the production
@@ -410,8 +415,8 @@ fn check_job<'a>(
     Ok(job)
 }
 
-/// The checkout is the holder's one bound worktree, a live worktree, and neither main nor the
-/// gate's.
+/// The checkout is the holder's one bound worktree, whose configured path resolves to itself, a
+/// live worktree, and neither main nor the gate's.
 fn check_checkout<'a>(
     config: &Config,
     request: &Request,
@@ -441,6 +446,26 @@ fn check_checkout<'a>(
         ),
         detail: Some(detail),
     };
+    // The one binding rule the reader applies too: the configured path must resolve to itself,
+    // compared by components, or it binds no checkout at all.
+    match &facts.bound {
+        Ok(own) if own.as_path() == bound.as_path() => {}
+        Ok(own) => {
+            return Err(unbound(format!(
+                "the configured path {} for holder {} resolves elsewhere, to {}",
+                bound.display(),
+                echo(&request.holder),
+                own.display()
+            )));
+        }
+        Err(why) => {
+            return Err(unbound(format!(
+                "the configured path {} for holder {} {why}",
+                bound.display(),
+                echo(&request.holder)
+            )));
+        }
+    }
     let Some(checkout) = facts.checkout.as_deref() else {
         return Err(unbound("it is none of the service's checkouts".to_string()));
     };
@@ -973,6 +998,7 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec(),
             job: Ok(job()),
+            bound: Ok(ADA.into()),
             dependency_inputs: Ok(()),
         }
     }
@@ -1328,6 +1354,7 @@ mod tests {
         req.checkout = MAIN.into();
         let mut facts = facts();
         facts.checkout = Some(MAIN.into());
+        facts.bound = Ok(MAIN.into());
         assert!(denied(&config, &req, &facts).contains("main checkout"));
     }
 
@@ -1375,6 +1402,26 @@ mod tests {
         assert_ne!(other, none);
         assert!(other.contains(&echo("bo")), "{other}");
         assert!(none.contains("none of the service's checkouts"), "{none}");
+    }
+
+    #[test]
+    fn a_holder_whose_configured_path_resolves_elsewhere_gets_the_unbound_reason() {
+        let mut unknown = facts();
+        unknown.checkout = None;
+        let none = check(&config(), &request(CARGO_OK), &unknown).unwrap_err();
+        let mut by_reader = facts();
+        by_reader.checkout = None;
+        by_reader.bound = Err(format!("resolves elsewhere, to {BO}"));
+        let mut by_value = facts();
+        by_value.checkout = Some(BO.into());
+        by_value.bound = Ok(BO.into());
+        for facts in [by_reader, by_value] {
+            let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+            assert_eq!(denied.reason, none.reason);
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(detail.contains("resolves elsewhere"), "{detail}");
+            assert!(detail.contains(&echo("ada")), "{detail}");
+        }
     }
 
     #[test]

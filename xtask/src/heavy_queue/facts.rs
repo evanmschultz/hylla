@@ -16,8 +16,13 @@
 //! pointer names outside the roots is looked up. The main checkout counts too, as `git worktree
 //! list` names it; in the bare layout it must itself be confirmed so, and its admin folder's
 //! `commondir` must name the common folder. The request's checkout is matched in memory against
-//! the main and holder checkouts and never looked up. Only the requesting holder's own bound
-//! checkout has its files read; any other path has none read.
+//! the main and holder checkouts and never looked up. A holder's checkout counts only when its
+//! configured path resolves to itself: its canonical path is that spelling, compared by components.
+//! A path configured through a link, which a writer with the service user's rights could point at
+//! another lane, registers nothing, and every request of that holder gets the one reason an unbound
+//! checkout gets, so operators configure canonical lane paths. Registration reads each holder's
+//! `.git`; beyond that, none of another checkout's run inputs are read: only the requesting
+//! holder's own bound checkout has them read.
 //!
 //! Limit: the metadata files inside the authorized roots are mutable inputs owned by the same
 //! user as the service. A writer with that user's rights can register or unregister a holder's
@@ -286,12 +291,23 @@ impl FactsReader for GitFactsReader {
         let main_checkout = main
             .as_ref()
             .map_or_else(|| self.main.clone(), |main| main.canonical.clone());
-        // A holder checkout that does not resolve is no root: a removed lane names nothing.
-        let holders: Vec<Authorized> = config
-            .holders
-            .values()
-            .filter_map(|checkout| Authorized::of(checkout).ok())
-            .collect();
+        // A holder's checkout is a root only when its configured path resolves to itself
+        // ([`holder_root`]): a removed lane, or one configured through a link, names nothing. The
+        // requesting holder's own root is kept from the same one resolution.
+        let mut bound = Err("is not in the config's [holders]".to_string());
+        let mut holders: Vec<Authorized> = Vec::new();
+        for (holder, path) in &config.holders {
+            let root = holder_root(path);
+            if *holder == request.holder {
+                bound = root
+                    .as_ref()
+                    .map(|own| own.canonical.clone())
+                    .map_err(Clone::clone);
+            }
+            if let Ok(root) = root {
+                holders.push(root);
+            }
+        }
         let worktrees = match &main {
             None => Vec::new(),
             Some(main) => worktrees(main, &holders, config.git_common_dir.as_deref())
@@ -307,15 +323,11 @@ impl FactsReader for GitFactsReader {
             .chain(&holders)
             .find(|root| root.names(&request.checkout))
             .map(|root| root.canonical.clone());
-        // Only the requesting holder's own bound checkout has its files read: what lies in
+        // Only the requesting holder's own bound checkout has its run inputs read: what lies in
         // another holder's lane must not change what this requester hears.
-        let own = config
-            .holders
-            .get(&request.holder)
-            .and_then(|bound| Authorized::of(bound).ok());
         let ours = checkout
             .as_ref()
-            .filter(|root| own.as_ref().is_some_and(|own| own.canonical == **root));
+            .filter(|root| bound.as_ref().is_ok_and(|own| own == *root));
         // The checkout's own files are read only once git names it a worktree: a folder the
         // request names authorizes no read by itself.
         let authorized = ours.filter(|root| worktrees.contains(root));
@@ -367,6 +379,7 @@ impl FactsReader for GitFactsReader {
             unreadable,
             service_env,
             job,
+            bound,
             dependency_inputs: match self.job {
                 JobKind::Repository => Err(NO_OFFLINE_INPUTS.to_string()),
                 JobKind::Fixture => Ok(()),
@@ -395,6 +408,23 @@ fn fresh_job(job: JobEnv) -> Result<JobEnv, String> {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(job),
         Err(e) => Err(format!("{} cannot be read ({e})", root.display())),
     }
+}
+
+/// A holder's configured checkout as a root, only when that path resolves to itself: its canonical
+/// path equals the configured spelling, compared by components after [`lexical`]. A spelling
+/// through a link resolves elsewhere, and counting it would let whoever points the link choose
+/// which lane's files this holder's requests read. So such a holder is no root and registers
+/// nothing, and operators configure canonical lane paths (`/private/tmp`, never `/tmp`, on
+/// macOS). The error is for the operator alone; it completes "the configured path for holder X".
+fn holder_root(path: &Path) -> Result<Authorized, String> {
+    let root = Authorized::of(path).map_err(|e| format!("cannot be resolved ({e})"))?;
+    if root.given != root.canonical {
+        return Err(format!(
+            "resolves elsewhere, to {}",
+            root.canonical.display()
+        ));
+    }
+    Ok(root)
 }
 
 /// A folder the operator names: the main checkout, a holder's checkout or the common git folder.
@@ -1631,7 +1661,7 @@ mod tests {
 
     use super::*;
     use crate::heavy_queue::config::tests::GOOD;
-    use crate::heavy_queue::request::{self, Admitted, Denied, JOBS_ENV, UNREADABLE_FACTS};
+    use crate::heavy_queue::request::{self, Admitted, Denied, JOBS_ENV, UNREADABLE_FACTS, echo};
 
     /// The one denial a job gets that passes every other check.
     fn unqualified() -> String {
@@ -3010,7 +3040,7 @@ mod tests {
     }
 
     #[test]
-    fn another_holders_checkout_has_none_of_its_files_read_and_is_refused_as_an_unknown_path() {
+    fn another_holders_checkout_has_no_run_input_read_and_is_refused_as_an_unknown_path() {
         let mut t = tree();
         let ada = t.lane("ada");
         let bo = t.lane("bo");
@@ -3038,6 +3068,107 @@ mod tests {
             as_other.contains("is not the worktree the service binds to holder"),
             "{as_other}"
         );
+        assert!(t.only_unqualified("ada", &ada));
+    }
+
+    #[test]
+    fn a_holder_whose_configured_path_links_to_another_lane_is_refused_as_unbound() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        assert!(t.only_unqualified("ada", &ada));
+        // Bo's `.hylla` linked out makes bo's own request unreadable, so any read of bo's run
+        // inputs for ada's request would show.
+        link_out(&bo, ".hylla", &t.root.join("outside").join("hylla"));
+        assert!(!t.read("bo", &bo).unreadable.is_empty());
+        // A writer with the service user's rights replaces ada's lane with a link to bo's.
+        fs::remove_dir_all(&ada).unwrap();
+        std::os::unix::fs::symlink(&bo, &ada).unwrap();
+        let facts = t.read("ada", &ada);
+        assert_eq!(facts.checkout, None);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(!facts.gate_marked);
+        assert_eq!(facts.build_folder, None);
+        assert!(!facts.build_folder_is_dir);
+        assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+        assert_eq!(facts.job, Err(NO_WORKTREE.to_string()));
+        assert_eq!(
+            facts.bound,
+            Err(format!("resolves elsewhere, to {}", bo.display()))
+        );
+        assert!(!facts.worktrees.contains(&ada));
+        let linked = t.check("ada", &ada).unwrap_err();
+        let unknown = t.lane_path("gone");
+        let none = t.check("ada", &unknown).unwrap_err();
+        assert_ne!(linked.reason, UNREADABLE_FACTS);
+        // The reason echoes the path the request wrote, so each is compared with that path
+        // taken out.
+        assert_eq!(
+            linked.reason.replace(&ada.display().to_string(), "PATH"),
+            none.reason.replace(&unknown.display().to_string(), "PATH")
+        );
+        assert!(
+            linked
+                .reason
+                .contains("is not the worktree the service binds to holder"),
+            "{linked:?}"
+        );
+        let detail = linked.detail.expect("the operator hears the cause");
+        assert!(detail.contains("resolves elsewhere"), "{detail}");
+        assert!(detail.contains(&echo("ada")), "{detail}");
+        // Naming bo's real lane finds the checkout, yet still reads none of its run inputs.
+        let facts = t.read("ada", &bo);
+        assert_eq!(facts.checkout, Some(bo.clone()));
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert!(!facts.gate_marked);
+        assert_eq!(facts.build_folder, None);
+        assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+        assert_eq!(facts.job, Err(NO_WORKTREE.to_string()));
+        let real = t.check("ada", &bo).unwrap_err();
+        assert_eq!(
+            real.reason.replace(&bo.display().to_string(), "PATH"),
+            none.reason.replace(&unknown.display().to_string(), "PATH")
+        );
+        let detail = real.detail.expect("the operator hears the cause");
+        assert!(detail.contains("resolves elsewhere"), "{detail}");
+        // Bo's own binding is untouched: bo's request still reads its own lane.
+        assert!(!t.read("bo", &bo).unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_holder_configured_with_a_non_canonical_spelling_of_its_lane_is_refused_as_unbound() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let link = t.root.join("lanes-link");
+        std::os::unix::fs::symlink(t.root.join("lanes"), &link).unwrap();
+        let spelled = link.join("wt-ada");
+        t.config.holders.insert("ada".into(), spelled.clone());
+        for path in [&ada, &spelled] {
+            let facts = t.read("ada", path);
+            assert_eq!(facts.checkout, None, "{path:?}");
+            assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+            assert_eq!(facts.job, Err(NO_WORKTREE.to_string()));
+            assert_eq!(facts.config_jobs, Err(NO_WORKTREE.to_string()));
+            assert_eq!(
+                facts.bound,
+                Err(format!("resolves elsewhere, to {}", ada.display()))
+            );
+            let denied = t.check("ada", path).unwrap_err();
+            assert!(
+                denied
+                    .reason
+                    .contains("is not the worktree the service binds to holder"),
+                "{denied:?}"
+            );
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(detail.contains("resolves elsewhere"), "{detail}");
+            assert!(!detail.contains("bound to no holder"), "{detail}");
+        }
+        // A spelling that differs only by a `.` part names the same components and counts.
+        t.config.holders.insert("ada".into(), ada.join("."));
+        assert!(t.only_unqualified("ada", &ada));
+        // Configured canonically, the lane is the holder's own again.
+        t.config.holders.insert("ada".into(), ada.clone());
         assert!(t.only_unqualified("ada", &ada));
     }
 
