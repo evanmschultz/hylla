@@ -357,7 +357,7 @@ fn service_env_keys() -> impl Iterator<Item = &'static str> {
 
 impl FactsReader for GitFactsReader {
     fn read(&self, config: &Config, request: &Request) -> Facts {
-        self.read_with(config, request, &Authorized::of)
+        self.read_hooked(config, request, &Hooks::PRODUCTION)
     }
 }
 
@@ -369,71 +369,43 @@ type Resolve = dyn Fn(&Path) -> io::Result<Authorized>;
 /// Production opens with [`open_holder_root`]; a test injects an error at this step.
 type OpenRoot<'a> = dyn Fn(&Path) -> io::Result<File> + 'a;
 
+/// The steps of a read a test can replace, each named for the step it performs. Production reads
+/// with [`Hooks::PRODUCTION`]; a test overrides the fields for the steps it faults.
+struct Hooks<'a> {
+    /// Resolves a holder's configured checkout.
+    resolve: &'a Resolve,
+    /// Opens a holder's resolved canonical checkout ([`hold`]).
+    open: &'a OpenRoot<'a>,
+    /// Opens the folder above a holder's resolved canonical checkout ([`hold`]).
+    open_parent: &'a OpenParent<'a>,
+    /// Takes the requester's retained handle's place for the last check ([`in_place`]).
+    place: &'a Place<'a>,
+    /// Looks at the requester's configured name in its held parent for the last check
+    /// ([`in_place`]).
+    entry: &'a Entry<'a>,
+}
+
+impl Hooks<'static> {
+    /// The real step behind each hook.
+    const PRODUCTION: Hooks<'static> = Hooks {
+        resolve: &Authorized::of,
+        open: &open_holder_root,
+        open_parent: &open_checkout_parent,
+        place: &held_place,
+        entry: &entry_at,
+    };
+}
+
 impl GitFactsReader {
-    /// [`FactsReader::read`], resolving each holder's configured checkout with `resolve`.
-    fn read_with(&self, config: &Config, request: &Request, resolve: &Resolve) -> Facts {
-        self.read_opening(config, request, resolve, &open_holder_root)
-    }
-
-    /// [`GitFactsReader::read_with`], opening each resolved holder checkout with `open`.
-    fn read_opening(
-        &self,
-        config: &Config,
-        request: &Request,
-        resolve: &Resolve,
-        open: &OpenRoot<'_>,
-    ) -> Facts {
-        self.read_placing(config, request, resolve, open, &held_place)
-    }
-
-    /// [`GitFactsReader::read_opening`], taking the requester's retained handle's place with
-    /// `place` for the last check ([`in_place`]).
-    fn read_placing(
-        &self,
-        config: &Config,
-        request: &Request,
-        resolve: &Resolve,
-        open: &OpenRoot<'_>,
-        place: &Place<'_>,
-    ) -> Facts {
-        self.read_checking(config, request, resolve, open, place, &entry_at)
-    }
-
-    /// [`GitFactsReader::read_placing`], looking at the requester's configured name in its held
-    /// parent with `entry` for the last check ([`in_place`]).
-    fn read_checking(
-        &self,
-        config: &Config,
-        request: &Request,
-        resolve: &Resolve,
-        open: &OpenRoot<'_>,
-        place: &Place<'_>,
-        entry: &Entry<'_>,
-    ) -> Facts {
-        self.read_holding(
-            config,
-            request,
+    /// [`FactsReader::read`], taking each replaceable step from `hooks`.
+    fn read_hooked(&self, config: &Config, request: &Request, hooks: &Hooks<'_>) -> Facts {
+        let Hooks {
             resolve,
             open,
-            &open_checkout_parent,
+            open_parent,
             place,
             entry,
-        )
-    }
-
-    /// [`GitFactsReader::read_checking`], opening the folder above each resolved holder checkout
-    /// with `open_parent` ([`hold`]).
-    #[allow(clippy::too_many_arguments)]
-    fn read_holding(
-        &self,
-        config: &Config,
-        request: &Request,
-        resolve: &Resolve,
-        open: &OpenRoot<'_>,
-        open_parent: &OpenParent<'_>,
-        place: &Place<'_>,
-        entry: &Entry<'_>,
-    ) -> Facts {
+        } = *hooks;
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
         let main = match Authorized::of(&self.main) {
@@ -5637,7 +5609,14 @@ mod tests {
         let bo = t.lane("bo");
         let decide = |holder: &str, lane: &Path, resolve: &Resolve| {
             let request = request_for(holder, lane);
-            let facts = t.reader().read_with(&t.config, &request, resolve);
+            let facts = t.reader().read_hooked(
+                &t.config,
+                &request,
+                &Hooks {
+                    resolve,
+                    ..Hooks::PRODUCTION
+                },
+            );
             let decision = request::check(&t.config, &request, &facts);
             (facts, decision)
         };
@@ -5846,9 +5825,14 @@ mod tests {
         for (holder, lane) in [("ada", &ada), ("bo", &bo)] {
             opened.borrow_mut().clear();
             let request = request_for(holder, lane);
-            let facts = t
-                .reader()
-                .read_opening(&t.config, &request, &Authorized::of, &open);
+            let facts = t.reader().read_hooked(
+                &t.config,
+                &request,
+                &Hooks {
+                    open: &open,
+                    ..Hooks::PRODUCTION
+                },
+            );
             let mut seen = opened.borrow().clone();
             seen.sort();
             assert_eq!(seen, both, "{holder}");
@@ -5901,9 +5885,14 @@ mod tests {
         ] {
             opens.set(0);
             let request = request_for(holder, path);
-            let facts = t
-                .reader()
-                .read_opening(&t.config, &request, &Authorized::of, &open);
+            let facts = t.reader().read_hooked(
+                &t.config,
+                &request,
+                &Hooks {
+                    open: &open,
+                    ..Hooks::PRODUCTION
+                },
+            );
             assert_eq!(facts.bound, Err(bound), "{holder}");
             assert!(
                 facts.unreadable.is_empty(),
@@ -5943,9 +5932,14 @@ mod tests {
         };
         let read = |holder: &str, lane: &Path| {
             let request = request_for(holder, lane);
-            let facts = t
-                .reader()
-                .read_opening(&t.config, &request, &Authorized::of, &open);
+            let facts = t.reader().read_hooked(
+                &t.config,
+                &request,
+                &Hooks {
+                    open: &open,
+                    ..Hooks::PRODUCTION
+                },
+            );
             let decision = request::check(&t.config, &request, &facts);
             (facts, decision)
         };
@@ -6016,9 +6010,14 @@ mod tests {
             }
         };
         let request = request_for("ada", &ada);
-        let facts = t
-            .reader()
-            .read_opening(&t.config, &request, &Authorized::of, &open);
+        let facts = t.reader().read_hooked(
+            &t.config,
+            &request,
+            &Hooks {
+                open: &open,
+                ..Hooks::PRODUCTION
+            },
+        );
         assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
         // The handle holds the decoy, which stands at another path, so the last check unbinds ada
         // once her run inputs were read from it.
@@ -6032,9 +6031,9 @@ mod tests {
         assert!(facts.gate_marked);
         assert_eq!(facts.config_jobs.as_ref().map(|cap| cap.jobs), Ok(4));
         // Control: held on its own folder, the lane has no `.git` and is not registered.
-        let by_own =
-            t.reader()
-                .read_opening(&t.config, &request, &Authorized::of, &open_holder_root);
+        let by_own = t
+            .reader()
+            .read_hooked(&t.config, &request, &Hooks::PRODUCTION);
         assert!(!by_own.worktrees.contains(&ada), "{:?}", by_own.worktrees);
         assert!(!by_own.gate_marked);
     }
@@ -6107,9 +6106,15 @@ mod tests {
             };
             let decide = |holder: &str, lane: &Path| {
                 let request = request_for(holder, lane);
-                let facts =
-                    t.reader()
-                        .read_placing(&t.config, &request, &Authorized::of, &open, &place);
+                let facts = t.reader().read_hooked(
+                    &t.config,
+                    &request,
+                    &Hooks {
+                        open: &open,
+                        place: &place,
+                        ..Hooks::PRODUCTION
+                    },
+                );
                 let decision = request::check(&t.config, &request, &facts);
                 (request, facts, decision)
             };
@@ -6193,12 +6198,13 @@ mod tests {
         let bo = t.lane("bo");
         let decide = |holder: &str, lane: &Path, place: &Place<'_>| {
             let request = request_for(holder, lane);
-            let facts = t.reader().read_placing(
+            let facts = t.reader().read_hooked(
                 &t.config,
                 &request,
-                &Authorized::of,
-                &open_holder_root,
-                place,
+                &Hooks {
+                    place,
+                    ..Hooks::PRODUCTION
+                },
             );
             let decision = request::check(&t.config, &request, &facts);
             (facts, decision)
@@ -6301,12 +6307,13 @@ mod tests {
                 };
                 let decide = |holder: &str, lane: &Path| {
                     let request = request_for(holder, lane);
-                    let facts = t.reader().read_placing(
+                    let facts = t.reader().read_hooked(
                         &t.config,
                         &request,
-                        &Authorized::of,
-                        &open_holder_root,
-                        &place,
+                        &Hooks {
+                            place: &place,
+                            ..Hooks::PRODUCTION
+                        },
                     );
                     let decision = request::check(&t.config, &request, &facts);
                     (request, facts, decision)
@@ -6355,13 +6362,13 @@ mod tests {
         let ada_name = ada.file_name().unwrap().to_os_string();
         let decide = |holder: &str, lane: &Path, entry: &Entry<'_>| {
             let request = request_for(holder, lane);
-            let facts = t.reader().read_checking(
+            let facts = t.reader().read_hooked(
                 &t.config,
                 &request,
-                &Authorized::of,
-                &open_holder_root,
-                &held_place,
-                entry,
+                &Hooks {
+                    entry,
+                    ..Hooks::PRODUCTION
+                },
             );
             let decision = request::check(&t.config, &request, &facts);
             (request, facts, decision)
@@ -6431,14 +6438,13 @@ mod tests {
         let above = ada.parent().unwrap().to_path_buf();
         let decide = |holder: &str, lane: &Path, open_parent: &OpenParent<'_>| {
             let request = request_for(holder, lane);
-            let facts = t.reader().read_holding(
+            let facts = t.reader().read_hooked(
                 &t.config,
                 &request,
-                &Authorized::of,
-                &open_holder_root,
-                open_parent,
-                &held_place,
-                &entry_at,
+                &Hooks {
+                    open_parent,
+                    ..Hooks::PRODUCTION
+                },
             );
             let decision = request::check(&t.config, &request, &facts);
             (facts, decision)
@@ -6504,9 +6510,14 @@ mod tests {
         let bo = t.lane("bo");
         let decide = |holder: &str, lane: &Path, open: &OpenRoot<'_>| {
             let request = request_for(holder, lane);
-            let facts = t
-                .reader()
-                .read_opening(&t.config, &request, &Authorized::of, open);
+            let facts = t.reader().read_hooked(
+                &t.config,
+                &request,
+                &Hooks {
+                    open,
+                    ..Hooks::PRODUCTION
+                },
+            );
             let decision = request::check(&t.config, &request, &facts);
             (facts, decision)
         };
