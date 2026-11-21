@@ -2,7 +2,9 @@
 //! the built `heavy` binary with a config of its own, a private service with no socket, one
 //! in-memory requester and the fixture runner's fixed offline job, under the real admission
 //! checks. It lives in the library so its checks and records have one home that the
-//! `heavy_serve_fixture` test target calls; it takes plain values and reads no variable.
+//! `heavy_serve_fixture` test target calls; it takes plain values and reads no variable. The cases
+//! that check those checks and records alone are unit tests at the end of this file; the cases
+//! that run the built `heavy` stay in that target.
 //!
 //! # The outer reservation
 //!
@@ -1173,4 +1175,418 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
         evidence: live.evidence.clone(),
         reasons,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! The library's own checks and records, run on stand-ins in the system's temporary folder:
+    //! no built binary, no variable and no real slot. The cases that run the built `heavy` live in
+    //! `xtask/tests/heavy_serve_fixture.rs`.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    /// A folder of a case's own in the system's temporary folder, made and removed through
+    /// [`Owned`], which refuses every real slot of the build volume. A case that panics keeps it
+    /// and names it.
+    struct Scratch {
+        owned: Owned,
+        path: PathBuf,
+    }
+
+    impl Scratch {
+        fn new() -> Result<Self, String> {
+            static MADE: AtomicUsize = AtomicUsize::new(0);
+            let owned = Owned::refusing(real_slots(None, None));
+            let temp = std::env::temp_dir()
+                .canonicalize()
+                .map_err(|e| format!("cannot resolve the temporary folder: {e}"))?;
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let path = temp.join(format!(
+                "hq-serve-fixture-case-{}-{nanos}-{}",
+                std::process::id(),
+                MADE.fetch_add(1, Ordering::SeqCst)
+            ));
+            owned.create_dir(&path)?;
+            Ok(Self { owned, path })
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if thread::panicking() {
+                eprintln!("keeping {}: the case failed", self.path.display());
+                return;
+            }
+            if let Err(e) = self.owned.remove_tree(&self.path) {
+                eprintln!("cannot remove {}: {e}", self.path.display());
+            }
+        }
+    }
+
+    /// A stand-in volume in a scratch folder, with a stand-in reservation holding `line`.
+    fn stand_in(scratch: &Scratch, line: &str) -> (PathBuf, Reservation) {
+        let volume = scratch.path.join("volume");
+        scratch.owned.create_dir(&volume).unwrap();
+        let dir = volume.join(LOCK_DIRS[0]);
+        scratch.owned.create_dir(&dir).unwrap();
+        scratch
+            .owned
+            .publish(&dir, HOLDER_FILE, line.as_bytes())
+            .unwrap();
+        (
+            volume,
+            Reservation {
+                dir,
+                line: line.strip_suffix('\n').unwrap_or(line).to_string(),
+            },
+        )
+    }
+
+    #[test]
+    fn the_owned_helper_refuses_every_write_rename_and_remove_at_or_under_the_reservation() {
+        let scratch = Scratch::new().unwrap();
+        let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+        let res = &reservation.dir;
+        let holder = res.join(HOLDER_FILE);
+        let before = fs::read(&holder).unwrap();
+        scratch.owned.create_dir(&volume.join("beside")).unwrap();
+        let link = volume.join("link");
+        scratch.owned.symlink(res, &link).unwrap();
+        let climbing = volume
+            .join("beside")
+            .join("..")
+            .join(LOCK_DIRS[0])
+            .join("x");
+        let guarded = Owned::refusing(vec![res.clone()]);
+
+        let refused = [
+            guarded.create_dir(res),
+            guarded.create_dir(&res.join("inner")),
+            guarded.create_new(&holder).map(drop),
+            guarded.create_new(&res.join("new")).map(drop),
+            guarded.publish(res, HOLDER_FILE, b"other\n"),
+            guarded.publish(res, "new", b"other\n"),
+            guarded.symlink(&volume, &res.join("link")),
+            guarded.remove_file(&holder),
+            guarded.remove_dir(res),
+            guarded.remove_tree(res),
+            // Through a dot-dot part, a link to it, and a relative path.
+            guarded.create_new(&climbing).map(drop),
+            guarded.create_new(&link.join("x")).map(drop),
+            guarded.remove_file(&link.join(HOLDER_FILE)),
+            guarded.create_new(Path::new("relative")).map(drop),
+        ];
+        for (i, result) in refused.iter().enumerate() {
+            assert!(result.is_err(), "case {i} was not refused");
+        }
+        // A tree that holds the reservation loses what lies beside it and keeps the reservation.
+        assert!(guarded.remove_tree(&volume).is_err());
+        assert_eq!(fs::read(&holder).unwrap(), before);
+        assert_eq!(names_in(res).unwrap(), [HOLDER_FILE]);
+        assert!(gone(&volume.join("beside")).unwrap());
+        assert!(gone(&link).unwrap(), "a link is removed, never followed");
+    }
+
+    #[test]
+    fn the_owned_helper_publishes_whole_records_beside_the_reservation_and_never_over_one() {
+        let scratch = Scratch::new().unwrap();
+        let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+        let guarded = Owned::refusing(vec![reservation.dir.clone()]);
+        let sibling = volume.join(format!("{}x", LOCK_DIRS[0]));
+        guarded.create_dir(&sibling).unwrap();
+        guarded.publish(&sibling, "record.json", b"{}").unwrap();
+        let again = guarded.publish(&sibling, "record.json", b"[]").unwrap_err();
+        assert!(again.contains("already exists"), "{again}");
+        assert_eq!(fs::read(sibling.join("record.json")).unwrap(), b"{}");
+        assert_eq!(names_in(&sibling).unwrap(), ["record.json"]);
+        guarded.remove_tree(&sibling).unwrap();
+        assert!(gone(&sibling).unwrap());
+    }
+
+    #[test]
+    fn the_reservation_is_exactly_one_slot_folder_of_the_volume_and_one_line() {
+        let volume = Path::new("/Volumes/V");
+        let line = || Some(OsString::from("orch pid=1 token=00000000000000aa"));
+        let slot = |name: &str| Some(volume.join(name).into_os_string());
+        for name in LOCK_DIRS {
+            let found = reservation_of(volume, slot(name), line()).unwrap();
+            assert_eq!(found.dir, volume.join(name));
+        }
+        for dir in [
+            None,
+            slot("other.lock"),
+            Some(volume.join(LOCK_DIRS[0]).join(HOLDER_FILE).into_os_string()),
+            Some(Path::new("/Volumes/W").join(LOCK_DIRS[0]).into_os_string()),
+            Some(OsString::from(LOCK_DIRS[0])),
+        ] {
+            assert!(
+                reservation_of(volume, dir.clone(), line()).is_err(),
+                "{dir:?}"
+            );
+        }
+        for bad in [None, Some(""), Some("a\nb"), Some("a\n")] {
+            let bad = bad.map(OsString::from);
+            assert!(
+                reservation_of(volume, slot(LOCK_DIRS[1]), bad.clone()).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_holder_file_must_read_exactly_the_line() {
+        let scratch = Scratch::new().unwrap();
+        let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+        check_holder(&reservation).unwrap();
+        let other = Reservation {
+            line: "orch pid=1 token=00000000000000ab".into(),
+            ..reservation.clone()
+        };
+        assert!(check_holder(&other).is_err());
+        let holding = |name: &str, text: &[u8]| {
+            let dir = volume.join(name);
+            scratch.owned.create_dir(&dir).unwrap();
+            if !text.is_empty() {
+                scratch.owned.publish(&dir, HOLDER_FILE, text).unwrap();
+            }
+            Reservation {
+                dir,
+                line: reservation.line.clone(),
+            }
+        };
+        check_holder(&holding("bare", b"orch pid=1 token=00000000000000aa")).unwrap();
+        let doubled = holding("doubled", b"orch pid=1 token=00000000000000aa\n\n");
+        assert!(check_holder(&doubled).is_err());
+        assert!(check_holder(&holding("empty", b"")).is_err());
+        let link = volume.join("link");
+        scratch.owned.symlink(&reservation.dir, &link).unwrap();
+        assert!(
+            check_holder(&Reservation {
+                dir: link,
+                ..reservation
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_holder_changed_during_the_run_is_a_reason_and_the_same_holder_is_none() {
+        let scratch = Scratch::new().unwrap();
+        let (_volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");
+        let mut reasons = Vec::new();
+        recheck_holder(&reservation, &mut reasons);
+        assert!(reasons.is_empty(), "{reasons:?}");
+        let other = Reservation {
+            line: "orch pid=2 token=00000000000000bb".into(),
+            ..reservation
+        };
+        recheck_holder(&other, &mut reasons);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("changed during the run"), "{reasons:?}");
+    }
+
+    #[test]
+    fn heavys_reap_record_keeps_an_exit_and_a_signal_apart_with_the_raw_status() {
+        let exited = heavy_reap(41, Some(&7), ExitStatus::from_raw(3 << 8));
+        assert_eq!(exited["record"], "heavy-reap");
+        assert_eq!(exited["heavy_pid"], 41);
+        assert_eq!(exited["heavy_start_time"], 7);
+        assert_eq!(exited["raw_status"], 3 << 8);
+        assert_eq!(exited["exit"], 3);
+        assert_eq!(exited["signal"], Value::Null);
+        // SIGTERM: a raw wait status of a bare signal number is that signal's end.
+        let sigterm = 15;
+        let killed = heavy_reap(41, None, ExitStatus::from_raw(sigterm));
+        assert_eq!(killed["heavy_start_time"], Value::Null);
+        assert_eq!(killed["raw_status"], sigterm);
+        assert_eq!(killed["exit"], Value::Null);
+        assert_eq!(killed["signal"], sigterm);
+    }
+
+    #[test]
+    fn a_panic_after_the_evidence_folder_is_made_records_the_outcome_unresolved() {
+        let scratch = Scratch::new().unwrap();
+        let guard = |name: &str| {
+            let evidence = scratch.path.join(name);
+            scratch.owned.create_dir(&evidence).unwrap();
+            KeepOnPanic {
+                owned: scratch.owned.clone(),
+                evidence,
+                correlation: "0123456789abcdef".into(),
+            }
+        };
+        let kept = guard("panicked");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _kept = kept;
+            panic!("the case fails on purpose");
+        }));
+        assert!(panicked.is_err());
+        let path = scratch.path.join("panicked").join(OUTCOME);
+        let outcome: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(outcome["outcome"], "unresolved");
+        assert_eq!(outcome["correlation"], "0123456789abcdef");
+        // Control: a guard dropped with no panic records nothing.
+        drop(guard("passed"));
+        assert!(gone(&scratch.path.join("passed").join(OUTCOME)).unwrap());
+    }
+
+    #[test]
+    fn the_evidence_folder_is_named_by_the_first_16_hex_digits_of_the_lines_digest() {
+        assert_eq!(correlation("abc"), "ba7816bf8f01cfea");
+        assert_eq!(correlation("abc").len(), 16);
+        assert_ne!(correlation("abc"), correlation("abd"));
+    }
+
+    #[test]
+    fn child_records_account_for_every_child_only_when_each_start_has_its_clean_reap() {
+        let scratch = Scratch::new().unwrap();
+        let dir = &scratch.path;
+        let correlation = "0123456789abcdef";
+        let mut n = 0;
+        let mut publish = |kind: &str, what: &str, pid: i64, extra: Value| {
+            n += 1;
+            publish_child(&scratch.owned, dir, n, kind, what, pid, extra);
+        };
+        let whats = [
+            r#"/tc/bin/rustc ["--print", "sysroot"]"#.to_string(),
+            r#"/tc/bin/rustc ["-vV"]"#.to_string(),
+            r#"/tc/bin/cargo ["-V"]"#.to_string(),
+            LOCKFILE.to_string(),
+            "r1".to_string(),
+        ];
+        for (i, what) in whats.iter().enumerate() {
+            let pid = 100 + i as i64;
+            publish("start", what, pid, json!({}));
+            publish("reap", what, pid, json!({ "exit": 0, "group_empty": true }));
+        }
+        let open = check_receipts(dir, correlation, Some("r1"));
+        assert!(open.is_empty(), "{open:?}");
+        assert!(!check_receipts(dir, "fedcba9876543210", Some("r1")).is_empty());
+        assert!(!check_receipts(dir, correlation, Some("r2")).is_empty());
+        publish("start", "r1", 200, json!({}));
+        let open = check_receipts(dir, correlation, Some("r1"));
+        assert!(
+            open.iter()
+                .any(|why| why.contains("pid 200") && why.contains("no reap")),
+            "{open:?}"
+        );
+        publish(
+            "reap",
+            "r1",
+            200,
+            json!({ "exit": 0, "group_empty": false }),
+        );
+        let open = check_receipts(dir, correlation, Some("r1"));
+        assert!(
+            open.iter()
+                .any(|why| why.contains("pid 200") && why.contains("not empty")),
+            "{open:?}"
+        );
+    }
+
+    /// Publishes the child record number `n` of `kind` for `what` with `pid` in `dir`, as the demo
+    /// names and fills it, with `extra` added.
+    fn publish_child(
+        owned: &Owned,
+        dir: &Path,
+        n: usize,
+        kind: &str,
+        what: &str,
+        pid: i64,
+        extra: Value,
+    ) {
+        let mut body = json!({
+            "record": format!("child-{kind}"),
+            "correlation": "0123456789abcdef",
+            "what": what,
+            "pid": pid,
+            "pgid": pid,
+            "start_time": 1_800_000_000_000_000_u64 + pid as u64,
+        });
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        let name = format!("child-{n:04}-{kind}.json");
+        owned
+            .publish(dir, &name, &serde_json::to_vec(&body).unwrap())
+            .unwrap();
+    }
+
+    /// A new folder `name` in `scratch` with a start and a reap of every child the demo runs: each
+    /// reap an exit 0 with its group empty, but the build `r1`'s, which is `build_reap`. Gives the
+    /// folder and the next record number.
+    fn every_child(scratch: &Scratch, name: &str, build_reap: Value) -> (PathBuf, usize) {
+        let dir = scratch.path.join(name);
+        scratch.owned.create_dir(&dir).unwrap();
+        let whats = [
+            r#"/tc/bin/rustc ["--print", "sysroot"]"#,
+            r#"/tc/bin/rustc ["-vV"]"#,
+            r#"/tc/bin/cargo ["-V"]"#,
+            LOCKFILE,
+            "r1",
+        ];
+        let mut n = 0;
+        for (i, what) in whats.iter().enumerate() {
+            let pid = 100 + i as i64;
+            let reap = if *what == "r1" {
+                build_reap.clone()
+            } else {
+                json!({ "exit": 0, "group_empty": true })
+            };
+            n += 1;
+            publish_child(&scratch.owned, &dir, n, "start", what, pid, json!({}));
+            n += 1;
+            publish_child(&scratch.owned, &dir, n, "reap", what, pid, reap);
+        }
+        (dir, n + 1)
+    }
+
+    #[test]
+    fn a_reap_with_a_non_zero_exit_a_null_group_or_no_start_leaves_the_children_unresolved() {
+        let scratch = Scratch::new().unwrap();
+        let correlation = "0123456789abcdef";
+        let clean = json!({ "exit": 0, "group_empty": true });
+        // Control: every child with its clean reap is accounted for.
+        let (dir, _) = every_child(&scratch, "control", clean.clone());
+        let open = check_receipts(&dir, correlation, Some("r1"));
+        assert!(open.is_empty(), "{open:?}");
+
+        let (dir, _) = every_child(
+            &scratch,
+            "non-zero",
+            json!({ "exit": 101, "group_empty": true }),
+        );
+        let open = check_receipts(&dir, correlation, Some("r1"));
+        assert!(
+            open.iter()
+                .any(|why| why.contains("r1 pid 104") && why.contains("exit 101")),
+            "{open:?}"
+        );
+
+        let (dir, _) = every_child(
+            &scratch,
+            "null-group",
+            json!({ "exit": 0, "group_empty": null }),
+        );
+        let open = check_receipts(&dir, correlation, Some("r1"));
+        assert!(
+            open.iter()
+                .any(|why| why.contains("r1 pid 104") && why.contains("gives null")),
+            "{open:?}"
+        );
+
+        let (dir, n) = every_child(&scratch, "no-start", clean.clone());
+        publish_child(&scratch.owned, &dir, n, "reap", "r1", 300, clean);
+        let open = check_receipts(&dir, correlation, Some("r1"));
+        assert!(
+            open.iter()
+                .any(|why| why.contains("pid 300") && why.contains("no start")),
+            "{open:?}"
+        );
+    }
 }
