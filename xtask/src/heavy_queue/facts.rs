@@ -682,6 +682,12 @@ fn worktrees(
     Ok(found)
 }
 
+/// An operator's `reason` that names a place inside a held folder, marked as where that folder was
+/// last observed, which it may since have left.
+fn last_seen(reason: String) -> String {
+    format!("{reason} (its path as last observed)")
+}
+
 /// One admin folder of the listed `worktrees`, held by its handle.
 #[derive(Debug)]
 struct Admin {
@@ -706,9 +712,14 @@ struct Admin {
 ///
 /// Reading from the listed handle gives handle continuity, not authorization. So before the first
 /// entry is read `listed`, and once every entry is read `listed` and each admin handle opened from
-/// it, must still lie inside the common folder
-/// and be owned by the service's user ([`still_authorized`]); otherwise the whole read is refused,
-/// with no registration kept and nothing reopened by path.
+/// it, must still lie inside the common folder and be owned by the service's user
+/// ([`still_authorized`]); otherwise the whole read is refused, with no registration kept and
+/// nothing reopened by path. The order matters: an entry's metadata is read and parsed before the
+/// final check, so a folder that leaves the common folder during the loop may have its files read;
+/// the final check then discards the result, so nothing outside is counted, not nothing read. A
+/// rename inside the common folder passes only before `listed_at` is taken; one during the loop
+/// fails the next entry's open, which refuses. Operator reasons name a folder's place as last
+/// observed, which it may since have left.
 fn registrations<'a>(
     listed: &File,
     names: &[OsString],
@@ -733,9 +744,14 @@ fn registrations<'a>(
         let shown = listed_at.join(name);
         let folder = match child_inside(listed, &listed_at, root, name) {
             Ok(Child::Folder(folder)) => folder,
-            Ok(_) => return Err(format!("{} is not a folder", shown.display())),
+            Ok(_) => return Err(last_seen(format!("{} is not a folder", shown.display()))),
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("{} cannot be read ({e})", shown.display())),
+            Err(e) => {
+                return Err(last_seen(format!(
+                    "{} cannot be read ({e})",
+                    shown.display()
+                )));
+            }
         };
         let admin = Admin {
             paths,
@@ -763,7 +779,10 @@ fn registrations<'a>(
 /// only the common folder, for the operator alone.
 ///
 /// Limit: this is a recheck, not proof against concurrent mutation. A writer with the service
-/// user's rights can move a folder between this check and any later use.
+/// user's rights can move a folder between this check and any later use. Folder ownership is not
+/// requester authentication: it proves only that the service's own user owns the folder. It does
+/// not cover the `gitdir` and `commondir` files themselves, a holder's `.git`, the main
+/// checkout's handle or the checkouts.
 fn still_authorized<'f>(
     listed: &'f File,
     admins: impl IntoIterator<Item = &'f File>,
@@ -829,7 +848,12 @@ fn registered<'a>(
     let text = match read_admin_file(&admin.folder, "gitdir") {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{} cannot be read ({e})", gitdir.display())),
+        Err(e) => {
+            return Err(last_seen(format!(
+                "{} cannot be read ({e})",
+                gitdir.display()
+            )));
+        }
     };
     let named = pointed(admins, &text);
     let Some(tree) = checkouts.iter().copied().find(|tree| {
@@ -861,17 +885,22 @@ fn check_commondir(admin: &Admin, common: &Authorized) -> Result<(), String> {
     let text = match read_admin_file(&admin.folder, "commondir") {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(format!("{} is missing", file.display()));
+            return Err(last_seen(format!("{} is missing", file.display())));
         }
-        Err(e) => return Err(format!("{} cannot be read ({e})", file.display())),
+        Err(e) => {
+            return Err(last_seen(format!(
+                "{} cannot be read ({e})",
+                file.display()
+            )));
+        }
     };
     if pointed(admins, &text).iter().any(|path| common.names(path)) {
         return Ok(());
     }
-    Err(format!(
+    Err(last_seen(format!(
         "{} names a folder other than the config's git_common_dir",
         file.display()
-    ))
+    )))
 }
 
 /// Whether anything stands at the checkout's gate marker path, looked at from the checkout
