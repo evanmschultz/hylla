@@ -39,6 +39,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "macos")]
 mod cli {
     use std::collections::BTreeMap;
+    use std::ffi::OsString;
     use std::path::PathBuf;
     use std::process::ExitCode;
 
@@ -150,9 +151,16 @@ stdout's last line is the result, with its exit code:
       the run is not shown completed; each reason is on stderr before this line, and the folder
       keeps everything. Touch nothing and tell orch the folder.
   heavy accept: REFUSED: <why>; nothing was made           exit 64
-      a check failed before anything was made: an argument, this binary's install or pins, the
-      build volume, the reservation, the gate's marker, free space, the pinned toolchain, or an
-      evidence folder of this line already there.
+      a check failed before anything was made: this build's panic strategy, an argument, this
+      binary's install or pins, the build volume, the reservation, the gate's marker, free space,
+      the pinned toolchain, or an evidence folder of this line already there.
+Any other exit code, or no final line of these three, means UNRESOLVED: touch nothing and tell
+orch.
+
+The build: this command runs only from a build whose panic strategy is unwind, so a failure
+still records its outcome; a build that aborts on panic is refused with exit 64 before anything
+is made. The release profile aborts on panic, so for M1 orch installs a dev-profile or
+test-profile build of heavy (cargo build -p xtask --bin heavy), never a release build.
 
 Interruption: no signal is handled. Ctrl-C is not a clean stop: it ends this command at once,
 with no record of the outcome, while serve-fixture runs on in its own process group. Touch
@@ -160,6 +168,18 @@ nothing, not the slot, the evidence folder or the build folder, and tell orch th
 folder's path (on stderr at the start).";
 
     pub fn main() -> ExitCode {
+        let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let (socket_named, after) = match raw.as_slice() {
+            [flag, _, rest @ ..] if flag == "--socket" => (true, rest),
+            all => (false, all),
+        };
+        // accept reads its arguments as given, so one that is not UTF-8 is its own refusal and
+        // never a panic.
+        if let [command, rest @ ..] = after
+            && command == "accept"
+        {
+            return exit_code(accept(socket_named, rest));
+        }
         let args: Vec<String> = std::env::args().skip(1).collect();
         let code = match run(&args) {
             Ok(code) => code,
@@ -175,7 +195,36 @@ folder's path (on stderr at the start).";
                 exit::ERROR
             }
         };
+        exit_code(code)
+    }
+
+    /// The process's exit code for `code`, clamped to what an exit status holds.
+    fn exit_code(code: i32) -> ExitCode {
         ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(u8::MAX))
+    }
+
+    /// `heavy accept` with the arguments after its name: prints its help, or runs it and prints
+    /// its one final line; gives the exit code.
+    fn accept(socket_named: bool, rest: &[OsString]) -> i32 {
+        let end = if socket_named {
+            AcceptEnd::Refused("accept uses no socket; it takes no --socket".into())
+        } else {
+            match acceptance::parse_accept(rest) {
+                Ok(AcceptArgs::Help) => {
+                    println!("{ACCEPT_HELP}");
+                    return 0;
+                }
+                Ok(AcceptArgs::Run { reservation, line }) => {
+                    acceptance::run_accept(reservation, line)
+                }
+                Err(why) => AcceptEnd::Refused(why),
+            }
+        };
+        acceptance::report(
+            &end,
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        )
     }
 
     /// Why a command stopped before it reached the service.
@@ -232,28 +281,6 @@ folder's path (on stderr at the start).";
                     }
                     _ => Err("serve-fixture takes --config <toml>, or --help".into()),
                 }
-            }
-            "accept" => {
-                let end = if socket_named {
-                    AcceptEnd::Refused("accept uses no socket; it takes no --socket".into())
-                } else {
-                    match acceptance::parse_accept(rest) {
-                        Ok(AcceptArgs::Help) => {
-                            println!("{ACCEPT_HELP}");
-                            return Ok(0);
-                        }
-                        Ok(AcceptArgs::Run { reservation, line }) => {
-                            acceptance::run_accept(reservation, line)
-                        }
-                        Err(why) => AcceptEnd::Refused(why),
-                    }
-                };
-                let code = acceptance::report(
-                    &end,
-                    &mut std::io::stdout().lock(),
-                    &mut std::io::stderr().lock(),
-                );
-                Ok(code)
             }
             "submit" => {
                 let submit = parse_submit(rest)?;

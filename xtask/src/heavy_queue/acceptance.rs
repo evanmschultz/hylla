@@ -14,8 +14,12 @@
 //! SHA-256 of its bytes must be that folder's name. Its pins come only from `pins.toml` in that
 //! folder, which orch writes: exactly `fixture_rustc`, `fixture_rustc_sha256` and
 //! `fixture_cargo_sha256`, each required. A missing file or key is a refusal, never a digest the
-//! run measures itself. Its volume is [`BUILD_VOLUME`], whose canonical path must be itself. It
-//! then takes the same path as the test target's live case, and prints one final line.
+//! run measures itself. The root folder, the digest folder, `heavy` and `pins.toml` must each be
+//! owned by this user and writable by no group or other user, and each of the two files a regular
+//! file with one link, checked on the open handle it is then read from. Its volume is
+//! [`BUILD_VOLUME`], whose canonical path must be itself. It then takes the same path as the test
+//! target's live case, and prints one final line. A build that aborts on panic is refused before
+//! anything else, since a panic there would end the run with no outcome recorded.
 //!
 //! # The outer reservation
 //!
@@ -75,14 +79,19 @@
 //!
 //! The pinned rustc is the exact installed 1.99.0 toolchain's own `bin/rustc`, never a rustup
 //! proxy. Under `heavy accept` the reviewed digests are orch's pins, required, and the run never
-//! computes them. Under the test target they are the ones given when set, else the run computes
-//! them from the binaries it chose, and is then its own reviewer: fixture evidence only.
+//! computes them; its cargo is `bin/cargo` beside that rustc in the toolchain's layout, so it
+//! starts no process before its intent record. Under the test target they are the ones given
+//! when set, else the run computes them from the binaries it chose, and is then its own
+//! reviewer: fixture evidence only.
 
 use std::cell::Cell;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{ErrorKind, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
@@ -148,6 +157,20 @@ pub const ACCEPT_REFUSED: i32 = 64;
 const RUN_LIMIT: Duration = Duration::from_secs(900);
 /// A folder that exists, is empty and takes no write, for the tool homes of the sysroot probe.
 const EMPTY_HOME: &str = "/var/empty";
+/// The most a holder file may hold: one line, with room to spare.
+const HOLDER_CAP: u64 = 4096;
+/// The most a pins file may hold: three keys, with room to spare.
+const PINS_CAP: u64 = 64 * 1024;
+/// `heavy accept`'s refusal of a build that aborts on panic: such a panic would end the run with
+/// no outcome recorded, so it never starts.
+#[cfg(not(panic = "unwind"))]
+const PANIC_REFUSAL: Option<&str> = Some(
+    "this build aborts on panic, so a failure could leave no outcome; install a build whose panic \
+     strategy is unwind",
+);
+/// This build unwinds on panic, so a panic still records its outcome.
+#[cfg(panic = "unwind")]
+const PANIC_REFUSAL: Option<&str> = None;
 /// The fixture build's own line.
 const COMPILING: &str = "Compiling hq-fixture v0.1.0";
 /// The toolchain probes the demo runs, by the end of the name each record gives.
@@ -279,6 +302,39 @@ impl Scratch {
         self.check(link)?;
         std::os::unix::fs::symlink(target, link)
             .map_err(|e| format!("cannot link {}: {e}", link.display()))
+    }
+
+    /// Sets the permission bits of `path` to `mode`.
+    #[cfg(test)]
+    fn set_mode(&self, path: &Path, mode: u32) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        self.check(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("cannot set the mode of {}: {e}", path.display()))
+    }
+
+    /// Gives the file `path` the second name `link`.
+    #[cfg(test)]
+    fn hard_link(&self, path: &Path, link: &Path) -> Result<(), String> {
+        self.check(link)?;
+        fs::hard_link(path, link).map_err(|e| format!("cannot link {}: {e}", link.display()))
+    }
+
+    /// Makes the owner-only FIFO `path`.
+    #[cfg(test)]
+    fn mkfifo(&self, path: &Path) -> Result<(), String> {
+        self.check(path)?;
+        let c_path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| format!("{} holds a NUL byte", path.display()))?;
+        // SAFETY: `c_path` is NUL-terminated.
+        if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } == -1 {
+            return Err(format!(
+                "cannot make {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
     }
 
     /// Removes the file or link `path`.
@@ -488,14 +544,123 @@ fn check_holder(reservation: &Reservation) -> Result<(), String> {
         return Err(format!("the reservation {} is not a folder", dir.display()));
     }
     let holder = dir.join(HOLDER_FILE);
-    let text = fs::read_to_string(&holder)
-        .map_err(|e| format!("the holder file {} cannot be read: {e}", holder.display()))?;
+    // A FIFO or a device in its place is refused before it is opened, so it cannot hold the run.
+    let text = open_regular(&holder)
+        .and_then(|(file, _)| read_capped(&file, HOLDER_CAP, &holder))
+        .and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", holder.display()))
+        })
+        .map_err(|e| format!("the holder file {e}"))?;
     let found = text.strip_suffix('\n').unwrap_or(&text);
     if found != reservation.line {
         return Err(format!(
             "the holder file {} reads {found:?}, not {}",
             holder.display(),
             reservation.line_name
+        ));
+    }
+    Ok(())
+}
+
+/// Opens `path` to read and gives the handle with its own metadata, which must be a regular
+/// file's. Its folder is opened first, following no link at its last part, and the name is looked
+/// up in that open folder, so a folder swapped for a link after its check is never followed. The
+/// entry must be a regular file, not followed if it is a link, before it is opened, so no FIFO or
+/// device is opened at all. The open still follows no link, waits on nothing and takes no
+/// controlling terminal, as the entry can change between the look and the open. Every later check
+/// and read uses that handle, so a file put in its place after the open is never read.
+fn open_regular(path: &Path) -> Result<(File, fs::Metadata), String> {
+    let shown = path.display();
+    let unreadable = |e: std::io::Error| format!("{shown} cannot be read: {e}");
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(format!("{shown} names no file in a folder"));
+    };
+    let c_name = CString::new(name.as_bytes()).map_err(|_| format!("{shown} holds a NUL byte"))?;
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|e| format!("the folder of {shown} cannot be read: {e}"))?;
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `c_name` is NUL-terminated, `stat` has room for one `struct stat`, and `folder`
+    // stays open for the call.
+    let rc = unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            c_name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc == -1 {
+        return Err(unreadable(std::io::Error::last_os_error()));
+    }
+    // SAFETY: fstatat returned 0, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+        return Err(format!("{shown} is not a regular file"));
+    }
+    let flags =
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: `c_name` is NUL-terminated and `folder` stays open for the call. No flag creates a
+    // file, so openat reads no mode argument.
+    let fd = unsafe { libc::openat(folder.as_raw_fd(), c_name.as_ptr(), flags) };
+    if fd == -1 {
+        return Err(unreadable(std::io::Error::last_os_error()));
+    }
+    // SAFETY: openat returned a new descriptor that nothing else owns.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let meta = file.metadata().map_err(unreadable)?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{shown} is not a regular file"));
+    }
+    Ok((file, meta))
+}
+
+/// The bytes of `file`, opened from `path`; one longer than `cap` is refused.
+fn read_capped(file: &File, cap: u64, path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > cap {
+        return Err(format!("{} holds more than {cap} bytes", path.display()));
+    }
+    Ok(bytes)
+}
+
+/// The SHA-256 of what `file`, opened from `path`, holds, read from that handle.
+fn sha256_of(mut file: &File, path: &Path) -> Result<String, String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0_u8; 1 << 16];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// The regular file `path`, read from one handle, gives the `reviewed` SHA-256; the error names
+/// the file, the reviewed digest and the digest found.
+fn check_regular_digest(path: &Path, reviewed: &str) -> Result<(), String> {
+    let (file, _) = open_regular(path)?;
+    digest_is(path, &sha256_of(&file, path)?, reviewed)
+}
+
+/// `found`, the digest of `path`, is the `reviewed` one.
+fn digest_is(path: &Path, found: &str, reviewed: &str) -> Result<(), String> {
+    if found != reviewed {
+        return Err(format!(
+            "{} does not match its reviewed digest: expected SHA-256 {reviewed}, found {found}",
+            path.display()
         ));
     }
     Ok(())
@@ -608,6 +773,26 @@ fn pinned_cargo(rustc: &Path, reviewed: &str) -> Result<PathBuf, String> {
     Ok(tc.join("bin").join("cargo"))
 }
 
+/// `bin/cargo` beside the pinned rustc, found from the toolchain's layout alone: the canonical
+/// `rustc` must be `<tc>/bin/rustc`, and its bytes must give the reviewed digest. It runs
+/// nothing, so `heavy accept` starts no process before its intent record; the cargo's own checks
+/// are [`Reviewed::cargo`]'s.
+fn layout_cargo(rustc: &Path, reviewed: &str) -> Result<PathBuf, String> {
+    let tc = rustc
+        .parent()
+        .filter(|_| rustc.file_name() == Some(OsStr::new("rustc")))
+        .filter(|bin| bin.file_name() == Some(OsStr::new("bin")))
+        .and_then(Path::parent)
+        .ok_or_else(|| {
+            format!(
+                "the pinned rustc {} is not <toolchain>/bin/rustc, so no cargo is beside it",
+                rustc.display()
+            )
+        })?;
+    check_regular_digest(rustc, reviewed)?;
+    Ok(tc.join("bin").join("cargo"))
+}
+
 /// The reviewed digest `given` from the variable `var` when set, else the digest of `binary`
 /// as it is now.
 fn reviewed_digest(var: &str, given: Option<String>, binary: &Path) -> Result<String, String> {
@@ -633,7 +818,7 @@ enum Reviewed {
 
 impl Reviewed {
     /// The reviewed digest of the pinned rustc `binary`; under [`Reviewed::Required`] it is the
-    /// pin itself, which [`pinned_cargo`] then checks the binary against.
+    /// pin itself, which [`layout_cargo`] then checks the binary against.
     fn rustc(&self, binary: &Path) -> Result<String, String> {
         match self {
             Self::GivenOrMeasured { rustc, .. } => {
@@ -644,7 +829,7 @@ impl Reviewed {
     }
 
     /// The reviewed digest of the cargo `binary`; under [`Reviewed::Required`] the pin, and the
-    /// binary's bytes must give it before anything is made.
+    /// binary, a regular file read from one handle, must give it before anything is made.
     fn cargo(&self, binary: &Path) -> Result<String, String> {
         match self {
             Self::GivenOrMeasured { cargo, .. } => {
@@ -652,7 +837,7 @@ impl Reviewed {
             }
             Self::Required { cargo, .. } => {
                 let digest = required_digest("fixture_cargo_sha256", cargo)?;
-                check_digest(binary, &digest)?;
+                check_regular_digest(binary, &digest)?;
                 Ok(digest)
             }
         }
@@ -1104,9 +1289,11 @@ impl Live {
             OsStr::new("--config"),
             config.as_os_str(),
         ];
-        // A pinned heavy is hashed again here, so a file replaced since its first check never runs.
+        // A pinned install is checked again here, as close to the spawn as it can be. This proves
+        // its bytes only at the moment of the hash: the system cannot run an open handle, so the
+        // spawn names the path again.
         if let Some(pinned) = &self.heavy_sha256
-            && let Err(e) = check_digest(&self.heavy, pinned)
+            && let Err(e) = recheck_install(&self.heavy, pinned)
         {
             reasons.push(format!("not launched: {e}"));
             return false;
@@ -1292,6 +1479,7 @@ pub fn run_live(inputs: LiveInputs) -> Result<Outcome, String> {
 }
 
 /// One live run's inputs, from either caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LiveRun {
     caller: Caller,
     /// The `heavy` binary the run spawns.
@@ -1330,7 +1518,14 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
     preflight(&volume)?;
     let rustc = pinned_rustc(caller.rustc, rustc)?;
     let rustc_digest = reviewed.rustc(&rustc)?;
-    let cargo = pinned_cargo(&rustc, &rustc_digest)?;
+    let cargo = match &reviewed {
+        // `heavy accept` starts no process before its intent record, so its cargo comes from the
+        // toolchain's layout.
+        Reviewed::Required { .. } => layout_cargo(&rustc, &rustc_digest)?,
+        // The test target asks the rustc for its sysroot, which also finds a cargo outside the
+        // `<tc>/bin` layout, so it keeps that probe.
+        Reviewed::GivenOrMeasured { .. } => pinned_cargo(&rustc, &rustc_digest)?,
+    };
     let cargo_digest = reviewed.cargo(&cargo)?;
 
     let correlation = correlation(&reservation.line);
@@ -1350,6 +1545,12 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
         format!("{e}; a folder of this line's run exists or cannot be made, so nothing was made")
     })?;
     made.set(true);
+    // Armed at once, so a panic from here on still publishes its outcome record.
+    let _kept = KeepOnPanic {
+        scratch: scratch.clone(),
+        evidence: evidence.clone(),
+        correlation: correlation.clone(),
+    };
     if let Err(e) = scratch.sync_parent(&evidence) {
         return Ok(Outcome::Unresolved {
             evidence,
@@ -1358,11 +1559,6 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
             )],
         });
     }
-    let _kept = KeepOnPanic {
-        scratch: scratch.clone(),
-        evidence: evidence.clone(),
-        correlation: correlation.clone(),
-    };
     eprintln!(
         "serve-fixture acceptance: evidence folder {}",
         evidence.display()
@@ -1476,28 +1672,91 @@ pub fn parse_pins(text: &str) -> Result<Pins, String> {
 /// measured in its place.
 fn read_pins(folder: &Path) -> Result<Pins, String> {
     let path = folder.join(PINS_FILE);
-    // A link could carry pins from outside the pinned folder.
-    let kind = fs::symlink_metadata(&path).map_err(|e| {
-        format!(
-            "the pins file {} cannot be read: {e}; orch writes it, and no pin is measured in its \
-             place",
-            path.display()
-        )
-    })?;
-    if !kind.file_type().is_file() {
+    // A link could carry pins from outside the pinned folder, and a FIFO could hold the run.
+    let text = open_install_file(&path)
+        .and_then(|file| read_capped(&file, PINS_CAP, &path))
+        .and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))
+        })
+        .map_err(|e| {
+            format!(
+                "the pins file {e}; orch writes it in the pinned folder, and no pin is measured \
+                 in its place"
+            )
+        })?;
+    parse_pins(&text)
+}
+
+/// Refuses install state another user could change: anything not owned by this process's
+/// effective user, or writable by its group or others; and, for a file, a second name, through
+/// which it could be changed from outside its folder. Folders have no link-count check.
+fn check_install_meta(path: &Path, meta: &fs::Metadata, file: bool) -> Result<(), String> {
+    // SAFETY: geteuid(2) takes no argument and always succeeds.
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
         return Err(format!(
-            "the pins file {} is not a regular file; orch writes it in the pinned folder",
-            path.display()
+            "{} is owned by uid {}, not this user's {euid}",
+            path.display(),
+            meta.uid()
         ));
     }
-    let text = fs::read_to_string(&path).map_err(|e| {
-        format!(
-            "the pins file {} cannot be read: {e}; orch writes it, and no pin is measured in its \
-             place",
-            path.display()
-        )
-    })?;
-    parse_pins(&text)
+    if meta.mode() & 0o022 != 0 {
+        return Err(format!(
+            "{} is writable by group or others (mode {:o})",
+            path.display(),
+            meta.mode() & 0o7777
+        ));
+    }
+    if file && meta.nlink() != 1 {
+        return Err(format!(
+            "{} has {} links, not one",
+            path.display(),
+            meta.nlink()
+        ));
+    }
+    Ok(())
+}
+
+/// The install folder `dir` is a folder itself, not a link, held as [`check_install_meta`] asks.
+fn check_install_dir(dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("the install folder {} cannot be read: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!(
+            "the install folder {} is not a folder",
+            dir.display()
+        ));
+    }
+    check_install_meta(dir, &meta, false).map_err(|e| format!("the install folder {e}"))
+}
+
+/// The install's file `path`, opened as [`open_regular`] opens it, its handle held as
+/// [`check_install_meta`] asks.
+fn open_install_file(path: &Path) -> Result<File, String> {
+    let (file, meta) = open_regular(path)?;
+    check_install_meta(path, &meta, true)?;
+    Ok(file)
+}
+
+/// The SHA-256 of the installed file `path`, read from the handle its checks ran on.
+fn installed_sha256(path: &Path) -> Result<String, String> {
+    let file = open_install_file(path)?;
+    sha256_of(&file, path)
+}
+
+/// The pinned install of `heavy` again, right before it runs: its folder and the install root
+/// above it pass [`check_install_dir`], and its bytes give `pinned`.
+fn recheck_install(heavy: &Path, pinned: &str) -> Result<(), String> {
+    let folder = heavy
+        .parent()
+        .ok_or_else(|| format!("{} has no install folder", heavy.display()))?;
+    let root = folder
+        .parent()
+        .ok_or_else(|| format!("{} has no install root", folder.display()))?;
+    check_install_dir(root)?;
+    check_install_dir(folder)?;
+    let found = installed_sha256(heavy)?;
+    digest_is(heavy, &found, pinned)
 }
 
 /// The install folder of `exe`, a canonical path: exactly `<root>/<64 hex digits>/heavy`, and
@@ -1564,19 +1823,27 @@ pub enum AcceptArgs {
     },
 }
 
-/// Parses `heavy accept`'s arguments: `--help` alone, or each of `--reservation` and `--line`
-/// once with its value. Anything else is refused by name.
-pub fn parse_accept(args: &[String]) -> Result<AcceptArgs, String> {
-    if let [help] = args
-        && help == "--help"
+/// Parses `heavy accept`'s arguments as the process was given them: `--help` alone, or each of
+/// `--reservation` and `--line` once with its value. An argument that is not UTF-8 is refused, and
+/// anything else by name.
+pub fn parse_accept(args: &[OsString]) -> Result<AcceptArgs, String> {
+    let args = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .ok_or_else(|| format!("the argument {arg:?} is not UTF-8"))
+        })
+        .collect::<Result<Vec<&str>, String>>()?;
+    if let [help] = args.as_slice()
+        && *help == "--help"
     {
         return Ok(AcceptArgs::Help);
     }
     let mut reservation = None;
     let mut line = None;
-    let mut args = args.iter();
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        let slot = match arg.as_str() {
+        let slot = match arg {
             "--reservation" => &mut reservation,
             "--line" => &mut line,
             other => {
@@ -1677,6 +1944,8 @@ fn accept_plan(
 ) -> Result<LiveRun, String> {
     let exe = env.exe.clone()?;
     let folder = pinned_folder(&exe, env.install_root, env.digest)?;
+    check_install_dir(env.install_root)?;
+    check_install_dir(&folder)?;
     let heavy_sha256 = folder
         .file_name()
         .and_then(OsStr::to_str)
@@ -1699,6 +1968,37 @@ fn accept_plan(
     })
 }
 
+/// The end of `run` under `catch_unwind`: the flag it is given turns true once its evidence folder
+/// exists, so a panic before that is a refusal and one after is unresolved and names `evidence`.
+fn caught(
+    evidence: PathBuf,
+    run: impl FnOnce(&Cell<bool>) -> Result<Outcome, String>,
+) -> AcceptEnd {
+    let made = Cell::new(false);
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| run(&made)));
+    match ran {
+        // `run` returns no error once its folder exists; if it ever did, the folder still stays.
+        Ok(Err(why)) if made.get() => AcceptEnd::Unresolved {
+            evidence,
+            reasons: vec![why],
+        },
+        Ok(Err(why)) => AcceptEnd::Refused(why),
+        Ok(Ok(Outcome::Completed)) => AcceptEnd::Completed { evidence },
+        Ok(Ok(Outcome::Unresolved { evidence, reasons })) => {
+            AcceptEnd::Unresolved { evidence, reasons }
+        }
+        Err(_) if !made.get() => {
+            AcceptEnd::Refused("the run panicked before anything was made".into())
+        }
+        Err(_) => AcceptEnd::Unresolved {
+            evidence,
+            reasons: vec![
+                "the run panicked after its evidence folder was made; it keeps everything".into(),
+            ],
+        },
+    }
+}
+
 /// `heavy accept` under `env`: its own checks, then the one run path.
 fn accept_with(env: &AcceptEnv<'_>, reservation: OsString, line: OsString) -> AcceptEnd {
     let correlated = line.to_str().map(correlation);
@@ -1712,30 +2012,16 @@ fn accept_with(env: &AcceptEnv<'_>, reservation: OsString, line: OsString) -> Ac
         || plan.volume.clone(),
         |c| evidence_folder(&plan.volume, &c),
     );
-    let made = Cell::new(false);
-    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| run_checked(plan, &made)));
-    match ran {
-        Ok(Err(why)) => AcceptEnd::Refused(why),
-        Ok(Ok(Outcome::Completed)) => AcceptEnd::Completed { evidence },
-        Ok(Ok(Outcome::Unresolved { evidence, reasons })) => {
-            AcceptEnd::Unresolved { evidence, reasons }
-        }
-        Err(_) if !made.get() => {
-            AcceptEnd::Refused("the run panicked before anything was made".into())
-        }
-        Err(_) => AcceptEnd::Unresolved {
-            evidence,
-            reasons: vec![
-                "the run panicked after its evidence folder was made; its outcome record says so"
-                    .into(),
-            ],
-        },
-    }
+    caught(evidence, |made| run_checked(plan, made))
 }
 
 /// `heavy accept`: the pinned `heavy` this process is, orch's pins beside it, the build volume,
 /// then the same run as [`run_live`]. The reservation is only ever read, on every path.
 pub fn run_accept(reservation: OsString, line: OsString) -> AcceptEnd {
+    // First, before any read: only an unwinding build records an outcome on a panic.
+    if let Some(why) = PANIC_REFUSAL {
+        return AcceptEnd::Refused(why.into());
+    }
     let exe = std::env::current_exe()
         .and_then(|exe| exe.canonicalize())
         .map_err(|e| format!("this heavy's own path cannot be read: {e}"));
@@ -1743,7 +2029,7 @@ pub fn run_accept(reservation: OsString, line: OsString) -> AcceptEnd {
         exe,
         install_root: Path::new(INSTALL_ROOT),
         volume: Path::new(BUILD_VOLUME),
-        digest: &sha256_file,
+        digest: &installed_sha256,
     };
     accept_with(&env, reservation, line)
 }
@@ -1941,10 +2227,19 @@ mod tests {
         assert!(
             check_holder(&Reservation {
                 dir: link,
-                ..reservation
+                ..reservation.clone()
             })
             .is_err()
         );
+        // A holder file that is a link to one with the line is refused before it is read.
+        let linked = holding("linked", b"");
+        let target = reservation.dir.join(HOLDER_FILE);
+        scratch
+            .guard
+            .symlink(&target, &linked.dir.join(HOLDER_FILE))
+            .unwrap();
+        let err = check_holder(&linked).unwrap_err();
+        assert!(err.contains("the holder file"), "{err}");
     }
 
     #[test]
@@ -2165,7 +2460,7 @@ mod tests {
 
     #[test]
     fn accept_takes_exactly_a_reservation_and_a_line_and_refuses_an_unknown_flag_by_name() {
-        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
         let run = AcceptArgs::Run {
             reservation: OsString::from("/Volumes/V/fable-heavy-1.lock"),
             line: OsString::from("orch pid=1"),
@@ -2210,6 +2505,20 @@ mod tests {
         ] {
             let err = parse_accept(&bad).unwrap_err();
             assert!(err.contains(why), "{bad:?}: {err}");
+        }
+        // An argument that is not UTF-8 is refused, never a panic, as a flag or as a value.
+        let not_utf8 = || std::os::unix::ffi::OsStringExt::from_vec(vec![b'/', 0xff]);
+        for bad in [
+            vec![
+                OsString::from("--reservation"),
+                not_utf8(),
+                OsString::from("--line"),
+                OsString::from("l"),
+            ],
+            vec![not_utf8()],
+        ] {
+            let err = parse_accept(&bad).unwrap_err();
+            assert!(err.contains("is not UTF-8"), "{bad:?}: {err}");
         }
     }
 
@@ -2295,6 +2604,8 @@ mod tests {
     fn stand_in_install(scratch: &TestDirs, pins: Option<&str>) -> (PathBuf, PathBuf) {
         let root = scratch.path.join("hq-operator");
         scratch.guard.create_dir(&root).unwrap();
+        // Set, not left to the umask, so the install's own checks pass under any umask.
+        scratch.guard.set_mode(&root, 0o755).unwrap();
         let bytes = b"a stand-in heavy";
         let hex: String = Sha256::digest(bytes)
             .iter()
@@ -2302,6 +2613,7 @@ mod tests {
             .collect();
         let folder = root.join(hex);
         scratch.guard.create_dir(&folder).unwrap();
+        scratch.guard.set_mode(&folder, 0o755).unwrap();
         scratch.guard.publish(&folder, "heavy", bytes).unwrap();
         if let Some(pins) = pins {
             scratch
@@ -2322,7 +2634,7 @@ mod tests {
                 exe: Ok(exe.clone()),
                 install_root: &root,
                 volume: &scratch.path,
-                digest: &sha256_file,
+                digest: &installed_sha256,
             };
             let end = accept_with(&env, OsString::from("/r"), OsString::from("orch pid=1"));
             let AcceptEnd::Refused(err) = end else {
@@ -2384,15 +2696,223 @@ mod tests {
 
         let (root, exe) = stand_in_install(&scratch, Some(&pins_text("/opt/tc/bin/rustc")));
         let env = AcceptEnv {
-            exe: Ok(exe),
+            exe: Ok(exe.clone()),
             install_root: &root,
             volume: &link,
-            digest: &sha256_file,
+            digest: &installed_sha256,
         };
         let end = accept_with(&env, OsString::from("/r"), OsString::from("orch pid=1"));
         assert!(
             matches!(&end, AcceptEnd::Refused(why) if why.contains("not itself")),
             "{end:?}"
+        );
+
+        // Control: on its own canonical volume the stand-in install gives the plan, with orch's
+        // pins required, never measured, and the install's digest pinned for the spawn.
+        let env = AcceptEnv {
+            volume: &scratch.path,
+            ..env
+        };
+        let plan = accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap();
+        let hex = exe
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            plan.reviewed,
+            Reviewed::Required {
+                rustc: "a".repeat(64),
+                cargo: "b".repeat(64),
+            }
+        );
+        assert_eq!(plan.heavy_sha256.as_deref(), Some(hex.as_str()));
+        assert_eq!(
+            plan,
+            LiveRun {
+                caller: ACCEPT_CALLER,
+                heavy: exe,
+                heavy_sha256: Some(hex),
+                volume: scratch.path.clone(),
+                reservation: Some(OsString::from("/r")),
+                line: Some(OsString::from("orch pid=1")),
+                rustc: Some(OsString::from("/opt/tc/bin/rustc")),
+                reviewed: Reviewed::Required {
+                    rustc: "a".repeat(64),
+                    cargo: "b".repeat(64),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn a_pins_file_that_is_a_link_is_refused_before_it_is_read() {
+        let scratch = TestDirs::new().unwrap();
+        let (root, exe) = stand_in_install(&scratch, None);
+        let pins = pins_text("/opt/tc/bin/rustc");
+        scratch
+            .guard
+            .publish(&scratch.path, "elsewhere.toml", pins.as_bytes())
+            .unwrap();
+        let elsewhere = scratch.path.join("elsewhere.toml");
+        let folder = exe.parent().unwrap();
+        scratch
+            .guard
+            .symlink(&elsewhere, &folder.join(PINS_FILE))
+            .unwrap();
+        let env = AcceptEnv {
+            exe: Ok(exe),
+            install_root: &root,
+            volume: &scratch.path,
+            digest: &installed_sha256,
+        };
+        let err =
+            accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1")).unwrap_err();
+        assert!(err.contains("the pins file"), "{err}");
+    }
+
+    #[test]
+    fn install_state_another_user_could_change_is_refused() {
+        let pins = pins_text("/opt/tc/bin/rustc");
+        let plan = |case: &TestDirs, root: &Path, exe: &Path| {
+            let env = AcceptEnv {
+                exe: Ok(exe.to_path_buf()),
+                install_root: root,
+                volume: &case.path,
+                digest: &installed_sha256,
+            };
+            accept_plan(&env, OsString::from("/r"), OsString::from("orch pid=1"))
+        };
+        // Control: the install as made gives the plan.
+        let case = TestDirs::new().unwrap();
+        let (root, exe) = stand_in_install(&case, Some(&pins));
+        plan(&case, &root, &exe).unwrap();
+
+        let refused = |change: &dyn Fn(&TestDirs, &Path), why: &str| {
+            let case = TestDirs::new().unwrap();
+            let (root, exe) = stand_in_install(&case, Some(&pins));
+            change(&case, &exe);
+            let err = plan(&case, &root, &exe).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        let writable = "writable by group or others";
+        refused(
+            &|case, exe| {
+                let root = exe.parent().and_then(Path::parent).unwrap();
+                case.guard.set_mode(root, 0o757).unwrap();
+            },
+            writable,
+        );
+        refused(
+            &|case, exe| case.guard.set_mode(exe.parent().unwrap(), 0o775).unwrap(),
+            writable,
+        );
+        refused(
+            &|case, exe| {
+                let pins = exe.with_file_name(PINS_FILE);
+                case.guard.set_mode(&pins, 0o664).unwrap();
+            },
+            writable,
+        );
+        refused(
+            &|case, exe| case.guard.set_mode(exe, 0o620).unwrap(),
+            writable,
+        );
+        refused(
+            &|case, exe| {
+                case.guard
+                    .hard_link(exe, &case.path.join("heavy-again"))
+                    .unwrap();
+            },
+            "links, not one",
+        );
+        refused(
+            &|case, exe| {
+                let pins = exe.with_file_name(PINS_FILE);
+                case.guard
+                    .hard_link(&pins, &case.path.join("pins-again"))
+                    .unwrap();
+            },
+            "links, not one",
+        );
+    }
+
+    #[test]
+    fn a_holder_file_that_is_a_fifo_is_refused_without_waiting() {
+        let scratch = TestDirs::new().unwrap();
+        let volume = scratch.path.join("volume");
+        scratch.guard.create_dir(&volume).unwrap();
+        let dir = volume.join(LOCK_DIRS[0]);
+        scratch.guard.create_dir(&dir).unwrap();
+        scratch.guard.mkfifo(&dir.join(HOLDER_FILE)).unwrap();
+        // A read that opened the FIFO and waited for a writer would never return.
+        let err = check_holder(&Reservation {
+            dir,
+            line: "orch pid=1 token=00000000000000aa".into(),
+            line_name: LINE_VAR,
+        })
+        .unwrap_err();
+        assert!(err.contains("is not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn the_layout_gives_cargo_beside_the_pinned_rustc_and_refuses_any_other_shape() {
+        let scratch = TestDirs::new().unwrap();
+        let bin = scratch.path.join("tc").join("bin");
+        scratch.guard.create_dir(&scratch.path.join("tc")).unwrap();
+        scratch.guard.create_dir(&bin).unwrap();
+        scratch.guard.publish(&bin, "rustc", b"rustc").unwrap();
+        let rustc = bin.join("rustc");
+        let digest = sha256_file(&rustc).unwrap();
+        assert_eq!(layout_cargo(&rustc, &digest).unwrap(), bin.join("cargo"));
+        let err = layout_cargo(&rustc, &"0".repeat(64)).unwrap_err();
+        assert!(err.contains("does not match its reviewed digest"), "{err}");
+        scratch
+            .guard
+            .publish(&scratch.path, "rustc", b"rustc")
+            .unwrap();
+        let err = layout_cargo(&scratch.path.join("rustc"), &digest).unwrap_err();
+        assert!(err.contains("is not <toolchain>/bin/rustc"), "{err}");
+        scratch.guard.publish(&bin, "rustc-1", b"rustc").unwrap();
+        assert!(layout_cargo(&bin.join("rustc-1"), &digest).is_err());
+    }
+
+    #[test]
+    fn a_panic_before_the_evidence_folder_is_refused_and_one_after_it_is_unresolved() {
+        // This covers how `caught` reads the flag. Where `run_checked` raises it, right after the
+        // evidence folder is made, no case here checks.
+        let evidence = PathBuf::from("/Volumes/V/hq-serve-fixture-0123456789abcdef");
+        let before = caught(evidence.clone(), |_| panic!("the case panics on purpose"));
+        assert!(
+            matches!(&before, AcceptEnd::Refused(why) if why.contains("before anything was made")),
+            "{before:?}"
+        );
+        let after = caught(evidence.clone(), |made| {
+            made.set(true);
+            panic!("the case panics on purpose")
+        });
+        assert!(
+            matches!(&after, AcceptEnd::Unresolved { evidence: e, reasons }
+                if *e == evidence && reasons[0].contains("after its evidence folder was made")),
+            "{after:?}"
+        );
+        // An error after the folder exists keeps it, so it is never a refusal.
+        let late = caught(evidence.clone(), |made| {
+            made.set(true);
+            Err("a late error".into())
+        });
+        assert_eq!(
+            late,
+            AcceptEnd::Unresolved {
+                evidence: evidence.clone(),
+                reasons: vec!["a late error".into()],
+            }
+        );
+        // Control: a run that ends gives its own end.
+        assert_eq!(
+            caught(evidence.clone(), |_| Ok(Outcome::Completed)),
+            AcceptEnd::Completed { evidence }
         );
     }
 

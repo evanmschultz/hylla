@@ -7,7 +7,8 @@
 //! `heavy_queue_fixture`; and `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256`, the
 //! reviewed digests when set. With any required variable unset the live case fails and says why.
 //!
-//! Only the cases that run the built `heavy` live here: the live case and the refusal cases. A
+//! Only the cases that run the built `heavy` live here: the live case, the refusal cases and
+//! `heavy accept --help`; no case but the live one runs a real acceptance. A
 //! refusal case runs `heavy` in a scratch folder of its own in the system's temporary folder,
 //! made new by that case and removed by it. The cases that check the library's checks and records
 //! alone, with no built binary and no variable, are unit tests in
@@ -29,9 +30,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use xtask::heavy_queue::acceptance::{
-    BUILD_VOLUME, CARGO_SHA256_VAR, LINE_VAR, LiveInputs, Outcome, RESERVATION_VAR,
-    RUSTC_SHA256_VAR, RUSTC_VAR, VOLUME_VAR, run_live,
+    ACCEPT_REFUSED, BUILD_VOLUME, CARGO_SHA256_VAR, INSTALL_ROOT, LINE_VAR, LiveInputs, Outcome,
+    RESERVATION_VAR, RUSTC_SHA256_VAR, RUSTC_VAR, VOLUME_VAR, run_live,
 };
 use xtask::heavy_queue::lock_slots::FLOOR_GIB;
 
@@ -316,4 +318,61 @@ fn plain_serve_still_refuses_and_serve_fixture_takes_no_socket() {
     assert_eq!(ran.code, Some(64), "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stderr.contains("takes no --socket"), "{}", ran.stderr);
     assert!(gone(&socket).unwrap());
+}
+
+#[test]
+fn accept_help_exits_zero() {
+    let scratch = Scratch::new().unwrap();
+    let base = &scratch.path;
+    let ran = run_quick(base, &["accept", "--help"]).unwrap();
+    assert_eq!(ran.code, Some(0), "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stdout.starts_with("usage: heavy accept"),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(names_in(base).unwrap().len(), 0);
+}
+
+#[test]
+fn accept_outside_the_install_root_refuses_in_one_line_and_makes_nothing() {
+    // The built `heavy` here is the test profile's, which unwinds on panic. A build that aborts
+    // on panic, such as a release one, refuses first with its own reason, and this case fails.
+    let scratch = Scratch::new().unwrap();
+    let base = &scratch.path;
+    // The real volume is only read: a folder of this line's run is there afterwards only if it was
+    // there before.
+    let correlation: String = Sha256::digest(b"y")
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let evidence = Path::new(BUILD_VOLUME).join(format!("hq-serve-fixture-{correlation}"));
+    let absent_before = gone(&evidence).unwrap();
+    let ran = run_quick(base, &["accept", "--reservation", "/x", "--line", "y"]).unwrap();
+    assert_eq!(
+        ran.code,
+        Some(ACCEPT_REFUSED),
+        "{}{}",
+        ran.stdout,
+        ran.stderr
+    );
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", ran.stdout);
+    let line = lines[0];
+    assert!(line.starts_with("heavy accept: REFUSED: "), "{line}");
+    assert!(
+        line.contains(&format!("is not installed in a folder of {INSTALL_ROOT}")),
+        "{line}"
+    );
+    assert!(line.ends_with("; nothing was made"), "{line}");
+    assert_eq!(ran.stderr, "");
+    // Nothing beside the case, and no new evidence folder for this line on the volume.
+    assert_eq!(names_in(base).unwrap().len(), 0);
+    assert_eq!(
+        gone(&evidence).unwrap(),
+        absent_before,
+        "{}",
+        evidence.display()
+    );
 }
