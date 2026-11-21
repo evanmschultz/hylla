@@ -1758,9 +1758,73 @@ mod tests {
         );
     }
 
+    /// Gives a temp folder's tree its write bits back when dropped, so a failed test whose tree
+    /// holds read-only folders still leaves nothing behind.
+    struct Writable(tempfile::TempDir);
+
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            let _ = make_writable(self.0.path());
+        }
+    }
+
+    /// A target folder holding one file, in a fresh temp folder.
+    fn target_with_a_file() -> (Writable, PathBuf) {
+        let root = Writable(tempfile::tempdir().unwrap());
+        let target = root.0.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("built"), b"built").unwrap();
+        (root, target)
+    }
+
+    #[test]
+    fn the_next_run_waits_for_a_clean_end_and_its_target_is_untouched_until_then() {
+        let (root, target) = target_with_a_file();
+        let receipts = Receipts::new(root.0.path().to_path_buf(), "0123456789abcdef".into());
+        let why = ready_for_next(
+            &receipts,
+            &target,
+            &["r1 ended failed with exit 1".into()],
+            &[],
+        )
+        .unwrap_err();
+        assert!(why.contains("did not pass"), "{why}");
+        let why = ready_for_next(
+            &receipts,
+            &target,
+            &[],
+            &["a fixture run may still be live".into()],
+        )
+        .unwrap_err();
+        assert!(why.contains("did not end clean"), "{why}");
+        assert_eq!(fs::read(target.join("built")).unwrap(), b"built");
+
+        receipts
+            .started(&ChildStart {
+                what: "r1".into(),
+                pid: 4242,
+                pgid: Some(4242),
+                start_time: Some(1),
+            })
+            .unwrap();
+        let why = ready_for_next(&receipts, &target, &[], &[]).unwrap_err();
+        assert!(why.contains("not accounted for"), "{why}");
+        assert_eq!(fs::read(target.join("built")).unwrap(), b"built");
+    }
+
+    #[test]
+    fn the_next_run_after_a_clean_end_finds_its_target_empty() {
+        let (root, target) = target_with_a_file();
+        let receipts = Receipts::new(root.0.path().to_path_buf(), "0123456789abcdef".into());
+        ready_for_next(&receipts, &target, &[], &[]).unwrap();
+        assert!(fs::symlink_metadata(&target).unwrap().is_dir());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
     #[test]
     fn emptying_keeps_the_folder_removes_links_as_links_and_refuses_a_link_to_a_folder() {
-        let root = tempfile::tempdir().unwrap();
+        let root = Writable(tempfile::tempdir().unwrap());
+        let root = &root.0;
         let target = root.path().join("target");
         let outside = root.path().join("outside");
         fs::create_dir_all(target.join("debug/deps")).unwrap();
