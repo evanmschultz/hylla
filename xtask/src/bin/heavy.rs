@@ -105,9 +105,11 @@ clean stop keeps the fresh folder as its evidence.
 Interruption: no signal is handled. Ctrl-C (SIGINT) ends the command at once, with no stop and
 no cleanup. The fixture build runs in its own process group, so it gets no SIGINT; it may run
 on, or end when it next writes to its closed output. The fresh folder, the build folder and any
-slot lock the run took stay. Recover by hand: once no process of the run remains (the run's
-runs/<id>/meta.json in the fresh folder's state names the child and the slot), remove the lock's
-holder file and then its folder, as cargo xtask heavy-run --help says, then both folders.";
+slot lock the run took stay. Ctrl-C is not a graceful stop. Leave the lock and both folders as
+they are, and tell orch the demo's run ID (printed after 'submitted') and the fresh folder's
+path (printed on stderr at start). Only orch releases a shared builder lock by hand, after
+proving the exact run, its child's identity and its end, and that the lock still holds this
+run's exact line; what cannot be proved stays held.";
 
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();

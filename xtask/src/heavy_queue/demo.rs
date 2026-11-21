@@ -49,10 +49,11 @@
 //! and no cleanup. The fixture build runs in its own process group, so the terminal's SIGINT does
 //! not reach it: it is not signalled, and it may run on to its end or end when it next writes to
 //! its closed output pipe. The fresh folder, the build folder and any slot lock the run took stay.
-//! Nothing restarts a demo's state, so recovery is by hand, as for any stale heavy-run lock: once
-//! no process of the run remains (the run's `runs/<id>/meta.json` under the state folder names its
-//! child), remove the lock's `holder` file and then its folder, as `cargo xtask heavy-run --help`
-//! says, then the build folder and the fresh folder.
+//! An interruption is not a graceful stop. The operator leaves the lock and both folders intact
+//! and tells orch the demo's run ID and the fresh folder's path. Only orch releases a shared
+//! builder lock by hand, after proving the exact run, its child's identity and its end, and that
+//! the lock still holds this run's exact line; what cannot be proved stays held. The command
+//! gives no removal recipe.
 //!
 //! What this shows is fixture proof only: not repository jobs, production identity, the board
 //! bridge or Ghostty timing.
@@ -913,10 +914,11 @@ fn finish(ending: Ending, kept: Kept) -> i32 {
                 String::new()
             };
             eprintln!(
-                "serve-fixture: kept {fresh}{build}, since the stop is not confirmed. Once no \
-                 process of the run remains (runs/<id>/meta.json in its state folder names the \
-                 child and the slot), remove the slot's lock as `cargo xtask heavy-run --help` \
-                 says, then these folders"
+                "serve-fixture: kept {fresh}{build}, since the stop is not confirmed. Leave the \
+                 lock and these folders as they are, and tell orch the run ID printed after \
+                 \"submitted\" (and any listed under \"remains\") and this folder's path: only \
+                 orch releases a shared builder lock by hand, once the exact run, its child and \
+                 its end are proved"
             );
             exit::ERROR
         }
