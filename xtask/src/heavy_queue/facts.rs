@@ -37,10 +37,15 @@
 //! an admin folder's `gitdir` and `commondir`, the recheck of the held folders, and the bare
 //! layout's main checkout) still refuses the whole scan when it cannot be trusted. So does a read
 //! of a holder's `.git` that the system refuses for lack of resources (`EMFILE`, `ENFILE`,
-//! `ENOMEM`): that says nothing about the holder, so the scan is reported unavailable. In the bare
-//! layout, main's own `.git` left unproven by any refusal refuses the whole scan, since main's
-//! registration is every holder's evidence. The holder-local depth, link and byte limits are as
-//! above.
+//! `ENOMEM`): that says nothing about the holder, so the scan is reported unavailable. The same
+//! holds one step earlier, when resolving a holder's configured path meets a lack of resources.
+//! No holder is silently omitted: the scan is not run, it is refused as unavailable, and every
+//! well-formed request gets the fixed reason, with an operator detail naming that path and the
+//! error. Any other failure to resolve the path (`ENOENT`, `EACCES`, a `..` part) stays that
+//! holder's own: it is unbound, as above, and only its own denial's detail names the cause. In
+//! the bare layout, main's own `.git` left unproven by any refusal refuses the whole scan, since
+//! main's registration is every holder's evidence. The holder-local depth, link and byte limits
+//! are as above.
 //!
 //! Limit: the metadata files inside the authorized roots are mutable inputs owned by the same
 //! user as the service. A writer with that user's rights can register or unregister a holder's
@@ -305,6 +310,17 @@ fn service_env_keys() -> impl Iterator<Item = &'static str> {
 
 impl FactsReader for GitFactsReader {
     fn read(&self, config: &Config, request: &Request) -> Facts {
+        self.read_with(config, request, &Authorized::of)
+    }
+}
+
+/// How a read resolves a holder's configured checkout. Production resolves with
+/// [`Authorized::of`]; a test injects an error at this step.
+type Resolve = dyn Fn(&Path) -> io::Result<Authorized>;
+
+impl GitFactsReader {
+    /// [`FactsReader::read`], resolving each holder's configured checkout with `resolve`.
+    fn read_with(&self, config: &Config, request: &Request, resolve: &Resolve) -> Facts {
         let service_env = self.service_env();
         let mut unreadable = Vec::new();
         let main = match Authorized::of(&self.main) {
@@ -324,14 +340,28 @@ impl FactsReader for GitFactsReader {
         // ([`holder_root`]) and no other holder's resolves to the same folder
         // ([`refuse_shared_roots`]): a removed lane, one configured through a link, or one two
         // holders share names nothing. The requesting holder's own root is kept from the same one
-        // resolution.
+        // resolution. A resolution the system refuses for lack of resources says nothing about
+        // that holder, so it refuses the whole scan instead of unbinding the holder.
+        let mut short = Vec::new();
         let resolved = refuse_shared_roots(
             config
                 .holders
                 .iter()
-                .map(|(holder, path)| (holder.as_str(), holder_root(path)))
+                .map(|(holder, path)| {
+                    let root = holder_root(path, resolve).map_err(|why| {
+                        if let HolderRootError::Unresolved(e) = &why
+                            && scan_unavailable(e)
+                        {
+                            short.push(no_resources_resolving(holder, path, e));
+                        }
+                        why.to_string()
+                    });
+                    (holder.as_str(), root)
+                })
                 .collect(),
         );
+        let scan_short = !short.is_empty();
+        unreadable.extend(short);
         let mut bound = Err("is not in the config's [holders]".to_string());
         let mut holders: Vec<Authorized> = Vec::new();
         for (holder, root) in resolved {
@@ -345,7 +375,7 @@ impl FactsReader for GitFactsReader {
                 holders.push(root);
             }
         }
-        let (worktrees, holder_unproven) = match &main {
+        let (worktrees, holder_unproven) = match main.as_ref().filter(|_| !scan_short) {
             None => (Vec::new(), None),
             Some(main) => match worktrees(main, &holders, config.git_common_dir.as_deref()) {
                 Ok(scan) => {
@@ -465,16 +495,36 @@ fn fresh_job(job: JobEnv) -> Result<JobEnv, String> {
 /// through a link resolves elsewhere, and counting it would let whoever points the link choose
 /// which lane's files this holder's requests read. So such a holder is no root and registers
 /// nothing, and operators configure canonical lane paths (`/private/tmp`, never `/tmp`, on
-/// macOS). The error is for the operator alone; it completes "the configured path for holder X".
-fn holder_root(path: &Path) -> Result<Authorized, String> {
-    let root = Authorized::of(path).map_err(|e| format!("cannot be resolved ({e})"))?;
+/// macOS). `resolve` is [`Authorized::of`] outside tests. The error keeps the resolution's own
+/// io error, so the caller can tell a lack of system resources ([`scan_unavailable`]) from a
+/// path that binds nothing.
+fn holder_root(path: &Path, resolve: &Resolve) -> Result<Authorized, HolderRootError> {
+    let root = resolve(path).map_err(HolderRootError::Unresolved)?;
     if root.given != root.canonical {
-        return Err(format!(
-            "resolves elsewhere, to {}",
-            root.canonical.display()
-        ));
+        return Err(HolderRootError::ResolvesElsewhere(root.canonical));
     }
     Ok(root)
+}
+
+/// Why a holder's configured checkout is no root ([`holder_root`]).
+#[derive(Debug)]
+enum HolderRootError {
+    /// The configured path could not be resolved.
+    Unresolved(io::Error),
+    /// The configured path resolves to this other, canonical spelling.
+    ResolvesElsewhere(PathBuf),
+}
+
+/// For the operator alone; it completes "the configured path for holder X".
+impl std::fmt::Display for HolderRootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unresolved(e) => write!(f, "cannot be resolved ({e})"),
+            Self::ResolvesElsewhere(canonical) => {
+                write!(f, "resolves elsewhere, to {}", canonical.display())
+            }
+        }
+    }
 }
 
 /// `resolved`, each holder's [`holder_root`], with every root two or more holders share refused
@@ -1161,10 +1211,27 @@ fn resource_name(e: &io::Error) -> Option<&'static str> {
 /// the operator's configured checkout, the system refused for lack of resources
 /// ([`scan_unavailable`]). It names that path and the error's name, for the operator alone.
 fn no_resources(dot_git: &Path, e: &io::Error) -> String {
+    scan_short_of(&format!("{} cannot be read", dot_git.display()), e)
+}
+
+/// The refusal of a whole registration scan whose resolution of `holder`'s configured checkout
+/// `path` the system refused for lack of resources ([`scan_unavailable`]). It names that path,
+/// the holder and the error's name, for the operator alone.
+fn no_resources_resolving(holder: &str, path: &Path, e: &io::Error) -> String {
+    scan_short_of(
+        &format!(
+            "the configured path {} for holder {holder:?} cannot be resolved",
+            path.display()
+        ),
+        e,
+    )
+}
+
+/// `what` failed for lack of the system resource `e` names, so no registration is proven.
+fn scan_short_of(what: &str, e: &io::Error) -> String {
     format!(
-        "{} cannot be read, the system lacking the resources ({}), so the registration scan is \
-         unavailable and no registration is proven",
-        dot_git.display(),
+        "{what}, the system lacking the resources ({}), so the registration scan is unavailable \
+         and no registration is proven",
         resource_name(e).unwrap_or("a resource error")
     )
 }
@@ -5007,6 +5074,142 @@ mod tests {
             scanned_within(&common, &checkouts, SCAN_LIMITS),
             Ok((vec![ada, bo], Vec::new()))
         );
+    }
+
+    /// Resolves as [`Authorized::of`] does, save at `at`, whose resolution the system refuses with
+    /// `errno`.
+    fn resolving_failing_at(at: PathBuf, errno: i32) -> impl Fn(&Path) -> io::Result<Authorized> {
+        move |path: &Path| {
+            if path == at {
+                Err(io::Error::from_raw_os_error(errno))
+            } else {
+                Authorized::of(path)
+            }
+        }
+    }
+
+    #[test]
+    fn a_holder_resolution_short_of_resources_refuses_the_scan_other_errors_unbind_that_holder() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let bo = t.lane("bo");
+        let decide = |holder: &str, lane: &Path, resolve: &Resolve| {
+            let request = request_for(holder, lane);
+            let facts = t.reader().read_with(&t.config, &request, resolve);
+            let decision = request::check(&t.config, &request, &facts);
+            (facts, decision)
+        };
+        for (errno, name) in [
+            (libc::EMFILE, "EMFILE"),
+            (libc::ENFILE, "ENFILE"),
+            (libc::ENOMEM, "ENOMEM"),
+        ] {
+            let e = io::Error::from_raw_os_error(errno);
+            assert!(scan_unavailable(&e), "{name}");
+            let expected = no_resources_resolving("bo", &bo, &e);
+            let resolve: &Resolve = &resolving_failing_at(bo.clone(), errno);
+            for (holder, lane) in [("ada", ada.as_path()), ("bo", bo.as_path())] {
+                let (facts, decision) = decide(holder, lane, resolve);
+                // Not bo unbound with ada registered alone: the whole scan is refused.
+                assert_eq!(
+                    facts.unreadable,
+                    std::slice::from_ref(&expected),
+                    "{name} {holder}"
+                );
+                assert!(
+                    facts.worktrees.is_empty(),
+                    "{name} {holder}: {:?}",
+                    facts.worktrees
+                );
+                assert_eq!(facts.holder_unproven, None, "{name} {holder}");
+                let denied = decision.unwrap_err();
+                assert_eq!(denied.reason, UNREADABLE_FACTS, "{name} {holder}");
+                assert!(
+                    !denied
+                        .reason
+                        .contains("is not the worktree the service binds to holder"),
+                    "{name} {holder}: {denied:?}"
+                );
+                let detail = denied.detail.expect("the operator hears the cause");
+                assert_eq!(detail, expected, "{name} {holder}");
+                assert!(detail.contains(name), "{name} {holder}: {detail}");
+                assert!(
+                    detail.contains(&bo.display().to_string()),
+                    "{name} {holder}: {detail}"
+                );
+                assert!(
+                    detail.contains("the registration scan is unavailable"),
+                    "{name} {holder}: {detail}"
+                );
+            }
+        }
+        // Any other resolution error is bo's own: bo is unbound, ada keeps her usual outcome.
+        for (errno, name) in [(libc::ENOENT, "ENOENT"), (libc::EACCES, "EACCES")] {
+            let e = io::Error::from_raw_os_error(errno);
+            assert!(!scan_unavailable(&e), "{name}");
+            let resolve: &Resolve = &resolving_failing_at(bo.clone(), errno);
+            let (facts, decision) = decide("bo", &bo, resolve);
+            assert!(
+                facts.unreadable.is_empty(),
+                "{name}: {:?}",
+                facts.unreadable
+            );
+            assert_eq!(
+                facts.bound,
+                Err(format!("cannot be resolved ({e})")),
+                "{name}"
+            );
+            assert_eq!(facts.checkout, None, "{name}");
+            assert!(!facts.worktrees.contains(&bo), "{name}");
+            let denied = decision.unwrap_err();
+            assert!(
+                denied
+                    .reason
+                    .contains("is not the worktree the service binds to holder"),
+                "{name}: {denied:?}"
+            );
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(detail.contains("cannot be resolved ("), "{name}: {detail}");
+            assert!(detail.contains(&echo("bo")), "{name}: {detail}");
+            assert!(!detail.contains("registration scan"), "{name}: {detail}");
+            let (facts, decision) = decide("ada", &ada, resolve);
+            assert!(
+                facts.unreadable.is_empty(),
+                "{name}: {:?}",
+                facts.unreadable
+            );
+            assert!(
+                facts.worktrees.contains(&ada),
+                "{name}: {:?}",
+                facts.worktrees
+            );
+            assert!(
+                !facts.worktrees.contains(&bo),
+                "{name}: {:?}",
+                facts.worktrees
+            );
+            assert_eq!(decision.unwrap_err().reason, unqualified(), "{name}");
+        }
+        // With the injection removed, both reach their usual outcome and both register.
+        for (holder, lane) in [("ada", &ada), ("bo", &bo)] {
+            let facts = t.read(holder, lane);
+            assert!(
+                facts.unreadable.is_empty(),
+                "{holder}: {:?}",
+                facts.unreadable
+            );
+            assert!(
+                facts.worktrees.contains(&ada),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            assert!(
+                facts.worktrees.contains(&bo),
+                "{holder}: {:?}",
+                facts.worktrees
+            );
+            assert!(t.only_unqualified(holder, lane), "{holder}");
+        }
     }
 
     #[test]
