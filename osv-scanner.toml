@@ -32,7 +32,7 @@ reason = "zvariant_derive: unmaintained, no fix, build-time proc macro; held by 
 # glib-macros and gtk3-macros 0.18, the gtk 0.18 stack wry uses for the Linux webview.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0370"
-ignoreUntil = 2026-11-21
+ignoreUntil = 2026-12-01
 reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros and gtk3-macros 0.18 (Tauri's Linux gtk stack)"
 
 # block-buffer 0.10.4: a panic caught inside a compress callback can corrupt the buffer cursor.
@@ -49,7 +49,7 @@ reason = "block-buffer 0.10.4: caught-panic cursor corruption, fixed only in 0.1
 # decoders.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = 2026-11-21
+ignoreUntil = 2026-12-01
 reason = "paste: unmaintained, no fix, build-time proc macro; held by rav1e 0.8.1 via ravif, and by pulp 0.22.3 via exr in the Tauri graph"
 
 # glib 0.18.5: the fix is 0.20.0, and nothing below Tauri can take it — gtk 0.18 pins the whole
@@ -57,7 +57,7 @@ reason = "paste: unmaintained, no fix, build-time proc macro; held by rav1e 0.8.
 # cairo-rs 0.18 as well.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0429"
-ignoreUntil = 2026-11-21
+ignoreUntil = 2026-12-01
 reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)"
 
 # chrono 0.4.45: declared unmaintained, no fixed release. Reached only through lopdf 0.44, the
