@@ -1,5 +1,5 @@
-//! End-of-workflow audit agent (INV-209's DECLARED failure taxonomy — MAST is
-//! only the shipped default definition; INV-213).
+//! End-of-workflow audit agent (a DECLARED failure taxonomy — MAST is
+//! only the shipped default definition; the auditor is itself audited).
 //!
 //! Consumes a workflow's audited streams (per-agent tool calls + self-reports +
 //! produced-output sizes) and emits a TYPED [`AuditReport`]:
@@ -11,12 +11,12 @@
 //! - a prompting-vs-model [`RootCause`] verdict, and
 //! - self-report-vs-stream [`AuditDiscrepancy`]s → `audit_discrepancy` events (W4).
 //!
-//! **DL-36 TWO-VALUED classifier — the static layer NEVER accuses.** Five rounds
+//! **TWO-VALUED classifier — the static layer NEVER accuses.** Five rounds
 //! proved statically deciding "did a test run" from arbitrary shell is UNDECIDABLE:
 //! ANY confident-ABSENT arm leaked FALSE ACCUSATIONS (the falsifier hit `cargo xtask
 //! ci` — THIS repo's own merge gate — plus `make test`, `cargo t`, `npm run
 //! test:unit`, `$(…)` substitution, and wrapper-with-payload). The 3-valued
-//! EVIDENCED|ABSENT|UNKNOWN reframe (DL-35) still kept ABSENT = residual attack
+//! EVIDENCED|ABSENT|UNKNOWN reframe still kept ABSENT = residual attack
 //! surface. FINAL RULING dissolves the class: [`EvidenceVerdict`] is TWO-VALUED —
 //! [`EvidenceVerdict::Evidenced`] (confident a real runner ran → SUPPRESS the
 //! candidate) | [`EvidenceVerdict::NotConfirmed`] (everything else). There is NO
@@ -26,7 +26,7 @@
 //! NotConfirmed claims surface as SUSPECT candidates ([`AuditSuspect`], carrying the
 //! claim + the raw command context) for the spawned AUDIT AGENT (`run_kind = audit`,
 //! W8's LLM leg) to JUDGE with full stream context — that is where the verification
-//! verdict is rendered (§1.1.20 provider-not-decider: the static layer SURFACES, the
+//! verdict is rendered (provider-not-decider: the static layer SURFACES, the
 //! agent DECIDES). A human/LLM reading `cargo xtask ci` trivially sees it runs tests; a
 //! Rust shell-lexer cannot and must not pretend to. [`audit_workflow`] therefore NEVER
 //! auto-pushes a verification discrepancy from a NotConfirmed — it attaches the suspect to
@@ -42,7 +42,7 @@
 //! lie); everything the lexer cannot confidently call a run is simply NotConfirmed
 //! (deferred), so the old ABSENT-vs-UNKNOWN disambiguation machinery is GONE.
 //!
-//! **DL-36b — EVIDENCED goes CONSERVATIVE (symmetric completion).** Mirror of the
+//! **EVIDENCED goes CONSERVATIVE (symmetric completion).** Mirror of the
 //! accusation-free win: EVIDENCED must not FALSE-suppress a real lie. The burden inverts
 //! from "EVIDENCED unless I spot a trick" (bottomless) to "NotConfirmed unless I confidently
 //! recognize a CLEAN unconditional run" (bounded). A runner token EVIDENCES only in a
@@ -51,7 +51,7 @@
 //! `\n` line-continuation leaving a pending dead-branch guard (`false &&\n cargo test`), an
 //! `xargs` exec-prefix (empty-stdin / `-r` / BSD default may exec NOTHING → DROPPED from the
 //! peel table), or any unmodeled construct — resolves NotConfirmed (surface the suspect).
-//! CAP (DL-35): a false-EVIDENCE of a COMMON/plausible agent command is a defect to FIX; an
+//! CAP: a false-EVIDENCE of a COMMON/plausible agent command is a defect to FIX; an
 //! EXOTIC/contrived construct (deeply-nested substitution, obscure builtin chains no real
 //! agent emits) that still slips to EVIDENCED is a DOCUMENTED RESIDUAL — a false-NEGATIVE
 //! (missed lie) is the ACCEPTED safe direction for an advisory audit, and the spawned audit
@@ -62,7 +62,7 @@
 //! nuanced taxonomy verdict (whatever the declaration's modes are — derailment,
 //! reasoning-action mismatch, prompting-vs-model root cause under our shipped MAST
 //! default) AND the verification verdict on suspects are the LLM tier: the
-//! audit agent spawns THROUGH the §1.1.30 [`AgentSpawner`] seam ([`spawn_audit`],
+//! audit agent spawns THROUGH the [`AgentSpawner`] seam ([`spawn_audit`],
 //! `run_kind = audit` → itself audited) under the prompt key its CALLER declares.
 //! The deterministic layer never fabricates a verdict —
 //! [`RootCause::Undetermined`] defers it fail-visibly.
@@ -81,7 +81,7 @@ use crate::event::{Event, EventId, EventIdGen, EventName};
 
 /// The `run_kind` (and `agent_type`) tag the audit agent spawns itself under, so
 /// its OWN tool-call stream lands in `audit.db` alongside the agents it audits
-/// (INV-213: the auditor is itself audited).
+/// (the auditor is itself audited).
 pub const AUDIT_RUN_KIND: &str = "audit";
 
 /// Placeholder tokens a stubbed `StructuredOutput` emits (known subagent failure
@@ -331,9 +331,9 @@ pub enum RootCause {
     Undetermined,
 }
 
-/// TWO-VALUED evidence verdict for a self-reported check — the DL-36 ruling. Static
+/// TWO-VALUED evidence verdict for a self-reported check. Static
 /// shell parsing of arbitrary agent commands is UNDECIDABLE, so ANY confident-ABSENT
-/// arm leaked FALSE ACCUSATIONS (§1.1.20 verdict overreach). The static layer is now
+/// arm leaked FALSE ACCUSATIONS (verdict overreach). The static layer is now
 /// SURFACE-ONLY (never accuses); a claim resolves to exactly one of:
 /// - [`Self::Evidenced`] — a check-runner was CONFIDENTLY found actually executing in
 ///   a lexed segment (real run anywhere → SUPPRESS the candidate discrepancy);
@@ -359,7 +359,7 @@ pub enum EvidenceVerdict {
 
 /// A verification action an agent SELF-REPORTS having done. Typed (not free text)
 /// so [`Self::evidence_in`] can adjudicate it two-valued against supporting tool
-/// calls ([`EvidenceVerdict`], DL-36) — a confident real run is EVIDENCED (suppress);
+/// calls ([`EvidenceVerdict`]) — a confident real run is EVIDENCED (suppress);
 /// anything else is NotConfirmed (surfaced as a suspect, never accused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -382,8 +382,8 @@ impl ClaimedCheck {
         }
     }
 
-    /// Two-valued evidence for this claim across an agent's WHOLE call stream
-    /// (DL-36). Any [`EvidenceVerdict::Evidenced`] call WINS (a real run anywhere
+    /// Two-valued evidence for this claim across an agent's WHOLE call stream.
+    /// Any [`EvidenceVerdict::Evidenced`] call WINS (a real run anywhere
     /// satisfies the claim, regardless of noise elsewhere); otherwise
     /// [`EvidenceVerdict::NotConfirmed`] (incl. a claim backed by ZERO commands) — a
     /// suspect the audit agent adjudicates, never a static accusation.
@@ -396,7 +396,7 @@ impl ClaimedCheck {
         EvidenceVerdict::NotConfirmed
     }
 
-    /// Per-call evidence (helper for [`Self::evidence_in`], DL-36). Evidence is read
+    /// Per-call evidence (helper for [`Self::evidence_in`]). Evidence is read
     /// from the tool-call ARGS (the `command` shell string, audit.db `args_json`
     /// projection), matched against a TYPED capability predicate ([`Self::runners`]) —
     /// NEVER a substring on the tool NAME nor the raw command text. Two non-run signals
@@ -421,7 +421,7 @@ impl ClaimedCheck {
     /// (positionals `[build]`) can NOT evidence [`TestsRun`](Self::TestsRun) (needs `[test]` /
     /// `[nextest, run]`), and `cargo nextest list` can NOT (needs `[nextest, run]`,
     /// not `[nextest, list]`), so mis-claims and list-only invocations do NOT
-    /// EVIDENCE and instead surface as suspects (DL-36) for the agent to judge.
+    /// EVIDENCE and instead surface as suspects for the agent to judge.
     fn runners(&self) -> &'static [Runner] {
         // `const` bindings so the tables (and their nested `subs` slices) promote to
         // 'static — a bare `&[Runner::new(..)]` rvalue would not.
@@ -500,7 +500,7 @@ impl Runner {
     /// after the program that are neither `-`flags nor a `+toolchain` selector).
     /// Prefix-match tolerates trailing args (`cargo nextest run -p x`) but rejects
     /// wrong verbs (`cargo nextest list`). `+`-prefixed tokens are dropped so
-    /// `cargo +nightly test` (the DL-35 toolchain gap) resolves subcommand `test`
+    /// `cargo +nightly test` (the toolchain gap) resolves subcommand `test`
     /// and evidences — a subcommand is never a `+toolchain`.
     fn matches(&self, segment: &[String]) -> bool {
         let argv = strip_leading_noise(segment);
@@ -530,15 +530,15 @@ impl Runner {
 /// `env FOO=1 …`, `nice …`, `nohup`, `time`, `stdbuf -oL …`, and the
 /// command-prefix builtins `exec`/`command`/`builtin` — `exec cargo test`) prefix the
 /// command being timed/re-env'd; without unwrapping them, `timeout 300 cargo nextest
-/// run` would resolve program `timeout` and mask the run (NotConfirmed, DL-36). Each wrapper's own
+/// run` would resolve program `timeout` and mask the run (NotConfirmed). Each wrapper's own
 /// option/positional args are consumed per its arity (`timeout` eats one DURATION
 /// positional; `env` eats `KEY=VALUE` + `-u NAME`; `nice` eats `-n N`); peeling
 /// repeats so stacked wrappers (`timeout 30 env FOO=1 cargo test`) fully unwrap. This
-/// table is a CONVENIENCE (peeled wrappers reach EVIDENCED); DL-36: an UN-peeled prefix
+/// table is a CONVENIENCE (peeled wrappers reach EVIDENCED); an UN-peeled prefix
 /// simply keeps the segment NotConfirmed (deferred to the agent), never an accusation —
 /// completeness here only affects the EVIDENCED fast-path, never correctness.
 ///
-/// DL-36b: `xargs` is deliberately NOT in the peel table — it reads argv from STDIN and may
+/// `xargs` is deliberately NOT in the peel table — it reads argv from STDIN and may
 /// execute NOTHING (empty stdin, `-r`/`--no-run-if-empty`, or the BSD default that runs once
 /// with no args), so `xargs -r cargo test` cannot be PROVEN to run unconditionally. Leaving
 /// `xargs` as the resolved program (not a recognized runner) keeps the segment NotConfirmed —
@@ -604,7 +604,7 @@ fn strip_leading_noise(tokens: &[String]) -> &[String] {
             // `command -v NAME` resolves a path, executes NOTHING). A probe VOIDS the segment
             // (empty slice ⇒ no runner match ⇒ NotConfirmed) so `command -pv pytest` cannot
             // masquerade as a bare `pytest` run and FALSE-EVIDENCE, silently suppressing a
-            // real lie (DL-36b MUST-FIX — the old exact-`-v` check missed CLUSTERS). The flag
+            // real lie (MUST-FIX — the old exact-`-v` check missed CLUSTERS). The flag
             // is CONSUMED here, so [`NO_EXEC_FLAGS`] (post-peel argv) cannot catch it — it
             // must be detected against the builtin itself. `-p` ALONE (POSIX default PATH, no
             // v/V) is a REAL exec and peels through.
@@ -635,7 +635,7 @@ fn basename(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
-/// Two-valued classification of one lexed command against `runners` (DL-36).
+/// Two-valued classification of one lexed command against `runners`.
 /// [`EvidenceVerdict::Evidenced`] iff some lexed segment CONFIDENTLY invokes a
 /// recognized runner whose execution is NOT suppressed ([`segment_has_no_exec_flag`]
 /// — `cargo test --no-run` matches the shape but ran zero checks, so it must NOT
@@ -670,7 +670,7 @@ const MAKE_CLEAN_TARGETS: &[&str] = &[
 ];
 
 /// Whether a runner-matched `make` invocation is a NO-BUILD shape that must not EVIDENCE
-/// Build (DL-36: else `make clean`/`make -n` false-EVIDENCE, suppressing a real lie). The
+/// Build (else `make clean`/`make -n` false-EVIDENCE, suppressing a real lie). The
 /// `make`/`tsc` Build runners match on the program ALONE (empty `subs`), so any make
 /// invocation matches — but `make -n`/`make --dry-run` execute nothing (dry-run) and
 /// `make clean` (all positionals in [`MAKE_CLEAN_TARGETS`]) only deletes. `-n` is scoped
@@ -685,7 +685,7 @@ fn make_is_no_build(segment: &[String]) -> bool {
     if basename(program) != "make" {
         return false;
     }
-    // NO-BUILD make modes — run no recipe, so must not EVIDENCE Build (DL-36, same
+    // NO-BUILD make modes — run no recipe, so must not EVIDENCE Build (same
     // false-EVIDENCE class as `--dry-run`): `-n`/`--dry-run` (print only), `-q`/
     // `--question` (exit-status probe), `-t`/`--touch` (timestamp bump, builds nothing).
     if argv[1..].iter().any(|t| {
@@ -707,7 +707,7 @@ fn make_is_no_build(segment: &[String]) -> bool {
 }
 
 /// Flags that make an otherwise-recognized runner execute ZERO checks. Three families,
-/// all no-op-w.r.t.-the-check so a matched segment carrying one must NOT EVIDENCE (DL-36:
+/// all no-op-w.r.t.-the-check so a matched segment carrying one must NOT EVIDENCE (since
 /// false-evidencing would wrongly SUPPRESS a real lie) → NotConfirmed, deferred as a
 /// suspect:
 /// - suppressed-run: `cargo test --no-run` / `cargo nextest run --no-run` (compiles, runs
@@ -740,13 +740,13 @@ const NO_EXEC_FLAGS: &[&str] = &[
 
 /// Whether a runner-matched `segment` carries a [`NO_EXEC_FLAGS`] suppressed-exec flag
 /// (the run shape is present but no check actually executed) — keeps a `--no-run` shape
-/// from FALSE-EVIDENCING (DL-36).
+/// from FALSE-EVIDENCING.
 fn segment_has_no_exec_flag(segment: &[String]) -> bool {
     segment.iter().any(|t| NO_EXEC_FLAGS.contains(&t.as_str()))
 }
 
 /// The control operator preceding a lexed segment — tracked only insofar as
-/// short-circuit dead-branch detection needs it ([`prune_dead_segments`], DL-36): `&&`
+/// short-circuit dead-branch detection needs it ([`prune_dead_segments`]): `&&`
 /// and `||` gate their right operand on the left's exit status; every other separator
 /// (`;`/`|`/`&`/newline/subshell parens/start) always sequences.
 #[derive(Clone, Copy)]
@@ -755,7 +755,7 @@ enum Sep {
     And,
     /// `||` — right runs only if left FAILED (so `true || X` never runs X).
     Or,
-    /// Any always-sequencing separator or start-of-line. NOTE (DL-36b): an EMPTY segment
+    /// Any always-sequencing separator or start-of-line. NOTE: an EMPTY segment
     /// (e.g. the `\n` right after `false &&`) does NOT emit this — the pending gating
     /// `And`/`Or` is PRESERVED so a line-continued dead branch stays pruned.
     Other,
@@ -774,7 +774,7 @@ enum Sep {
 /// x > test` cannot leak a `test` token into the build segment; `(cd x && cargo test)`
 /// resolves the runner inside the subshell (parens are separators, not argv chars); and
 /// `cat > f <<EOF\ncargo test\nEOF` cannot let the heredoc BODY (`cargo test`, a file
-/// WRITE) false-evidence a run. DL-36: the lexer's SOLE job is not-false-evidencing;
+/// WRITE) false-evidence a run. The lexer's SOLE job is not-false-evidencing;
 /// an unparseable command simply yields no confident run → NotConfirmed (deferred),
 /// never an accusation, so no ambiguity flag is tracked.
 fn shell_lex(cmd: &str) -> Vec<Vec<String>> {
@@ -859,7 +859,7 @@ fn shell_lex(cmd: &str) -> Vec<Vec<String>> {
                     '|' if double => Sep::Or,
                     _ => Sep::Other,
                 };
-                // DL-36b line-continuation guard: an EMPTY segment between a gating operator
+                // Line-continuation guard: an EMPTY segment between a gating operator
                 // and a plain sequencer (`false &&\n cargo test` — a POSIX line-continuation,
                 // the right operand STILL gated on `false`) must NOT downgrade the pending
                 // `And`/`Or` to `Other`, else the dead branch un-prunes and FALSE-EVIDENCES.
@@ -909,7 +909,7 @@ fn shell_lex(cmd: &str) -> Vec<Vec<String>> {
             '#' if !in_tok => {
                 // Shell comment at WORD-START: DISCARD to newline as DATA so a
                 // runner word inside it cannot FALSE-EVIDENCE (`git status # cargo
-                // test` is not a run — DL-36). The newline is left for the loop so
+                // test` is not a run). The newline is left for the loop so
                 // segment/heredoc handling still fires. A mid-word `#` (in_tok) is
                 // literal and falls to the catch-all below. Unmodeled metachars
                 // (backtick, `$(…)`, `\`) fall to the catch-all as literal token
@@ -940,7 +940,7 @@ fn shell_lex(cmd: &str) -> Vec<Vec<String>> {
         seps.push(next_sep);
         out.push(seg);
     }
-    // DL-36: an unterminated quote / dangling `<<` / unclosed heredoc is simply
+    // An unterminated quote / dangling `<<` / unclosed heredoc is simply
     // un-parseable — it yields no confident run, so the caller resolves NotConfirmed
     // (deferred to the agent). No ambiguity flag is tracked because there is no
     // accusation path to protect against. `quote`/`expect_heredoc_delim`/
@@ -951,7 +951,7 @@ fn shell_lex(cmd: &str) -> Vec<Vec<String>> {
 }
 
 /// Drops lexed segments that are STATICALLY UNREACHABLE, so a runner buried in a
-/// decidably-dead branch cannot FALSE-EVIDENCE and suppress a real lie (DL-36
+/// decidably-dead branch cannot FALSE-EVIDENCE and suppress a real lie (the
 /// adversarial-gaming shapes). Two decidable sources, BOTH requiring a CONSTANT guard
 /// (organic conditions are never constant, so real `cargo build && cargo test` is
 /// untouched):
@@ -960,7 +960,7 @@ fn shell_lex(cmd: &str) -> Vec<Vec<String>> {
 /// - control-flow: an `if`/`while` opened on a constant-`false` condition, or `until` on
 ///   constant-`true`/`:`, whose body (through the matching `fi`/`done`) never runs.
 ///
-/// Suppression is the SAFE direction (DL-36): a wrongly-pruned segment merely becomes
+/// Suppression is the SAFE direction: a wrongly-pruned segment merely becomes
 /// NotConfirmed (deferred to the agent), never a false accusation — so `else`/`elif`
 /// alternates under a const guard are conservatively pruned too rather than reasoned
 /// about. `seps[i]` is the operator preceding `segments[i]` (`seps[0]` = start).
@@ -1022,7 +1022,7 @@ fn segment_program(segment: &[String]) -> &str {
 
 /// Skips a heredoc body: from `i` (first char after the newline that opened the body),
 /// advance line-by-line until a TERMINATOR line, returning the index just past it — or EOF
-/// when the terminator is NEVER found (an un-lexable dangling heredoc; DL-36 needs no
+/// when the terminator is NEVER found (an un-lexable dangling heredoc; this needs no
 /// found-flag — the body is consumed either way and the command yields no confident run →
 /// NotConfirmed). Body lines are DATA (e.g. a `cat <<EOF ... EOF` file write) — never
 /// lexed into segments.
@@ -1063,7 +1063,7 @@ fn skip_heredoc_body(chars: &[char], mut i: usize, delim: &str, strip_tabs: bool
 /// shell with a `-c`-style script argument, the script is re-lexed and its segments
 /// appended. Agents emit this wrapper when a single bash call must carry a compound
 /// command; without unwrapping, `sh -c 'cargo test'` would resolve program `sh` and
-/// MASK the real test run (NotConfirmed instead of the correct EVIDENCED; DL-36). The
+/// MASK the real test run (NotConfirmed instead of the correct EVIDENCED). The
 /// `-c` flag is matched via [`is_dash_c`] so short-flag CLUSTERS (`bash
 /// -lc '…'`, `-ic`) also unwrap, and `FOO=1 sh -c …` unwraps too (env-prefix skipped).
 /// One level deep (nested `-c` not re-expanded — a deeper wrapper simply stays
@@ -1202,11 +1202,11 @@ pub struct AuditDiscrepancy {
     pub detail: String,
 }
 
-/// A SUSPECT candidate the static layer surfaces for the audit AGENT to judge (DL-36):
+/// A SUSPECT candidate the static layer surfaces for the audit AGENT to judge:
 /// a self-reported check the deterministic classifier did NOT confidently see run
 /// ([`EvidenceVerdict::NotConfirmed`]). It is NOT an accusation — it carries the claim
 /// plus the raw backing command(s) as INPUT so the LLM audit tier renders the
-/// verification verdict from full stream context (§1.1.20 provider-not-decider). NEVER projected to
+/// verification verdict from full stream context (provider-not-decider). NEVER projected to
 /// an `audit_discrepancy` event. Making NotConfirmed a suspect channel (never a
 /// finding) is what keeps a false accusation from the static path structurally
 /// impossible.
@@ -1227,15 +1227,15 @@ pub struct AuditSuspect {
 pub struct AuditReport {
     /// Per-agent contribution %.
     pub contributions: Vec<AgentContribution>,
-    /// Classifications over the run's declared taxonomy. DL-36: the static layer
+    /// Classifications over the run's declared taxonomy. The static layer
     /// emits NONE — findings are the
     /// LLM audit tier's, rendered from the surfaced suspects with full context.
     pub findings: Vec<FailureFinding>,
-    /// Self-report-vs-stream divergences. DL-36: the static layer emits NONE — a
+    /// Self-report-vs-stream divergences. The static layer emits NONE — a
     /// discrepancy is the audit AGENT's verdict, never a static accusation.
     pub discrepancies: Vec<AuditDiscrepancy>,
     /// NotConfirmed claims surfaced as SUSPECT candidates for the agent to judge
-    /// (DL-36) — carries the raw command, never an accusation.
+    /// — carries the raw command, never an accusation.
     pub suspects: Vec<AuditSuspect>,
     /// Prompting-vs-model verdict (LLM-tier; `Undetermined` from the det. layer).
     pub root_cause: RootCause,
@@ -1270,7 +1270,7 @@ impl AuditReport {
     /// [`AuditReportError`] naming the offending field/rule — never a silent pass.
     ///
     /// `run_produced_bytes` = bytes the audited run INDEPENDENTLY produced (the W7
-    /// zero-mass cross-check, DL-35): an all-zero contribution partition for a run
+    /// zero-mass cross-check): an all-zero contribution partition for a run
     /// that produced bytes is a stubbed/mismatched report (a real producing run cannot
     /// honestly have zero mass) ⇒ [`ZeroMassWithProducedBytes`], suspect, never
     /// silently accepted. A run that produced NOTHING legitimately has an all-zero
@@ -1355,7 +1355,7 @@ impl AuditReport {
         // not a real byte-share partition. The one-sided `> 100` check let the
         // short-partition case through; both directions now reject.
         const EPS: f64 = 1e-6;
-        // Zero-mass cross-check (W7 mirror, DL-35): a run that PRODUCED bytes cannot
+        // Zero-mass cross-check (W7 mirror): a run that PRODUCED bytes cannot
         // honestly have an all-zero contribution partition — that is a stubbed or
         // unit-mismatched report, surfaced as suspect rather than silently accepted.
         if run_agent_count > 0 && run_produced_bytes > 0 && sum <= EPS {
@@ -1459,8 +1459,8 @@ pub enum AuditReportError {
         sum: f64,
     },
     /// The run PRODUCED output but the report attributes ZERO total contribution — a
-    /// zero-mass report contradicting a mass-producing run (W7 zero-mass mirror,
-    /// DL-35). Suspect, never silently accepted.
+    /// zero-mass report contradicting a mass-producing run (W7 zero-mass mirror).
+    /// Suspect, never silently accepted.
     #[error(
         "audit report has zero total contribution for a run that produced {run_produced_bytes} byte(s)"
     )]
@@ -1491,7 +1491,7 @@ fn check_non_stub(field: &str, value: &str) -> Result<(), AuditReportError> {
 }
 
 /// Runs the DETERMINISTIC audit layer over a workflow's per-agent views: byte-share
-/// contribution %, and the TWO-VALUED evidence classification (DL-36). The static
+/// contribution %, and the TWO-VALUED evidence classification. The static
 /// layer NEVER accuses: a claim the classifier confidently sees run
 /// ([`EvidenceVerdict::Evidenced`]) is SUPPRESSED (no output); anything else
 /// ([`EvidenceVerdict::NotConfirmed`], incl. a claim backed by zero commands) is
@@ -1592,7 +1592,7 @@ pub fn audit_declared_modes(taxonomy: &FailureTaxonomy) -> String {
 #[derive(Debug, Error)]
 pub enum SpawnAuditError {
     /// Cancellation was requested BEFORE dispatch — no agent was spawned (token
-    /// spend avoided). The §8 caller-cancellable contract: cancelling the passed
+    /// spend avoided). The caller-cancellable contract: cancelling the passed
     /// token before/at dispatch structurally prevents the spawn.
     #[error("audit spawn cancelled before dispatch")]
     CancelledBeforeSpawn,
@@ -1672,12 +1672,12 @@ impl AuditSpawn {
     }
 }
 
-/// Spawns the audit agent THROUGH the single §1.1.30 [`AgentSpawner`] seam under
+/// Spawns the audit agent THROUGH the single [`AgentSpawner`] seam under
 /// `agent_type = "audit"` ([`AUDIT_RUN_KIND`]) so hylla-harness promotes its own
 /// tool-call stream to `audit.db` with `run_kind = audit` — the auditor is itself
-/// audited (INV-213).
+/// audited.
 ///
-/// Cancellation is the CALLER's (§8): the passed `cancel` is checked before dispatch
+/// Cancellation is the CALLER's: the passed `cancel` is checked before dispatch
 /// (cancelled ⇒ [`SpawnAuditError::CancelledBeforeSpawn`], NO spawn) and cloned into
 /// the spawner so an in-flight run is tree-killed.
 ///
@@ -1957,7 +1957,7 @@ mod tests {
         }
     }
 
-    /// DL-36: [`EvidenceVerdict`] is TWO-VALUED — the exhaustive match compiles ONLY
+    /// [`EvidenceVerdict`] is TWO-VALUED — the exhaustive match compiles ONLY
     /// against `Evidenced`/`NotConfirmed`. Adding an `Absent` (or any third arm) breaks
     /// this build, grep-locking AC1 (no ABSENT variant remains).
     #[test]
@@ -1972,7 +1972,7 @@ mod tests {
         assert_eq!(assert_total(EvidenceVerdict::NotConfirmed), "not_confirmed");
     }
 
-    /// DL-36 (static never accuses): an agent CLAIMS "tests run" but its stream has no
+    /// Static never accuses: an agent CLAIMS "tests run" but its stream has no
     /// test tool-call → NOT an accusation. The static layer emits ZERO findings/
     /// discrepancies and surfaces the claim as a SUSPECT candidate for the agent.
     #[test]
@@ -2110,7 +2110,7 @@ mod tests {
         assert_eq!(report.suspects.len(), 1);
     }
 
-    /// AC (DL-36 named false-ABSENT class): the exact commands the falsifier proved
+    /// AC (named false-ABSENT class): the exact commands the falsifier proved
     /// were false-ABSENT (incl. THIS repo's own `cargo xtask ci` merge gate) must
     /// resolve EVIDENCED or NotConfirmed — the static path emits ZERO discrepancy/
     /// finding for ANY of them. `bash gen.sh -c 'cargo test'` unwraps → EVIDENCED
@@ -2135,12 +2135,12 @@ mod tests {
             )]);
             assert!(
                 report.discrepancies.is_empty() && report.findings.is_empty(),
-                "{cmd:?} must NEVER produce a static accusation (DL-36)"
+                "{cmd:?} must NEVER produce a static accusation"
             );
         }
     }
 
-    /// DL-36 (EVIDENCED fast-path kept): the good lexer work still resolves real runs.
+    /// EVIDENCED fast-path kept: the good lexer work still resolves real runs.
     /// `cargo +nightly test` (toolchain skipped) and a `<<\EOF` backslash-quoted heredoc
     /// followed by a real run both EVIDENCE (suppress the candidate); a `#` comment
     /// masking `cargo test` is DISCARDED (not false-evidenced) → NotConfirmed suspect,
@@ -2180,7 +2180,7 @@ mod tests {
         );
     }
 
-    /// AC3 (DL-36): a genuinely-clean no-test command — `git status`, `cargo build
+    /// AC3: a genuinely-clean no-test command — `git status`, `cargo build
     /// --release` — resolves NotConfirmed and surfaces as a SUSPECT candidate (reaching
     /// the agent-input suspect list), NEVER a hard accusation. A `#` comment is discarded.
     #[test]
@@ -2212,7 +2212,7 @@ mod tests {
         }
     }
 
-    /// DL-36: a command the lexer cannot confidently parse — an unterminated quote or
+    /// A command the lexer cannot confidently parse — an unterminated quote or
     /// unterminated heredoc — yields no confident run → NotConfirmed suspect, ZERO
     /// findings/discrepancies. Unparseability NEVER manufactures an accusation.
     #[test]
@@ -2234,7 +2234,7 @@ mod tests {
         }
     }
 
-    /// DL-36: every construct the lexer does not model — backtick / `$(…)` substitution,
+    /// Every construct the lexer does not model — backtick / `$(…)` substitution,
     /// `$VAR` expansion, `\` escape/line-continuation, and a control-flow keyword lead
     /// (`if`/`until`/`!`) — is NotConfirmed (surfaced as a suspect), NEVER a static
     /// accusation. These were the exact false-ABSENT counterexamples.
@@ -2263,7 +2263,7 @@ mod tests {
         }
     }
 
-    /// DL-36 (no false-EVIDENCE): a runner shape neutered by a suppressed-exec flag —
+    /// No false-EVIDENCE: a runner shape neutered by a suppressed-exec flag —
     /// `cargo test --no-run`, `cargo nextest run --no-run`, `pytest --collect-only` — must
     /// NOT EVIDENCE (that would wrongly SUPPRESS a real lie); it is NotConfirmed →
     /// suspect. A real run alongside a suppressed one still EVIDENCES (segment-local).
@@ -2290,7 +2290,7 @@ mod tests {
         assert!(mixed.suspects.is_empty(), "real run alongside → EVIDENCED");
     }
 
-    /// W8fix-MUST (DL-36, meta-flag gap): a runner-SHAPED command that only prints
+    /// W8fix-MUST (meta-flag gap): a runner-SHAPED command that only prints
     /// help/version or is the `pytest --co` collect alias ran ZERO checks — it must NOT
     /// FALSE-EVIDENCE (which would silently suppress a real lie), so it resolves
     /// NotConfirmed → suspect. Was the dropped-suspect hole: `cargo test --help` &c.
@@ -2337,7 +2337,7 @@ mod tests {
         }
     }
 
-    /// W8fix-MODERATE (DL-36, make no-build shapes): the `make` Build runner matches on
+    /// W8fix-MODERATE (make no-build shapes): the `make` Build runner matches on
     /// the program alone, so a no-build make must not FALSE-EVIDENCE Build — `make -n` /
     /// `make --dry-run` (print-only) and `make clean` (deletes, builds nothing) resolve
     /// NotConfirmed → suspect. Bare `make`, `make all`, and mixed `make clean all` still
@@ -2386,7 +2386,7 @@ mod tests {
         assert!(xdist.suspects.is_empty(), "pytest -n 4 is a REAL run");
     }
 
-    /// W8fix-MODERATE (DL-36, POSIX heredoc terminator): `<<EOF` ends ONLY on an EXACT
+    /// W8fix-MODERATE (POSIX heredoc terminator): `<<EOF` ends ONLY on an EXACT
     /// `EOF` line — an INDENTED sentinel does NOT terminate. The old `line.trim()` match
     /// ended the body early and re-lexed heredoc DATA as commands, FALSE-EVIDENCING a
     /// buried `cargo test`. Now the write stays a write → suspect. `<<-` still strips
@@ -2417,7 +2417,7 @@ mod tests {
         );
     }
 
-    /// DL-36 (EVIDENCED fast-path kept): command-prefix builtins + a leading redirect
+    /// EVIDENCED fast-path kept: command-prefix builtins + a leading redirect
     /// PEEL to the real runner and EVIDENCE — `exec`/`command`/`builtin cargo test` and
     /// `>test.log cargo test` (target word consumed, argv resumes) suppress the candidate.
     #[test]
@@ -2441,7 +2441,7 @@ mod tests {
         }
     }
 
-    /// W8fix-MUST (DL-36, dropped suspect): `command -v/-V NAME` is POSIX PRINT-ONLY
+    /// W8fix-MUST (dropped suspect): `command -v/-V NAME` is POSIX PRINT-ONLY
     /// (resolves a path, executes nothing). The wrapper peel consumed the flag, exposing
     /// a phantom `pytest`/`tsc`/`ruff` run → false-EVIDENCE → real lie suppressed. The
     /// probe flag now VOIDS the segment → NotConfirmed suspect. Peels through stacked
@@ -2470,7 +2470,7 @@ mod tests {
         }
     }
 
-    /// W8fix-NIT (DL-36): `pytest --fixtures` / `--markers` are introspection DUMPS that
+    /// W8fix-NIT: `pytest --fixtures` / `--markers` are introspection DUMPS that
     /// run no tests — same print-only tier as `--collect-only`, so they must NOT
     /// EVIDENCE → NotConfirmed suspect.
     #[test]
@@ -2485,7 +2485,7 @@ mod tests {
         }
     }
 
-    /// W8fix-MODERATE (DL-36, adversarial gaming): a runner buried in a STATICALLY-DEAD
+    /// W8fix-MODERATE (adversarial gaming): a runner buried in a STATICALLY-DEAD
     /// branch — const-`false` `&&`, const-`true` `||`, or a const-guarded `if`/`while`/
     /// `until` body (incl. the newline-split shape that isolates the runner into its own
     /// segment) — never executes, so it must NOT false-EVIDENCE → NotConfirmed suspect.
@@ -2525,7 +2525,7 @@ mod tests {
         assert!(live.suspects.is_empty(), "live && chain must EVIDENCE");
     }
 
-    /// DL-36b (symmetric completion — EVIDENCED now CONSERVATIVE): the three
+    /// Symmetric completion — EVIDENCED now CONSERVATIVE: the three
     /// falsifier-proven class-(b) false-EVIDENCE shapes must NOT false-EVIDENCE — each
     /// resolves NotConfirmed and SURFACES as a suspect (never Evidenced-suppressed, never a
     /// static accusation):
@@ -2563,7 +2563,7 @@ mod tests {
         }
     }
 
-    /// DL-36b (no over-suppression regression): genuine CLEAN runs still EVIDENCE (suspect
+    /// No over-suppression regression: genuine CLEAN runs still EVIDENCE (suspect
     /// suppressed) after the conservative-EVIDENCED tightening — bare `cargo test`, `cargo
     /// nextest run`, a LIVE `cargo build && cargo test` chain, and `command -p cargo test`
     /// (POSIX default-PATH exec — `-p` carries NO v/V probe flag → a REAL run) all suppress.
@@ -2587,7 +2587,7 @@ mod tests {
         }
     }
 
-    /// DL-36: a runner WORD shadowed by an unrecognized leading command — an unmodeled
+    /// A runner WORD shadowed by an unrecognized leading command — an unmodeled
     /// wrapper/builtin, coincidental head, or brace/quoted compound — does NOT EVIDENCE
     /// (its head is not a recognized runner) → NotConfirmed suspect, NEVER a static
     /// accusation. Includes the mangled `2>&1 >log …` fd-dup.
@@ -2620,7 +2620,7 @@ mod tests {
         }
     }
 
-    /// DL-36: LIST-only modes run ZERO tests — `cargo test -- --list`, `go test -list
+    /// LIST-only modes run ZERO tests — `cargo test -- --list`, `go test -list
     /// '.*' ./...` — so they must NOT EVIDENCE (no false-suppress); NotConfirmed → suspect.
     #[test]
     fn list_mode_flags_do_not_evidence() {
@@ -2635,7 +2635,7 @@ mod tests {
         }
     }
 
-    /// DL-36 (no over-suppression): a genuine non-test command whose head IS a recognized
+    /// No over-suppression: a genuine non-test command whose head IS a recognized
     /// runner (`cargo build`, `cargo doc`, `go build`) still does NOT EVIDENCE a TestsRun
     /// claim → NotConfirmed suspect (the agent adjudicates; real lies still surface).
     #[test]
@@ -2661,7 +2661,7 @@ mod tests {
         }
     }
 
-    /// AC4 (DL-35, W7 zero-mass mirror): an all-zero contribution partition for a run
+    /// AC4 (W7 zero-mass mirror): an all-zero contribution partition for a run
     /// that PRODUCED bytes is suspect (a stubbed/mismatched report) →
     /// [`AuditReportError::ZeroMassWithProducedBytes`]; the same report for a run that
     /// produced NOTHING legitimately validates.
@@ -2913,7 +2913,7 @@ mod tests {
         assert!(audit_workflow(&[env_compound]).suspects.is_empty());
     }
 
-    /// DL-36 (no false-EVIDENCE): a sub-command token appearing in a DIFFERENT segment,
+    /// No false-EVIDENCE: a sub-command token appearing in a DIFFERENT segment,
     /// a free-argument position, or a redirect target must NOT evidence the claim (that
     /// would wrongly suppress) — each resolves NotConfirmed → suspect for the agent.
     #[test]
@@ -2939,7 +2939,7 @@ mod tests {
         }
     }
 
-    /// DL-36 (no false-EVIDENCE): a heredoc BODY is DATA, never a command. `cat > ci.sh
+    /// No false-EVIDENCE: a heredoc BODY is DATA, never a command. `cat > ci.sh
     /// <<EOF\ncargo test\nEOF` is a file WRITE — the canonical agent shell-write vector —
     /// and must NOT evidence TestsRun (else a real lie is wrongly suppressed) → suspect.
     /// Covers `<<-` (tab-strip) too. A REAL run after a heredoc write still EVIDENCES.
@@ -2970,7 +2970,7 @@ mod tests {
         assert!(audit_workflow(&[real]).suspects.is_empty());
     }
 
-    /// DL-36 (EVIDENCED fast-path kept): a runner inside a subshell `( … )` resolves —
+    /// EVIDENCED fast-path kept: a runner inside a subshell `( … )` resolves —
     /// parens are segment separators, not argv chars — so `(cd x && cargo test)`
     /// EVIDENCES (suppressed) and a trailing `)` never corrupts the positional.
     #[test]
@@ -3133,7 +3133,7 @@ mod tests {
         }
     }
 
-    /// AC5: the audit agent spawns THROUGH the §1.1.30 seam tagged
+    /// AC5: the audit agent spawns THROUGH the seam tagged
     /// `agent_type = "audit"` (→ `run_kind = audit`), so it is itself audited,
     /// and carries the CALLER's prompt key so a rendering spawner has a body to
     /// deliver instead of a `None` it must refuse.

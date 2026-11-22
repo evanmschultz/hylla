@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "8b95725bf68924bd45ea6b440c4fa23428ea37b85e77b4c3d001adfc4c6de5c6",
+  "digest": "e9a68a91f007f44d3ddd39a23094433d4957fb90567a968b45b965041b0134d8",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -297,6 +297,12 @@
           "title": "Builder: run meaningful work as workflows",
           "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. A builder may hold several related cards and stays until all are closed and the verifier approves. Tests run once: report their result on the card so the verifier reads it, not runs it again.\n\nSource: developer, 2026-11-15, on card q-clean-up-13-of-14-2026-11-15 (\"agents will still use built in workflows so they can get reasonable amounts of ticket work done in a good smart zone context window session\"); his orders of 2026-10-29 and 2026-10-31.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
+        },
+        {
+          "id": "builder-run-the-gates-lint-job-before-a-ready-call",
+          "title": "Builder: run the gate's lint job before a ready call",
+          "body": "Before you tell orch your branch is ready (the ready call), commit everything, then run the gate's lint job on that commit as a heavy run, started the way the machine notes say: `cargo xtask ci-job lint`. It runs the format check, clippy, the docs build with the gate's flags, and the guards. If you commit again, run it again. In the ready call, name the commit it passed on.",
+          "source": "developer's yes to retro.3 on card q-retro-fable4-one-proposal-2026-11-21"
         }
       ]
     },
