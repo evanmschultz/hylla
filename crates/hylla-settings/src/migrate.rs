@@ -1105,7 +1105,7 @@ ALTER TABLE agent_routes ADD COLUMN deny_set_ref TEXT;
 ///
 /// `body` is `CHECK(json_valid(...))`-gated like [`DDL_V1`]'s workflow
 /// `definition`: this layer guarantees well-formed bytes only. Whether the body
-/// expands to the five primitives is a semantic gate one layer up, where the DAG
+/// expands to the executable node kinds is a semantic gate one layer up, where the DAG
 /// shape is visible.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8

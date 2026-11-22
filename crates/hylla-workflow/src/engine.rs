@@ -891,6 +891,15 @@ pub enum EngineError {
         /// What invariant broke.
         detail: String,
     },
+    /// A step of a kind this engine cannot run yet. The run fails at that step before
+    /// anything is spawned for it, rather than running it as some other kind.
+    #[error("step {step_key:?} is of kind {kind}, which cannot be run yet")]
+    StepKindNotRunnable {
+        /// The step's key.
+        step_key: String,
+        /// The step's declared kind.
+        kind: &'static str,
+    },
     /// A workflow admission carrying no [`SpawnLineage`]. WHY its own variant
     /// rather than a defaulted depth: an unlineaged run treated as a NEW top-level
     /// run at depth 0 IS the containment hole, because a Hylla-spawned agent that
@@ -1705,7 +1714,9 @@ fn run_graph<S: AgentSpawner + 'static>(
     })
 }
 
-/// Dispatch one node by kind: leaf kinds spawn an agent, containers recurse.
+/// Dispatch one node by kind: an `agent` leaf spawns an agent, an `agent_of_type` leaf
+/// fails as a kind that cannot run yet (its own `step_failed`, then the typed run error),
+/// containers recurse.
 /// `handlers` are the dormant expiry handlers of `node`'s own scope.
 async fn run_node<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
@@ -1749,6 +1760,23 @@ async fn run_node<S: AgentSpawner + 'static>(
                     settle_gate(ctx, site, scopes, output, done).await
                 }
             }
+        }
+        // Refused before anything is spawned: starting an agent of a type has no runner yet.
+        // The step's own `step_failed` lets an event reader tie the failure to the step.
+        Node::AgentOfType { id, .. } => {
+            let step_key = base_key.push(StepSeg::Step(id)).render();
+            let err = EngineError::StepKindNotRunnable {
+                step_key: step_key.clone(),
+                kind: "agent_of_type",
+            };
+            ctx.emit_caused(
+                EventName::StepFailed,
+                cause,
+                Some(step_key),
+                json!({ "attempts": 0, "error": err.to_string() }),
+            )
+            .await?;
+            Err(StepOrEngine::Engine(err))
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
@@ -1842,7 +1870,7 @@ fn check_arm_hook_kinds(graph: &Graph, kinds: &HookKindRegistry) -> Result<(), E
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 check_arm_hook_kinds(body, kinds)?;
             }
-            Node::Agent { .. } => {}
+            Node::Agent { .. } | Node::AgentOfType { .. } => {}
         }
     }
     Ok(())
@@ -4956,6 +4984,71 @@ mod tests {
             1,
             "pipeline peak intra-concurrency must be 1 (total order)"
         );
+    }
+
+    /// An `agent_of_type` step fails the run with the typed not-runnable error,
+    /// logs its own `step_failed` and spawns nothing for itself, while the route step
+    /// before it in the pipeline still ran.
+    #[tokio::test]
+    async fn an_agent_of_type_step_fails_loudly_and_spawns_nothing() {
+        let (_tmp, cache) = cache_dir();
+        let d = def(
+            "wf-agent-of-type",
+            Graph {
+                nodes: vec![Node::Pipeline {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes: vec![
+                            agent("route", "enrichment", Inputs::new()),
+                            Node::AgentOfType {
+                                id: "build".into(),
+                                agent_type: "builder".into(),
+                                task: PromptKey::new("g", "builder", "build"),
+                                inputs: Inputs::new(),
+                            },
+                        ],
+                        edges: vec![],
+                    },
+                }],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let received = fake.received.clone();
+        let emitter = emitter().await;
+        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+        let err = engine
+            .run(spec("run-agent-of-type", d), CancelToken::new())
+            .await
+            .expect_err("an agent_of_type step must fail the run");
+        assert!(
+            matches!(
+                &err,
+                EngineError::StepKindNotRunnable { step_key, kind }
+                    if step_key == "p/build" && *kind == "agent_of_type"
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("cannot be run yet"), "{err}");
+        let spawned: Vec<String> = received
+            .lock()
+            .expect("received")
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(spawned, ["p/route"], "only the route step may spawn");
+        let evs = emitter
+            .events_after(Some("0"), Some("run-agent-of-type"), None)
+            .await
+            .expect("evs")
+            .items;
+        let failed = evs
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted for the agent_of_type step");
+        assert_eq!(failed.step_key.as_deref(), Some("p/build"));
+        let error = failed.payload["error"].as_str().expect("error text");
+        assert!(error.contains("cannot be run yet"), "{error}");
     }
 
     // ---- W5-fix / AC4 (real kill): re-exec self as a child, SIGKILL it mid-run

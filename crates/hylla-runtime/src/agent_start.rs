@@ -31,23 +31,41 @@ use hylla_settings::{
     readable_name_from_stored, short_id as draw_short_id,
 };
 use hylla_work::queue_holder::{Admission, HolderObservation, HolderUnknown, admission_read};
-use hylla_work::{Author, WorkGraph};
+use hylla_work::{Author, EndedMarks, WorkGraph};
 use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelToken};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::agent_end::{AgentEndError, AgentEnded, EndPolicy, agent_has_ended};
+use crate::agent_end::{AgentEndError, AgentEnded, EndPolicy, agent_has_ended, record_has_ended};
 
 /// How the agent's end is recorded once its process is gone. Each part is the caller's choice.
 pub(crate) struct EndTerms<L, C> {
-    /// The caller's read of the board-name locks, as for [`agent_has_ended`].
-    pub(crate) lock: L,
     /// The clock the record's end time is read from, once, after the process is gone.
     pub(crate) clock: C,
-    /// Who writes the marks and the notices.
-    pub(crate) writer: Author,
-    /// Whether the developer is told too when the queue's holder is.
-    pub(crate) also_developer: bool,
+    /// What the end writes beside the record's end. It has no default: each caller chooses.
+    pub(crate) mode: EndMode<L>,
+}
+
+/// What the end of a started agent writes once its process is gone.
+///
+/// A record's name is its board name, and names are reused. A duty assigned to that name may
+/// belong to a session that held the name before this agent, or between its runs, and the
+/// board's ended-holder step finds duties by name alone. A caller that cannot show the name's
+/// duties are this agent's chooses [`EndMode::RecordOnly`].
+pub(crate) enum EndMode<L> {
+    /// End the record, then mark the unfinished duties assigned to its name and tell each card
+    /// holding one, through [`agent_has_ended`].
+    MarkBoard {
+        /// The caller's read of the board-name locks, as for [`agent_has_ended`].
+        lock: L,
+        /// Who writes the marks and the notices.
+        writer: Author,
+        /// Whether the developer is told too when the queue's holder is.
+        also_developer: bool,
+    },
+    /// End the record alone, keyed by its short id, and free its name. No board duty is read or
+    /// marked, no notice is written and no lock is read.
+    RecordOnly,
 }
 
 /// One admission read's answer, given once its file system reads are done.
@@ -196,8 +214,10 @@ pub(crate) struct AgentRunReport {
     pub(crate) result: Result<AgentOutcome, AgentSpawnError>,
     /// The record write that failed, if one did.
     pub(crate) fault: Option<RecordFault>,
-    /// What [`agent_has_ended`] returned, when it was called. When its marks say the name is
-    /// held again, nothing was marked: call it again later.
+    /// What the end step returned, when it ran. Under [`EndMode::MarkBoard`] it is what
+    /// [`agent_has_ended`] returned: when its marks say the name is held again, nothing was
+    /// marked, so call it again later. Under [`EndMode::RecordOnly`] its marks are empty, since
+    /// the board was not read.
     pub(crate) ended: Option<Result<AgentEnded, AgentEndError>>,
 }
 
@@ -263,7 +283,7 @@ impl AgentHandle {
 /// removes or keeps that tree, so the stored path may name a folder that is gone.
 ///
 /// One supervisor task then owns the run. It marks the record living once the program spawned,
-/// and once the process is gone it records the agent's end through [`agent_has_ended`]. A start
+/// and once the process is gone it records the agent's end as `start.end.mode` says. A start
 /// whose program never spawned has its record removed instead.
 ///
 /// # Errors
@@ -552,19 +572,27 @@ where
 
     async fn has_ended(&self, short_id: &ShortId) -> Result<AgentEnded, AgentEndError> {
         let at = (self.end.clock)();
-        let policy = EndPolicy {
-            writer: &self.end.writer,
-            also_developer: self.end.also_developer,
-        };
-        agent_has_ended(
-            &self.settings,
-            &self.work,
-            short_id,
-            &self.end.lock,
-            at,
-            policy,
-        )
-        .await
+        match &self.end.mode {
+            EndMode::MarkBoard {
+                lock,
+                writer,
+                also_developer,
+            } => {
+                let policy = EndPolicy {
+                    writer,
+                    also_developer: *also_developer,
+                };
+                agent_has_ended(&self.settings, &self.work, short_id, lock, at, policy).await
+            }
+            EndMode::RecordOnly => {
+                let (record, record_end) = record_has_ended(&self.settings, short_id, at).await?;
+                Ok(AgentEnded {
+                    record,
+                    record_end,
+                    marks: EndedMarks::default(),
+                })
+            }
+        }
     }
 }
 
@@ -723,11 +751,15 @@ mod tests {
         ApiConfig, AuthMode, ConfigSeed, DenySetDocument, ExtraSeedFile, GateProgram, HarnessKind,
         HarnessProfile, OutputMode, SpawnCredentials, SpawnEngine, ToolDef, UpstreamCommand,
     };
+    use hylla_model::{NodeId, Snapshot};
     use hylla_settings::{
         AgentRecord, AgentState, AgentTypeDeclaration, AgentTypeFreshOrKept, BOARD_QUEUE_KEY,
-        WhenCutOff, shipped_board_queue,
+        BoardNames, BoardQueue, QueueStateMeans, WhenCutOff, shipped_board_queue,
     };
-    use hylla_work::EndedMarks;
+    use hylla_work::{
+        Assignment, AssignmentSet, DeclaredColumns, NewCard, QueueRules, Reader, Sight,
+        WorkEdgeKind, WorkLimits, WorkNode, WorkNodeKind,
+    };
     use hylla_workflow::SpawnAuthority;
     use serde_json::json;
     use time::OffsetDateTime;
@@ -788,6 +820,7 @@ mod tests {
         dirs: DataDirs,
         settings: SettingsDb,
         work: Arc<WorkGraph>,
+        limits: WorkLimits,
         spawner: WorkflowAgentSpawner,
         type_id: String,
     }
@@ -836,6 +869,7 @@ mod tests {
         let cascade = cascade_at(&base);
         let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
         let work = WorkGraph::open(&dirs, &cascade).await.expect("open work");
+        let limits = WorkLimits::resolve(&cascade).expect("limits");
         let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
             .await
             .expect("open settings");
@@ -845,12 +879,10 @@ mod tests {
                 .await
                 .expect("column");
         }
-        let mut queue = shipped_board_queue().expect("the shipped queue");
-        queue.triggers.clear();
         settings
             .setting_set(
                 BOARD_QUEUE_KEY,
-                &serde_json::to_value(queue).expect("queue json"),
+                &serde_json::to_value(quiet_queue()).expect("queue json"),
             )
             .await
             .expect("queue stored");
@@ -878,9 +910,17 @@ mod tests {
             dirs,
             settings,
             work: Arc::new(work),
+            limits,
             spawner,
             type_id,
         }
+    }
+
+    /// The shipped queue, declaring no event, so a duty write lands the row alone.
+    fn quiet_queue() -> BoardQueue {
+        let mut queue = shipped_board_queue().expect("the shipped queue");
+        queue.triggers.clear();
+        queue
     }
 
     /// Writes `body` as a `sh` script named `name` in the stores' folder, admitted by macOS before
@@ -1043,11 +1083,31 @@ mod tests {
         cancel: CancelToken,
         admission: AdmissionRead,
     ) -> Result<AgentHandle, AgentStartError> {
-        let end: EndTerms<Lock, Clock> = EndTerms {
+        start_with(stores, route, type_id, cancel, mark_board(lock), admission).await
+    }
+
+    /// The board-marking end, written as `queue` under `lock`, the developer not told.
+    fn mark_board(lock: Lock) -> EndMode<Lock> {
+        EndMode::MarkBoard {
             lock,
-            clock: end_clock,
             writer: Author::new("queue").expect("writer"),
             also_developer: false,
+        }
+    }
+
+    /// Starts `route` as an agent of `type_id`, its end written as `mode` says, under the
+    /// caller's `cancel`, its names admitted by `admission`.
+    async fn start_with(
+        stores: &Stores,
+        route: AgentRoute,
+        type_id: &str,
+        cancel: CancelToken,
+        mode: EndMode<Lock>,
+        admission: AdmissionRead,
+    ) -> Result<AgentHandle, AgentStartError> {
+        let end: EndTerms<Lock, Clock> = EndTerms {
+            clock: end_clock,
+            mode,
         };
         start_agent(
             &stores.spawner,
@@ -1458,6 +1518,321 @@ mod tests {
                 .expect("a report");
             report.ended.expect("the end ran").expect("ended");
             assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+        }
+    }
+
+    /// The name the first start of the stored type draws.
+    const DRAWN: &str = "builder-1";
+
+    /// A card in Ready whose one duty waits, assigned by name to `assignee`, as a session that
+    /// was started by hand and held that name would hold it.
+    async fn card_with_duty(stores: &Stores, assignee: &str) -> WorkNode {
+        let columns = DeclaredColumns::new(["ready", "running"]).expect("columns");
+        let card = stores
+            .work
+            .create_card(
+                NewCard {
+                    key: "earlier".to_owned(),
+                    author: Author::new("orch").expect("author"),
+                    title: "Title of earlier".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "Body of earlier".to_owned(),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        let queue = quiet_queue();
+        let waiting = queue
+            .states
+            .iter()
+            .find(|s| s.means == QueueStateMeans::Waiting)
+            .expect("declared")
+            .name
+            .clone();
+        let (sight, names) = (
+            Sight::new(Reader::Agent, BTreeSet::new()),
+            BoardNames::default(),
+        );
+        stores
+            .work
+            .assignment_set(
+                AssignmentSet {
+                    card: card.id.clone(),
+                    duty: None,
+                    owner: Some("orch".to_owned()),
+                    assignee: Some(assignee.to_owned()),
+                    rank: Some(1),
+                    state: waiting,
+                    blocked_by: Vec::new(),
+                    scope: "the scope".to_owned(),
+                    author: Author::new("orch").expect("author"),
+                },
+                None,
+                QueueRules {
+                    queue: &queue,
+                    sight: &sight,
+                    names: &names,
+                },
+                &[assignee.to_owned()],
+                &stores.limits,
+            )
+            .await
+            .expect("assigned");
+        card
+    }
+
+    /// The card's one duty as it stands, its version and its marks with it.
+    async fn duty_on(stores: &Stores, card: &WorkNode) -> Assignment {
+        stores
+            .work
+            .assignment(&card.id, None)
+            .await
+            .expect("read the duty")
+            .expect("a duty")
+    }
+
+    /// Every comment on the board, in id order.
+    async fn comments(stores: &Stores) -> Vec<NodeId> {
+        stores
+            .work
+            .head()
+            .await
+            .expect("head")
+            .ids_of(WorkNodeKind::Comment)
+    }
+
+    /// Every comment on `card` saying [`DRAWN`] ended.
+    async fn notices_on(stores: &Stores, card: &WorkNode) -> Vec<WorkNode> {
+        let head = stores.work.head().await.expect("head");
+        head.sources_into(&card.id, WorkEdgeKind::On)
+            .iter()
+            .map(|id| head.node(id).expect("node"))
+            .filter(|node| {
+                node.kind == WorkNodeKind::Comment
+                    && node.body.starts_with(&format!("{DRAWN} has ended"))
+            })
+            .collect()
+    }
+
+    /// The board's latest write.
+    async fn high_water(stores: &Stores) -> Snapshot {
+        stores.work.high_water().await.expect("high water")
+    }
+
+    /// A recorded agent draws the name an earlier hand-started session let go, while that
+    /// session's duty is still assigned to the name. With the record-only end the agent's end
+    /// ends its record and frees the name, and leaves the board as it was: the duty with its
+    /// version and marks, every comment, and the board's latest write. Fails without the mode
+    /// when the end marks the earlier duty by name: the duty's version and mark change, a notice
+    /// is written, and the board moves.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn record_only_leaves_an_earlier_holders_duty_of_the_same_name_untouched() {
+        let stores = stores().await;
+        let card = card_with_duty(&stores, DRAWN).await;
+        let duty = duty_on(&stores, &card).await;
+        assert_eq!(duty.record.holder_ended, None, "control: not marked yet");
+        let (water, before) = (high_water(&stores).await, comments(&stores).await);
+        let program = script(&stores, "agent.sh", &answer());
+        let handle = start_with(
+            &stores,
+            route(&program, 30_000),
+            &stores.type_id,
+            CancelToken::new(),
+            EndMode::RecordOnly,
+            admit_sync(admit_all),
+        )
+        .await
+        .expect("started");
+        assert_eq!(
+            handle.name(),
+            DRAWN,
+            "control: the agent drew the earlier name"
+        );
+        let id = handle.short_id().clone();
+        let report = handle.finished().await.expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        let ended = report.ended.expect("the end ran").expect("ended");
+        assert_eq!(ended.record_end, RecordEnd::EndedNow);
+        assert_eq!(ended.marks, EndedMarks::default());
+
+        assert_eq!(
+            duty_on(&stores, &card).await,
+            duty,
+            "the earlier duty was written"
+        );
+        assert_eq!(comments(&stores).await, before, "a comment was written");
+        assert_eq!(high_water(&stores).await, water, "the board was written");
+        let stored = record(&stores, &id).await;
+        assert_eq!(stored.state, AgentState::Ended);
+        assert_eq!(stored.ended_at, Some(OffsetDateTime::from(end_clock())));
+        assert!(!stored.holds_name, "{stored:?}");
+        let holder = stores
+            .settings
+            .agent_record_holding_name(DRAWN)
+            .await
+            .expect("read the holder");
+        assert_eq!(holder, None, "the name is free");
+        until_supervisor_gone(&stores).await;
+    }
+
+    /// Control: the same set-up with the board-marking end marks the earlier session's duty by
+    /// name, under this agent's short id, and tells its card. Fails when the board-marking end
+    /// stops marking duties.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mark_board_still_marks_a_duty_of_the_same_name() {
+        let stores = stores().await;
+        let card = card_with_duty(&stores, DRAWN).await;
+        let water = high_water(&stores).await;
+        let program = script(&stores, "agent.sh", &answer());
+        let handle = start_with(
+            &stores,
+            route(&program, 30_000),
+            &stores.type_id,
+            CancelToken::new(),
+            mark_board(all_free),
+            admit_sync(admit_all),
+        )
+        .await
+        .expect("started");
+        assert_eq!(
+            handle.name(),
+            DRAWN,
+            "control: the agent drew the earlier name"
+        );
+        let id = handle.short_id().clone();
+        let report = handle.finished().await.expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        let ended = report.ended.expect("the end ran").expect("ended");
+        assert_eq!(ended.marks.cards.len(), 1, "{:?}", ended.marks);
+
+        let mark = duty_on(&stores, &card)
+            .await
+            .record
+            .holder_ended
+            .expect("marked");
+        assert_eq!(mark.name, DRAWN);
+        assert_eq!(mark.ending, id.as_str());
+        assert_eq!(notices_on(&stores, &card).await.len(), 1);
+        assert_ne!(
+            high_water(&stores).await,
+            water,
+            "the board was not written"
+        );
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+        until_supervisor_gone(&stores).await;
+    }
+
+    /// The real stores' book, its end written as `mode` says.
+    fn stored_book(stores: &Stores, mode: EndMode<Lock>) -> StoredBook<Lock, Clock> {
+        StoredBook {
+            settings: stores.settings.clone(),
+            work: Arc::clone(&stores.work),
+            end: EndTerms {
+                clock: end_clock,
+                mode,
+            },
+        }
+    }
+
+    /// Saves a starting record named [`DRAWN`] under [`fake_id`] in the real stores.
+    async fn save_drawn(stores: &Stores) {
+        let agent = NewAgentRecord {
+            short_id: fake_id(),
+            name: DRAWN.to_owned(),
+            type_id: stores.type_id.clone(),
+            terminal: None,
+            start_folder: stores.path("runs/run/workspace").into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: started_at().into(),
+        };
+        stores
+            .settings
+            .agent_record_save(&agent)
+            .await
+            .expect("saved");
+    }
+
+    /// Both modes, so a test can show the record-only end acts as the board-marking one.
+    fn both_modes() -> [(&'static str, EndMode<Lock>); 2] {
+        [
+            ("record only", EndMode::RecordOnly),
+            ("mark board", mark_board(all_free)),
+        ]
+    }
+
+    /// At an unconfirmed fate the end does not run in either mode: the record stays living and
+    /// holds its name, and the board is not written. A control: the mode is read only inside
+    /// the end, so this guards that the fate table still keeps the end from running.
+    #[tokio::test]
+    async fn record_only_leaves_an_unconfirmed_end_as_today() {
+        for (label, mode) in both_modes() {
+            let stores = stores().await;
+            let card = card_with_duty(&stores, DRAWN).await;
+            let (duty, water) = (duty_on(&stores, &card).await, high_water(&stores).await);
+            save_drawn(&stores).await;
+            let book = stored_book(&stores, mode);
+            let handle = launch(
+                book,
+                fake_id(),
+                DRAWN.to_owned(),
+                CancelToken::new(),
+                |_, notice| async move {
+                    notice
+                        .expect("a notice")
+                        .send(())
+                        .expect("the notice is heard");
+                    run_end(ChildFate::Unconfirmed)
+                },
+            );
+            let report = handle.finished().await.expect("a report");
+            assert_eq!(report.fate, ChildFate::Unconfirmed, "{label}");
+            assert!(report.fault.is_none(), "{label}: {:?}", report.fault);
+            assert!(report.ended.is_none(), "{label}: the end ran");
+            let stored = record(&stores, &fake_id()).await;
+            assert_eq!(stored.state, AgentState::Living, "{label}");
+            assert!(stored.holds_name, "{label}: {stored:?}");
+            assert_eq!(duty_on(&stores, &card).await, duty, "{label}");
+            assert_eq!(high_water(&stores).await, water, "{label}");
+            until_supervisor_gone(&stores).await;
+        }
+    }
+
+    /// A start that never spawned has its record removed in either mode, and the board is not
+    /// written. A control: the mode is read only inside the end, so this guards that the fate
+    /// table still removes a failed start.
+    #[tokio::test]
+    async fn record_only_removes_a_start_that_never_spawned_as_today() {
+        for (label, mode) in both_modes() {
+            let stores = stores().await;
+            let card = card_with_duty(&stores, DRAWN).await;
+            let (duty, water) = (duty_on(&stores, &card).await, high_water(&stores).await);
+            save_drawn(&stores).await;
+            let book = stored_book(&stores, mode);
+            let handle = launch(
+                book,
+                fake_id(),
+                DRAWN.to_owned(),
+                CancelToken::new(),
+                |_, notice| {
+                    drop(notice);
+                    std::future::ready(run_end(ChildFate::NeverSpawned))
+                },
+            );
+            let report = handle.finished().await.expect("a report");
+            assert_eq!(report.fate, ChildFate::NeverSpawned, "{label}");
+            assert!(report.fault.is_none(), "{label}: {:?}", report.fault);
+            assert!(report.ended.is_none(), "{label}: the end ran");
+            assert!(
+                records(&stores).await.is_empty(),
+                "{label}: the start was kept"
+            );
+            assert_eq!(duty_on(&stores, &card).await, duty, "{label}");
+            assert_eq!(high_water(&stores).await, water, "{label}");
+            until_supervisor_gone(&stores).await;
         }
     }
 

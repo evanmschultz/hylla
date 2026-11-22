@@ -28,7 +28,8 @@ pub struct ModelCallStart<'a> {
     /// name, password, query or fragment.
     pub endpoint: &'a str,
     /// The serialized request body, byte for byte what is posted, except that
-    /// every occurrence of the API key is replaced by [`REDACTED_API_KEY`].
+    /// every occurrence of an API key of eight bytes or more is replaced by
+    /// [`REDACTED_API_KEY`].
     pub request_body: &'a [u8],
 }
 
@@ -127,7 +128,19 @@ pub trait ModelCallRecorder: Send + Sync {
     async fn finish(&self, call: &ModelCallEnd<'_>) -> Result<(), RecordError>;
 }
 
-/// Replaces an API key's value in recorded text.
+/// The least length, in bytes, of an API key that is searched for, in a
+/// `request_extra` declaration and in recorded text. A shorter value is the
+/// placeholder of a local gateway, not a secret: it sits inside ordinary words,
+/// so a search for it refuses honest declarations and damages recorded bodies.
+pub(crate) const MIN_SEARCHED_KEY_LEN: usize = 8;
+
+/// The key, when it is long enough to be searched for.
+pub(crate) fn searched_key(key: Option<&str>) -> Option<&str> {
+    key.filter(|key| key.len() >= MIN_SEARCHED_KEY_LEN)
+}
+
+/// Replaces an API key's value in recorded text. A key under
+/// [`MIN_SEARCHED_KEY_LEN`] bytes is left as it is.
 ///
 /// Matches the key as written and as JSON escapes it, so a key with a quote,
 /// backslash or control character is found inside a JSON string too. Other
@@ -140,7 +153,7 @@ pub(crate) struct KeyScrub {
 impl KeyScrub {
     pub(crate) fn new(key: Option<&str>) -> Self {
         let mut needles = Vec::new();
-        if let Some(key) = key.filter(|key| !key.is_empty()) {
+        if let Some(key) = searched_key(key) {
             // The escaped spelling goes first: it is never shorter, and the raw
             // key can be its prefix (`x\` escapes to `x\\`), so replacing the raw
             // key first would leave a stray escape behind.
@@ -195,8 +208,8 @@ mod tests {
 
     #[test]
     fn scrub_replaces_the_raw_and_the_json_escaped_key() {
-        let scrub = KeyScrub::new(Some(r#"k"e\y"#));
-        let text = r#"raw k"e\y and json "k\"e\\y""#;
+        let scrub = KeyScrub::new(Some(r#"long-k"e\y"#));
+        let text = r#"raw long-k"e\y and json "long-k\"e\\y""#;
         let out = scrub.text(text);
         assert!(!out.contains(r#"k"e\y"#), "{out}");
         assert!(!out.contains(r#"k\"e\\y"#), "{out}");
@@ -205,8 +218,8 @@ mod tests {
 
     #[test]
     fn scrub_leaves_no_stray_escape_when_the_key_prefixes_its_escaped_form() {
-        let scrub = KeyScrub::new(Some(r"x\"));
-        let body = serde_json::json!({ "content": r"x\", "next": "y" }).to_string();
+        let scrub = KeyScrub::new(Some(r"longer-x\"));
+        let body = serde_json::json!({ "content": r"longer-x\", "next": "y" }).to_string();
         let out = scrub.text(&body);
         assert!(!out.contains(r"x\"), "{out}");
         serde_json::from_str::<serde_json::Value>(&out).expect("still valid JSON");
@@ -225,6 +238,16 @@ mod tests {
             assert!(!out.contains(secret), "{secret} in {out}");
         }
         assert_eq!(recorded_endpoint("not a url", &scrub), UNPARSEABLE_ENDPOINT);
+    }
+
+    #[test]
+    fn a_key_too_short_to_be_a_secret_leaves_recorded_text_whole() {
+        for key in ["a", "x\\", "1234567"] {
+            let out = KeyScrub::new(Some(key)).text("a banana x\\ 1234567");
+            assert!(matches!(out, Cow::Borrowed(_)), "{key}: {out}");
+        }
+        let out = KeyScrub::new(Some("12345678")).text("seed 12345678");
+        assert_eq!(out, format!("seed {REDACTED_API_KEY}"));
     }
 
     #[test]

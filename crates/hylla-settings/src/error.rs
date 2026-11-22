@@ -801,6 +801,17 @@ pub enum SettingsError {
         field: &'static str,
     },
 
+    /// A reset of a shipped agent type found the row under the shipped id
+    /// renamed by the user. The reset would take that name away, so nothing
+    /// is written.
+    #[error("agent type {id:?} is now named {name:?}; rename it back or remove it, then reset it")]
+    AgentTypeRenamed {
+        /// The shipped id the row has.
+        id: String,
+        /// The name the row has now.
+        name: String,
+    },
+
     /// A fresh-or-kept value spelled as none of its field's values. The
     /// spelling is left out: it is caller content, and the field and its
     /// values say what to write.
@@ -1138,6 +1149,8 @@ impl SettingsError {
             | Self::BoardNameHeld { .. }
             | Self::BoardNameOwnershipUnknown { .. }
             | Self::BoardNamesBusy { .. }
+            // The user's own rename, which a reset would undo.
+            | Self::AgentTypeRenamed { .. }
             // The agent's state, not a value the caller declared.
             | Self::AgentStateRefused { .. }
             | Self::DeleteRaceExhausted { .. }

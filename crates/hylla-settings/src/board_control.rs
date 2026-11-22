@@ -1,7 +1,6 @@
 //! The board's own declarations: its columns, the colours it offers, the kinds
 //! a card may be, the labels a thread entry may carry, and whether the
-//! Archived lane shows (DL-452, DL-531 items 2-3, DL-568, DL-574 items 1 and
-//! 3, DL-582 item 2).
+//! Archived lane shows.
 //!
 //! Every one is the user's: seeded rows, any of them changed or removed, none
 //! named in code. A change is refused before anything is written when it names
@@ -107,14 +106,14 @@ pub struct ArchivedLane {
     pub shown: bool,
 }
 
-/// The lane as shipped: hidden until the person shows it (DL-574 item 1). No
+/// The lane as shipped: hidden until the person shows it. No
 /// row is seeded; a file holding none reads as this.
 const SHIPPED_ARCHIVED_LANE: ArchivedLane = ArchivedLane { shown: false };
 
 /// The `settings` key holding [`SubCards`].
 pub const BOARD_SUB_CARDS_KEY: &str = "board.sub_cards";
 
-/// How the board shows a card that is under another card (DL-665 items 1-2).
+/// How the board shows a card that is under another card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubCards {
@@ -124,7 +123,7 @@ pub struct SubCards {
 }
 
 /// Sub-cards as shipped: inside their parent until the person switches the
-/// separate view on (DL-665 item 2). No row is seeded; a file holding none
+/// separate view on. No row is seeded; a file holding none
 /// reads as this.
 const SHIPPED_SUB_CARDS: SubCards = SubCards { separate: false };
 
@@ -158,9 +157,9 @@ pub struct BoardTagDecl {
 /// Which tag registry a call reads or changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoardTags {
-    /// The kinds a card may be (DL-452 item 3).
+    /// The kinds a card may be.
     CardKinds,
-    /// The labels a thread entry may carry (DL-582 item 2).
+    /// The labels a thread entry may carry.
     EntryLabels,
 }
 

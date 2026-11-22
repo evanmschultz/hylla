@@ -11,10 +11,7 @@ import {
   pickCard,
 } from "./links-relaunch";
 import {
-  answerQuit,
-  answerQuitAfterAnotherDevice,
   appendToBox,
-  askToQuit,
   boardDraft,
   breakDraftSaves,
   DEVICE_HOLD_MS,
@@ -23,12 +20,17 @@ import {
   declaredFor,
   deviceDraft,
   FILE,
+  forgetMenuQuit,
+  holdQuit,
   holdRecoveryWrites,
+  letQuitGo,
   type Made,
+  MENU_QUIT,
   MODE,
-  notSavedSaid,
-  quitAnyway,
-  quitShot,
+  menuQuitChosen,
+  notSavedLogged,
+  quit,
+  quitAfterAnotherDevice,
   REFUSED,
   type Refused,
   WAIT_MS,
@@ -51,7 +53,7 @@ const BUSY_ROUNDS: Record<DraftMode, number> = {
 };
 
 // The first half of the quit proof; `quit-flush.ts` says how both run.
-describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
+describe.skipIf(!declaredFor("before"))("before a quit", () => {
   let wd: WebDriver;
 
   beforeAll(async () => {
@@ -147,7 +149,8 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     if (mode === "offline" || mode === "lost") {
       await breakDraftSaves(wd, mode);
     }
-    await askToQuit(wd);
+    // A quit that cannot save all is read on a page still open.
+    if (mode !== "board") await holdQuit(wd);
     const made: Made = {
       mode,
       host: host.node_id,
@@ -168,7 +171,7 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     try {
       const edit = appendToBox(BOX, " and the last ones");
       if (other !== undefined) {
-        await answerQuitAfterAnotherDevice(
+        await quitAfterAnotherDevice(
           wd,
           edit,
           host.node_id,
@@ -176,9 +179,9 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
           held.version,
         );
       } else {
-        // The last words go in as the question shows, so its Quit is
-        // pressed well inside the wait before the board copy follows.
-        await answerQuit(wd, WAIT_MS, edit);
+        // The last words go in and the quit follows in one script, well
+        // inside the wait before the board copy follows.
+        await quit(wd, WAIT_MS, edit);
       }
       if (mode === "board") return;
       said = await refusedQuit(mode, stamp, host.node_id);
@@ -187,17 +190,7 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
       if (away) renameSync(moved, DATA as string);
     }
     if (mode === "readonly") {
-      // Cancel rejects the warned loss; a new edit must prove both stores work again.
-      await wd.run(`
-        const cancel = [...document.querySelectorAll('[role="alertdialog"] button')]
-          .find((button) => button.textContent.trim() === "Cancel");
-        if (!cancel) throw new Error("the loss warning has no Cancel choice");
-        cancel.click();
-        return true;
-      `);
-      await wd.until("the warned quit cancelled", async () =>
-        (await wd.find('[role="alertdialog"]')) === null ? true : null,
-      );
+      // The quit is still held; a new edit must prove both stores work again.
       made.last += " after the directory returned";
       await wd.run(
         `${appendToBox(BOX, " after the directory returned")} return true;`,
@@ -216,12 +209,11 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
       made.restoredDrain = true;
       made.quitAt = Date.now() + WAIT_MS;
       writeFileSync(FILE as string, JSON.stringify({ ...made, said }));
-      await askToQuit(wd);
-      await answerQuit(wd, WAIT_MS);
+      await letQuitGo(wd);
       return;
     }
     writeFileSync(FILE as string, JSON.stringify({ ...made, said }));
-    await quitAnyway(wd);
+    await letQuitGo(wd);
   }, 240_000);
 
   /**
@@ -314,7 +306,10 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
       `QUIT_FLUSH_DRAFTS mode=${mode} boxes=${boxes.length} waited_for_kept=${waitedForKept} busy_rounds=${rounds} quits=${quits}`,
     );
     if (mode === "drafts-kill") return; // the harness kills the app
-    if (quits) await askToQuit(wd);
+    if (quits) {
+      await holdQuit(wd);
+      forgetMenuQuit();
+    }
     await wd.runAsync(
       `const done = arguments[arguments.length - 1];
          const [prefix, count, rounds, typeLast, quits] = arguments;
@@ -324,12 +319,7 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
            }
          }
          if (typeLast) { ${appendToBox(BOX, last)} }
-         if (quits) {
-           const quit = [...document.querySelectorAll('[role="alertdialog"] button')]
-             .find((button) => button.textContent.trim() === "Quit");
-           if (!quit) throw new Error("the native quit question has no Quit button");
-           quit.click();
-         }
+         if (quits) ${MENU_QUIT};
          done(true);`,
       busy?.prefix ?? "",
       BURST,
@@ -337,13 +327,16 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
       typeLast,
       quits,
     );
-    // Offline board copies need a loss decision; device copies must drain first.
+    // Offline board copies are logged as not saved; device copies must drain
+    // first, so none of them is.
     if (quits) {
-      const said = await notSavedSaid(wd);
-      expect(said).toContain("only on this device");
+      await menuQuitChosen();
+      const said = await notSavedLogged(wd);
+      console.log(`QUIT_FLUSH_SAID mode=${mode} said=${JSON.stringify(said)}`);
+      expect(said).toContain("quit: not saved:");
+      expect(said).toContain("The board did not take it");
       expect(said).not.toContain("This device's draft (");
-      await quitShot(wd, "not-saved");
-      await quitAnyway(wd);
+      await letQuitGo(wd);
     }
     // The kill's gap is counted from the last write, not from the boxes.
     if (!quits) report(Date.now());
@@ -352,8 +345,8 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
   /**
    * Types into a comment box with every recovery-store write held at the
    * page's IPC (`holdRecoveryWrites`), proves the hold delays a real write,
-   * then types the last words and presses "Quit Hylla?"'s Quit in one
-   * script. Only a quit that waits for the store's answer keeps them.
+   * then types the last words and quits by the menu's Quit in one script.
+   * Only a quit that waits for the store's answer keeps them.
    */
   async function heldDeviceBox(stamp: string): Promise<void> {
     const host = workWrite("hylla_card_create", {
@@ -388,7 +381,6 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
         (await deviceDraft(wd, host.node_id)) === middle ? true : null,
       30_000,
     );
-    await askToQuit(wd);
     const made: Made = {
       mode: "device",
       host: host.node_id,
@@ -400,31 +392,31 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     console.log(
       `QUIT_FLUSH_DEVICE hold_ms=${DEVICE_HOLD_MS} host=${host.node_id}`,
     );
-    // The last words and Quit in one script, nothing of the test's between.
-    await answerQuit(wd, 0, appendToBox(BOX, " and the last ones"));
+    // The last words and the quit in one script, nothing of the test's between.
+    await quit(wd, 0, appendToBox(BOX, " and the last ones"));
   }
 
-  /** What "Quit Hylla?" says it did not save, checked against `mode`. */
+  /** What the quit logs as not saved, checked against `mode`. */
   async function refusedQuit(
     mode: Refused,
     stamp: string,
     host: string,
   ): Promise<string> {
-    // The board could not take the last words: the question says so, and
-    // the app is still open, until the person quits anyway.
-    const said = await notSavedSaid(wd);
-    await quitShot(wd, "not-saved");
+    // The board could not take the last words: the page asks nothing, logs
+    // what it did not save, and tells the app to quit, which the test holds.
+    const said = await notSavedLogged(wd);
     console.log(`QUIT_FLUSH_SAID mode=${mode} said=${JSON.stringify(said)}`);
+    expect(said).toContain("quit: not saved:");
     if (mode === "readonly") {
       // Open SQLite handles can still save the layout and board after the
       // directory moves. New recovery files need the missing directory.
       expect(said).toContain(
-        `This device's draft (comment/${encodeURIComponent(host)}).`,
+        `This device's draft (comment/${encodeURIComponent(host)})`,
       );
       expect(said).toContain("Copy it before leaving to keep it.");
     } else {
       expect(said).toContain(
-        `Your comment on “Host of a draft typed just before a quit ${stamp}”.`,
+        `Your comment on “Host of a draft typed just before a quit ${stamp}”`,
       );
       expect(said).toContain(
         {
@@ -435,7 +427,6 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
         }[mode],
       );
     }
-    expect(said).toContain("only on this device");
     expect(REFUSED).toContain(mode);
     return said;
   }

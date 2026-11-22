@@ -1,8 +1,9 @@
 //! The `agent_types` repo: each row is one type of agent a user defines.
 //!
 //! Storage only: nothing starts an agent from a row yet. Hylla makes the id
-//! when a type is created and never changes it. Whatever names a type stores
-//! the id, so a rename breaks nothing.
+//! when a type is created and never changes it; a type Hylla ships has a fixed
+//! id ([`shipped`]). Whatever names a type stores the id, so a rename breaks
+//! nothing.
 //!
 //! The lagom limit is checked in the same transaction as the write, so a type
 //! never names a ceiling that does not exist. A naming rule must parse, so
@@ -16,6 +17,11 @@ use crate::lagom_assets::lagom_asset_declared_on;
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
 use crate::{LagomAsset, NamingRule, SealDriverError, SettingsDb, SettingsError};
+
+#[path = "agent_types_shipped.rs"]
+mod shipped;
+
+pub(crate) use shipped::AGENT_TYPE_SEED_SET;
 
 /// The table, named once for the refusal that cites it.
 const TABLE: &str = "agent_types";

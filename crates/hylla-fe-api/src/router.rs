@@ -2415,6 +2415,9 @@ impl IntoResponse for SettingsHttpError {
                     // Another agent type holds the name: cleared by choosing
                     // another or renaming that one first.
                     | SettingsError::AgentTypeNameTaken { .. }
+                    // A reset of a shipped agent type the user renamed:
+                    // cleared by renaming it back or removing it first.
+                    | SettingsError::AgentTypeRenamed { .. }
                     // Another declared run holds the name: the same remedy.
                     | SettingsError::DeclaredRunNameTaken { .. }
                     // A short id given before, or a name or terminal another

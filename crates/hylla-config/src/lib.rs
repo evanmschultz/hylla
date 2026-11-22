@@ -319,7 +319,7 @@ pub enum ConfigError {
     /// A weighted-graph tuning parameter (blend weight, UCB coefficient, or
     /// activation decay half-life/floor) resolved to a value outside its
     /// valid domain — e.g. a negative half-life, a floor outside
-    /// `[0.0, 1.0]`, a NaN/±∞. These keys are GLOBAL (DL-33 OQ7), so this is
+    /// `[0.0, 1.0]`, a NaN/±∞. These keys are GLOBAL, so this is
     /// a corpus-wide misconfiguration, never a per-model one. Fail-loud:
     /// never silently clamped or default-coerced. `domain` is the
     /// single-sourced valid-range string from the offending key's check.
@@ -397,7 +397,7 @@ pub enum ConfigError {
     )]
     EmptyIdentityValue { key: String },
 
-    /// A `models.<algo_id>` entry is a BARE SCALAR — the pre-DL-41 shape. The
+    /// A `models.<algo_id>` entry is a BARE SCALAR, the old shape. The
     /// value is now a TABLE (`.model`/`.reasoning_effort`/…). A bare
     /// scalar is REJECTED rather than silently reinterpreted as `.model` so a
     /// stale config surfaces as a loud migrate-to-table error (no silent
@@ -460,7 +460,7 @@ pub enum ConfigError {
     /// but wiring the storage vector index needs a
     /// concrete dimension, and a `None` silently read as some default width is
     /// exactly the guessed-parameter footgun the dim-as-parameter ruling
-    /// (DL-88/89) forbids. Fail loud HERE via
+    /// forbids. Fail loud HERE via
     /// [`ModelEntry::require_embedding_dim`] rather than punting a
     /// wrong-width-index footgun downstream.
     #[error(
@@ -594,6 +594,20 @@ pub enum ConfigError {
          name the key's environment variable in key_env_var instead"
     )]
     CredentialInRequestExtra {
+        /// Which provider table the declaration sits in.
+        provider: String,
+        /// Which rule fired, never the declared value.
+        reason: providers::RequestExtraCredential,
+    },
+
+    /// A `providers.<p>.response_format` declaration carries a credential. It is
+    /// sent to the provider as `request_extra` is, so it is refused the same
+    /// way. The reason holds no value from the declaration.
+    #[error(
+        "provider `{provider}` response_format {reason}; Hylla stores no key, so \
+         name the key's environment variable in key_env_var instead"
+    )]
+    CredentialInResponseFormat {
         /// Which provider table the declaration sits in.
         provider: String,
         /// Which rule fired, never the declared value.

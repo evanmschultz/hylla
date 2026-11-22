@@ -1762,3 +1762,54 @@ async fn developer_resume_refuses_a_run_that_was_never_admitted() {
     }
     assert!(fixture.lineage("run-never-admitted").await.is_empty());
 }
+
+/// How many times a route's upstream server was started under the fixture.
+fn upstream_start_count(fixture: &Fixture) -> usize {
+    match std::fs::read_to_string(upstream_starts(fixture.tmp.path())) {
+        Ok(starts) => starts.lines().count(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => panic!("read the upstream start log: {err}"),
+    }
+}
+
+/// A run whose agent's end is unknown is refused by `run_declared` with the typed refusal, and
+/// before anything is composed: no route probe starts an upstream server for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redrive_of_a_run_with_an_unknown_end_starts_no_route_probe() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let token = fixture.suspend(RUN_ID).await;
+    let probed = upstream_start_count(&fixture);
+    assert!(probed > 0, "CONTROL: the first drive probed its route");
+    // A fresh emitter must not mint into the millisecond the suspending one last used.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    EventEmitter::new(fixture.settings().await, 16)
+        .emit_caused(
+            EventName::StepFailed,
+            None,
+            Some(RUN_ID.to_owned()),
+            Some(WF_ID.to_owned()),
+            Some("elsewhere".to_owned()),
+            json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
+        )
+        .await
+        .expect("append the marked step_failed");
+
+    let host = fixture.host().await;
+    let err = run_declared(&host, &token, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, HOOK_SEED)
+        .await
+        .expect_err("a run whose agent's end is unknown is never driven again");
+    match engine_refusal(&err) {
+        EngineError::EndUnknown {
+            run_id, step_key, ..
+        } => {
+            assert_eq!(run_id, RUN_ID);
+            assert_eq!(step_key.as_deref(), Some("elsewhere"));
+        }
+        other => panic!("got {other:?}"),
+    }
+    assert_eq!(
+        upstream_start_count(&fixture),
+        probed,
+        "a refused drive started an upstream server for its route"
+    );
+}

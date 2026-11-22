@@ -9,8 +9,7 @@
 //! group's body would make the user's declared specialisation invisible.
 //!
 //! Every entry point keys on [`ProfileName`] rather than a raw string, so one
-//! user-visible group name is one stored key whichever surface minted it
-//! (DL-297 obligation 2).
+//! user-visible group name is one stored key whichever surface minted it.
 
 use time::OffsetDateTime;
 
@@ -25,7 +24,7 @@ use crate::{ComponentSeed, ProfileName, SealDriverError, SettingsDb, SettingsErr
 /// `(prompt_group, node_type, action)` triple.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptTemplate {
-    /// User-named group half of the composite PK (DL-253/DL-297).
+    /// User-named group half of the composite PK.
     pub prompt_group: ProfileName,
     /// Node type half of the composite PK.
     pub node_type: String,
