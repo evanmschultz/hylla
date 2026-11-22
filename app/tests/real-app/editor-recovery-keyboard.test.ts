@@ -15,19 +15,36 @@ it.skip("reaches the exact kept copy by keyboard without changing empty editor t
   expect(file).toBeTruthy();
   expect(base).toBeTruthy();
   const made = JSON.parse(readFileSync(file!, "utf8")) as {
-    target: string; older: string; newer: string; disk: string;
+    target: string;
+    older: string;
+    newer: string;
+    disk: string;
   };
   const wd = await WebDriver.open(base!);
   const editor = '[data-font-surface="editor"] .cm-content';
-  const text = () => wd.run<string>("return document.querySelector(arguments[0])?.textContent;", editor);
-  const report = path.join(path.dirname(file!), "editor-recovery-keyboard-native.json");
-  const key = (chars: string, key_code: number) => wd.nativeInput(report, {
-    kind: "key", chars, key_code, window: "main",
-  });
+  const text = () =>
+    wd.run<string>(
+      "return document.querySelector(arguments[0])?.textContent;",
+      editor,
+    );
+  const report = path.join(
+    path.dirname(file!),
+    "editor-recovery-keyboard-native.json",
+  );
+  const key = (chars: string, key_code: number) =>
+    wd.nativeInput(report, {
+      kind: "key",
+      chars,
+      key_code,
+      window: "main",
+    });
   try {
-    await wd.until("newer typing restored", async () => await text() === made.newer ? true : null);
+    await wd.until("newer typing restored", async () =>
+      (await text()) === made.newer ? true : null,
+    );
     expect(readFileSync(made.target, "utf8")).toBe(made.disk);
-    const content = await wd.run<Record<string, string>>(`
+    const content = await wd.run<Record<string, string>>(
+      `
       const matches = document.querySelectorAll(arguments[0]);
       if (matches.length !== 1) throw new Error('Expected one editor');
       const e = matches[0];
@@ -41,21 +58,44 @@ it.skip("reaches the exact kept copy by keyboard without changing empty editor t
         || r.width <= 0 || r.height <= 0 || !(hit === e || e.contains(hit))) {
         throw new Error('Editor must be enabled, visible and unobstructed');
       }
-      return e;`, editor);
-    await wd.nativeClick(report, content["element-6066-11e4-a52e-4f735466cecf"]);
-    await wd.nativeInput(report, { kind: "command_key", chars: "a", key_code: 0x00 });
-    expect(await wd.run<string>("return window.getSelection().toString();")).toBe(made.newer);
+      return e;`,
+      editor,
+    );
+    await wd.nativeClick(
+      report,
+      content["element-6066-11e4-a52e-4f735466cecf"],
+    );
+    await wd.nativeInput(report, {
+      kind: "command_key",
+      chars: "a",
+      key_code: 0x00,
+    });
+    expect(
+      await wd.run<string>("return window.getSelection().toString();"),
+    ).toBe(made.newer);
     await key("\u007f", 0x33);
-    await wd.until("exactly empty editor", async () => await text() === "" ? true : null);
+    await wd.until("exactly empty editor", async () =>
+      (await text()) === "" ? true : null,
+    );
 
     let reached = false;
     for (let step = 0; step < 100; step += 1) {
-      const leavingEditor = await wd.run<boolean>("return !!document.activeElement?.closest('.cm-content');");
+      const leavingEditor = await wd.run<boolean>(
+        "return !!document.activeElement?.closest('.cm-content');",
+      );
       // CodeMirror's native Escape then Tab should leave without indenting.
       if (leavingEditor) await key("\u001b", 0x35);
       await key("\t", 0x30);
-      expect(await text(), "keyboard traversal must not indent the empty editor").toBe("");
-      const focused = await wd.run<{ summary: boolean; restore: boolean; open: boolean }>(`
+      expect(
+        await text(),
+        "keyboard traversal must not indent the empty editor",
+      ).toBe("");
+      const focused = await wd.run<{
+        summary: boolean;
+        restore: boolean;
+        open: boolean;
+      }>(
+        `
         const e = document.activeElement;
         const details = e?.closest('details');
         const matches = details?.querySelector('pre')?.textContent === arguments[0];
@@ -64,18 +104,28 @@ it.skip("reaches the exact kept copy by keyboard without changing empty editor t
           restore: matches && e?.matches('button') && !e.disabled
             && e.textContent.trim() === 'Restore kept copy',
           open: details?.open ?? false,
-        };`, made.older);
+        };`,
+        made.older,
+      );
       if (focused.summary && !focused.open) await key("\r", 0x24);
-      if (focused.restore) { reached = true; break; }
+      if (focused.restore) {
+        reached = true;
+        break;
+      }
     }
     expect(reached, "keyboard must reach Restore kept copy").toBe(true);
     expect(await text()).toBe("");
     await key("\r", 0x24);
-    await wd.until("older copy restored by keyboard", async () => await text() === made.older ? true : null);
-    await wd.until("empty copy retained", async () => await wd.run<boolean>(`
+    await wd.until("older copy restored by keyboard", async () =>
+      (await text()) === made.older ? true : null,
+    );
+    await wd.until("empty copy retained", async () =>
+      (await wd.run<boolean>(`
       return [...document.querySelectorAll('details')].some(e =>
-        e.querySelector('pre')?.textContent === '' && e.textContent.includes('Empty copy (no text).'));`)
-      ? true : null);
+        e.querySelector('pre')?.textContent === '' && e.textContent.includes('Empty copy (no text).'));`))
+        ? true
+        : null,
+    );
     expect(readFileSync(made.target, "utf8")).toBe(made.disk);
     await quit(wd);
   } finally {
