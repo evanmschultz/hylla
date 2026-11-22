@@ -1814,7 +1814,7 @@ pub(crate) fn own_logged(sys: &mut dyn Sys, w: &Watch, eof_bound: Duration) -> O
     own_noting(sys, w, eof_bound, true, &Cell::new(None))
 }
 
-/// [`own`], noting the exit code in `noted` as soon as the reap gives it, so an owner that panics
+/// `own`, noting the exit code in `noted` as soon as the reap gives it, so an owner that panics
 /// after the reap still reports it. With `logged`, the run's reap goes to a child log, and a
 /// record of a group not read empty does not account for the child, so only an empty group
 /// releases.
