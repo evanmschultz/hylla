@@ -14,20 +14,58 @@
 //! machine setting, which the printed lock path shows; the tool cannot detect it alone.
 //!
 //! The ownership promise is cooperative. It holds among participants that never remove or
-//! replace a lock they do not hold. Under that assumption the tool removes only its own lock: it
-//! removes a lock only while its holder file still reads the line this run wrote. It is no
-//! guarantee against a process that rewrites a held lock between that read and the removal.
+//! replace a lock they do not hold. Under that assumption the tool removes only its own lock, or a
+//! lock whose work is proven ended: it removes a lock only while its holder file still reads the
+//! line this run wrote, or the line it judged ended. It is no guarantee against a process that
+//! rewrites a held lock between that read and the removal.
+//!
+//! The holder line names the wrapper (this process) and its start time, and, once it started, the
+//! program with its start time and process group ([`HolderLine`]). The program runs in a process
+//! group of its own. So a wrapper that is stopped, by a kill or a closed terminal, leaves the
+//! program running, and the slot stays held until the program's work ends. The program's stdin
+//! is empty: a background group that reads the terminal is stopped, and its wrapper would wait
+//! for ever.
+//!
+//! Before a run reports a slot held, it judges the hold. The work is proven ended only
+//! when the wrapper is gone or its pid has another start time, the program's process group has no
+//! member, and the program's pid is gone or has another start time. Then the run frees the slot by
+//! the exact line it read. A reused wrapper pid has another start time, so it reads as
+//! gone. A reused group id has a member, so the slot stays held: the safe side. Anything not proven
+//! stays held: a line in an older format or another tool's, a line whose program was not yet
+//! recorded, a start time not read, a process table error, and every system but macOS. No signal
+//! is ever sent. A link or a file where a lock folder would be is never followed, and a free
+//! touches only the folder that was read.
+//!
+//! The program's own end does not end the hold while a process it left in its group still runs,
+//! or while its group cannot be read: the wrapper keeps the slot then, and a later run frees it
+//! once the work is proven ended. A system with no reader at all releases on the program's own
+//! end.
+//!
+//! The proof sees only the program's process group. Work that leaves it is not seen: a process
+//! that makes a group or session of its own, such as a test runner's test processes or a daemon,
+//! and anything launchd starts for the run, such as a simulator or an app opened with `open`.
+//! Such work can outlive a freed slot.
+//!
+//! Each hold found with no work, freed or in an older format with its process gone, gets one
+//! `held-idle` line on stderr and in [`AUDIT_FILE`] in the lock root, which the tool keeps under
+//! [`AUDIT_LIMIT`].
 
+use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
+use std::fmt;
 use std::fs;
 use std::hash::BuildHasher;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+
+mod proc_table;
+
+pub(crate) use proc_table::{ProcTable, RealProcTable};
 
 /// The slots' lock folder names in the declared root, tried in this order; hand-made locks use
 /// the same names. One more name is one more builder run beside the gate.
@@ -44,6 +82,16 @@ const ROOT_EXAMPLE: &str = r#"lock_root = "/Volumes/HyllaBuild""#;
 
 /// The file inside the lock folder that names its holder.
 pub const HOLDER_FILE: &str = "holder";
+
+/// The file in the lock root that records each hold found with no work.
+pub const AUDIT_FILE: &str = "heavy-run-held-idle.log";
+
+/// The size limit of [`AUDIT_FILE`] in bytes. A line that would pass it first cuts the file to
+/// its newest lines, up to half the limit.
+const AUDIT_LIMIT: u64 = 256 * 1024;
+
+/// What a holder line writes for a start time the process table could not read.
+const UNKNOWN: &str = "unknown";
 
 /// How long `--wait` sleeps between two tries.
 const POLL: Duration = Duration::from_secs(1);
@@ -75,26 +123,53 @@ it takes or reads a lock.
 Two checkouts whose files name different folders do not exclude each other. That is a wrong
 setting on this machine, which the printed lock paths show; the tool cannot detect it alone.
 
-  --holder <name>  who takes the turn; holder gets one line: the name, this process id and a
-                   unique token
+  --holder <name>  who takes the turn; holder gets one line: the name, this process id and
+                   start time and a unique token, then the program's process id, start time
+                   and process group once it started
   --wait           wait for a free slot instead of refusing; each slot's holder is printed once
   --status         print whether each slot is held and by whom; exits 0 and changes nothing
 
 Without --wait, two held slots refuse the run with exit code 75 and print each holder. The
-program inherits stdin, stdout, stderr and the environment. The exit code is the program's
-own; a program killed by a signal gives 128 plus the signal number.
+program inherits stdout, stderr and the environment. Its stdin is empty: a program under
+heavy-run cannot read the terminal or a pipe. The exit code is the program's own; a program
+killed by a signal gives 128 plus the signal number.
+
+The program runs in a process group of its own, so Ctrl-C at a terminal stops this wrapper
+and not the program. If this wrapper is stopped (Ctrl-C, a kill, a closed terminal), the
+program goes on and its slot stays held until it ends; --status shows it.
 
 The slot this run took is released when the program ends, fails or cannot start, and only
-while its holder still reads the line this run wrote. The other slot is never touched.
-Otherwise nothing is removed and a warning names what holder reads. If the program started
-but its end could not be observed, the lock is kept and the error names the process id:
-remove the lock by hand once that process is gone.
+while its holder still reads the line this run wrote. When the program ends but a process it
+left in its group still runs, or its group cannot be read, the slot stays held, and a later run
+frees it once the work is proven ended. A system with no process table reader releases on the
+program's own end, with a warning. Otherwise nothing is removed and a
+warning names what holder reads. If the program started but its end could not be observed,
+the lock is kept and the error names the process id.
+
+Before a run reports a slot held, it checks the hold. When the wrapper that took it is gone
+(or its process id now has another start time), the program's process group has no member,
+and the program's process id is gone (or has another start time), the work ended: the run
+frees the slot, only while holder still reads the line it checked, and takes it. A reused
+process group id has a member, so that slot stays held. Anything not proven stays held: a
+line in an older format or another tool's, a line whose program was not yet recorded, a
+process table that cannot be read, and every system but macOS. No signal is ever sent.
+--status shows the same verdict for each slot and frees nothing. A link or a file where a lock
+folder would be is never followed: that slot reads as held, and a person must check it.
+
+The check sees only the program's process group. Work that leaves it is not seen: a process
+that makes a group of its own (a test runner's tests, a daemon), and anything launchd starts
+for the run (a simulator, an app opened with open). Such work can outlive a freed slot.
+
+Each hold found with no work gets one held-idle line on stderr and in the file
+heavy-run-held-idle.log in the lock folder's root, with the slot, the holder, since (the
+holder file's modified time) and the reason. A hold in an older format or another tool's,
+whose process is gone, is recorded once per wait or refusal, and a person must free it:
+remove <lock>/holder, then the folder. A hold whose wrapper never recorded its program stays
+held unrecorded: the program may still run. The file is kept under 256 KiB.
 
 Ownership is cooperative. Among participants that never remove or replace a lock they do not
-hold, this tool removes only its own lock. It is no guarantee against a process that rewrites
-a held lock. A stale lock, left when its holder died by a signal it could not catch (Ctrl-C,
-kill, a closed terminal), is removed by a person or by its owner: remove <lock>/holder, then
-the folder.";
+hold, this tool removes only its own lock or a lock whose work is proven ended. It is no
+guarantee against a process that rewrites a held lock.";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,7 +193,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         Cmd::Status => {
             let dirs = lock_dirs(root)?;
             print_lock_paths(&dirs);
-            println!("{}", statuses(&dirs));
+            println!("{}", statuses(&dirs, &RealProcTable));
             Ok(0)
         }
         Cmd::Run {
@@ -130,12 +205,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             print_lock_paths(&dirs);
             let mut sleep = || std::thread::sleep(POLL);
             let pause: &mut dyn FnMut() = &mut sleep;
-            Ok(
-                match heavy_run(&dirs, &holder, wait.then_some(pause), &command)? {
-                    Outcome::Ran { code, .. } => code,
-                    Outcome::Refused { .. } => REFUSED,
-                },
-            )
+            let pause = wait.then_some(pause);
+            let outcome = heavy_run(&dirs, &holder, pause, &command, &RealProcTable)?;
+            Ok(match outcome {
+                Outcome::Ran { code, .. } => code,
+                Outcome::Refused { .. } => REFUSED,
+            })
         }
     }
 }
@@ -286,6 +361,12 @@ pub enum Release {
     NoHolder,
     /// A read or a removal failed; the text names it.
     Failed(String),
+    /// The program ended but these processes of its group still run: nothing was removed, and a
+    /// later run frees the slot once the group is empty.
+    StillRunning(Vec<u32>),
+    /// The program ended but its group could not be read, so its work is not proven ended:
+    /// nothing was removed. The text is the read's error.
+    Unread(String),
 }
 
 impl Release {
@@ -306,21 +387,61 @@ impl Release {
             Release::Failed(why) => Some(format!(
                 "heavy-run: warning: could not release {dir}: {why}"
             )),
+            Release::Unread(why) => Some(format!(
+                "heavy-run: {dir} stays held: the program ended, but its process group could not be \
+                 read ({why}); a later run frees it once its work is proven ended"
+            )),
+            Release::StillRunning(pids) => Some(format!(
+                "heavy-run: {dir} stays held: the program ended, but processes {pids:?} of its group \
+                 still run; a later run frees it once they end"
+            )),
         }
     }
 }
 
-/// The held lock. Dropping it releases it, so a panic while the program runs still frees the
-/// turn; [`Lock::release`] does the same and says what happened; [`Lock::keep`] disarms it.
+/// The held lock. Dropping it releases it, so a panic before the program starts still frees the
+/// turn; [`Lock::release`] does the same and says what happened; [`Lock::keep`] disarms it. Once
+/// the program started, the run disarms the guard, so a panic keeps the slot while the program
+/// may still run.
 #[must_use = "the lock is released when the guard drops"]
 pub struct Lock {
     dir: PathBuf,
+    /// The holder line as last written; a release compares the holder file against it.
     line: String,
+    /// What [`Lock::line`] says.
+    holder: HolderLine,
     /// Set once the guard has nothing left to do on drop: released, or kept on purpose.
     done: bool,
 }
 
 impl Lock {
+    /// Rewrites the holder file to name the started `program`, only while the file still reads
+    /// this lock's line. A temporary file renamed over it means no reader sees half a line.
+    fn record(&mut self, program: Program) -> Result<(), String> {
+        let mut holder = self.holder.clone();
+        holder.program = Some(program);
+        let line = holder.to_string();
+        let path = self.dir.join(HOLDER_FILE);
+        match fs::read(&path) {
+            Ok(found) if found == self.line.as_bytes() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} no longer reads this run's line",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(format!("reading {}: {e}", path.display())),
+        }
+        let tmp = self.dir.join(format!("{HOLDER_FILE}.tmp-{:016x}", token()));
+        if let Err(e) = fs::write(&tmp, &line).and_then(|()| fs::rename(&tmp, &path)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("writing {}: {e}", path.display()));
+        }
+        self.line = line;
+        self.holder = holder;
+        Ok(())
+    }
+
     /// Removes the holder file and the folder, only when the file still reads this lock's line.
     pub fn release(mut self) -> Release {
         self.done = true;
@@ -369,20 +490,31 @@ fn token() -> u64 {
     RandomState::new().hash_one(COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Takes the lock at `dir` for `name`, or `None` when the folder already exists.
-fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
+/// Takes the lock at `dir` for `name`, or `None` when the folder already exists. The holder line
+/// names this process, started at `wrapper_start`, and no program yet. It goes in through a
+/// temporary file renamed into place, so no reader sees part of it.
+fn take(dir: &Path, name: &str, wrapper_start: Option<u64>) -> Result<Option<Lock>> {
     match fs::create_dir(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("creating the lock {}", dir.display())),
     }
-    let line = format!("{name} pid={} token={:016x}\n", std::process::id(), token());
+    let line_of = HolderLine {
+        name: name.to_owned(),
+        wrapper: std::process::id(),
+        wrapper_start,
+        token: token(),
+        program: None,
+    };
+    let line = line_of.to_string();
     let holder = dir.join(HOLDER_FILE);
-    if let Err(e) = fs::write(&holder, &line) {
+    let tmp = dir.join(format!("{HOLDER_FILE}.tmp-{:016x}", token()));
+    if let Err(e) = fs::write(&tmp, &line).and_then(|()| fs::rename(&tmp, &holder)) {
         // This process made the folder one step earlier and holds nothing of ours in it yet.
         // Under the cooperative assumption no one else writes into a lock they do not hold, so
-        // an empty folder is still ours to remove. `remove_dir` fails on a non-empty folder:
-        // a part-written holder file or anything else inside leaves the folder in place.
+        // the folder, once the temporary file is gone, is still ours to remove. `remove_dir`
+        // fails on a non-empty folder: anything else inside leaves the folder in place.
+        let _ = fs::remove_file(&tmp);
         let left = match fs::remove_dir(dir) {
             Ok(()) => String::new(),
             Err(r) => format!("; the lock {} was left in place: {r}", dir.display()),
@@ -392,53 +524,628 @@ fn take(dir: &Path, name: &str) -> Result<Option<Lock>> {
     Ok(Some(Lock {
         dir: dir.to_path_buf(),
         line,
+        holder: line_of,
         done: false,
     }))
 }
 
-/// Who holds the lock at `dir`, as its holder file says.
-fn holder(dir: &Path) -> String {
-    match fs::read_to_string(dir.join(HOLDER_FILE)) {
-        Ok(text) if text.trim().is_empty() => "an empty holder file".to_owned(),
-        Ok(text) => text.trim().to_owned(),
-        Err(e) if e.kind() == ErrorKind::NotFound => "no holder file".to_owned(),
-        Err(e) => format!("an unreadable holder file ({e})"),
+/// A holder line in this tool's format: who holds the slot, the wrapper process that took it,
+/// and, once it started, the program the wrapper runs.
+///
+/// Before the program starts: `<name> pid=<pid> start=<start> token=<token> program=none`.
+/// After: `<name> pid=<pid> start=<start> token=<token> program=<pid> program-start=<start>
+/// pgid=<pgid>`, one line. Each start is the process's start time in microseconds since
+/// the epoch, or `unknown` when the process table could not read it; the token is 16 lowercase
+/// hex digits. The fields are read from the right, so a name may hold spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HolderLine {
+    pub(crate) name: String,
+    pub(crate) wrapper: u32,
+    pub(crate) wrapper_start: Option<u64>,
+    pub(crate) token: u64,
+    pub(crate) program: Option<Program>,
+}
+
+/// The program a wrapper started: its pid, start time and process group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Program {
+    pub(crate) pid: u32,
+    pub(crate) start: Option<u64>,
+    pub(crate) pgid: u32,
+}
+
+impl fmt::Display for HolderLine {
+    /// The line with its newline, as the holder file holds it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let start = |s: Option<u64>| s.map_or_else(|| UNKNOWN.to_owned(), |s| s.to_string());
+        write!(
+            f,
+            "{} pid={} start={} token={:016x}",
+            self.name,
+            self.wrapper,
+            start(self.wrapper_start),
+            self.token
+        )?;
+        match self.program {
+            None => writeln!(f, " program=none"),
+            Some(p) => writeln!(
+                f,
+                " program={} program-start={} pgid={}",
+                p.pid,
+                start(p.start),
+                p.pgid
+            ),
+        }
     }
 }
 
-/// One line on whether the lock at `dir` is held and by whom. It reads only.
-pub fn status(dir: &Path) -> String {
+impl HolderLine {
+    /// The holder line `text` is, when it is exactly one line in this format, newline included.
+    pub(crate) fn parse(text: &str) -> Option<HolderLine> {
+        let line = text.strip_suffix('\n')?;
+        if line.contains(['\n', '\r']) {
+            return None;
+        }
+        let (rest, last) = line.rsplit_once(' ')?;
+        let (rest, program) = if last == "program=none" {
+            (rest, None)
+        } else {
+            let pgid = pid_number(last.strip_prefix("pgid=")?)?;
+            let (rest, start) = rest.rsplit_once(' ')?;
+            let start = start_value(start.strip_prefix("program-start=")?)?;
+            let (rest, pid) = rest.rsplit_once(' ')?;
+            let pid = pid_number(pid.strip_prefix("program=")?)?;
+            (rest, Some(Program { pid, start, pgid }))
+        };
+        let (rest, token) = rest.rsplit_once(' ')?;
+        let token = token.strip_prefix("token=")?;
+        if token.len() != 16
+            || !token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return None;
+        }
+        let token = u64::from_str_radix(token, 16).ok()?;
+        let (rest, start) = rest.rsplit_once(' ')?;
+        let wrapper_start = start_value(start.strip_prefix("start=")?)?;
+        let (name, pid) = rest.rsplit_once(' ')?;
+        let wrapper = pid_number(pid.strip_prefix("pid=")?)?;
+        valid_name(name).then(|| HolderLine {
+            name: name.to_owned(),
+            wrapper,
+            wrapper_start,
+            token,
+            program,
+        })
+    }
+}
+
+/// A pid as a line writes it: decimal digits only, above 0.
+fn pid_number(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|pid| *pid > 0)
+}
+
+/// A start time as a line writes it: decimal digits, or [`UNKNOWN`] for `Some(None)`.
+fn start_value(text: &str) -> Option<Option<u64>> {
+    if text == UNKNOWN {
+        return Some(None);
+    }
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().map(Some)
+}
+
+/// The pid a line in any other format names: its last `pid=<digits>` word. This tool's older
+/// lines and other tools' lines (`<holder> run=r<N> pid=<pid> token=<token>`) both name one.
+fn old_format_pid(text: &str) -> Option<u32> {
+    text.split_whitespace()
+        .rev()
+        .find_map(|word| word.strip_prefix("pid=").and_then(pid_number))
+}
+
+/// Why a lock folder with no holder file stays held, and what a person does about it.
+/// What a slot reads as when a link or a file stands where its lock folder would. Nothing in
+/// it or behind it is read or changed.
+const NOT_A_FOLDER: &str =
+    "it is not a folder of its own (a link or a file stands there); a person must check it";
+
+const NO_HOLDER: &str =
+    "it has no holder file; a person must check that its work ended, then remove the folder";
+
+/// What a status adds after the holder of a hold proven ended.
+const ENDED_NOTE: &str =
+    " (ended: its wrapper is gone and its program's process group is empty; the next run frees it)";
+
+/// Whether the work a hold guards may still run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// The wrapper, or a member of the program's group, still runs: the hold is in use.
+    Live,
+    /// Proof that the work ended: the slot may be freed.
+    Ended,
+    /// The hold's process is gone, but the end of its work cannot be proven: a person must free
+    /// it. The text says why.
+    Idle(String),
+    /// The tool cannot tell, so the hold stays. The text says why.
+    Unsure(String),
+}
+
+impl Verdict {
+    /// What a status or a held line adds after the holder; nothing for a hold in use.
+    fn note(&self) -> String {
+        match self {
+            Verdict::Live => String::new(),
+            Verdict::Ended => ENDED_NOTE.to_owned(),
+            Verdict::Idle(why) => format!(" (idle: {why}; a person must free it)"),
+            Verdict::Unsure(why) => format!(" (unsure: {why}; it stays held)"),
+        }
+    }
+}
+
+/// Judges the holder line `text` against the process table. Only `Verdict::Ended` lets a run
+/// free the slot, and only when a line in this tool's format proves it: the wrapper is gone or
+/// its pid has another start time, the program's process group has no member, and the
+/// program's pid is gone or has another start time. Every other case keeps the hold.
+pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
+    let unsure = |e: String| Verdict::Unsure(format!("the process table could not be read: {e}"));
+    let Some(line) = HolderLine::parse(text) else {
+        let Some(pid) = old_format_pid(text) else {
+            return Verdict::Unsure("its holder line names no process".to_owned());
+        };
+        return match table.start_time(pid) {
+            Ok(Some(_)) => Verdict::Live,
+            Ok(None) => Verdict::Idle(format!(
+                "its process {pid} is gone, but its line is not in this tool's current format, \
+                 so the end of its work cannot be proven"
+            )),
+            Err(e) => unsure(e),
+        };
+    };
+    let Some(recorded) = line.wrapper_start else {
+        return Verdict::Unsure(format!(
+            "the start time of its wrapper, process {}, was not recorded",
+            line.wrapper
+        ));
+    };
+    match table.start_time(line.wrapper) {
+        Ok(Some(start)) if start == recorded => return Verdict::Live,
+        Ok(_) => {}
+        Err(e) => return unsure(e),
+    }
+    let Some(program) = line.program else {
+        return Verdict::Unsure(format!(
+            "its wrapper, process {}, is gone and never recorded its program, which may still \
+             run; a person must check that its work ended before freeing it",
+            line.wrapper
+        ));
+    };
+    if program.pgid != program.pid {
+        return Verdict::Unsure(format!(
+            "its line names process group {}, which is not the group of its program, process {}",
+            program.pgid, program.pid
+        ));
+    }
+    match table.group_members(program.pgid) {
+        Ok(members) if members.is_empty() => {}
+        Ok(_) => return Verdict::Live,
+        Err(e) => return unsure(e),
+    }
+    match (table.start_time(program.pid), program.start) {
+        (Err(e), _) => unsure(e),
+        (Ok(None), _) => Verdict::Ended,
+        (Ok(Some(now)), Some(then)) if now != then => Verdict::Ended,
+        (Ok(Some(_)), Some(_)) => Verdict::Live,
+        (Ok(Some(_)), None) => Verdict::Unsure(format!(
+            "process {} runs, and its program's start time was not recorded",
+            program.pid
+        )),
+    }
+}
+
+/// One read of a slot.
+enum Slot {
+    Free,
+    Held(Seen),
+    /// The lock folder could not be read; the text names why.
+    Unknown(String),
+}
+
+/// A held slot as one read found it.
+struct Seen {
+    /// The holder as a person reads it.
+    holder: String,
+    /// The holder file's exact text, when it could be read.
+    text: Option<String>,
+    /// The holder file's modified time.
+    since: Option<SystemTime>,
+    /// Which folder was read, so a free touches only that one.
+    folder: Option<FolderId>,
+    verdict: Verdict,
+}
+
+/// A folder's device and file number: the same folder for as long as it stands.
+type FolderId = (u64, u64);
+
+/// The identity of the lock folder at `dir`, or `None` when `dir` is not a folder of its own (a
+/// link or a file stands there), cannot be read, or the system gives no identity.
+fn folder_id(dir: &Path) -> Option<FolderId> {
+    let meta = fs::symlink_metadata(dir)
+        .ok()
+        .filter(fs::Metadata::is_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// Reads the slot at `dir` and judges its hold. It reads only.
+fn see(dir: &Path, table: &dyn ProcTable) -> Slot {
     match fs::symlink_metadata(dir) {
-        Ok(_) => format!("held: {} by {}", dir.display(), holder(dir)),
-        Err(e) if e.kind() == ErrorKind::NotFound => format!("free: {}", dir.display()),
-        Err(e) => format!("unknown: {}: {e}", dir.display()),
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Slot::Unknown(NOT_A_FOLDER.to_owned()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Slot::Free,
+        Err(e) => return Slot::Unknown(e.to_string()),
+    }
+    let folder = folder_id(dir);
+    let path = dir.join(HOLDER_FILE);
+    let since = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let (holder, text, verdict) = match fs::read_to_string(&path) {
+        Ok(text) => {
+            let shown = if text.trim().is_empty() {
+                "an empty holder file".to_owned()
+            } else {
+                text.trim().to_owned()
+            };
+            let verdict = judge(&text, table);
+            (shown, Some(text), verdict)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (
+            "no holder file".to_owned(),
+            None,
+            Verdict::Unsure(NO_HOLDER.to_owned()),
+        ),
+        Err(e) => (
+            format!("an unreadable holder file ({e})"),
+            None,
+            Verdict::Unsure("its holder file cannot be read".to_owned()),
+        ),
+    };
+    Slot::Held(Seen {
+        holder,
+        text,
+        since,
+        folder,
+        verdict,
+    })
+}
+
+/// One line on whether the lock at `dir` is held, by whom, and, for a hold not plainly in use,
+/// its verdict. It reads only and frees nothing.
+pub fn status(dir: &Path, table: &dyn ProcTable) -> String {
+    match see(dir, table) {
+        Slot::Free => format!("free: {}", dir.display()),
+        Slot::Held(seen) => format!(
+            "held: {} by {}{}",
+            dir.display(),
+            seen.holder,
+            seen.verdict.note()
+        ),
+        Slot::Unknown(e) => format!("unknown: {}: {e}", dir.display()),
     }
 }
 
 /// One [`status`] line per slot, in slot order. It reads only.
-pub fn statuses(dirs: &[PathBuf]) -> String {
+pub fn statuses(dirs: &[PathBuf], table: &dyn ProcTable) -> String {
     dirs.iter()
-        .map(|dir| status(dir))
+        .map(|dir| status(dir, table))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
+/// What freeing an ended hold did.
+#[derive(Debug, PartialEq, Eq)]
+enum Freed {
+    /// The holder file still read the line judged ended: file and folder are gone.
+    Removed,
+    /// The holder file read something else, or was gone: nothing was removed.
+    Changed,
+    /// A step failed; the text names it.
+    Failed(String),
+}
+
+/// Frees the slot at `dir` only while it is still the folder `folder` that was read, a folder of
+/// its own and no link, and its holder file reads exactly `expected`.
+///
+/// A holder file that already reads something else is left alone. Otherwise it is renamed
+/// aside, which only one process can do, and its bytes are compared again, so no run can replace
+/// them between the comparison and the removal. While the file is aside the folder still stands,
+/// so no run can take the slot. A file that reads anything else goes back, never over a holder
+/// file written meanwhile, and the folder stays. A folder that holds anything more keeps its
+/// holder file and stays, so its evidence is never lost.
+fn free(dir: &Path, expected: &str, folder: FolderId) -> Freed {
+    if folder_id(dir) != Some(folder) {
+        return Freed::Changed;
+    }
+    let holder = dir.join(HOLDER_FILE);
+    match fs::read(&holder) {
+        Ok(found) if found == expected.as_bytes() => {}
+        Ok(_) => return Freed::Changed,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Freed::Changed,
+        Err(e) => return Freed::Failed(format!("reading {}: {e}", holder.display())),
+    }
+    let aside = dir.join(format!("{HOLDER_FILE}.freeing-{:016x}", token()));
+    match fs::rename(&holder, &aside) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Freed::Changed,
+        Err(e) => return Freed::Failed(format!("moving {} aside: {e}", holder.display())),
+    }
+    match fs::read(&aside) {
+        Ok(found) if found == expected.as_bytes() => {}
+        _ => return put_back(&aside, &holder),
+    }
+    let kept = |why: String| match put_back(&aside, &holder) {
+        Freed::Changed => Freed::Failed(why),
+        failed => failed,
+    };
+    if folder_id(dir) != Some(folder) {
+        return kept(format!(
+            "{} is no longer the folder that was read",
+            dir.display()
+        ));
+    }
+    match others(dir, &aside) {
+        Ok(others) if others.is_empty() => {}
+        Ok(others) => {
+            return kept(format!(
+                "{} also holds {}; a person must check and remove them, then the next run \
+                 frees it",
+                dir.display(),
+                others.join(", ")
+            ));
+        }
+        Err(e) => return kept(format!("listing {}: {e}", dir.display())),
+    }
+    if let Err(e) = fs::remove_file(&aside) {
+        return Freed::Failed(format!("removing {}: {e}", aside.display()));
+    }
+    match fs::remove_dir(dir) {
+        Ok(()) => Freed::Removed,
+        Err(e) => {
+            let why = format!("removing {}: {e}", dir.display());
+            Freed::Failed(write_back(&holder, expected, why))
+        }
+    }
+}
+
+/// The names in `dir` other than `aside`, in order.
+fn others(dir: &Path, aside: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path != aside {
+            let name = path.file_name().unwrap_or_default();
+            names.push(name.to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Writes `line` back as the holder file after a free stopped halfway, so the slot keeps its
+/// evidence, and returns `why` with what happened. `create_new` never replaces a holder file
+/// written meanwhile.
+fn write_back(holder: &Path, line: &str, why: String) -> String {
+    let put = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(holder)
+        .and_then(|mut file| file.write_all(line.as_bytes()));
+    match put {
+        Ok(()) => format!("{why}; {} was written back", holder.display()),
+        Err(e) => format!("{why}; writing {} back failed: {e}", holder.display()),
+    }
+}
+
+/// Puts a holder file moved aside back in place. A hard link never replaces a holder file its
+/// owner wrote meanwhile; that newer file is kept and the one aside is dropped.
+fn put_back(aside: &Path, holder: &Path) -> Freed {
+    match fs::hard_link(aside, holder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Freed::Failed(format!(
+                "putting {} back: {e}; it is still at {}",
+                holder.display(),
+                aside.display()
+            ));
+        }
+    }
+    match fs::remove_file(aside) {
+        Ok(()) => Freed::Changed,
+        Err(e) => Freed::Failed(format!("removing {}: {e}", aside.display())),
+    }
+}
+
+/// The most bytes of a holder that a held-idle line quotes, so one long holder file cannot take
+/// the audit file past its limit.
+const QUOTED: usize = 1024;
+
+/// The held-idle line for the hold `seen` at `dir`, with its newline. `since` is the
+/// holder file's modified time in seconds since the epoch. The holder is cut to [`QUOTED`].
+fn held_idle(dir: &Path, seen: &Seen, reason: &str) -> String {
+    let slot = dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let since = unix_secs(seen.since);
+    let holder = cut(&seen.holder, QUOTED);
+    format!("held-idle slot={slot} holder={holder:?} since={since} reason={reason:?}\n")
+}
+
+/// The longest start of `text` that is at most `max` bytes and ends on a character boundary.
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// `time` in whole seconds since the epoch, or [`UNKNOWN`].
+fn unix_secs(time: Option<SystemTime>) -> String {
+    match time.and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+        Some(since) => since.as_secs().to_string(),
+        None => UNKNOWN.to_owned(),
+    }
+}
+
+/// Prints the held-idle `line` on stderr and appends it to [`AUDIT_FILE`] beside `dir`.
+fn record_idle(dir: &Path, line: &str) {
+    eprint!("heavy-run: {line}");
+    let path = dir.with_file_name(AUDIT_FILE);
+    if let Err(e) = append_audit(&path, line, AUDIT_LIMIT) {
+        eprintln!(
+            "heavy-run: warning: could not record the line in {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// Appends `line` to the audit file at `path`. When the file would pass `limit` bytes, it is
+/// first cut to its newest whole lines, up to half the limit, through a temporary file and a
+/// rename. Two runs that cut it at once can lose a line of each other's; stderr still shows it.
+fn append_audit(path: &Path, line: &str, limit: u64) -> std::io::Result<()> {
+    let size = match fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    let adds = u64::try_from(line.len()).unwrap_or(u64::MAX);
+    if size.saturating_add(adds) > limit {
+        let text = fs::read(path)?;
+        let keep = usize::try_from(limit / 2).unwrap_or(usize::MAX);
+        let cut = text.len().saturating_sub(keep);
+        let from = if cut == 0 || text[cut - 1] == b'\n' {
+            cut
+        } else {
+            text[cut..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(text.len(), |at| cut + at + 1)
+        };
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".tmp-{:016x}", token()));
+        let tmp = PathBuf::from(tmp);
+        if let Err(e) = fs::write(&tmp, &text[from..]).and_then(|()| fs::rename(&tmp, path)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(line.as_bytes())
+}
+
+/// One look at every slot before a run reports them held. An ended hold is freed by the line
+/// read and recorded. A hold a person must free is recorded once per key in `recorded`, which
+/// lives for one wait or one refusal. Returns each slot's holder and verdict note in slot order,
+/// or `None` when a slot was freed or found free, so the caller tries to take one at once.
+fn inspect(
+    dirs: &[PathBuf],
+    table: &dyn ProcTable,
+    recorded: &mut HashSet<(PathBuf, String)>,
+) -> Option<Vec<(String, String)>> {
+    let mut held = Vec::new();
+    let mut again = false;
+    for dir in dirs {
+        let seen = match see(dir, table) {
+            Slot::Free => {
+                again = true;
+                continue;
+            }
+            Slot::Unknown(e) => {
+                held.push((format!("an unreadable lock ({e})"), String::new()));
+                continue;
+            }
+            Slot::Held(seen) => seen,
+        };
+        match (&seen.verdict, &seen.text, seen.folder) {
+            (Verdict::Ended, Some(text), Some(folder)) => match free(dir, text, folder) {
+                Freed::Removed => {
+                    let why = "freed: its wrapper is gone and its program's process group is empty";
+                    record_idle(dir, &held_idle(dir, &seen, why));
+                    again = true;
+                    continue;
+                }
+                Freed::Changed => {
+                    again = true;
+                    continue;
+                }
+                Freed::Failed(why) => {
+                    held.push((seen.holder, format!(" (ended, but not freed: {why})")));
+                    continue;
+                }
+            },
+            (Verdict::Idle(why), _, _) if recorded.insert((dir.clone(), seen.holder.clone())) => {
+                let why = format!(
+                    "held: {why}; a person must free it: remove {}, then the folder",
+                    dir.join(HOLDER_FILE).display()
+                );
+                record_idle(dir, &held_idle(dir, &seen, &why));
+            }
+            _ => {}
+        }
+        let note = seen.verdict.note();
+        held.push((seen.holder, note));
+    }
+    (!again).then_some(held)
+}
+
 /// Takes the first free slot of `dirs`, in order, for `name`, or `None` when every slot is held.
 /// Each try is [`take`]'s atomic folder creation, so two runs never take the same slot.
-fn take_any(dirs: &[PathBuf], name: &str) -> Result<Option<Lock>> {
+fn take_any(dirs: &[PathBuf], name: &str, wrapper_start: Option<u64>) -> Result<Option<Lock>> {
     for dir in dirs {
-        if let Some(lock) = take(dir, name)? {
+        if let Some(lock) = take(dir, name, wrapper_start)? {
             return Ok(Some(lock));
         }
     }
     Ok(None)
 }
 
+/// The command for `program` in a new process group of its own, whose id is its pid. So the
+/// group's members are the run's processes and none of the wrapper's. Its stdin is empty: a
+/// background group that reads the terminal is stopped, and its wrapper would wait for ever.
+fn own_group(program: &str, args: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
+}
+
 /// Runs `command` (a program and its arguments) while holding one slot of `dirs` for `name`.
 ///
-/// The first free slot in order is taken. When every slot is held the run is refused, or with
+/// The first free slot in order is taken. When every slot is held, each hold is judged through
+/// `table` first, and a hold proven ended is freed and taken. Then the run is refused, or with
 /// `wait` calls it between tries until a slot is free and takes whichever frees first; each
-/// slot's holder is printed once. Only the slot taken is released, after the program ends or
+/// slot's holder is printed once. The program runs in its own process group, and the holder line
+/// names it once it started. Only the slot taken is released, after the program ends or
 /// fails to start. When the program started but its end cannot be observed, the slot is kept
 /// and the error names the program's process id.
 pub fn heavy_run(
@@ -446,6 +1153,7 @@ pub fn heavy_run(
     name: &str,
     mut wait: Option<&mut dyn FnMut()>,
     command: &[String],
+    table: &dyn ProcTable,
 ) -> Result<Outcome> {
     let [program, args @ ..] = command else {
         bail!("no program to run\n{USAGE}");
@@ -453,21 +1161,32 @@ pub fn heavy_run(
     if dirs.is_empty() {
         bail!("no lock slot to take");
     }
+    let wrapper_start = table.start_time(std::process::id()).ok().flatten();
     let mut told = false;
-    let lock = loop {
-        if let Some(lock) = take_any(dirs, name)? {
+    let mut recorded = HashSet::new();
+    let mut lock = loop {
+        if let Some(lock) = take_any(dirs, name, wrapper_start)? {
             break lock;
         }
-        let holders: Vec<String> = dirs.iter().map(|dir| holder(dir)).collect();
+        let Some(held) = inspect(dirs, table, &mut recorded) else {
+            continue;
+        };
         let Some(pause) = wait.as_deref_mut() else {
-            for (dir, holder) in dirs.iter().zip(&holders) {
-                eprintln!("heavy-run: refused: {} is held by {holder}", dir.display());
+            for (dir, (holder, note)) in dirs.iter().zip(&held) {
+                eprintln!(
+                    "heavy-run: refused: {} is held by {holder}{note}",
+                    dir.display()
+                );
             }
+            let holders = held.into_iter().map(|(holder, _)| holder).collect();
             return Ok(Outcome::Refused { holders });
         };
         if !told {
-            for (dir, holder) in dirs.iter().zip(&holders) {
-                eprintln!("heavy-run: waiting: {} is held by {holder}", dir.display());
+            for (dir, (holder, note)) in dirs.iter().zip(&held) {
+                eprintln!(
+                    "heavy-run: waiting: {} is held by {holder}{note}",
+                    dir.display()
+                );
             }
             told = true;
         }
@@ -480,7 +1199,11 @@ pub fn heavy_run(
         dir.display(),
         lock.line.trim_end()
     );
-    let mut child = match Command::new(program).args(args).spawn() {
+    eprintln!(
+        "heavy-run: the program runs in its own process group; if this wrapper is stopped, the \
+         run goes on and holds the slot until it ends; see it with cargo xtask heavy-run --status"
+    );
+    let mut child = match own_group(program, args).spawn() {
         Ok(child) => child,
         Err(e) => {
             if let Some(w) = lock.release().warning(dir) {
@@ -489,11 +1212,61 @@ pub fn heavy_run(
             return Err(e).with_context(|| format!("could not start `{program}`"));
         }
     };
+    // The program may run from here on: a panic must keep the slot, which a later run frees on
+    // proof that the work ended. Only the release below, after the wait, removes it.
+    lock.done = true;
+    let pid = child.id();
+    let start = table.start_time(pid).ok().flatten();
+    if let Err(why) = lock.record(Program {
+        pid,
+        start,
+        pgid: pid,
+    }) {
+        eprintln!(
+            "heavy-run: warning: could not record the program in {}: {why}; if this wrapper is \
+             stopped, a person must free the slot",
+            dir.display()
+        );
+    }
     let status = match child.wait() {
         Ok(status) => status,
-        Err(e) => return Err(end_unobserved(lock, program, child.id(), e)),
+        Err(e) => return Err(end_unobserved(lock, program, pid, e)),
     };
-    let release = lock.release();
+    // The program's own end does not show that the work it started ended: a process it left in
+    // its group keeps the slot, and so does a group that could not be read. Only a system with
+    // no reader at all has nothing but the observed end to go by.
+    let release = match table.group_members(pid) {
+        Ok(left) if !left.is_empty() => {
+            lock.keep();
+            Release::StillRunning(left)
+        }
+        Ok(_) => lock.release(),
+        Err(e) if table.has_reader() => {
+            let seen = Seen {
+                holder: lock.line.trim_end().to_owned(),
+                text: None,
+                since: fs::metadata(dir.join(HOLDER_FILE))
+                    .and_then(|m| m.modified())
+                    .ok(),
+                folder: None,
+                verdict: Verdict::Unsure(e.clone()),
+            };
+            let why = format!(
+                "held: its program ended, but its process group could not be read ({e}), so \
+                 the end of its work is not proven"
+            );
+            record_idle(dir, &held_idle(dir, &seen, &why));
+            lock.keep();
+            Release::Unread(e)
+        }
+        Err(e) => {
+            eprintln!(
+                "heavy-run: warning: this system has no process table reader ({e}); the slot is \
+                 released on the program's own end"
+            );
+            lock.release()
+        }
+    };
     if let Some(w) = release.warning(dir) {
         eprintln!("{w}");
     }
@@ -504,12 +1277,13 @@ pub fn heavy_run(
 }
 
 /// The program started as process `pid`, but waiting for it failed with `err`. It may still
-/// run, so the lock is kept and its guard disarmed; a person removes the lock once `pid` is gone.
+/// run, so the lock is kept and its guard disarmed. A later run frees it once its work is proven
+/// ended, which needs the program recorded in the holder line.
 fn end_unobserved(lock: Lock, program: &str, pid: u32, err: std::io::Error) -> anyhow::Error {
     let dir = lock.keep();
     anyhow::Error::new(err).context(format!(
         "`{program}` was started as process {pid}, but its end could not be observed; the lock \
-         {} is kept: remove it by hand once process {pid} is gone",
+         {} is kept: a later run frees it once its work is proven ended",
         dir.display()
     ))
 }
@@ -527,6 +1301,7 @@ fn exit_code(status: ExitStatus) -> i32 {
 mod tests {
     use super::*;
 
+    use std::collections::HashMap;
     use std::sync::mpsc;
     use std::thread;
 
@@ -565,6 +1340,7 @@ mod tests {
             "me",
             None,
             &sh(r#"cat "$1/holder" > "$2""#, &[dir, &seen]),
+            &Fake::alive(),
         )
         .unwrap();
         assert_eq!(
@@ -576,7 +1352,7 @@ mod tests {
         );
         let line = fs::read_to_string(&seen).expect("the program ran and read the holder");
         assert!(
-            line.starts_with(&format!("me pid={} token=", std::process::id())),
+            line.starts_with(&format!("me pid={} start=7 token=", std::process::id())),
             "{line:?}"
         );
         assert!(
@@ -597,6 +1373,7 @@ mod tests {
             "me",
             None,
             &sh(r#"cat "$1/holder" > "$2""#, &[&dirs[1], &seen]),
+            &Fake::alive(),
         )
         .unwrap();
         assert_eq!(
@@ -623,7 +1400,7 @@ mod tests {
     fn releasing_the_first_slot_leaves_a_held_second_slot_untouched() {
         let (_d, dirs) = volume();
         held_by(&dirs[1], "other pid=2 token=y\n");
-        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[])).unwrap();
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &Fake::alive()).unwrap();
         assert_eq!(
             outcome,
             Outcome::Ran {
@@ -648,7 +1425,14 @@ mod tests {
             held_by(dir, line);
         }
         let marker = d.path().join("ran");
-        let outcome = heavy_run(&dirs, "me", None, &sh(r#"touch "$1""#, &[&marker])).unwrap();
+        let outcome = heavy_run(
+            &dirs,
+            "me",
+            None,
+            &sh(r#"touch "$1""#, &[&marker]),
+            &Fake::alive(),
+        )
+        .unwrap();
         assert_eq!(
             outcome,
             Outcome::Refused {
@@ -669,7 +1453,7 @@ mod tests {
     #[test]
     fn a_failing_program_gives_its_code_and_the_lock_is_released() {
         let (_d, dirs) = volume();
-        let outcome = heavy_run(&dirs, "me", None, &sh("exit 3", &[])).unwrap();
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 3", &[]), &Fake::alive()).unwrap();
         assert_eq!(
             outcome,
             Outcome::Ran {
@@ -684,8 +1468,12 @@ mod tests {
     fn a_holder_rewritten_by_someone_else_is_left_in_place_and_reported() {
         let (_d, dirs) = volume();
         let dir = &dirs[0];
-        let script = r#"printf 'someone else\n' > "$1/holder""#;
-        let outcome = heavy_run(&dirs, "me", None, &sh(script, &[dir])).unwrap();
+        // The program waits, a bounded time, until the run recorded it, so its write is the
+        // last one and the release finds it.
+        let script = r#"i=0
+until grep -q program= "$1/holder" || [ "$i" -ge 1000 ]; do i=$((i + 1)); sleep 0.01; done
+printf 'someone else\n' > "$1/holder""#;
+        let outcome = heavy_run(&dirs, "me", None, &sh(script, &[dir]), &Fake::alive()).unwrap();
         let release = Release::NotOurs("someone else\n".into());
         let warning = release.warning(dir).unwrap();
         assert!(warning.contains("someone else"), "{warning}");
@@ -701,7 +1489,7 @@ mod tests {
     fn a_program_that_cannot_start_is_an_error_and_the_lock_is_released() {
         let (d, dirs) = volume();
         let missing = d.path().join("no-such-program").display().to_string();
-        let err = heavy_run(&dirs, "me", None, &[missing]).unwrap_err();
+        let err = heavy_run(&dirs, "me", None, &[missing], &Fake::alive()).unwrap_err();
         assert!(format!("{err:#}").contains("could not start"), "{err:#}");
         assert!(!dirs[0].exists(), "the lock is released");
     }
@@ -710,7 +1498,7 @@ mod tests {
     fn an_unobserved_end_keeps_the_lock_and_names_the_process() {
         let (_d, dirs) = volume();
         let dir = &dirs[0];
-        let lock = take(dir, "me").unwrap().expect("the lock was free");
+        let lock = take(dir, "me", Some(7)).unwrap().expect("a free lock");
         let wait_error = std::io::Error::other("made-up wait error");
         let err = end_unobserved(lock, "prog", 4242, wait_error);
         let text = format!("{err:#}");
@@ -718,7 +1506,7 @@ mod tests {
             "`prog` was started as process 4242",
             "its end could not be observed",
             "is kept",
-            "once process 4242 is gone",
+            "once its work is proven ended",
             "made-up wait error",
         ] {
             assert!(text.contains(part), "{part:?} missing from {text}");
@@ -843,15 +1631,19 @@ mod tests {
     fn status_names_a_free_and_a_held_lock_and_removes_nothing() {
         let (_d, dirs) = volume();
         let dir = &dirs[0];
-        assert_eq!(status(dir), format!("free: {}", dir.display()));
+        let table = Fake::alive();
+        assert_eq!(status(dir, &table), format!("free: {}", dir.display()));
         fs::create_dir(dir).unwrap();
         assert_eq!(
-            status(dir),
-            format!("held: {} by no holder file", dir.display())
+            status(dir, &table),
+            format!(
+                "held: {} by no holder file (unsure: {NO_HOLDER}; it stays held)",
+                dir.display()
+            )
         );
         fs::write(dir.join(HOLDER_FILE), "other pid=1 token=x\n").unwrap();
         assert_eq!(
-            status(dir),
+            status(dir, &table),
             format!("held: {} by other pid=1 token=x", dir.display())
         );
         assert!(dir.join(HOLDER_FILE).is_file(), "status removed nothing");
@@ -860,13 +1652,14 @@ mod tests {
     #[test]
     fn statuses_name_every_slot_in_order_and_remove_nothing() {
         let (_d, dirs) = volume();
+        let table = Fake::alive();
         assert_eq!(
-            statuses(&dirs),
+            statuses(&dirs, &table),
             format!("free: {}\nfree: {}", dirs[0].display(), dirs[1].display())
         );
         held_by(&dirs[1], "other pid=2 token=y\n");
         assert_eq!(
-            statuses(&dirs),
+            statuses(&dirs, &table),
             format!(
                 "free: {}\nheld: {} by other pid=2 token=y",
                 dirs[0].display(),
@@ -875,7 +1668,7 @@ mod tests {
         );
         held_by(&dirs[0], "other pid=1 token=x\n");
         assert_eq!(
-            statuses(&dirs),
+            statuses(&dirs, &table),
             format!(
                 "held: {} by other pid=1 token=x\nheld: {} by other pid=2 token=y",
                 dirs[0].display(),
@@ -916,7 +1709,14 @@ mod tests {
         let pause: &mut dyn FnMut() = &mut pause_fn;
         let marker = d.path().join("ran");
         let script = r#"cat "$1/holder" > "$2""#;
-        let outcome = heavy_run(&dirs, "me", Some(pause), &sh(script, &[dir, &marker])).unwrap();
+        let outcome = heavy_run(
+            &dirs,
+            "me",
+            Some(pause),
+            &sh(script, &[dir, &marker]),
+            &Fake::alive(),
+        )
+        .unwrap();
         helper.join().unwrap();
         assert!(pauses >= 1, "the run waited");
         assert_eq!(
@@ -976,5 +1776,728 @@ mod tests {
         assert!(parse_args(&args(&["--holder", "--wait", "--", "cargo"])).is_err());
         assert!(parse_args(&args(&["--status", "--holder", "me"])).is_err());
         assert!(parse_args(&args(&["--status", "--", "cargo"])).is_err());
+    }
+    /// A process table the test writes. A pid absent from `starts` is gone, a group absent from
+    /// `groups` has the members in `lingering`, and `broken` makes every read fail.
+    #[derive(Default)]
+    struct Fake {
+        starts: HashMap<u32, u64>,
+        groups: HashMap<u32, Vec<u32>>,
+        /// Members every group absent from `groups` reads as having.
+        lingering: Vec<u32>,
+        broken: bool,
+        /// The system has no reader: every group read fails and `has_reader` says so.
+        no_reader: bool,
+    }
+
+    impl Fake {
+        /// This process and the pids 1 and 2 live, each started at 7.
+        fn alive() -> Fake {
+            let mut fake = Fake::default();
+            for pid in [std::process::id(), 1, 2] {
+                fake.starts.insert(pid, 7);
+            }
+            fake
+        }
+    }
+
+    impl ProcTable for Fake {
+        fn start_time(&self, pid: u32) -> Result<Option<u64>, String> {
+            if self.broken {
+                return Err("made-up table error".to_owned());
+            }
+            Ok(self.starts.get(&pid).copied())
+        }
+
+        fn has_reader(&self) -> bool {
+            !self.no_reader
+        }
+
+        fn group_members(&self, pgid: u32) -> Result<Vec<u32>, String> {
+            if self.broken || self.no_reader {
+                return Err("made-up table error".to_owned());
+            }
+            Ok(self
+                .groups
+                .get(&pgid)
+                .cloned()
+                .unwrap_or_else(|| self.lingering.clone()))
+        }
+    }
+
+    /// The wrapper of a made-up hold; no real process has this pid.
+    const WRAPPER: u32 = 4_000_001;
+
+    /// The program of a made-up hold; no real process has this pid.
+    const PROGRAM: u32 = 4_000_002;
+
+    /// A hold in this tool's format whose wrapper started at 5, with its program, started at 6,
+    /// recorded or not.
+    fn hold(program: bool) -> String {
+        HolderLine {
+            name: "gone".to_owned(),
+            wrapper: WRAPPER,
+            wrapper_start: Some(5),
+            token: 0xabc,
+            program: program.then_some(Program {
+                pid: PROGRAM,
+                start: Some(6),
+                pgid: PROGRAM,
+            }),
+        }
+        .to_string()
+    }
+
+    /// Both slots held by `lines`, in slot order.
+    fn held_slots(lines: [&str; 2]) -> (tempfile::TempDir, Vec<PathBuf>) {
+        let (d, dirs) = volume();
+        for (dir, line) in dirs.iter().zip(lines) {
+            held_by(dir, line);
+        }
+        (d, dirs)
+    }
+
+    /// Runs under `table` and asserts the run was refused, nothing ran and each slot still holds
+    /// only its line of `lines`.
+    fn assert_refused(d: &tempfile::TempDir, dirs: &[PathBuf], lines: [&str; 2], table: &Fake) {
+        let marker = d.path().join("ran");
+        let outcome = heavy_run(dirs, "me", None, &sh(r#"touch "$1""#, &[&marker]), table).unwrap();
+        let holders = lines.iter().map(|l| l.trim_end().to_owned()).collect();
+        assert_eq!(outcome, Outcome::Refused { holders });
+        assert!(!marker.exists(), "the program never ran");
+        for (dir, line) in dirs.iter().zip(lines) {
+            assert_eq!(fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), line);
+            assert_eq!(
+                fs::read_dir(dir).unwrap().count(),
+                1,
+                "only the holder file"
+            );
+        }
+    }
+
+    /// The lines of the audit file in the lock root `d`; none when it was never written.
+    fn records(d: &tempfile::TempDir) -> Vec<String> {
+        match fs::read_to_string(d.path().join(AUDIT_FILE)) {
+            Ok(text) => text.lines().map(str::to_owned).collect(),
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => panic!("the audit file cannot be read: {e}"),
+        }
+    }
+
+    #[test]
+    fn an_ended_hold_is_freed_recorded_and_then_taken() {
+        let line = hold(true);
+        let (d, dirs) = held_slots([line.as_str(), "other pid=1 token=x\n"]);
+        let seen = d.path().join("seen");
+        let outcome = heavy_run(
+            &dirs,
+            "me",
+            None,
+            &sh(r#"cat "$1/holder" > "$2""#, &[&dirs[0], &seen]),
+            &Fake::alive(),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        let ran = fs::read_to_string(&seen).expect("the program ran in the freed slot");
+        assert!(ran.starts_with("me pid="), "{ran:?}");
+        let records = records(&d);
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = &records[0];
+        for part in [
+            "held-idle slot=fable-heavy-1.lock holder=",
+            line.trim_end(),
+            " since=",
+            " reason=\"freed: ",
+        ] {
+            assert!(record.contains(part), "{part:?} missing from {record}");
+        }
+        assert!(!record.contains("since=unknown"), "{record}");
+        assert!(!dirs[0].exists(), "the run released the slot it took");
+        assert_eq!(
+            fs::read_to_string(dirs[1].join(HOLDER_FILE)).unwrap(),
+            "other pid=1 token=x\n"
+        );
+    }
+
+    #[test]
+    fn a_gone_wrapper_whose_program_group_has_a_member_stays_held() {
+        let line = hold(true);
+        let lines = [line.as_str(), "other pid=1 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let mut table = Fake::alive();
+        table.groups.insert(PROGRAM, vec![PROGRAM + 1]);
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty());
+    }
+
+    #[test]
+    fn a_hold_whose_wrapper_lives_stays_held() {
+        let line = hold(true);
+        let lines = [line.as_str(), "other pid=1 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let mut table = Fake::alive();
+        table.starts.insert(WRAPPER, 5);
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty());
+    }
+
+    #[test]
+    fn a_program_that_left_its_empty_group_but_still_runs_stays_held() {
+        let line = hold(true);
+        let lines = [line.as_str(), "other pid=1 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let mut table = Fake::alive();
+        table.starts.insert(PROGRAM, 6);
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty());
+    }
+
+    #[test]
+    fn a_reused_wrapper_pid_with_another_start_time_and_an_empty_group_is_freed() {
+        let line = hold(true);
+        let (d, dirs) = held_slots([line.as_str(), "other pid=1 token=x\n"]);
+        let mut table = Fake::alive();
+        table.starts.insert(WRAPPER, 99);
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        let records = records(&d);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0].contains("reason=\"freed: "), "{}", records[0]);
+        assert!(!dirs[0].exists());
+    }
+
+    #[test]
+    fn an_old_format_line_whose_process_is_gone_stays_held_and_is_recorded_once_per_refusal() {
+        let lines = [
+            "old pid=4000001 token=x\n",
+            "orch run=r3 pid=4000002 token=y\n",
+        ];
+        let (d, dirs) = held_slots(lines);
+        let table = Fake::alive();
+        assert_refused(&d, &dirs, lines, &table);
+        let first = records(&d);
+        assert_eq!(first.len(), 2, "one record per slot: {first:?}");
+        for (record, slot) in first.iter().zip(LOCK_DIRS) {
+            for part in [
+                format!("held-idle slot={slot} holder="),
+                "not in this tool's current format".to_owned(),
+                "a person must free it".to_owned(),
+            ] {
+                assert!(record.contains(&part), "{part:?} missing from {record}");
+            }
+        }
+        assert_refused(&d, &dirs, lines, &table);
+        assert_eq!(records(&d).len(), 4, "each refusal records each slot");
+    }
+
+    #[test]
+    fn a_wait_records_a_hold_with_no_work_once() {
+        let lines = ["old pid=4000001 token=x\n", "other pid=1 token=y\n"];
+        let (d, dirs) = held_slots(lines);
+        let second = dirs[1].clone();
+        let mut pauses = 0;
+        let mut pause_fn = || {
+            pauses += 1;
+            if pauses == 3 {
+                fs::remove_file(second.join(HOLDER_FILE)).unwrap();
+                fs::remove_dir(&second).unwrap();
+            }
+        };
+        let pause: &mut dyn FnMut() = &mut pause_fn;
+        let outcome =
+            heavy_run(&dirs, "me", Some(pause), &sh("exit 0", &[]), &Fake::alive()).unwrap();
+        assert_eq!(pauses, 3, "the run waited until the second slot was freed");
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert_eq!(records(&d).len(), 1, "one record in the whole wait");
+        assert_eq!(
+            fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(),
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn an_old_format_line_whose_process_lives_stays_held_with_no_record() {
+        let lines = ["other pid=1 token=x\n", "other pid=2 token=y\n"];
+        let (d, dirs) = held_slots(lines);
+        assert_refused(&d, &dirs, lines, &Fake::alive());
+        assert!(records(&d).is_empty());
+    }
+
+    #[test]
+    fn a_line_whose_program_was_not_recorded_stays_held_when_its_wrapper_is_gone() {
+        let line = hold(false);
+        let lines = [line.as_str(), "other pid=1 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let table = Fake::alive();
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty(), "its program may still run");
+        let shown = status(&dirs[0], &table);
+        assert!(shown.contains(" (unsure: "), "{shown}");
+        assert!(shown.contains("never recorded its program"), "{shown}");
+    }
+
+    #[test]
+    fn a_process_table_error_keeps_every_hold_with_no_record() {
+        let line = hold(true);
+        let lines = [line.as_str(), "old pid=4000001 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let table = Fake {
+            broken: true,
+            ..Fake::default()
+        };
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty());
+        let shown = statuses(&dirs, &table);
+        let note = " (unsure: the process table could not be read: made-up table error; it stays \
+                    held)";
+        assert_eq!(shown.matches(note).count(), 2, "{shown}");
+    }
+
+    #[test]
+    fn a_line_whose_group_is_not_its_programs_stays_held() {
+        let line = hold(true).replace(&format!("pgid={PROGRAM}"), "pgid=4000003");
+        assert!(HolderLine::parse(&line).is_some(), "{line}");
+        let lines = [line.as_str(), "other pid=1 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let table = Fake::alive();
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty());
+        let shown = status(&dirs[0], &table);
+        assert!(shown.contains(" (unsure: "), "{shown}");
+        assert!(shown.contains("not the group of its program"), "{shown}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_slot_would_be_is_held_and_nothing_behind_it_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let behind = d.path().join("elsewhere");
+        fs::create_dir(&behind).unwrap();
+        let line = hold(true);
+        fs::write(behind.join(HOLDER_FILE), &line).unwrap();
+        let dirs = vec![d.path().join(LOCK_DIRS[0])];
+        std::os::unix::fs::symlink(&behind, &dirs[0]).unwrap();
+        let table = Fake::alive();
+        assert_eq!(
+            judge(&line, &table),
+            Verdict::Ended,
+            "the line alone is ended"
+        );
+        let marker = d.path().join("ran");
+        let outcome =
+            heavy_run(&dirs, "me", None, &sh(r#"touch "$1""#, &[&marker]), &table).unwrap();
+        assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
+        assert!(!marker.exists(), "nothing ran");
+        assert_eq!(fs::read_to_string(behind.join(HOLDER_FILE)).unwrap(), line);
+        assert_eq!(fs::read_dir(&behind).unwrap().count(), 1);
+        assert!(records(&d).is_empty());
+        let shown = status(&dirs[0], &table);
+        assert!(shown.contains("not a folder of its own"), "{shown}");
+    }
+
+    #[test]
+    fn a_free_of_another_folder_than_the_one_read_removes_nothing() {
+        let (_d, dirs) = volume();
+        let line = hold(true);
+        held_by(&dirs[0], &line);
+        held_by(&dirs[1], &line);
+        let other = folder_id(&dirs[1]).unwrap();
+        assert_eq!(free(&dirs[0], &line, other), Freed::Changed);
+        assert_eq!(fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(), line);
+        assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_program_that_ends_with_its_group_still_live_keeps_its_slot() {
+        let (_d, dirs) = volume();
+        let table = Fake {
+            lingering: vec![4_000_009],
+            ..Fake::alive()
+        };
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::StillRunning(vec![4_000_009])
+            }
+        );
+        let kept = fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
+        let line = HolderLine::parse(&kept).expect("the kept line is in this tool's format");
+        assert!(line.program.is_some(), "{kept}");
+        let warning = outcome_warning(&dirs[0], &[4_000_009]);
+        assert!(warning.contains("stays held"), "{warning}");
+    }
+
+    /// A table that reads pids but fails every group read, as a reader in trouble does.
+    struct GroupsUnread(Fake);
+
+    impl ProcTable for GroupsUnread {
+        fn start_time(&self, pid: u32) -> Result<Option<u64>, String> {
+            self.0.start_time(pid)
+        }
+
+        fn group_members(&self, _pgid: u32) -> Result<Vec<u32>, String> {
+            Err("made-up group error".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_program_whose_group_cannot_be_read_keeps_its_slot_and_is_recorded() {
+        let (d, dirs) = volume();
+        let table = GroupsUnread(Fake::alive());
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Unread("made-up group error".to_owned())
+            }
+        );
+        let kept = fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
+        assert!(HolderLine::parse(&kept).is_some(), "{kept}");
+        let records = records(&d);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0].contains("made-up group error"), "{records:?}");
+        assert!(records[0].contains("not proven"), "{records:?}");
+    }
+
+    #[test]
+    fn a_program_whose_group_reads_empty_releases_its_slot() {
+        let (d, dirs) = volume();
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &Fake::alive()).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert!(!dirs[0].exists());
+        assert!(records(&d).is_empty());
+    }
+
+    #[test]
+    fn a_system_with_no_reader_releases_on_the_programs_own_end() {
+        let (d, dirs) = volume();
+        let table = Fake {
+            no_reader: true,
+            ..Fake::alive()
+        };
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert!(!dirs[0].exists());
+        assert!(records(&d).is_empty());
+    }
+
+    /// The warning a run prints for a slot kept because `pids` of its group still run.
+    fn outcome_warning(dir: &Path, pids: &[u32]) -> String {
+        Release::StillRunning(pids.to_vec())
+            .warning(dir)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_hold_that_changed_after_the_read_is_not_removed() {
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        held_by(dir, "new holder\n");
+        assert_eq!(
+            free(dir, &hold(true), folder_id(dir).unwrap()),
+            Freed::Changed
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+            "new holder\n"
+        );
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            1,
+            "only the holder file"
+        );
+        fs::remove_file(dir.join(HOLDER_FILE)).unwrap();
+        let folder = folder_id(dir).unwrap();
+        assert_eq!(
+            free(dir, "new holder\n", folder),
+            Freed::Changed,
+            "no holder file"
+        );
+        assert!(dir.exists(), "a folder with no holder file is not freed");
+        fs::write(dir.join(HOLDER_FILE), "new holder\n").unwrap();
+        assert_eq!(free(dir, "new holder\n", folder), Freed::Removed);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_ended_hold_whose_folder_holds_more_keeps_its_holder_file() {
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        let line = hold(true);
+        held_by(dir, &line);
+        fs::write(dir.join("holder.tmp-1"), "left by a killed run\n").unwrap();
+        let folder = folder_id(dir).unwrap();
+        let Freed::Failed(why) = free(dir, &line, folder) else {
+            panic!("a folder that holds more is not freed");
+        };
+        assert!(why.contains("holder.tmp-1"), "{why}");
+        assert_eq!(fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), line);
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            2,
+            "nothing else was added"
+        );
+        fs::remove_file(dir.join("holder.tmp-1")).unwrap();
+        assert_eq!(free(dir, &line, folder), Freed::Removed);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_held_idle_line_quotes_at_most_a_kib_of_its_holder() {
+        let (_d, dirs) = volume();
+        let seen = Seen {
+            holder: "é".repeat(QUOTED),
+            text: None,
+            since: None,
+            folder: None,
+            verdict: Verdict::Unsure(String::new()),
+        };
+        let line = held_idle(&dirs[0], &seen, "why");
+        assert!(line.len() < QUOTED + 200, "{}", line.len());
+        assert!(line.contains(" since=unknown reason=\"why\"\n"), "{line}");
+        assert_eq!(cut("abc", 2), "ab");
+        assert_eq!(cut("é", 1), "");
+    }
+
+    #[test]
+    fn a_holder_file_put_back_never_replaces_one_written_meanwhile() {
+        let d = tempfile::tempdir().unwrap();
+        let aside = d.path().join("holder.freeing-1");
+        let holder = d.path().join(HOLDER_FILE);
+        fs::write(&aside, "older\n").unwrap();
+        fs::write(&holder, "newer\n").unwrap();
+        assert_eq!(put_back(&aside, &holder), Freed::Changed);
+        assert_eq!(fs::read_to_string(&holder).unwrap(), "newer\n");
+        assert!(!aside.exists());
+        fs::write(&aside, "older\n").unwrap();
+        fs::remove_file(&holder).unwrap();
+        assert_eq!(put_back(&aside, &holder), Freed::Changed);
+        assert_eq!(fs::read_to_string(&holder).unwrap(), "older\n");
+        assert!(!aside.exists());
+    }
+
+    #[test]
+    fn a_holder_line_round_trips_through_its_parser() {
+        let lines = [
+            HolderLine {
+                name: "me".to_owned(),
+                wrapper: 12,
+                wrapper_start: Some(1_700_000_000_000_000),
+                token: 0xdead_beef,
+                program: None,
+            },
+            HolderLine {
+                name: "a name pid=3 with spaces".to_owned(),
+                wrapper: 12,
+                wrapper_start: None,
+                token: u64::MAX,
+                program: Some(Program {
+                    pid: 13,
+                    start: None,
+                    pgid: 13,
+                }),
+            },
+            HolderLine {
+                name: "fable2".to_owned(),
+                wrapper: 99_999,
+                wrapper_start: Some(5),
+                token: 0,
+                program: Some(Program {
+                    pid: 100_000,
+                    start: Some(6),
+                    pgid: 100_000,
+                }),
+            },
+        ];
+        for line in lines {
+            let text = line.to_string();
+            assert!(
+                text.ends_with('\n') && text.lines().count() == 1,
+                "{text:?}"
+            );
+            assert_eq!(HolderLine::parse(&text), Some(line), "{text:?}");
+        }
+        for text in [
+            "",
+            "other pid=1 token=x\n",
+            "orch run=r3 pid=5 token=0000000000000001\n",
+            "me pid=12 start=5 token=0000000000000abc program=none",
+            "me pid=12 start=5 token=0000000000000ABC program=none\n",
+            "me pid=+12 start=5 token=0000000000000abc program=none\n",
+            "me pid=0 start=5 token=0000000000000abc program=none\n",
+            "pid=12 start=5 token=0000000000000abc program=none\n",
+            "-me pid=12 start=5 token=0000000000000abc program=none\n",
+            "me pid=12 start=5 token=0000000000000abc program=13 program-start=6\n",
+            "me pid=12 start=5 token=0000000000000abc program=none\nme\n",
+        ] {
+            assert_eq!(HolderLine::parse(text), None, "{text:?}");
+        }
+        assert_eq!(old_format_pid("orch run=r3 pid=5 token=x\n"), Some(5));
+        assert_eq!(old_format_pid("first\n"), None);
+    }
+
+    #[test]
+    fn the_audit_file_stays_under_its_limit_and_keeps_the_newest_whole_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(AUDIT_FILE);
+        for n in 0..40 {
+            let line = format!("line {n:02}\n");
+            append_audit(&path, &line, 64).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.len() <= 64, "{text:?}");
+            assert!(text.ends_with(&line), "{text:?}");
+            assert!(text.starts_with("line "), "only whole lines: {text:?}");
+        }
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+    }
+
+    #[test]
+    fn recording_the_program_rewrites_the_line_the_release_compares() {
+        let (_d, dirs) = volume();
+        let dir = &dirs[0];
+        let mut lock = take(dir, "me", Some(7)).unwrap().expect("a free lock");
+        let program = Program {
+            pid: 4242,
+            start: Some(9),
+            pgid: 4242,
+        };
+        lock.record(program).unwrap();
+        let line = fs::read_to_string(dir.join(HOLDER_FILE)).unwrap();
+        assert_eq!(line, lock.line);
+        assert_eq!(
+            HolderLine::parse(&line).and_then(|h| h.program),
+            Some(program)
+        );
+        assert_eq!(
+            fs::read_dir(dir).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+        fs::write(dir.join(HOLDER_FILE), "someone else\n").unwrap();
+        assert!(lock.record(program).is_err(), "a changed line is kept");
+        assert_eq!(
+            fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+            "someone else\n"
+        );
+        fs::write(dir.join(HOLDER_FILE), &line).unwrap();
+        assert_eq!(lock.release(), Release::Released);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn status_shows_each_verdict_and_frees_nothing() {
+        let ended = hold(true);
+        let unrecorded = hold(false);
+        let (_d, dirs) = held_slots([ended.as_str(), unrecorded.as_str()]);
+        let shown = statuses(&dirs, &Fake::alive());
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(
+            lines[0],
+            format!(
+                "held: {} by {}{ENDED_NOTE}",
+                dirs[0].display(),
+                ended.trim_end()
+            )
+        );
+        let unsure = format!(
+            "held: {} by {} (unsure: ",
+            dirs[1].display(),
+            unrecorded.trim_end()
+        );
+        assert!(lines[1].starts_with(&unsure), "{}", lines[1]);
+        assert!(lines[1].ends_with("; it stays held)"), "{}", lines[1]);
+        for dir in &dirs {
+            assert!(dir.join(HOLDER_FILE).is_file(), "status freed nothing");
+        }
+        fs::write(dirs[1].join(HOLDER_FILE), "old pid=4000001 token=x\n").unwrap();
+        let shown = status(&dirs[1], &Fake::alive());
+        assert!(shown.ends_with("; a person must free it)"), "{shown}");
+        assert!(shown.contains(" (idle: "), "{shown}");
+        let mut live = Fake::alive();
+        live.starts.insert(WRAPPER, 5);
+        assert_eq!(
+            status(&dirs[0], &live),
+            format!("held: {} by {}", dirs[0].display(), ended.trim_end()),
+            "a hold in use reads as before"
+        );
+    }
+
+    #[test]
+    fn the_program_reads_an_empty_stdin() {
+        let (_d, dirs) = volume();
+        let script = "read line && exit 9; exit 0";
+        let outcome = heavy_run(&dirs, "me", None, &sh(script, &[]), &Fake::alive()).unwrap();
+        assert!(
+            matches!(outcome, Outcome::Ran { code: 0, .. }),
+            "a read of stdin ends at once with nothing read: {outcome:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_program_runs_in_its_own_process_group() {
+        let table = RealProcTable;
+        let mut command = own_group("sh", &["-c".to_owned(), "read line".to_owned()]);
+        let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let members = table.group_members(pid);
+        let start = table.start_time(pid);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        let members = members.unwrap();
+        assert!(members.contains(&pid), "{members:?}");
+        assert!(!members.contains(&std::process::id()), "{members:?}");
+        assert!(matches!(start, Ok(Some(_))), "{start:?}");
+        assert!(
+            matches!(table.start_time(std::process::id()), Ok(Some(_))),
+            "this process has a start time"
+        );
+        assert_eq!(
+            table.group_members(pid),
+            Ok(Vec::new()),
+            "the group is empty once its one member ended"
+        );
+        assert_eq!(
+            table.start_time(pid),
+            Ok(None),
+            "a reaped program reads as gone"
+        );
     }
 }
