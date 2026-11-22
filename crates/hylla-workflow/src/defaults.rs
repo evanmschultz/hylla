@@ -464,9 +464,10 @@ impl From<SeedError> for ResetError {
     }
 }
 
-/// Every seeded row — language server, harness profile, agent route, composite — whose stored
-/// body is not what this release ships, each with both sides. A row the user removed is not
-/// listed.
+/// Every seeded row — language server, harness profile, agent route, artifact type, language's
+/// unit rules, composite — whose stored body is not what this release ships, each with both
+/// sides. A row the user removed is not listed; for unit rules that means a language removed
+/// whole, while one part removed alone is listed.
 ///
 /// # Errors
 /// A malformed shipped asset, or [`SeedError::Settings`].
