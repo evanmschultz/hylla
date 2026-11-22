@@ -685,7 +685,6 @@ pub const READS: &[(&str, &str)] = &[
     // The shipped-command lock checks recovery registration in both hosts.
     ("app/src-tauri/", "mobile/src-tauri/src/lib.rs"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
-    ("app/src-tauri/", "app/src/app/hooks/useAppCloseGuard.ts"),
     ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
     (
         "app/src-tauri/",

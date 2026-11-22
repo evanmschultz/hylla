@@ -31,7 +31,7 @@ pub struct QuestionLink {
 
 impl QuestionLink {
     /// # Errors
-    /// [`SettingsError::CorruptRow`] for a scheme RFC 3986 §3.1 would refuse:
+    /// [`SettingsError::CorruptRow`] for a scheme RFC 3986 section 3.1 would refuse:
     /// a letter, then letters, digits, `+`, `-` or `.`.
     pub fn new(scheme: impl Into<String>) -> Result<Self, SettingsError> {
         let scheme = scheme.into();
