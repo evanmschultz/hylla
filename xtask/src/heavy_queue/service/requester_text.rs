@@ -2,17 +2,18 @@
 //!
 //! A stored reason reaches a requester only when it is exactly one of the service's fixed texts,
 //! or one of them with the fixed unrecorded-end suffix. A reason built from a fixed head and a
-//! detail (a dispatch denial, a start's doubt, why the scheduler stopped) keeps its detail only
-//! in a record that carries [`TEXTS`]: an older service stored paths there. Every other reason
-//! shows as a fixed text built from the run's state. An ended notice's body is built from the
+//! detail (a dispatch denial, a start's doubt, why the scheduler stopped, what an operator job
+//! waited on past its `max_wait_secs`) keeps its detail only in a record that carries [`TEXTS`]:
+//! an older service stored paths there. Every other reason shows as a fixed text built from the
+//! run's state. An ended notice's body is built from the
 //! run's number, holder, state, exit code and that shown reason, never read from the notices file.
 //! A notice shown to a principal with a grant names the session and card stored with it, which are
 //! its run's submitting session and its grant's card; any other notice names the session and card
 //! of its holder's current assignment.
 
 use super::{
-    ADMISSION_FAILED, CANCELLED, DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START,
-    SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
+    ADMISSION_FAILED, CANCELLED, CANCELLED_QUEUED, DISPATCH_REFUSED, DROPPED, END_UNRECORDED,
+    LOST_START, SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
 };
 use crate::heavy_queue::config::Config;
 use crate::heavy_queue::fixture_runner as fixture;
@@ -26,9 +27,10 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 27] = [
+const FIXED: [&str; 28] = [
     ADMISSION_FAILED,
     CANCELLED,
+    CANCELLED_QUEUED,
     DROPPED,
     END_UNRECORDED,
     LOST_START,
@@ -91,6 +93,7 @@ fn shown(stored: &str, checked: bool) -> Option<String> {
         (DISPATCH_REFUSED, ": "),
         (START_FAILED, "; "),
         (SCHEDULER_DOWN, ": "),
+        (operator_job::JOB_WAITED_TOO_LONG, ": "),
     ];
     for (head, separator) in heads {
         let Some(detail) = stored
@@ -192,6 +195,12 @@ mod tests {
         let doubt = format!("{START_FAILED}; a doubt");
         assert_eq!(shown(&doubt, true), Some(doubt.clone()));
         assert_eq!(shown(&doubt, false).as_deref(), Some(START_FAILED));
+        let gave_up = format!("{}: runs r3 are live", operator_job::JOB_WAITED_TOO_LONG);
+        assert_eq!(shown(&gave_up, true), Some(gave_up.clone()));
+        assert_eq!(
+            shown(&gave_up, false),
+            Some(format!("{}: {DETAIL}", operator_job::JOB_WAITED_TOO_LONG))
+        );
         let stopped = format!("{SCHEDULER_DOWN}: /PATHMARK-9d02/x; {END_UNRECORDED}");
         assert_eq!(
             shown(&stopped, false),

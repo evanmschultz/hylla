@@ -106,7 +106,8 @@ impl Service {
 
     /// Returns when the operator stops the service. At a terminal that is the console's end:
     /// `quit`, or the end of the input; nothing is read after it. An input that is not a
-    /// terminal drives no console, so its end is the stop.
+    /// terminal drives no console, so its end is the stop. An input that cannot be read is an
+    /// error, so `heavy serve` exits non-zero.
     pub(crate) fn until_stopped(
         &self,
         mut input: impl BufRead,
@@ -121,7 +122,7 @@ impl Service {
     }
 
     /// The console on `input`, answering on `output`; off when `terminal` says `input` is not a
-    /// terminal.
+    /// terminal. A read of the next command that fails ends it with that error, audited.
     pub(crate) fn console(
         &self,
         mut input: impl BufRead,
@@ -144,7 +145,13 @@ impl Service {
             let line = match protocol::read_line(&mut input) {
                 Ok(Some(line)) => line,
                 Ok(None) => break "the input ended".to_string(),
-                Err(e) => break format!("reading the input failed: {e}"),
+                Err(e) => {
+                    let reason = format!("reading the input failed: {e}");
+                    shared
+                        .audit
+                        .write("console-off", json!({ "reason": reason }));
+                    return Err(e);
+                }
             };
             let words: Vec<&str> = line.split_whitespace().collect();
             match words.as_slice() {

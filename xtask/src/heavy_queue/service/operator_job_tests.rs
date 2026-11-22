@@ -16,10 +16,17 @@
 //! slot claim, or while its floor does not hold; it
 //! shows queued with its fixed text in list and wait, refuses a second request, and is cancelled
 //! by `clear-job`, by the scheduler's stop and by a restart; nothing starts once a stop has begun.
+//! A strict job behind a run that never ends, and a beside job behind its floor, is cancelled once
+//! its `max_wait_secs` pass, and ordinary admission reopens; its requester cannot cancel it. A
+//! strict job behind a run a restart found alive starts once the console frees that run, and with
+//! no console act gives up at its `max_wait_secs`. A hold a restart keeps is written on its run's
+//! record, so no sweep removes it; once its operator and its job have left the config it stays
+//! strict and lifts only on the operator's word, whatever its group shows.
 //! A beside job starts while an ordinary run is live and lets ordinary runs go on beside it; only
 //! its standing marker holds them, while it runs, after its end and after a restart, and a hold it
-//! keeps for another reason still refuses its next request. No request can make a job beside, and
-//! a job started strict holds strictly after a restart whose config made it beside.
+//! keeps for another reason still refuses its next request. When its marker is the gate's, sessions
+//! see its own text. No request can make a job beside, and a job started strict holds strictly
+//! after a restart whose config made it beside.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -29,9 +36,9 @@ use super::reconcile_tests::console;
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::operator_job::{
-    ENDED_BY_EXIT_AND_MARKER, Form, JOB_BUSY, JOB_CLEARED, JOB_MARKER_HOLDS, JOB_NOT_STARTED,
-    JOB_RUNS, JOB_WAITS, JOB_WAITS_BESIDE, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob,
-    Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, Spawned,
+    DEFAULT_MAX_WAIT_SECS, ENDED_BY_EXIT_AND_MARKER, Form, JOB_BUSY, JOB_CLEARED, JOB_MARKER_HOLDS,
+    JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE, MARKER_STANDS,
+    NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, Spawned,
 };
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -131,6 +138,7 @@ fn harness_job(
             marker: marker.then(|| root.join("job-marker")),
             marker_wait_secs: 1,
             max_secs: None,
+            max_wait_secs: DEFAULT_MAX_WAIT_SECS,
             floor_volume: None,
             floor_gib: None,
             requesters: vec![ORCH.into()],
@@ -454,6 +462,16 @@ fn a_restart_keeps_the_hold_while_the_marker_stands() {
         Reply::End { code: Some(0), .. }
     ));
     h.restart();
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let way = format!(
+        "remove its marker {} by hand",
+        root(&h).join("job-marker").display()
+    );
+    assert!(
+        started[0].contains(&way) && !started[0].contains("attest"),
+        "every clear is refused while the marker stands: {started:?}"
+    );
     let run = h.submit("ada", "k1");
     until("the job's hold", || held_by_the_job(&h));
     let leftover = audit_lines(&h, "operator-job-leftover");
@@ -509,6 +527,55 @@ fn a_restart_keeps_the_hold_of_a_live_job_whose_operator_left_the_config() {
     until("the job's hold", || held_by_the_job(&h));
     assert!(h.runner.starts().is_empty());
     fs::write(root(&h).join("go"), "").unwrap();
+    attested_once_its_group_is_empty(&h, job);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+/// Waits for job `job`'s recorded group to read empty, then shows that the hold of a job whose
+/// marker is not known still refuses a clear on its evidence and holds every run, and lifts it on
+/// the operator's word.
+fn attested_once_its_group_is_empty(h: &Harness, job: RunId) {
+    let pgid = meta(h, job).pgid.unwrap();
+    until("the job's group's end", || {
+        crate::heavy_queue::command_runner::group_is_empty(pgid) == Some(true)
+    });
+    let out = console(h, &format!("clear-job {job}\n{job}\n"));
+    assert!(out.contains("its marker is not known"), "{out}");
+    assert!(job_holds(h) && h.runner.starts().is_empty());
+    let out = console(h, &format!("clear-job {job} attest\n{job}\n"));
+    assert!(out.contains("cleared on your word"), "{out}");
+}
+
+#[test]
+fn a_kept_hold_of_a_job_that_left_the_config_never_lifts_on_its_group_alone() {
+    let mut h = harness(leaves_its_marker, true);
+    let (job, _) = start(&h, "k1");
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(0), .. }
+    ));
+    thread_ended(&h);
+    h.config.operators.clear();
+    h.config.operator_jobs.clear();
+    h.restart();
+    let leftover = audit_lines(&h, "operator-job-leftover");
+    assert_eq!(leftover.len(), 1, "{leftover:?}");
+    assert_eq!(leftover[0]["held"], true);
+    assert_eq!(leftover[0]["freed"], false);
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        started[0].contains(&format!("clear-job {job} attest")),
+        "{started:?}"
+    );
+    let run = h.submit("ada", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    // The job's program was reaped before the restart, so its group reads empty; with the job
+    // gone nothing names the marker it left, so neither is evidence now.
+    fs::remove_file(root(&h).join("job-marker")).unwrap();
+    attested_once_its_group_is_empty(&h, job);
     assert_eq!(h.wait_starts(1), vec![run]);
     assert!(meta(&h, job).lock_released_at.is_some());
     h.runner.finish(run);
@@ -582,7 +649,8 @@ fn exits_0_at_a_stop(root: &Path) -> Vec<String> {
     ))
 }
 
-/// Whether an operator job holds admission now.
+/// Whether the service keeps an operator job now: one that waits, runs or keeps its hold. For a
+/// beside job this is not whether ordinary admission is held.
 fn job_holds(h: &Harness) -> bool {
     h.service.as_ref().unwrap().shared.lock().operator.is_some()
 }
@@ -773,7 +841,18 @@ fn reconcile_refuses_a_job_a_restart_found_in_either_form() {
         );
     }
     let service = h.service.as_ref().unwrap();
-    assert!(service.leftover_lines().is_empty(), "a job keeps no slot");
+    let started = service.leftover_lines();
+    assert_eq!(
+        started.len(),
+        1,
+        "a job keeps no slot, only its hold: {started:?}"
+    );
+    assert!(
+        started[0].contains("a restart kept an operator job's hold: operator job gate")
+            && started[0].contains(&format!("clear-job {job} attest"))
+            && !started[0].contains("slot"),
+        "{started:?}"
+    );
     assert!(meta(&h, job).lock_released_at.is_none());
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
     assert!(job_holds(&h));
@@ -1158,6 +1237,122 @@ fn nothing_starts_once_a_stop_has_begun() {
     assert!(audit_lines(&h, "operator-job-starting").is_empty());
 }
 
+/// The moment on the monotonic clock the operator job that waits to start was accepted at.
+fn pending_accepted(h: &Harness) -> Instant {
+    match active(h) {
+        Some(Active {
+            phase: Phase::Pending { accepted, .. },
+            ..
+        }) => accepted,
+        other => panic!("no job waits to start: {other:?}"),
+    }
+}
+
+/// One look of the scheduler at the job that waits to start, as if `secs` had passed on the
+/// monotonic clock since it was accepted.
+fn look_after(h: &Harness, secs: u64) {
+    let at = pending_accepted(h) + Duration::from_secs(secs);
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.start_pending_job_at(&mut inner, unix_now(), at);
+}
+
+/// The reason of run `id`'s end, which must be a cancel with no code.
+fn cancelled_with(h: &Harness, id: RunId) -> String {
+    match h.wait(ORCH, id) {
+        Reply::End {
+            state: State::Cancelled,
+            code: None,
+            reason: Some(reason),
+            ..
+        } => reason,
+        other => panic!("not a cancelled end: {other:?}"),
+    }
+}
+
+#[test]
+fn a_job_behind_a_run_that_never_ends_is_cancelled_at_its_max_wait_and_admission_reopens() {
+    let h = harness(exits_3, false);
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    let job = accepted(&h, "k1");
+    let second = h.submit("bo", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    look_after(&h, DEFAULT_MAX_WAIT_SECS - 1);
+    assert!(
+        job_waits(&h),
+        "a second short of the limit, the job still waits"
+    );
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    look_after(&h, DEFAULT_MAX_WAIT_SECS);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(&format!("{JOB_WAITED_TOO_LONG}: ")),
+        "{reason}"
+    );
+    assert!(reason.contains(&run.to_string()), "{reason}");
+    assert_eq!(h.wait_starts(2), vec![run, second]);
+    assert_eq!(starts(&root(&h)), 0);
+    assert_eq!(meta(&h, job).state, State::Cancelled);
+    assert!(meta(&h, job).lock_released_at.is_some());
+    let expired = audit_lines(&h, "operator-job-wait-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["max_wait_secs"], DEFAULT_MAX_WAIT_SECS);
+    let cancelled = audit_lines(&h, "operator-job-cancelled");
+    assert_eq!(cancelled.len(), 1, "{cancelled:?}");
+    assert_eq!(cancelled[0]["by"], "max-wait");
+    assert_eq!(h.ended_notices(ORCH, job), 1);
+    h.runner.finish(run);
+    h.runner.finish(second);
+}
+
+#[test]
+fn a_beside_job_that_waits_on_its_floor_is_cancelled_at_its_own_max_wait() {
+    let h = harness_job(exits_3, true, |root, job| {
+        job.beside = true;
+        job.floor_volume = Some(root.to_path_buf());
+        job.floor_gib = Some(u64::MAX);
+        job.max_wait_secs = 3600;
+    });
+    let job = accepted(&h, "k1");
+    look_after(&h, 3599);
+    assert!(job_waits(&h));
+    look_after(&h, 3600);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(JOB_WAITED_TOO_LONG) && reason.contains("below the job's floor"),
+        "{reason}"
+    );
+    assert_eq!(starts(&root(&h)), 0);
+}
+
+#[test]
+fn the_requester_cannot_cancel_its_operator_job_that_waits() {
+    let h = harness(exits_3, false);
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    let job = accepted(&h, "k1");
+    let op = Op::Cancel {
+        credential: h.creds[ORCH].clone(),
+        holder: ORCH.into(),
+        id: job,
+    };
+    let refused = denial(h.client().call(&op).unwrap());
+    assert_eq!(
+        refused,
+        format!("run {job} is an operator job; only the service's console can cancel it")
+    );
+    assert!(job_waits(&h));
+    assert_eq!(meta(&h, job).state, State::Queued);
+    h.runner.finish(run);
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+}
+
 /// A service whose one operator job is a beside job that runs `argv`, with its marker, as `edit`
 /// changes it further.
 fn beside(argv: impl FnOnce(&Path) -> Vec<String>, edit: impl FnOnce(&mut OperatorJob)) -> Harness {
@@ -1380,4 +1575,206 @@ fn a_job_started_strict_holds_strictly_after_a_restart_whose_config_made_it_besi
     fs::write(root(&h).join("go"), "").unwrap();
     assert_eq!(h.wait_starts(1), vec![run]);
     h.runner.finish(run);
+}
+
+#[test]
+fn a_beside_job_whose_marker_is_the_gate_marker_shows_sessions_its_own_text() {
+    /// What the slots hold with while the gate's marker stands.
+    const GATE_HOLDS: &str = "the gate's marker stands";
+    let h = harness_job(gated, true, |root, job| {
+        job.beside = true;
+        job.marker = Some(root.join("gate-e2e-running"));
+    });
+    assert_eq!(
+        h.config.operator_jobs[JOB].marker.as_ref(),
+        Some(&h.config.gate_marker)
+    );
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    fs::write(&h.config.gate_marker, "").unwrap();
+    h.slots.state.lock().unwrap().hold = Some(GATE_HOLDS.into());
+    let run = h.submit("ada", "k1");
+    until("the marker's hold", || held_by_the_marker(&h, "ada"));
+    let reasons = || -> Vec<Value> {
+        audit_lines(&h, "held")
+            .into_iter()
+            .map(|line| line["reason"].clone())
+            .collect()
+    };
+    until("the held line", || {
+        reasons().iter().any(|reason| *reason == JOB_MARKER_HOLDS)
+    });
+    assert!(h.runner.starts().is_empty());
+    let seen = reasons();
+    assert!(!seen.iter().any(|reason| *reason == GATE_HOLDS), "{seen:?}");
+    h.slots.state.lock().unwrap().hold = None;
+    fs::remove_file(&h.config.gate_marker).unwrap();
+    assert_eq!(h.wait_starts(1), vec![run]);
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_hold_a_restart_keeps_is_written_on_its_record_so_no_sweep_removes_it() {
+    let mut h = harness(gated, false);
+    let job = restarted_while_it_runs(&mut h);
+    let record = meta(&h, job);
+    let why = record.held.as_deref().unwrap_or_default();
+    assert!(
+        why.contains("operator job gate") && why.contains("reads empty"),
+        "{record:?}"
+    );
+    let leftover = audit_lines(&h, "operator-job-leftover");
+    assert_eq!(leftover.len(), 1, "{leftover:?}");
+    assert_eq!(leftover[0]["hold_recorded"], "ok");
+    {
+        let mut inner = h.service.as_ref().unwrap().shared.lock();
+        let a_year_on = unix_now() + 365 * 24 * 3600;
+        let swept = inner.store.sweep(a_year_on, &Limits::default()).unwrap();
+        assert!(!swept.runs.contains(&job), "{swept:?}");
+    }
+    let out = console(&h, &format!("clear-job {job} attest\n{job}\n"));
+    assert!(out.contains("cleared on your word"), "{out}");
+    assert!(!job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    fs::write(root(&h).join("go"), "").unwrap();
+    let pgid = meta(&h, job).pgid.unwrap();
+    until("the job's group's end", || {
+        crate::heavy_queue::command_runner::group_is_empty(pgid) == Some(true)
+    });
+}
+
+#[test]
+fn a_kept_hold_whose_operator_left_the_config_stays_strict_after_a_restart() {
+    let mut h = harness(leaves_its_output_open, false);
+    let (job, _) = start(&h, "k1");
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, OUTPUT_OPEN),
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert!(meta(&h, job).held.is_some());
+    h.config.operators.clear();
+    h.config.operator_jobs.clear();
+    h.restart();
+    let leftover = audit_lines(&h, "operator-job-leftover");
+    assert_eq!(leftover.len(), 1, "{leftover:?}");
+    assert_eq!(leftover[0]["held"], true);
+    assert_eq!(leftover[0]["operator_listed"], false);
+    assert_eq!(leftover[0]["form"], "strict");
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        started[0].contains("a restart kept an operator job's hold")
+            && started[0].contains(&format!("clear-job {job} attest")),
+        "{started:?}"
+    );
+    let run = h.submit("ada", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    assert!(h.runner.starts().is_empty());
+    fs::write(root(&h).join("go"), "").unwrap();
+    attested_once_its_group_is_empty(&h, job);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+/// The child the runner records for ada's run, which the stand-in process table shows alive.
+const LIVE_PID: i32 = 4242;
+const LIVE_START: u64 = 1_800_000_000_000_000;
+
+/// Ada's run started in slot 0 with a recorded child that the stand-in process table shows alive,
+/// in a group that lists it; then the whole service crashed and started again, so the run is lost
+/// and keeps its slot claim.
+fn alive_at_a_restart(h: &mut Harness) -> RunId {
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.insert(LIVE_PID, vec![LIVE_PID]);
+        procs.starts.insert(LIVE_PID, LIVE_START);
+    }
+    *h.runner.spawn.lock().unwrap() = Some((LIVE_PID, LIVE_PID, LIVE_START));
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.restart_after_crash();
+    let recorded = meta(h, a);
+    assert_eq!(recorded.state, State::Lost);
+    assert!(recorded.lock_released_at.is_none(), "{recorded:?}");
+    a
+}
+
+/// After a restart that found ada's run alive, the strict job is asked for and waits, and bo's
+/// run is held behind it. Returns the job's run and bo's.
+fn a_job_waits_behind_a_restart_left_run(h: &Harness, a: RunId) -> (RunId, RunId) {
+    let job = accepted(h, "k1");
+    let b = h.submit("bo", "k1");
+    until("the job's hold", || {
+        h.list_as("bo").hold.as_deref() == Some(JOB_RUNS)
+    });
+    // One look more under the service's lock: the job still waits, and nothing else started.
+    look_after(h, 1);
+    assert!(job_waits(h));
+    assert_eq!(starts(&root(h)), 0);
+    assert_eq!(h.runner.starts(), vec![a]);
+    let detail = active(h).unwrap().detail();
+    assert!(detail.contains(&a.to_string()), "{detail}");
+    (job, b)
+}
+
+#[test]
+fn a_strict_job_behind_a_run_a_restart_found_alive_starts_once_the_console_frees_that_run() {
+    let mut h = harness(exits_3, false);
+    let a = alive_at_a_restart(&mut h);
+    let (job, b) = a_job_waits_behind_a_restart_left_run(&h, a);
+    // The child and its group end; the pid now names another process.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(LIVE_PID, LIVE_START + 1);
+    }
+    let out = console(&h, &format!("reconcile {a}\n{a}\n"));
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert!(!out.contains("on your word"), "{out}");
+    // Nothing else is done: the job starts on its own, ends, and its hold lifts.
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(starts(&root(&h)), 1);
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_strict_job_behind_a_run_a_restart_found_alive_gives_up_at_its_max_wait_with_no_console_act() {
+    let mut h = harness(exits_3, false);
+    let a = alive_at_a_restart(&mut h);
+    let (job, b) = a_job_waits_behind_a_restart_left_run(&h, a);
+    look_after(&h, DEFAULT_MAX_WAIT_SECS);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(&format!("{JOB_WAITED_TOO_LONG}: ")),
+        "{reason}"
+    );
+    assert!(reason.contains(&a.to_string()), "{reason}");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    assert_eq!(starts(&root(&h)), 0);
+    let left = meta(&h, a);
+    assert_eq!(left.state, State::Lost);
+    assert!(
+        left.lock_released_at.is_none(),
+        "the restart-left run keeps its claim"
+    );
+    h.runner.finish(b);
 }

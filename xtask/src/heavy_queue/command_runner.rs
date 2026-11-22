@@ -7,7 +7,8 @@
 //! arguments, its working directory and its whole cleared environment. The runner adds stdin
 //! null and stdout and stderr on one pipe, and spawns the child as the leader of a new session,
 //! and so of a new process group, with no controlling terminal. A reader thread appends that pipe
-//! to the run's output file, created owner-only (0o600), and keeps at most the runner's output cap
+//! to the run's output file, created mode 0600 (other users are kept out; every session is this
+//! same user, so any session can read it), and keeps at most the runner's output cap
 //! ([`OUTPUT_MAX`] unless [`CommandRunner::with_output_max`] sets another): past it, the file
 //! gets one [`OUTPUT_CUT`] line, and the rest is read and dropped, so the child never blocks on a
 //! full pipe. No sandbox profile applies: the job runs as the service's user.

@@ -4,7 +4,8 @@
 //! says why; a reconcile cut off between freeing the lock and recording it is finished by the next
 //! one with no second release; a release whose record failed is recorded by a later reconcile that
 //! leaves a replacement lock on the slot untouched; an unparsable run id is audited and changes
-//! nothing; and an input that is not a terminal turns the console off.
+//! nothing; an input that is not a terminal turns the console off; and a read that fails at a
+//! terminal ends the console with that error.
 
 use std::io::Cursor;
 
@@ -391,6 +392,33 @@ fn a_release_whose_record_failed_is_recorded_on_retry_and_a_replacement_lock_is_
     assert_eq!(outcome.len(), 1, "{outcome:?}");
     assert_eq!(outcome[0]["outcome"], "released", "{outcome:?}");
     assert_eq!(outcome[0]["freed_now"], false, "{outcome:?}");
+}
+
+/// An input whose every read fails, as a terminal that went away can.
+struct FailingInput;
+
+impl Read for FailingInput {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("the terminal went away"))
+    }
+}
+
+#[test]
+fn a_read_error_at_a_terminal_ends_the_console_with_that_error() {
+    let h = Harness::start(&["ada"]);
+    let mut out = Vec::new();
+    let service = h.service.as_ref().unwrap();
+    let ended = service.until_stopped(BufReader::new(FailingInput), &mut out, true);
+    let e = ended.expect_err("a read error is an error");
+    assert!(e.to_string().contains("the terminal went away"), "{e}");
+    let off = events(&h, "console-off");
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert!(
+        off[0]["reason"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("reading the input failed")),
+        "{off:?}"
+    );
 }
 
 #[test]

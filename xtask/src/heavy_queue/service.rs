@@ -14,18 +14,18 @@
 //! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by
 //! holder and key first, then checked, stored with the submitting session and its grant, its
 //! submitted notice recorded, and queued. Only that session, presenting a grant of the same
-//! authority ([`grants_match`]), may wait on the run, read its result, see it in a list, or look
-//! at, claim or settle its notices; a list counts other runs and names none of them. Another
-//! session's run, and a run submitted under another grant, get the same denial as a run that does
-//! not exist. A submit whose key names its own session's run under a retired grant is denied with
-//! a fixed text and starts nothing; the run itself goes on. A submit the run counter cannot
-//! number safely is denied. A counter restored at or past every number already
-//! given out resumes numbering safely, and a restart renews the store epoch. A client in a wait
-//! blocks on a condition variable the run's end signals, so it is woken without polling. The
-//! service makes no board call: the submitting session's client claims its notices and reports
-//! what became of each; a claim whose reply the service could not send becomes uncertain. Every
-//! event goes to `audit.jsonl` with env key names only, never their values, and never a
-//! credential.
+//! authority ([`grants_match`]), may wait on the run, cancel it while it is still queued, read
+//! its result, see it in a list, or look at, claim or settle its notices; a list counts other
+//! runs and names none of them. Another session's run, and a run submitted under another grant,
+//! get the same denial as a run that does not exist. A submit whose key names its own session's
+//! run under a retired grant is denied with a fixed text and starts nothing; the run itself goes
+//! on. A submit the run counter cannot number safely is denied. A counter restored at or past
+//! every number already given out resumes numbering safely, and a restart renews the store
+//! epoch. A client in a wait blocks on a condition variable the run's end signals, so it is woken
+//! without polling. The service makes no board call: the submitting session's client claims its
+//! notices and reports what became of each; a claim whose reply the service could not send
+//! becomes uncertain. Every event goes to `audit.jsonl` with env key names only, never their
+//! values, and never a credential.
 //!
 //! The scheduler calls the slots' checks under a panic guard. A panic there, or any exit of its
 //! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
@@ -168,6 +168,8 @@ const NO_SUCH_RUN: &str = "no such run for this session";
 pub const DISPATCH_REFUSED: &str = "refused at dispatch";
 /// The end reason of a run whose runner accepted a cancel.
 const CANCELLED: &str = "cancelled";
+/// The end reason of a queued run its own session cancelled before it started.
+const CANCELLED_QUEUED: &str = "cancelled by its submitter while queued; it never started";
 /// The end reason of a run whose admission failed; the `admission-failed` audit line keeps why.
 const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
 /// What a run's end reason adds when the store could not record that end; the `end-unrecorded`
@@ -558,7 +560,7 @@ impl Service {
     }
 
     /// One line for each run this start found keeping a slot, naming the run, its slot and what
-    /// at the console frees it.
+    /// at the console frees it, then one for the operator job's run whose hold it kept, if any.
     pub fn leftover_lines(&self) -> &[String] {
         &self.shared.leftover_lines
     }
@@ -656,8 +658,9 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared
     }
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
-    let leftover_lines = leftover_lines(&config, &leftovers);
+    let mut leftover_lines = leftover_lines(&config, &leftovers);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
+    leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     store.sweep(now, &Limits::default())?;
     let runs = store.runs()?;
     let claim_open = |owner: &str| {
@@ -1175,6 +1178,19 @@ impl Inner {
         self.admitted.remove(&id);
         self.generation = self.generation.wrapping_add(1);
         Some(id)
+    }
+
+    /// Takes run `id` out of the queue wherever it stands, with what its submit admitted. False
+    /// when it is not queued. The generation moves, so a head read under way for it starts
+    /// nothing.
+    fn remove_queued(&mut self, id: RunId) -> bool {
+        let Some(at) = self.queue.iter().position(|queued| *queued == id) else {
+            return false;
+        };
+        self.queue.remove(at);
+        self.admitted.remove(&id);
+        self.generation = self.generation.wrapping_add(1);
+        true
     }
 }
 
@@ -2616,6 +2632,68 @@ impl Shared {
         conn.send(&reply)
     }
 
+    /// Ends run `id`, which `principal`'s session submitted and which is still queued, cancelled
+    /// with [`CANCELLED_QUEUED`]. A queued run took no slot and has no process, so nothing is
+    /// signalled or released; its ended notice follows as for any end, and the runs behind it
+    /// move up. The reply is the run's end, as a wait hears it, and a run this op already
+    /// cancelled answers that same end again. Another session's run gets the denial of a run that
+    /// does not exist; an operator job that waits to start, and a run in any other state, get a
+    /// fixed denial, and nothing changes.
+    fn cancel(&self, principal: &Principal, id: RunId) -> Reply {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let meta = match self.run_of(inner, "cancel", id, principal) {
+            Ok(meta) => meta,
+            Err(reply) => return reply,
+        };
+        let fields = json!({
+            "op": "cancel",
+            "id": id.to_string(),
+            "holder": meta.holder,
+            "session": principal.session_id,
+        });
+        if operator::pending_job(inner) == Some(id) {
+            let reason =
+                format!("run {id} is an operator job; only the service's console can cancel it");
+            return self.deny(&fields, reason);
+        }
+        // A cancel this op already made answers its end again, recorded or not.
+        let repeat = match inner.unrecorded.get(&id) {
+            Some(end) => {
+                let ours = end
+                    .reason
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with(CANCELLED_QUEUED));
+                (end.state == State::Cancelled && ours).then(|| end.reply(&meta))
+            }
+            None => {
+                let ours = meta.reason.as_deref() == Some(CANCELLED_QUEUED);
+                (meta.state == State::Cancelled && ours).then(|| end_reply(&meta))
+            }
+        };
+        if let Some(reply) = repeat {
+            self.audit.write("cancel-repeated", fields);
+            return reply;
+        }
+        let queued = meta.state == State::Queued && !inner.unrecorded.contains_key(&id);
+        if !(queued && inner.remove_queued(id)) {
+            let reason = format!("run {id} is not queued; only a queued run can be cancelled");
+            return self.deny(&fields, reason);
+        }
+        self.audit.write("cancel-queued", fields);
+        self.cancel_queued(inner, id, CANCELLED_QUEUED, None);
+        match inner.store.meta(id) {
+            Ok(Some(meta)) => match inner.unrecorded.get(&id) {
+                Some(end) => end.reply(&meta),
+                None => end_reply(&meta),
+            },
+            Ok(None) => Reply::Denied {
+                reason: NO_SUCH_RUN.into(),
+            },
+            Err(e) => self.error_reply("cancel", &e),
+        }
+    }
+
     /// The run's row once it has finished, for the session that submitted it. The record's slot,
     /// lock line, evidence and held reason stay with the operator's console.
     fn result(&self, principal: &Principal, id: RunId) -> Reply {
@@ -3203,6 +3281,14 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                 Err(reply) => reply,
             }
         }
+        Op::Cancel {
+            credential,
+            holder,
+            id,
+        } => match shared.authorize("cancel", &credential, Some(holder.as_str()), conn) {
+            Ok(principal) => shared.cancel(&principal, id),
+            Err(reply) => reply,
+        },
         Op::List { credential } => match shared.authorize("list", &credential, None, conn) {
             Ok(principal) => shared
                 .list(&principal)
@@ -3500,6 +3586,10 @@ mod operator_job_tests;
 // The console's reconcile of a run a restart found live, over the admission tests' harness.
 #[cfg(test)]
 mod restart_reconcile_tests;
+
+// A session's cancel of its own queued run, over the admission tests' harness.
+#[cfg(test)]
+mod cancel_tests;
 
 #[cfg(test)]
 mod tests {

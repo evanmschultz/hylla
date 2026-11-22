@@ -18,6 +18,13 @@
 //! only the job's name, the requester and a key; the wait, result, list, notices, dedup by key and
 //! reconnect are an ordinary run's.
 //!
+//! `cancel <id> --holder <h>` ends the asker's own run while it is still queued: it took no slot
+//! and has no process, so nothing is signalled. It prints the run's end as `wait` does, with the
+//! same exit code (70 for the cancelled run). A run that is running or has ended, another
+//! session's run and an operator job are denied (77), and nothing changes. A service older than
+//! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and
+//! nothing changes there either.
+//!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
 //! runner's fixed offline job twice, one run after the other, then stops it
@@ -90,6 +97,7 @@ mod cli {
   submit-job <job> --holder <requester> --key <k>
   run-job    <job> --holder <requester> --key <k> [--timeout S] [--json]
   wait   <id> [--timeout S] [--json]
+  cancel <id> --holder <h> [--json]
   result <id> [--json]
   list   [--json]
   notices --holder <h> [--claim]
@@ -411,6 +419,21 @@ folder's path (on stderr at the start).";
                     wait_for(client, &socket, &credential, id, flags.timeout, flags.json)
                 }))
             }
+            "cancel" => {
+                let (id, flags) = id_and_flags(rest)?;
+                let flags = Flags::parse(flags, &["--holder", "--json"])?;
+                let holder = flags.holder.ok_or("cancel needs --holder")?;
+                let op = Op::Cancel {
+                    credential: credential()?,
+                    holder,
+                    id,
+                };
+                Ok(with_client(&socket, |client| match client.call(&op) {
+                    Ok(reply @ Reply::End { .. }) => print_end(&reply, &socket, flags.json),
+                    Ok(other) => print_other(&other),
+                    Err(e) => client_error(&e),
+                }))
+            }
             "result" => {
                 let (id, flags) = id_and_flags(rest)?;
                 let flags = Flags::parse(flags, &["--json"])?;
@@ -678,31 +701,7 @@ folder's path (on stderr at the start).";
             }
         });
         match reply {
-            Ok(reply @ Reply::End { .. }) => {
-                if json {
-                    print_json(&reply);
-                }
-                let Reply::End {
-                    id,
-                    state,
-                    reason,
-                    held,
-                    ..
-                } = &reply
-                else {
-                    return exit::ERROR;
-                };
-                if let Some(reason) = reason {
-                    eprintln!("heavy: {id} {reason}");
-                }
-                if let Some(held) = held {
-                    eprintln!("heavy: {id} {held}");
-                }
-                let code = protocol::exit_code(&reply);
-                eprintln!("{}", output_line(socket, *id));
-                eprintln!("{}", protocol::end_line(*id, *state, code));
-                code
-            }
+            Ok(reply @ Reply::End { .. }) => print_end(&reply, socket, json),
             Ok(Reply::Timeout { id, state }) => {
                 eprintln!("heavy: {id} still {state} at the timeout");
                 exit::TIMEOUT
@@ -710,6 +709,34 @@ folder's path (on stderr at the start).";
             Ok(other) => print_other(&other),
             Err(e) => client_error(&e),
         }
+    }
+
+    /// Prints a run's end reply: its reason and held text, its output line and its end line, and
+    /// gives the exit code the end carries.
+    fn print_end(reply: &Reply, socket: &Path, json: bool) -> i32 {
+        if json {
+            print_json(reply);
+        }
+        let Reply::End {
+            id,
+            state,
+            reason,
+            held,
+            ..
+        } = reply
+        else {
+            return exit::ERROR;
+        };
+        if let Some(reason) = reason {
+            eprintln!("heavy: {id} {reason}");
+        }
+        if let Some(held) = held {
+            eprintln!("heavy: {id} {held}");
+        }
+        let code = protocol::exit_code(reply);
+        eprintln!("{}", output_line(socket, *id));
+        eprintln!("{}", protocol::end_line(*id, *state, code));
+        code
     }
 
     fn print_result(reply: &Reply, socket: &Path, json: bool) -> i32 {

@@ -19,7 +19,7 @@
 //! the measured slots never see it: the service starts it itself, with no slot.
 //!
 //! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
-//! redirected input.
+//! redirected input. A console input that cannot be read ends it too, as an error.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -161,15 +161,17 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
                  is not counted in the run limit, waits to start until no ordinary run is live \
                  and its floor, if it declares one, holds, and holds every session's admission \
                  from its request until its hold lifts (its end, its marker gone and its output \
-                 closed)"
+                 closed); a job still waiting to start after {}s is cancelled and its hold lifts",
+                job.max_wait_secs
             ),
             Form::Beside(marker) => format!(
                 "heavy: operator job {name} (beside): requesters {requesters}; takes no slot and \
                  is not counted in the run limit, waits to start only for its marker to go and its \
                  floor, if it declares one, to hold, never for ordinary runs; ordinary runs go on \
-                 beside it, each judged by the checks above, and wait only while its marker {} \
-                 stands",
-                marker.display()
+                 beside it, each judged by the checks above, and new ones wait only while its \
+                 marker {} stands; a job still waiting to start after {}s is cancelled",
+                marker.display(),
+                job.max_wait_secs
             ),
         });
     }

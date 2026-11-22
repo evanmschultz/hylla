@@ -199,7 +199,10 @@ impl Shared {
         inner.operator = Some(Active {
             id,
             job: job.to_string(),
-            phase: Phase::Pending { waits },
+            phase: Phase::Pending {
+                waits,
+                accepted: Instant::now(),
+            },
             form,
         });
         self.changed.notify_all();
@@ -211,19 +214,27 @@ impl Shared {
     }
 
     /// Starts the operator job that waits to start once nothing it waits on remains, or records
-    /// what it still waits on. The scheduler calls it under the service's lock on every tick.
-    /// Nothing starts once a stop has begun or the scheduler has stopped.
+    /// what it still waits on, or gives up on it once its `max_wait_secs` have passed. The
+    /// scheduler calls it under the service's lock on every tick. Nothing starts once a stop has
+    /// begun or the scheduler has stopped.
     pub(super) fn start_pending_job(self: &Arc<Self>, inner: &mut Inner) {
+        self.start_pending_job_at(inner, unix_now(), Instant::now());
+    }
+
+    /// [`Shared::start_pending_job`] at unix second `now`, which the records take, and at `at` on
+    /// the monotonic clock, which the wait limit is measured on. Tests pass an `at` past the
+    /// job's `max_wait_secs`, so no test sleeps for the limit.
+    pub(super) fn start_pending_job_at(self: &Arc<Self>, inner: &mut Inner, now: u64, at: Instant) {
         let Some(Active {
             id,
             job,
-            phase: Phase::Pending { .. },
+            phase: Phase::Pending { accepted, .. },
             form,
         }) = &inner.operator
         else {
             return;
         };
-        let (id, job, form) = (*id, job.clone(), form.clone());
+        let (id, job, form, accepted) = (*id, job.clone(), form.clone(), *accepted);
         if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
@@ -234,16 +245,19 @@ impl Shared {
         };
         let waits = self.job_waits(inner, id, declared);
         if let Some(Active {
-            phase: Phase::Pending { waits: shown },
+            phase: Phase::Pending { waits: shown, .. },
             ..
         }) = &mut inner.operator
         {
             shown.clone_from(&waits);
         }
-        if waits.is_some() {
+        if let Some(waits) = waits {
+            let waited = at.saturating_duration_since(accepted);
+            if waited >= Duration::from_secs(declared.max_wait_secs) {
+                self.give_up_pending(inner, id, &waits, declared.max_wait_secs);
+            }
             return;
         }
-        let now = unix_now();
         // Admitting, then spawning, before the start, so a restart finds a run that may have a
         // child. Neither write takes a slot.
         let recorded = inner
@@ -389,6 +403,26 @@ impl Shared {
                 "reason": cut_to(reason, AUDIT_DETAIL_MAX),
             }),
         );
+    }
+
+    /// Ends the operator job run `id`, which has waited to start for its whole `limit` and still
+    /// waits on `waits`, cancelled with [`operator_job::JOB_WAITED_TOO_LONG`] and what it waited
+    /// on, and lifts its hold, so a job that cannot start never holds every session for good.
+    fn give_up_pending(&self, inner: &mut Inner, id: RunId, waits: &str, limit: u64) {
+        self.audit.write(
+            "operator-job-wait-expired",
+            json!({
+                "id": id.to_string(),
+                "max_wait_secs": limit,
+                "waits": cut_to(waits, AUDIT_DETAIL_MAX),
+            }),
+        );
+        let reason = format!(
+            "{}: {}",
+            operator_job::JOB_WAITED_TOO_LONG,
+            cut_to(waits, AUDIT_DETAIL_MAX)
+        );
+        self.cancel_pending(inner, id, &reason, "max-wait");
     }
 
     /// Records the submitted notice of an operator job's run; a failure is audited, and the next
@@ -1146,6 +1180,13 @@ fn assess_clear(inner: &Inner, id: RunId, attest: bool) -> std::result::Result<C
     if attest {
         return Ok(Clear::Attested);
     }
+    if held.marker_unknown {
+        return Err(format!(
+            "its job left the config, so its marker is not known and nothing here shows the job \
+             ended; check by hand that no process or marker of it remains, then type clear-job \
+             {id} attest"
+        ));
+    }
     if held.output_open {
         return Err("a process still holds the job's output open".to_string());
     }
@@ -1193,6 +1234,7 @@ fn clear_evidence(inner: &Inner, id: RunId) -> Value {
         "marker_stands": held
             .and_then(|held| held.marker.as_deref())
             .map(operator_job::marker_stands),
+        "marker_unknown": held.map(|held| held.marker_unknown),
         "group": held.map(|held| format!("{:?}", held.group)),
         "group_empty": pgid.and_then(command_runner::group_is_empty),
         "leader_start_now": pgid.and_then(|pgid| process_start_time(pgid).ok()),
@@ -1248,6 +1290,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             let held = if *marker_stands || *output != Output::Closed {
                 Some(Held {
                     marker,
+                    marker_unknown: false,
                     group,
                     output_open: *output == Output::Open,
                 })
@@ -1267,6 +1310,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             reason: operator_job::JOB_END_UNKNOWN,
             held: Some(Held {
                 marker,
+                marker_unknown: false,
                 group: group_of(*pgid),
                 output_open: false,
             }),
@@ -1336,14 +1380,18 @@ fn floor_wait(declared: &OperatorJob) -> Option<String> {
 /// A restart cannot see the program's exit or its output, so the hold waits for the run's recorded
 /// process group to read empty and for the job's marker to go. A run found admitting started no
 /// program. A run whose evidence is in now is marked free, so no later restart lists it again.
-/// The job is the configured one whose folder and argv the run recorded. A slotless run found
-/// spawning or running whose holder is neither a holder nor an operator counts as an operator
-/// job's run too, so an operator taken out of the config keeps the hold of a job it left running.
-/// The hold is beside only when the run's record says it started beside and the matched job is
-/// beside in the config now, the same config its marker comes from; any other run holds strictly,
-/// so a config changed since the start never releases a run that started strict. Every such run
-/// is audited. One hold is kept, the first found; one job runs at a time, so a second is not
-/// expected.
+/// The job is the configured one whose folder and argv the run recorded. A slotless run whose
+/// holder is neither a holder nor an operator counts as an operator job's run too when it was
+/// found spawning or running, or ended with a hold its record names as a job's: an operator taken
+/// out of the config keeps the hold of a job it left running or holding. With its job gone too,
+/// no marker is known, so a run that started holds until the console's attested clear, whatever
+/// its process group shows. The hold is beside only when the run's record says it started beside
+/// and the matched job is beside in the config now, the same config its marker comes from; any
+/// other run holds strictly, so a config changed since the start never releases a run that
+/// started strict. The kept hold is written on its run's record, so the store's sweep keeps the
+/// record and a later clear finds it. Every such run is audited.
+///
+/// One hold is kept, the first found; one job runs at a time, so a second is not expected.
 pub(super) fn recovered(
     config: &Config,
     store: &mut Store,
@@ -1353,17 +1401,21 @@ pub(super) fn recovered(
 ) -> Option<Active> {
     let mut kept = None;
     for left in leftovers {
+        let meta = store.meta(left.id).ok().flatten();
+        let job_hold = meta
+            .as_ref()
+            .and_then(|meta| meta.held.as_deref())
+            .is_some_and(Held::is_record_text);
         // An ordinary run past its admission has its slot recorded, and a name is a holder or an
-        // operator, never both: a slotless run found spawning or running whose holder is in
-        // neither table is a job whose operator left the config.
+        // operator, never both: a slotless run of a holder in neither table, found spawning or
+        // running or ended with a job's hold, is a job whose operator left the config.
         let orphan = !config.holders.contains_key(&left.holder)
             && left.slot.is_none()
             && left.lock_line.is_none()
-            && matches!(left.interrupted, State::Spawning | State::Running);
+            && (job_hold || matches!(left.interrupted, State::Spawning | State::Running));
         if !orphan && !config.operators.contains_key(&left.holder) {
             continue;
         }
-        let meta = store.meta(left.id).ok().flatten();
         let job = meta.as_ref().and_then(|meta| {
             config
                 .operator_jobs
@@ -1375,6 +1427,8 @@ pub(super) fn recovered(
         let marker = job.and_then(|(_, declared)| declared.marker.clone());
         let held = Held {
             marker: marker.filter(|_| started),
+            // With its job gone, nothing names its marker, so the group alone never lifts the hold.
+            marker_unknown: started && job.is_none(),
             group: if started {
                 group_of(left.pgid)
             } else {
@@ -1391,6 +1445,15 @@ pub(super) fn recovered(
         let freed = lifts && store.mark_released(left.id, now).is_ok();
         let holds = !freed && kept.is_none();
         let name = job.map_or_else(|| UNLISTED.to_string(), |(name, _)| name.clone());
+        // A kept hold with none on its record, as a run found live has, would be swept in time.
+        let recorded = if !holds || meta.as_ref().is_some_and(|meta| meta.held.is_some()) {
+            None
+        } else {
+            Some(match store.hold_lock(left.id, held.record_text(&name)) {
+                Ok(_) => "ok".to_string(),
+                Err(e) => cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+            })
+        };
         audit.write(
             "operator-job-leftover",
             json!({
@@ -1403,6 +1466,8 @@ pub(super) fn recovered(
                 "form": form.word(),
                 "held": holds,
                 "freed": freed,
+                "operator_listed": config.operators.contains_key(&left.holder),
+                "hold_recorded": recorded,
             }),
         );
         if holds {
@@ -1415,4 +1480,33 @@ pub(super) fn recovered(
         }
     }
     kept
+}
+
+/// The start's line for the operator job's run whose hold a restart kept: what it holds, until
+/// what, and the way out. While the job's marker stands every clear is refused, so the line names
+/// the marker then, not the attested clear.
+pub(super) fn recovered_line(active: &Active) -> String {
+    let id = active.id;
+    let standing = match &active.phase {
+        Phase::Held(held) => held
+            .marker
+            .as_deref()
+            .filter(|marker| operator_job::marker_stands(marker)),
+        Phase::Pending { .. } | Phase::Live => None,
+    };
+    let way = match standing {
+        Some(marker) => format!(
+            "once no process of it remains, remove its marker {} by hand; clear-job never \
+             removes it",
+            marker.display()
+        ),
+        None => format!(
+            "clear-job {id} attest lifts it on your word once you have checked by hand that no \
+             process of it remains"
+        ),
+    };
+    format!(
+        "heavy: a restart kept an operator job's hold: {}. `held` at the console shows it; {way}",
+        active.detail()
+    )
 }

@@ -942,14 +942,21 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             if !testing {
                 return deny("cargo `--` is allowed only for test, nextest run and clippy");
             }
-            // `--list` makes the test binary print its tests and run none, so it changes no load.
+            // `--list` makes each test binary print its tests and run none; the build before it
+            // still runs. Only `cargo test` hands it to the test binaries: nextest reads the
+            // words after `--` itself.
+            let list = sub == Sub::Test;
             if let Some(flag) = rest
                 .by_ref()
-                .find(|a| a.starts_with('-') && **a != "--list")
+                .find(|a| a.starts_with('-') && !(list && **a == "--list"))
             {
+                let follow = if list {
+                    "only test names and `--list` follow `--`"
+                } else {
+                    "only test names follow `--` for nextest run"
+                };
                 return deny(format!(
-                    "test-binary flag {} is not allowed; only test names and `--list` follow \
-                     `--`",
+                    "test-binary flag {} is not allowed; {follow}",
                     echo(flag)
                 ));
             }
@@ -2211,10 +2218,16 @@ mod tests {
             let why = denied_argv(&argv);
             assert!(why.contains("test-binary flag"), "{tail:?}: {why}");
         }
+        // nextest reads the words after `--` itself, so `--list` there reaches no test binary.
+        let why = denied_argv(&["cargo", "nextest", "run", "--locked", "--", "--list"]);
+        assert!(
+            why.contains("test-binary flag") && why.contains("only test names follow"),
+            "{why}"
+        );
     }
 
     #[test]
-    fn the_list_flag_after_the_separator_is_admitted() {
+    fn the_list_flag_after_the_separator_is_admitted_for_cargo_test() {
         for argv in [
             &["cargo", "test", "--locked", "-p", "xtask", "--", "--list"][..],
             &[
@@ -2226,9 +2239,6 @@ mod tests {
                 "--",
                 "heavy_queue",
                 "--list",
-            ],
-            &[
-                "cargo", "nextest", "run", "--locked", "-p", "xtask", "--", "--list",
             ],
         ] {
             let admitted = match check(&config(), &request(argv), &facts()) {

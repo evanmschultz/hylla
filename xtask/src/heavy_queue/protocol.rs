@@ -96,6 +96,17 @@ pub enum Op {
     /// Only for the session that submitted the run.
     #[serde(rename = "result")]
     RunResult { credential: Credential, id: RunId },
+    /// Ends the run cancelled while it is still queued: it holds no slot and has no process, so
+    /// nothing is signalled. Only for the session that submitted the run, and never for an
+    /// operator job. The reply is the run's end, as a wait hears it; a run in any other state is
+    /// denied, and the same cancel again answers the same end.
+    Cancel {
+        credential: Credential,
+        /// Must be the credential's own holder. The run is matched by its session and grant, as
+        /// wait and result match it, not by this name.
+        holder: String,
+        id: RunId,
+    },
     /// The credential's own session's runs, and only a count of every other session's.
     List { credential: Credential },
     /// The pending, claimed or uncertain notices of the holder's runs the credential's session
@@ -569,6 +580,17 @@ mod tests {
             parse::<Op>(r#"{"op":"list"}"#).is_err(),
             "a list needs a credential"
         );
+        let cancel = r#"{"op":"cancel","credential":"opaque","holder":"ada","id":3}"#;
+        assert_eq!(
+            parse::<Op>(cancel).unwrap(),
+            Op::Cancel {
+                credential: Credential::new("opaque"),
+                holder: "ada".into(),
+                id: RunId(3),
+            }
+        );
+        let extra = r#"{"op":"cancel","credential":"opaque","holder":"ada","id":3,"x":1}"#;
+        assert!(parse::<Op>(extra).is_err(), "a cancel takes no other field");
     }
 
     #[test]

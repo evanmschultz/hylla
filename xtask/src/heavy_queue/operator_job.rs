@@ -36,14 +36,17 @@
 //!   has exited, and how long it waits for output a process of the job holds open to close.
 //! - `max_secs`: optional, 1 to [`MAX_SECS_MAX`]: how long the program may run before the
 //!   service sends its group the one SIGTERM a stop allows (below).
+//! - `max_wait_secs`: optional, [`DEFAULT_MAX_WAIT_SECS`] unless set, 1 to
+//!   [`MAX_WAIT_SECS_MAX`]: how long the job may wait to start before the service gives up on it
+//!   (below).
 //! - `floor_volume` and `floor_gib`: optional, both or neither. The job waits to start while
 //!   the volume that holds `floor_volume` has less than `floor_gib` GiB free, or its free space
 //!   cannot be read. With neither set, no free space is checked before the start.
 //! - `requesters`: the operators who may start the job.
 //! - `beside`: optional, false unless set. A job with `beside = true` lets ordinary runs go on
-//!   beside it, and holds them only while its marker stands (below). It needs a `marker`: with
-//!   none it would never hold an ordinary run, so the config refuses it. A job that never needs the
-//!   machine alone needs no operator job's hold at all.
+//!   beside it, and holds new admissions only while its marker stands (below). It needs a
+//!   `marker`: with none it would never hold an ordinary run, so the config refuses it. The marker
+//!   never stops runs already live, and a run admitted just before it appears starts anyway.
 //!
 //! Operator jobs exist only under `run_env = "operator"`. A sealed config refuses both tables by
 //! name.
@@ -67,8 +70,13 @@
 //! [`JOB_WAITS`]. A beside job holds no admission while it waits and does not wait for ordinary
 //! runs: only its marker and its floor, and its requester sees [`JOB_WAITS_BESIDE`]. A job that
 //! waits leaves the wait only by its start, by the console's `clear-job`, which cancels it with
-//! [`JOB_CLEARED`], or by the scheduler's stop, which cancels it as it cancels a queued run. A
-//! restart cancels it as a queued run, so its requester asks again. Nothing starts once the
+//! [`JOB_CLEARED`], by the scheduler's stop, which cancels it as it cancels a queued run, or by
+//! its `max_wait_secs`. A strict job that waits holds every session, so it may not wait forever:
+//! once `max_wait_secs` have passed since its request, the scheduler's next look that still finds
+//! something to wait on cancels it with [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold
+//! lifts and ordinary admission goes on. Its requester's wait ends with that reason, and the
+//! audit's `operator-job-cancelled` line says `max-wait`. The same limit holds for a beside job.
+//! A restart cancels it as a queued run, so its requester asks again. Nothing starts once the
 //! service's stop has begun, and the stop names a start already under way, as it names an
 //! ordinary run's. No requester can cancel a job.
 //!
@@ -76,7 +84,8 @@
 //!
 //! The service starts the job itself, as its own child, in a session of its own, which leads its
 //! own process group and has no controlling terminal, with stdin null and stdout and stderr on the
-//! run's owner-only output file, capped as the command runner caps a run's output. The
+//! run's output file, capped as the command runner caps a run's output. The file is mode 0600:
+//! that keeps other users out, not other sessions, which all run as this one user. The
 //! environment is the operator's own, as `run_env = "operator"` builds it ([`JobEnv::new`]): the
 //! [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the config, then the job's
 //! fixed values. The job never goes through the queue's runner, the
@@ -91,15 +100,16 @@
 //! # A beside job
 //!
 //! A job with `beside = true` holds ordinary admission only while its marker stands, with
-//! [`JOB_MARKER_HOLDS`], from its request until its hold lifts. Otherwise ordinary runs are
-//! admitted beside it, and the slots' own checks (load, memory, disk, the gate's marker, the run
-//! limit) judge each one as ever; the job's own load is part of what they measure. The job still
-//! takes no slot and is not counted in the run limit. Everything else is as for any job: one at a
-//! time, a second request refused while it waits, runs or keeps its hold, and a kept hold still
-//! needs its evidence or the console's clear before the job can be asked for again; only the
-//! marker of that kept hold holds ordinary runs. When its marker is also the config's
-//! `gate_marker`, both would hold: the operator job's hold is asked first, so
-//! [`JOB_MARKER_HOLDS`] is the text every session sees.
+//! [`JOB_MARKER_HOLDS`], from its request until its hold lifts. That hold stops only new
+//! admissions: ordinary runs already live go on, and a run admitted just before the marker appears
+//! starts anyway. Otherwise ordinary runs are admitted beside it, and the slots' own checks (load,
+//! memory, disk, the gate's marker, the run limit) judge each one as ever; the job's own load is
+//! part of what they measure. The job still takes no slot and is not counted in the run limit.
+//! Everything else is as for any job: one at a time, a second request refused while it waits, runs
+//! or keeps its hold, and a kept hold still needs its evidence or the console's clear before the
+//! job can be asked for again; only the marker of that kept hold holds new ordinary runs. When its
+//! marker is also the config's `gate_marker`, both would hold: the operator job's hold is asked
+//! first, so [`JOB_MARKER_HOLDS`] is the text every session sees.
 //!
 //! A beside job's run records at its start that it was started beside. A restart holds a leftover
 //! beside only when that record says so and the configured job its folder and argv match is
@@ -149,11 +159,14 @@
 //!
 //! A restart cannot see a job's exit or its output. A job's run that a restart finds live, or
 //! ended with its hold kept, keeps admission held until one whole listing of its recorded process
-//! group reads empty and its marker is gone. A run found spawning or running keeps it even when
-//! its operator is no longer in the config. The listing reads the process table and sends no
-//! signal. The program leads that group, so an empty group shows at least that the program ended.
-//! A run found admitting started no program, so it is freed. Each run a restart frees is recorded
-//! free and never listed again.
+//! group reads empty and its marker is gone. A run found spawning or running, or ended with its
+//! hold kept, keeps it even when its operator is no longer in the config, and holds strictly; with
+//! its job gone from the config too, no marker is known, so the hold waits on the group alone. The
+//! restart writes the hold on the run's record, so the store keeps that record until the hold
+//! lifts, and the start's lines name the hold and the console's way out. The listing reads the
+//! process table and sends no signal. The program leads that group, so an empty group shows at
+//! least that the program ended. A run found admitting started no program, so it is freed. Each
+//! run a restart frees is recorded free and never listed again.
 //!
 //! A run with no recorded process group (its start record failed to write) has no evidence that
 //! can come, and a recorded group whose number the kernel gave to new processes never reads
@@ -180,7 +193,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -209,7 +222,7 @@ pub const JOB_RUNS: &str = "an operator job runs";
 /// What every session's admission is held with while a beside operator job's marker stands. It
 /// names no job, as no answer to a session tells which jobs exist; the audit's `held` line does.
 pub const JOB_MARKER_HOLDS: &str =
-    "an operator job's marker stands; ordinary runs wait until it goes";
+    "an operator job's marker stands; new ordinary runs wait until it goes";
 /// What a strict job's requester sees of its job while it waits to start.
 pub const JOB_WAITS: &str =
     "the operator job waits to start; the operator's audit log has the detail";
@@ -218,6 +231,14 @@ pub const JOB_WAITS_BESIDE: &str = "the operator job waits to start, with ordina
      beside it; the operator's audit log has the detail";
 /// The end reason of a job cancelled at the service's console before it started.
 pub const JOB_CLEARED: &str = "cancelled at the service's console before it started";
+/// The head of the end reason of a job that waited to start past its `max_wait_secs`; what it
+/// waited on follows after `: `.
+pub const JOB_WAITED_TOO_LONG: &str = "the operator job waited to start past its max_wait_secs, so it was cancelled and its hold \
+     lifted; it waited on";
+/// How long a job may wait to start, unless it sets `max_wait_secs`.
+pub const DEFAULT_MAX_WAIT_SECS: u64 = 600;
+/// The longest `max_wait_secs` a job may set.
+pub const MAX_WAIT_SECS_MAX: u64 = 86_400;
 /// The end reason of a job whose program exited and whose marker, if it declares one, is gone.
 pub const ENDED_BY_EXIT_AND_MARKER: &str =
     "ended by exit code and marker; not a process-group proof";
@@ -247,8 +268,15 @@ pub const STOPPED_AT_CONSOLE: &str =
 /// The end reason of a job stopped once its `max_secs` passed.
 pub const STOPPED_AT_MAX_SECS: &str =
     "stopped by one SIGTERM at its max_secs; not a process-group proof";
+/// What a hold whose job left the config waits on, as its marker is not known.
+const MARKER_UNKNOWN: &str =
+    "the operator's attested clear, as the job left the config and its marker is not known";
 /// What a hold with no recorded process group waits on.
 const NO_GROUP: &str = "a process group, but none was recorded, so nothing can show the job ended";
+/// How the record of a kept hold begins; the job's name and [`HOLD_UNTIL`] follow.
+const HOLD_HEAD: &str = "operator job ";
+/// What follows the job's name in the record of a kept hold.
+const HOLD_UNTIL: &str = "'s admission hold stays until ";
 /// How an operator clears a stale marker, as a held record says it.
 const CLEAR_MARKER: &str = ". Once no process of the job remains, remove the marker to clear it";
 /// The job's program word that means the config's own `cargo`.
@@ -268,6 +296,8 @@ pub struct OperatorJob {
     pub marker_wait_secs: u64,
     #[serde(default)]
     pub max_secs: Option<u64>,
+    #[serde(default = "default_max_wait_secs")]
+    pub max_wait_secs: u64,
     #[serde(default)]
     pub floor_volume: Option<PathBuf>,
     #[serde(default)]
@@ -279,6 +309,10 @@ pub struct OperatorJob {
 
 fn default_marker_wait_secs() -> u64 {
     DEFAULT_MARKER_WAIT_SECS
+}
+
+fn default_max_wait_secs() -> u64 {
+    DEFAULT_MAX_WAIT_SECS
 }
 
 /// What the service starts for one job: the program, its arguments, its folder and its whole
@@ -452,9 +486,9 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
         }
         if job.beside && job.marker.is_none() {
             return Err(format!(
-                "has `{table}.beside` with no `{table}.marker`: a beside job holds ordinary runs \
-                 only while its marker stands, so with none it would never hold them; name the \
-                 marker the job writes while it needs the machine alone, or leave out `beside`"
+                "has `{table}.beside` with no `{table}.marker`: a beside job holds new ordinary \
+                 runs only while its marker stands, so with none it would never hold them; name \
+                 the marker the job writes while no new run should start, or leave out `beside`"
             ));
         }
         if job.marker_wait_secs > MARKER_WAIT_MAX_SECS {
@@ -469,6 +503,12 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
             return Err(format!(
                 "has `{table}.max_secs` {secs}; it must be 1 to {MAX_SECS_MAX}, and 0 would stop \
                  the job at once"
+            ));
+        }
+        if !(1..=MAX_WAIT_SECS_MAX).contains(&job.max_wait_secs) {
+            return Err(format!(
+                "has `{table}.max_wait_secs` {}; it must be 1 to {MAX_WAIT_SECS_MAX}",
+                job.max_wait_secs
             ));
         }
         match (&job.floor_volume, job.floor_gib) {
@@ -531,7 +571,7 @@ pub enum Form {
     /// Every ordinary run waits from the job's request until its hold lifts, and the job starts
     /// only once no ordinary run is live.
     Strict,
-    /// Ordinary runs go on beside the job and wait only while this marker stands.
+    /// Ordinary runs go on beside the job; new ones wait only while this marker stands.
     Beside(PathBuf),
 }
 
@@ -574,8 +614,8 @@ impl Form {
                     "it is absent now"
                 };
                 format!(
-                    "beside: ordinary runs go on beside it and wait only while its marker {} \
-                     stands; {now}",
+                    "beside: ordinary runs go on beside it; new ones wait only while its marker \
+                     {} stands; {now}",
                     marker.display()
                 )
             }
@@ -587,8 +627,13 @@ impl Form {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     /// The job is accepted and recorded queued, and waits to start; `waits` is what it waited on
-    /// at the last look, if anything.
-    Pending { waits: Option<String> },
+    /// at the last look, if anything, and `accepted` the moment it was accepted on the monotonic
+    /// clock, from which its `max_wait_secs` count, so a step of the wall clock never stretches
+    /// the wait.
+    Pending {
+        waits: Option<String>,
+        accepted: Instant,
+    },
     /// The job is being started, or its program runs.
     Live,
     /// The program ended, or its end is not known, and the hold waits for the evidence named.
@@ -600,6 +645,9 @@ pub enum Phase {
 pub struct Held {
     /// The job's marker, which must be gone.
     pub marker: Option<PathBuf>,
+    /// The job left the config, so its marker is not known and no evidence can show it gone;
+    /// only the console's attested clear lifts the hold.
+    pub marker_unknown: bool,
     /// What the job's process group must show.
     pub group: Group,
     /// A process of the job still holds its output open; end of file clears it.
@@ -622,7 +670,10 @@ impl Held {
     /// Whether all the evidence is in now. `group_empty` reads one listing of a process group:
     /// whether it is empty, or `None` when it could not be read whole.
     pub fn lifts(&self, group_empty: impl FnOnce(i32) -> Option<bool>) -> bool {
-        if self.output_open || self.marker.as_deref().is_some_and(marker_stands) {
+        if self.output_open
+            || self.marker_unknown
+            || self.marker.as_deref().is_some_and(marker_stands)
+        {
             return false;
         }
         match self.group {
@@ -637,6 +688,9 @@ impl Held {
         let mut parts = Vec::new();
         if let Some(marker) = &self.marker {
             parts.push(format!("its marker {} is gone", marker.display()));
+        }
+        if self.marker_unknown {
+            parts.push(MARKER_UNKNOWN.to_string());
         }
         if self.output_open {
             parts.push("its output closes".to_string());
@@ -654,14 +708,18 @@ impl Held {
 
     /// The hold as the run's record keeps it, with how an operator clears a stale marker.
     pub fn record_text(&self, job: &str) -> String {
-        let mut text = format!(
-            "operator job {job}'s admission hold stays until {}",
-            self.waits_on()
-        );
+        let mut text = format!("{HOLD_HEAD}{job}{HOLD_UNTIL}{}", self.waits_on());
         if self.marker.is_some() {
             text.push_str(CLEAR_MARKER);
         }
         text
+    }
+
+    /// Whether `held`, the kept-hold text of a run's record, is one [`Held::record_text`] wrote,
+    /// so the run is an operator job's even when its job and its operator have left the config.
+    pub fn is_record_text(held: &str) -> bool {
+        held.strip_prefix(HOLD_HEAD)
+            .is_some_and(|rest| rest.contains(HOLD_UNTIL))
     }
 }
 
@@ -671,10 +729,12 @@ impl Active {
     pub fn detail(&self) -> String {
         let (job, id) = (&self.job, self.id);
         let detail = match &self.phase {
-            Phase::Pending { waits: None } => {
+            Phase::Pending { waits: None, .. } => {
                 format!("operator job {job} (run {id}) waits to start")
             }
-            Phase::Pending { waits: Some(waits) } => {
+            Phase::Pending {
+                waits: Some(waits), ..
+            } => {
                 format!("operator job {job} (run {id}) waits to start: {waits}")
             }
             Phase::Live => format!("operator job {job} (run {id}) runs"),
@@ -692,7 +752,7 @@ impl Active {
         match &self.form {
             Form::Strict => detail,
             Form::Beside(marker) => format!(
-                "{detail}; beside: ordinary runs wait only while its marker {} stands",
+                "{detail}; beside: new ordinary runs wait only while its marker {} stands",
                 marker.display()
             ),
         }
@@ -1391,6 +1451,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         fs::write(&marker, "").unwrap();
         let held = Held {
             marker: Some(marker.clone()),
+            marker_unknown: false,
             group: Group::Empty(4242),
             output_open: false,
         };
@@ -1404,6 +1465,18 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             ..held.clone()
         };
         assert!(!open.lifts(|_| Some(true)), "the output is open");
+        let unknown = Held {
+            marker: None,
+            marker_unknown: true,
+            ..held.clone()
+        };
+        assert!(!unknown.lifts(|_| Some(true)), "the marker is not known");
+        assert!(
+            unknown
+                .record_text("gate")
+                .contains("its marker is not known"),
+            "{unknown:?}"
+        );
         for (group, lifts) in [
             (Group::Reaped, true),
             (Group::Unknown, false),
@@ -1411,6 +1484,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         ] {
             let held = Held {
                 marker: None,
+                marker_unknown: false,
                 group,
                 output_open: false,
             };
@@ -1444,6 +1518,29 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let line = format!("requesters = [\"orch\"]\nmax_secs = {secs}");
             let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
             assert_eq!(config.operator_jobs["gate"].max_secs, Some(secs));
+        }
+    }
+
+    #[test]
+    fn max_wait_secs_defaults_to_600_and_zero_or_over_the_bound_is_refused() {
+        let config = Config::parse(&operator_text()).unwrap();
+        assert_eq!(
+            config.operator_jobs["gate"].max_wait_secs,
+            DEFAULT_MAX_WAIT_SECS
+        );
+        for secs in [0, MAX_WAIT_SECS_MAX + 1] {
+            let line = format!("requesters = [\"orch\"]\nmax_wait_secs = {secs}");
+            let text = with(r#"requesters = ["orch"]"#, &line);
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("operator_jobs.gate.max_wait_secs"),
+                "{secs}: {err}"
+            );
+        }
+        for secs in [1, MAX_WAIT_SECS_MAX] {
+            let line = format!("requesters = [\"orch\"]\nmax_wait_secs = {secs}");
+            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            assert_eq!(config.operator_jobs["gate"].max_wait_secs, secs);
         }
     }
 
