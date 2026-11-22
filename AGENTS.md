@@ -80,15 +80,19 @@ Developer's order, 2026-11-15 and 2026-11-19.
 
 ## Bad code found on the way: report it, do not fix it alone
 
-Developer's order, 2026-11-15. No bad code stays, even if old.
+Developer's order, 2026-11-15, with his answer of 2026-11-21 on card
+afa0052d-574f-4846-8de2-5a9eafd3f7ca ("B. Big still need to get to me!"). No bad code stays, even
+if old.
 
-- When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, report it
-  to orch and the developer on a card in the same turn: what it is, where, why it is wrong, and
-  how big the fix looks. Go on with your own piece.
+- When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, put it on a
+  card in the same turn: what it is, where, why it is wrong, and how big the fix looks. Go on with
+  your own piece.
+- A plain, small fix goes to orch only. Orch has it done then or soon after, when it fits the
+  developer's intent, and notes it on the progress card.
+- A complex or heavy one goes to the developer, with the research and a recommendation: you post
+  the Q card, and orch adds its view there.
 - Do not fix it yourself beyond the module you are already touching, unless orch or the developer
   says so in words.
-- Orch has a plain, small fix that fits the developer's intent done then or soon after, and tells
-  him. A complex or heavy one goes to the developer with the research and a recommendation.
 
 ## Talking
 
