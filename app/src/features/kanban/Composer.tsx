@@ -1023,10 +1023,8 @@ function useToPicker(
     ),
   ];
   const board = useBoardSessions();
-  // Only a session can be taken off the list: the person, the defaults and
-  // the card's writers are no session to forget.
-  const removable =
-    board === null ? [] : offered.filter((n) => board.sessions.includes(n));
+  // An ended session can still be on the board's list without being offered a message.
+  const removable = board?.sessions ?? [];
   const [said, setSaid] = useState<{ error: boolean; text: string } | null>(
     null,
   );
