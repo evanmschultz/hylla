@@ -246,10 +246,19 @@ impl CommandRunner {
             StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot copy the pipe: {e}"))
         })?;
         let mut cmd = admitted.command();
-        cmd.process_group(0)
-            .stdin(Stdio::null())
-            .stdout(writer)
-            .stderr(err_writer);
+        cmd.stdin(Stdio::null()).stdout(writer).stderr(err_writer);
+        // A session of its own: the child leads a new process group, as the group scan needs,
+        // and has no controlling terminal, so it cannot open the terminal the service runs in.
+        // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else, so it is
+        // sound between the fork and the exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         // From here a folder, a file or a thread may exist, so every failure is uncertain.
         if let Some(dir) = output.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -927,6 +936,22 @@ mod tests {
         assert_eq!(runner.unproven_ends(), 0);
         assert_eq!(runner.detached_readers(), 0);
         assert_eq!(runner.signals_sent(), 0);
+    }
+
+    #[test]
+    fn the_child_leads_a_session_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "sleep 1");
+        started.result.as_ref().unwrap();
+        let (pid, pgid, _) = started.spawned.lock().unwrap().unwrap();
+        // SAFETY: `getsid` only reads the process table.
+        let (session, ours) = unsafe { (libc::getsid(pid), libc::getsid(0)) };
+        assert_eq!(session, pid, "the child leads its session");
+        assert_eq!(pgid, pid, "and its group");
+        assert_ne!(session, ours, "which is not the runner's session");
+        assert_eq!(started.end(), (Final::Released(0), None));
+        finish(&runner, &started);
     }
 
     #[test]
