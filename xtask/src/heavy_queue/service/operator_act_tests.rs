@@ -1,0 +1,490 @@
+//! An operator's acts over the socket, over the admission tests' harness and the operator job
+//! tests' setups. Every requester that is not an operator hears one fixed text for every action and
+//! changes nothing, and a bad reason is refused before any run is read. `cancel-run` ends any
+//! holder's queued run and refuses a running one; `stop-run` asks the runner once and refuses a
+//! queued run; `reconcile` frees a run a restart left only where the console would, refusing with
+//! the console's own text, and `reconcile-attest` frees one whose spawn was never recorded;
+//! `clear-job` cancels a job that waits to start, and `clear-job-attest` lifts a hold no evidence
+//! can lift; `stop-job` sends a running job its one SIGTERM. Each act that changed something
+//! writes its intent line with the whole reason, the operator, the session and the peer, and is
+//! noticed to the operator's own assignment; the same act again answers that it is already done
+//! and sends nothing more.
+
+use super::admission_tests::Harness;
+use super::operator_act::{ACT_REASON_MAX, OPERATOR_ONLY};
+use super::operator_job_tests::{
+    ORCH, OTHER as OPS, accepted, audit_lines, gated, harness, job_holds, job_waits, meta, root,
+    sh, spawning_with_no_group, start, starts, until,
+};
+use super::reconcile_tests::{OTHER, console, reconcile, take_line};
+use super::*;
+use crate::heavy_queue::operator_job::{JOB_CLEARED_BY_OPERATOR, STOPPED_BY_OPERATOR};
+use crate::heavy_queue::protocol::OperatorAction;
+
+/// The reason every act in these tests gives.
+const WHY: &str = "the gate is blocked behind it; freed for the retro";
+/// The child the runner records for ada's run, in its own process group.
+const PID: i32 = 4242;
+const PGID: i32 = 4242;
+const START: u64 = 1_800_000_000_000_000;
+
+/// `who`'s act `action` on run `id`, naming `who` as the holder, with `reason`.
+fn act_as(h: &Harness, who: &str, action: OperatorAction, id: RunId, reason: &str) -> Reply {
+    let op = Op::OperatorAct {
+        credential: h.creds[who].clone(),
+        holder: who.into(),
+        action,
+        id,
+        reason: reason.into(),
+    };
+    h.client().call(&op).unwrap()
+}
+
+/// The operator's act `action` on run `id`, with [`WHY`].
+fn act(h: &Harness, action: OperatorAction, id: RunId) -> Reply {
+    act_as(h, ORCH, action, id, WHY)
+}
+
+/// The line of an act that changed something or found it already done.
+fn acted(reply: Reply) -> String {
+    match reply {
+        Reply::Acted { text, .. } => text,
+        other => panic!("not acted: {other:?}"),
+    }
+}
+
+fn refused(reply: Reply) -> String {
+    match reply {
+        Reply::Denied { reason } => reason,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// Sets or clears the hold every slot check reads, so runs stay queued.
+fn hold_slots(h: &Harness, hold: Option<&str>) {
+    h.slots.state.lock().unwrap().hold = hold.map(str::to_string);
+}
+
+/// The operator's notices of its acts, in order.
+fn act_notices(h: &Harness) -> Vec<Record> {
+    let op = Op::Notices {
+        credential: h.creds[ORCH].clone(),
+        holder: ORCH.into(),
+    };
+    match h.client().call(&op).unwrap() {
+        Reply::Notices { records } => records
+            .into_iter()
+            .filter(|r| r.event.kind == EventKind::OperatorAct)
+            .collect(),
+        other => panic!("notices gave {other:?}"),
+    }
+}
+
+/// The outcome of each attempt `what` (`reconcile`, `job-clear`, `job-stop`, `run-cancel` or
+/// `run-stop`) on `id`, in order.
+fn outcomes_of(h: &Harness, what: &str, id: RunId) -> Vec<String> {
+    audit_lines(h, &format!("{what}-outcome"))
+        .into_iter()
+        .filter(|line| line["id"] == id.to_string())
+        .map(|line| line["outcome"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Checks that every intent line of attempt `what` on `id` names the operator, the whole
+/// reason, its session and its peer, and that there are `n`.
+fn operator_intents(h: &Harness, what: &str, id: RunId, n: usize) {
+    let lines: Vec<Value> = audit_lines(h, &format!("{what}-intent"))
+        .into_iter()
+        .filter(|line| line["id"] == id.to_string())
+        .collect();
+    assert_eq!(lines.len(), n, "{lines:?}");
+    for line in lines {
+        assert_eq!(line["by"], format!("operator:{ORCH}"), "{line}");
+        assert_eq!(line["reason"], WHY, "{line}");
+        assert_eq!(line["session"], format!("{ORCH}-session"), "{line}");
+        assert_eq!(line["peer_uid"], effective_uid(), "{line}");
+        assert!(line.get("peer_pid").is_some(), "{line}");
+    }
+}
+
+/// Checks that the operator holds exactly one notice per act in `acts` (an action and a run, in
+/// order), each on its own assignment and naming the action, the run and the reason.
+fn noticed(h: &Harness, acts: &[(OperatorAction, RunId)]) {
+    let notices = act_notices(h);
+    assert_eq!(notices.len(), acts.len(), "{notices:?}");
+    for (record, (action, id)) in notices.iter().zip(acts) {
+        let event = &record.event;
+        assert_eq!(event.run, *id);
+        assert_eq!(
+            (event.session.as_str(), event.card.as_str()),
+            ("orch-session", "card-orch")
+        );
+        let head = format!("operator {ORCH} {} {id}: ", action.word());
+        assert!(event.body.starts_with(&head), "{}", event.body);
+        assert!(
+            event.body.ends_with(&format!("; reason: {WHY}")),
+            "{}",
+            event.body
+        );
+    }
+}
+
+/// Ada's run started in slot 0 with `spawn` as its recorded child, slot 1 carries another claim,
+/// and then the whole service crashed and started again. Returns the run and its lock line.
+fn lost_run(h: &mut Harness, spawn: Option<(i32, i32, u64)>) -> (RunId, String) {
+    *h.runner.spawn.lock().unwrap() = spawn;
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = take_line(h, 0);
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    h.restart_after_crash();
+    assert_eq!(meta(h, a).state, State::Lost);
+    (a, line)
+}
+
+fn releases(h: &Harness) -> Vec<String> {
+    h.slots.state.lock().unwrap().releases.clone()
+}
+
+#[test]
+fn a_holder_is_refused_with_one_text_for_every_action_and_nothing_changes() {
+    let h = harness(gated, false);
+    hold_slots(&h, Some("all 2 slots busy"));
+    let a = h.submit("ada", "k1");
+    for action in OperatorAction::ALL {
+        for id in [a, RunId(999)] {
+            assert_eq!(refused(act_as(&h, "ada", action, id, WHY)), OPERATOR_ONLY);
+        }
+        // A holder that names an operator with its own credential hears the same.
+        let op = Op::OperatorAct {
+            credential: h.creds["ada"].clone(),
+            holder: ORCH.into(),
+            action,
+            id: a,
+            reason: WHY.into(),
+        };
+        assert_eq!(refused(h.client().call(&op).unwrap()), OPERATOR_ONLY);
+    }
+    assert_eq!(meta(&h, a).state, State::Queued);
+    for what in [
+        "reconcile",
+        "job-clear",
+        "job-stop",
+        "run-cancel",
+        "run-stop",
+    ] {
+        assert!(
+            audit_lines(&h, &format!("{what}-intent")).is_empty(),
+            "{what}"
+        );
+    }
+    assert!(act_notices(&h).is_empty());
+    hold_slots(&h, None);
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+}
+
+#[test]
+fn a_bad_reason_is_refused_before_any_run_is_read() {
+    let h = harness(gated, false);
+    hold_slots(&h, Some("all 2 slots busy"));
+    let a = h.submit("ada", "k1");
+    let long = "x".repeat(ACT_REASON_MAX + 1);
+    for reason in ["", "   ", long.as_str(), "two\nlines", "a\ttab"] {
+        let why = refused(act_as(&h, ORCH, OperatorAction::CancelRun, a, reason));
+        assert!(why.contains("reason"), "{reason:?}: {why}");
+    }
+    assert_eq!(meta(&h, a).state, State::Queued);
+    assert!(audit_lines(&h, "run-cancel-intent").is_empty());
+    let longest = "x".repeat(ACT_REASON_MAX);
+    let text = acted(act_as(&h, ORCH, OperatorAction::CancelRun, a, &longest));
+    assert!(text.contains("cancelled while queued"), "{text}");
+    let intents = audit_lines(&h, "run-cancel-intent");
+    assert_eq!(
+        intents[0]["reason"], longest,
+        "the intent line keeps the whole reason"
+    );
+}
+
+#[test]
+fn cancel_run_ends_any_holders_queued_run_and_the_same_act_again_is_already_done() {
+    let h = harness(gated, false);
+    hold_slots(&h, Some("all 2 slots busy"));
+    let a = h.submit("ada", "k1");
+    let b = h.submit("bo", "k1");
+    let text = acted(act(&h, OperatorAction::CancelRun, a));
+    assert_eq!(
+        text,
+        format!("{a}: cancelled while queued; it never started")
+    );
+    match h.wait("ada", a) {
+        Reply::End {
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, CANCELLED_BY_OPERATOR),
+        other => panic!("ada's run: {other:?}"),
+    }
+    assert_eq!(h.ended_notices("ada", a), 1);
+    let again = acted(act(&h, OperatorAction::CancelRun, a));
+    assert!(again.contains("already cancelled"), "{again}");
+    assert_eq!(
+        outcomes_of(&h, "run-cancel", a),
+        ["cancelled", "already-cancelled"]
+    );
+    operator_intents(&h, "run-cancel", a, 2);
+    noticed(&h, &[(OperatorAction::CancelRun, a)]);
+    // Any operator may act, a job's requester or not.
+    let text = acted(act_as(&h, OPS, OperatorAction::CancelRun, b, WHY));
+    assert!(text.contains("cancelled while queued"), "{text}");
+    hold_slots(&h, None);
+    let c = h.submit("ada", "k2");
+    assert_eq!(h.wait_starts(1), vec![c], "the cancelled runs never start");
+    h.runner.finish(c);
+}
+
+#[test]
+fn cancel_run_refuses_a_running_run_stop_run_a_queued_one_and_both_an_unknown_one() {
+    let h = harness(gated, false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    hold_slots(&h, Some("all 2 slots busy"));
+    let b = h.submit("bo", "k1");
+    let why = refused(act(&h, OperatorAction::CancelRun, a));
+    assert!(why.contains("not queued"), "{why}");
+    assert!(why.contains(&format!("stop-run {a}")), "{why}");
+    let why = refused(act(&h, OperatorAction::StopRun, b));
+    assert!(why.contains("queued, so it has no process"), "{why}");
+    for action in [OperatorAction::CancelRun, OperatorAction::StopRun] {
+        let why = refused(act(&h, action, RunId(999)));
+        assert!(why.contains("there is no run r999"), "{why}");
+    }
+    assert!(h.runner.is_live(a), "the run goes on");
+    assert!(h.runner.cancels.lock().unwrap().is_empty());
+    assert_eq!(meta(&h, b).state, State::Queued);
+    assert!(act_notices(&h).is_empty(), "a refusal is noticed to no one");
+    h.runner.finish(a);
+    hold_slots(&h, None);
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.runner.finish(b);
+}
+
+#[test]
+fn stop_run_asks_the_runner_once_and_the_run_ends_as_the_runner_decides() {
+    let h = harness(gated, false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the run's start record", || {
+        meta(&h, a).state == State::Running
+    });
+    // A runner that refuses the cancel changes nothing, and the act may be asked again.
+    let why = refused(act(&h, OperatorAction::StopRun, a));
+    assert!(
+        why.contains("refused, nothing sent: this runner cannot cancel"),
+        "{why}"
+    );
+    *h.runner.cancellable.lock().unwrap() = true;
+    let text = acted(act(&h, OperatorAction::StopRun, a));
+    assert!(text.contains("asked its runner to end it"), "{text}");
+    let again = acted(act(&h, OperatorAction::StopRun, a));
+    assert!(again.contains("already asked"), "{again}");
+    assert_eq!(*h.runner.cancels.lock().unwrap(), vec![a], "asked once");
+    h.runner.finish_cancelled(a, Some(128 + libc::SIGTERM));
+    match h.wait("ada", a) {
+        Reply::End {
+            state: State::Cancelled,
+            held,
+            ..
+        } => assert_eq!(held.as_deref(), Some(protocol::CAPACITY_HELD)),
+        other => panic!("ada's run: {other:?}"),
+    }
+    let ended = acted(act(&h, OperatorAction::StopRun, a));
+    assert!(ended.contains("ended cancelled"), "{ended}");
+    assert_eq!(*h.runner.cancels.lock().unwrap(), vec![a]);
+    assert_eq!(
+        outcomes_of(&h, "run-stop", a),
+        ["refused", "cancel-asked", "already-asked", "already-asked"]
+    );
+    operator_intents(&h, "run-stop", a, 4);
+    noticed(&h, &[(OperatorAction::StopRun, a)]);
+}
+
+#[test]
+fn reconcile_frees_a_run_a_restart_left_only_where_the_console_would_with_its_text() {
+    let mut h = harness(gated, false);
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.insert(PGID, vec![PID, PID + 1]);
+        procs.starts.insert(PID, START);
+    }
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    let b = h.submit("bo", "k1");
+
+    // The child itself still lives.
+    let why = refused(act(&h, OperatorAction::Reconcile, a));
+    assert!(why.contains("still lives"), "{why}");
+    assert!(
+        reconcile(&h, a).contains(&why),
+        "the console refuses with the same text"
+    );
+
+    // The child is gone, but its group still lists a member.
+    h.processes.state.lock().unwrap().starts.clear();
+    let why = refused(act(&h, OperatorAction::Reconcile, a));
+    assert!(
+        why.contains(&format!("process group {PGID} still lists members")),
+        "{why}"
+    );
+    assert!(
+        reconcile(&h, a).contains(&why),
+        "the console refuses with the same text"
+    );
+    assert!(releases(&h).is_empty());
+    assert_eq!(h.runner.starts(), vec![a]);
+
+    h.processes.state.lock().unwrap().groups.clear();
+    let text = acted(act(&h, OperatorAction::Reconcile, a));
+    assert_eq!(text, format!("{a}: released its lock and recorded it free"));
+    assert_eq!(releases(&h), vec![a_line]);
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "the next run takes the freed slot"
+    );
+    let again = acted(act(&h, OperatorAction::Reconcile, a));
+    assert!(again.contains("already recorded free"), "{again}");
+    assert_eq!(releases(&h).len(), 1);
+    // Two console reconciles, then the operator's four acts.
+    let by_operator: Vec<Value> = audit_lines(&h, "reconcile-intent")
+        .into_iter()
+        .filter(|line| line["by"] != "console")
+        .collect();
+    assert_eq!(by_operator.len(), 4, "{by_operator:?}");
+    operator_intents_where(&by_operator);
+    noticed(&h, &[(OperatorAction::Reconcile, a)]);
+    h.runner.finish(b);
+}
+
+/// Checks that each of `lines` names the operator, the whole reason, its session and its peer.
+fn operator_intents_where(lines: &[Value]) {
+    for line in lines {
+        assert_eq!(line["by"], format!("operator:{ORCH}"), "{line}");
+        assert_eq!(line["reason"], WHY, "{line}");
+        assert_eq!(line["session"], format!("{ORCH}-session"), "{line}");
+    }
+}
+
+#[test]
+fn reconcile_attest_frees_a_run_whose_spawn_was_never_recorded_only_in_its_own_form() {
+    let mut h = harness(gated, false);
+    let (a, a_line) = lost_run(&mut h, None);
+    let why = refused(act(&h, OperatorAction::Reconcile, a));
+    assert!(why.contains(&format!("reconcile {a} attest")), "{why}");
+    assert!(releases(&h).is_empty());
+    let text = acted(act(&h, OperatorAction::ReconcileAttest, a));
+    assert!(text.contains("recorded it free on your word"), "{text}");
+    assert_eq!(releases(&h), vec![a_line]);
+    let attested = audit_lines(&h, "reconcile-intent");
+    assert_eq!(attested.last().unwrap()["attest"], true);
+    operator_intents(&h, "reconcile", a, 2);
+    noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
+}
+
+#[test]
+fn clear_job_cancels_a_job_that_waits_to_start_and_the_same_act_again_is_already_done() {
+    let h = harness(gated, false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let text = acted(act(&h, OperatorAction::ClearJob, job));
+    assert!(text.contains("it had not started; cancelled"), "{text}");
+    match h.wait(ORCH, job) {
+        Reply::End {
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, JOB_CLEARED_BY_OPERATOR),
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert!(!job_holds(&h));
+    let again = acted(act(&h, OperatorAction::ClearJob, job));
+    assert!(again.contains("holds nothing"), "{again}");
+    assert_eq!(
+        outcomes_of(&h, "job-clear", job),
+        ["cancelled-pending", "already-cleared"]
+    );
+    operator_intents(&h, "job-clear", job, 2);
+    let cancelled = audit_lines(&h, "operator-job-cancelled");
+    assert_eq!(
+        cancelled[0]["by"],
+        format!("operator:{ORCH}"),
+        "{cancelled:?}"
+    );
+    noticed(&h, &[(OperatorAction::ClearJob, job)]);
+    assert_eq!(starts(&root(&h)), 0, "the job never started");
+    h.runner.finish(a);
+}
+
+#[test]
+fn clear_job_attest_lifts_a_hold_no_evidence_can_lift_and_the_plain_form_refuses_as_the_console() {
+    let mut h = harness(gated, false);
+    let job = spawning_with_no_group(&h);
+    h.restart();
+    until("the job's hold", || job_holds(&h));
+    let why = refused(act(&h, OperatorAction::ClearJob, job));
+    assert!(why.contains("no process group was recorded"), "{why}");
+    let out = console(&h, &format!("clear-job {job}\n{job}\n"));
+    assert!(
+        out.contains(&why),
+        "the console refuses with the same text: {out}"
+    );
+    assert!(job_holds(&h));
+    let text = acted(act(&h, OperatorAction::ClearJobAttest, job));
+    assert!(text.contains("cleared on your word"), "{text}");
+    assert!(!job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    noticed(&h, &[(OperatorAction::ClearJobAttest, job)]);
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run], "admission opens");
+    h.runner.finish(run);
+}
+
+/// A job that notes its start, keeps running through a SIGTERM, and exits 3 once `go` comes,
+/// waiting at most ten seconds.
+fn outlives_a_sigterm(root: &Path) -> Vec<String> {
+    sh(&format!(
+        "trap 'true' TERM; echo start >> '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do \
+         sleep 0.05; i=$((i+1)); done; exit 3",
+        root.join("starts").display(),
+        root.join("go").display()
+    ))
+}
+
+#[test]
+fn stop_job_sends_a_running_job_its_one_sigterm_and_the_same_act_again_sends_nothing() {
+    let h = harness(outlives_a_sigterm, false);
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    until("the job's start record", || meta(&h, job).pgid.is_some());
+    let text = acted(act(&h, OperatorAction::StopJob, job));
+    assert_eq!(text, format!("{job}: sent its group one SIGTERM"));
+    let again = acted(act(&h, OperatorAction::StopJob, job));
+    assert!(again.contains("already sent, by the operator"), "{again}");
+    fs::write(root(&h).join("go"), "").unwrap();
+    match h.wait(ORCH, job) {
+        Reply::End {
+            state: State::Failed,
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, STOPPED_BY_OPERATOR),
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert_eq!(
+        outcomes_of(&h, "job-stop", job),
+        ["sigterm-sent", "already-sent"]
+    );
+    operator_intents(&h, "job-stop", job, 2);
+    noticed(&h, &[(OperatorAction::StopJob, job)]);
+}

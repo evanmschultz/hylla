@@ -1,0 +1,925 @@
+//! The agent types Hylla ships before a user changes anything, and the way back to them.
+//!
+//! Each shipped type has a fixed id, declared in `seed/agent_types.json`, and its seed record
+//! is keyed by that id, so a type the user renamed is still the same shipped row. The seed follows
+//! the conffile rule of [`conffile_verdict`]: a removed type stays removed, an edited one is
+//! kept and reported, an unedited one moves to a newer shipped body. A shipped row passes the
+//! checks a normal [`SettingsDb::agent_type_upsert`] makes, in the transaction it is written in.
+
+use serde_json::Value as Json;
+
+use super::{
+    AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, COLUMNS, TABLE, WhenCutOff,
+    check_name, check_naming_rule, declared_params, holder_of, row_to_agent_type,
+};
+use crate::db::{Query, Transaction, Value};
+use crate::lagom_assets::lagom_asset_declared_on;
+use crate::migrate::{begin_migration_tx, commit_migration_tx};
+use crate::seed::{
+    Conffile, ShippedDifference, ShippedSeedReport, canonical_hash, conffile_verdict,
+    record_shipped, seed_read_first, shipped_row_id, unreadable,
+};
+use crate::util;
+use crate::{LagomAsset, SealDriverError, SettingsDb, SettingsError};
+
+/// The shipped agent types: ordinary rows the user edits or removes like any other.
+const SEED_AGENT_TYPES: &str = include_str!("../seed/agent_types.json");
+
+/// The set a shipped agent type's `<set>/<id>` names.
+pub(crate) const AGENT_TYPE_SEED_SET: &str = "agent_types";
+
+/// One shipped agent type as [`SEED_AGENT_TYPES`] writes it. `deny_unknown_fields`, so a
+/// misspelled key refuses the seed rather than shipping a type missing a field.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedAgentType {
+    /// The fixed id: the row's id and the key of its seed record.
+    id: String,
+    declaration: SeedDeclaration,
+    /// What earlier releases wrote under this id, so a row still holding one is known
+    /// unedited even though no hash was recorded when it was written.
+    previously_shipped: Vec<SeedDeclaration>,
+}
+
+/// Every declared field of one agent type, exactly as the conffile hash covers them.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedDeclaration {
+    name: String,
+    constitutions: Vec<String>,
+    lagom_limit: String,
+    profile: String,
+    prompt_parts: Vec<String>,
+    skills: Vec<String>,
+    naming_rule: String,
+    start_folder_rule: String,
+    working_folder_rule: String,
+    when_cut_off: String,
+    fresh_or_kept: String,
+}
+
+impl SeedDeclaration {
+    fn into_declaration(self, id: &str) -> Result<AgentTypeDeclaration, SettingsError> {
+        let bad = |field: &str, raw: &str| {
+            SettingsError::CorruptRow(format!(
+                "shipped agent type {id:?}: unknown {field} {raw:?}"
+            ))
+        };
+        let when_cut_off = WhenCutOff::declared(&self.when_cut_off)
+            .ok_or_else(|| bad("when_cut_off", &self.when_cut_off))?;
+        let fresh_or_kept = AgentTypeFreshOrKept::declared(&self.fresh_or_kept)
+            .ok_or_else(|| bad("fresh_or_kept", &self.fresh_or_kept))?;
+        Ok(AgentTypeDeclaration {
+            name: self.name,
+            constitutions: self.constitutions,
+            lagom_limit: self.lagom_limit,
+            profile: self.profile,
+            prompt_parts: self.prompt_parts,
+            skills: self.skills,
+            naming_rule: self.naming_rule,
+            start_folder_rule: self.start_folder_rule,
+            working_folder_rule: self.working_folder_rule,
+            when_cut_off,
+            fresh_or_kept,
+        })
+    }
+}
+
+/// A shipped agent type, parsed and checked, with the hash of its body and of what earlier
+/// releases shipped under its id.
+struct ShippedAgentType {
+    id: String,
+    declaration: AgentTypeDeclaration,
+    hash: String,
+    previously_shipped: Vec<String>,
+}
+
+/// Parses [`SEED_AGENT_TYPES`].
+fn shipped_agent_types() -> Result<Vec<ShippedAgentType>, SettingsError> {
+    parse_shipped(SEED_AGENT_TYPES)
+}
+
+/// Parses a shipped agent-type file. A shipped name or naming rule the write would refuse
+/// refuses the seed, so no shipped row can hold what a user could not write.
+fn parse_shipped(text: &str) -> Result<Vec<ShippedAgentType>, SettingsError> {
+    let seeds: Vec<SeedAgentType> = serde_json::from_str(text)?;
+    seeds
+        .into_iter()
+        .map(|seed| {
+            let SeedAgentType {
+                id,
+                declaration,
+                previously_shipped,
+            } = seed;
+            let previously_shipped = previously_shipped
+                .into_iter()
+                .map(|d| canonical_hash(&declared_json(&d.into_declaration(&id)?)))
+                .collect::<Result<Vec<_>, _>>()?;
+            let declaration = declaration.into_declaration(&id)?;
+            check_name(&declaration.name)?;
+            check_naming_rule(&declaration.naming_rule)?;
+            Ok(ShippedAgentType {
+                hash: canonical_hash(&declared_json(&declaration))?,
+                id,
+                declaration,
+                previously_shipped,
+            })
+        })
+        .collect()
+}
+
+/// The declared fields the conffile hash covers: everything but the id and the timestamps.
+fn declared_json(d: &AgentTypeDeclaration) -> Json {
+    serde_json::json!({
+        "name": d.name,
+        "constitutions": d.constitutions,
+        "lagom_limit": d.lagom_limit,
+        "profile": d.profile,
+        "prompt_parts": d.prompt_parts,
+        "skills": d.skills,
+        "naming_rule": d.naming_rule,
+        "start_folder_rule": d.start_folder_rule,
+        "working_folder_rule": d.working_folder_rule,
+        "when_cut_off": d.when_cut_off.as_str(),
+        "fresh_or_kept": d.fresh_or_kept.as_str(),
+    })
+}
+
+/// Binds [`declared_params`] as `?1..?11`, the time as `?12` and the fixed id as `?13`. A row
+/// under the id keeps its `created_at`; a name another row holds fails the write, so callers
+/// check the name first.
+const SHIPPED_WRITE_SQL: &str = "INSERT INTO agent_types (
+        name, constitutions, lagom_limit, profile, prompt_parts, skills,
+        naming_rule, start_folder_rule, working_folder_rule, when_cut_off,
+        fresh_or_kept, created_at, updated_at, uuid
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)
+     ON CONFLICT(uuid) DO UPDATE SET
+        name = excluded.name, constitutions = excluded.constitutions,
+        lagom_limit = excluded.lagom_limit, profile = excluded.profile,
+        prompt_parts = excluded.prompt_parts, skills = excluded.skills,
+        naming_rule = excluded.naming_rule, start_folder_rule = excluded.start_folder_rule,
+        working_folder_rule = excluded.working_folder_rule,
+        when_cut_off = excluded.when_cut_off, fresh_or_kept = excluded.fresh_or_kept,
+        updated_at = excluded.updated_at";
+
+/// Writes the shipped body under its fixed id.
+fn write_shipped(tx: &Transaction, t: &ShippedAgentType, now: &str) -> Result<(), SettingsError> {
+    let mut params = declared_params(&t.declaration)?;
+    params.push(Value::Text(now.to_owned()));
+    params.push(Value::Text(t.id.clone()));
+    tx.run(SHIPPED_WRITE_SQL, params).seal()?;
+    Ok(())
+}
+
+/// The stored row with id `id`, read in the caller's transaction.
+fn stored_by_id(tx: &Transaction, id: &str) -> Result<Option<AgentTypeRow>, SettingsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {COLUMNS} FROM agent_types WHERE uuid = ?1"),
+            [Value::Text(id.to_owned())],
+        )
+        .seal()?;
+    rows.next().map(|row| row_to_agent_type(&row)).transpose()
+}
+
+/// Refuses a shipped type whose lagom limit names no ceiling, as the write does.
+fn check_ceiling(tx: &Transaction, d: &AgentTypeDeclaration) -> Result<(), SettingsError> {
+    if lagom_asset_declared_on(tx, LagomAsset::Policy, &d.lagom_limit)? {
+        return Ok(());
+    }
+    Err(SettingsError::UnknownLagomAsset {
+        kind: LagomAsset::Policy,
+        table: TABLE,
+        column: "lagom_limit",
+        name: d.lagom_limit.clone(),
+    })
+}
+
+/// Whether a row other than the shipped id holds the shipped name.
+fn name_held_by_another(tx: &Transaction, t: &ShippedAgentType) -> Result<bool, SettingsError> {
+    Ok(holder_of(tx, &t.declaration.name)?.is_some_and(|holder| holder != t.id))
+}
+
+impl SettingsDb {
+    /// Seeds the shipped agent types under the dpkg conffile rule, in ONE transaction, taken
+    /// only when a row or record is still to write.
+    ///
+    /// An id never seeded is inserted under that id. A row still holding what a seed wrote, or
+    /// what an older release shipped, was never edited, so a changed shipped body replaces it. A
+    /// row the user edited, a rename included, is KEPT and named in
+    /// [`ShippedSeedReport::edited_kept`]. A seeded id the user deleted stays deleted. While a
+    /// type of the user's holds a shipped name and no row has the shipped id, that shipped type
+    /// is left out and not recorded: the user's row wins, and the shipped one lands at a later
+    /// seed once the name is free. Keys in the report are `agent_types/<id>`.
+    ///
+    /// # Errors
+    /// A malformed shipped seed, a shipped name, naming rule or lagom limit the write would
+    /// refuse, a stored row that does not read back, timestamp or driver failures.
+    pub async fn seed_default_agent_types(&self) -> Result<ShippedSeedReport, SettingsError> {
+        self.seed_agent_types(shipped_agent_types()?).await
+    }
+
+    /// Seeds `shipped` as [`Self::seed_default_agent_types`] describes.
+    async fn seed_agent_types(
+        &self,
+        shipped: Vec<ShippedAgentType>,
+    ) -> Result<ShippedSeedReport, SettingsError> {
+        let now = util::now_rfc3339()?;
+        seed_read_first(self.conn(), move |s| {
+            let mut report = ShippedSeedReport::default();
+            for t in &shipped {
+                check_ceiling(s.tx(), &t.declaration)?;
+                let stored = stored_by_id(s.tx(), &t.id)?;
+                if name_held_by_another(s.tx(), t)? {
+                    // A row under the id holds another name, so the user renamed it: their
+                    // edit, kept. The shipped body cannot be written while another holds its
+                    // name either way.
+                    if stored.is_some() {
+                        let key = shipped_row_id(AGENT_TYPE_SEED_SET, &t.id);
+                        report.note(key, Conffile::EditedKept);
+                    }
+                    continue;
+                }
+                let current = stored
+                    .map(|row| canonical_hash(&declared_json(&row.declaration)))
+                    .transpose()?;
+                let verdict = conffile_verdict(
+                    s,
+                    AGENT_TYPE_SEED_SET,
+                    &t.id,
+                    &t.hash,
+                    &t.previously_shipped,
+                    current.as_deref(),
+                    &now,
+                )?;
+                if matches!(verdict, Conffile::Insert | Conffile::Replace) {
+                    write_shipped(s.write()?, t, &now)?;
+                }
+                report.note(shipped_row_id(AGENT_TYPE_SEED_SET, &t.id), verdict);
+            }
+            Ok(report)
+        })
+        .await
+    }
+
+    /// Every shipped agent type whose stored row is not this release's body. A type the user
+    /// deleted is not listed: deleting it was their choice.
+    pub(crate) async fn agent_types_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for t in shipped_agent_types()? {
+            let shipped = declared_json(&t.declaration);
+            let yours = match self.agent_type_get(&t.id).await {
+                Ok(Some(stored)) => declared_json(&stored.declaration),
+                Ok(None) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != t.hash {
+                out.push(ShippedDifference::new(
+                    AGENT_TYPE_SEED_SET,
+                    &t.id,
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes this release's agent type `id` over the stored row under the same id, bringing
+    /// back one the user deleted, and records it as shipped so the next release moves it again.
+    /// The checks, the write and the record share one transaction: a refusal writes nothing.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped type has `id`;
+    /// [`SettingsError::AgentTypeRenamed`] when the row under `id` holds a name the user
+    /// gave it, which a reset would take away; [`SettingsError::AgentTypeNameTaken`] when another
+    /// type holds the shipped name; the write's own checks, timestamp or driver failures.
+    pub(crate) async fn agent_type_reset_to_shipped(&self, id: &str) -> Result<(), SettingsError> {
+        let shipped = shipped_agent_types()?
+            .into_iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| SettingsError::NotShipped {
+                id: shipped_row_id(AGENT_TYPE_SEED_SET, id),
+            })?;
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_migration_tx(conn)?;
+                check_ceiling(&tx, &shipped.declaration)?;
+                if let Some(stored) = stored_by_id(&tx, &shipped.id)?
+                    && stored.declaration.name != shipped.declaration.name
+                {
+                    return Err(SettingsError::AgentTypeRenamed {
+                        id: stored.id,
+                        name: stored.declaration.name,
+                    });
+                }
+                if name_held_by_another(&tx, &shipped)? {
+                    return Err(SettingsError::AgentTypeNameTaken {
+                        name: shipped.declaration.name.clone(),
+                    });
+                }
+                write_shipped(&tx, &shipped, &now)?;
+                record_shipped(&tx, AGENT_TYPE_SEED_SET, &shipped.id, &shipped.hash, &now)?;
+                commit_migration_tx(tx)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+
+    use super::*;
+
+    const BUILDER: &str = "3f6c2a1e-8d4b-4e7a-9c15-2b7e0d9a4f61";
+    const RESEARCHER: &str = "a8d47e02-5c1f-4b39-8e6a-71f3c09b2d5e";
+    const ORCH: &str = "c2e95b7d-1a60-4f8c-b4d3-9e0a6f27c18b";
+
+    /// The reset id of shipped type `id`, as a review lists it.
+    fn reset_id(id: &str) -> String {
+        shipped_row_id(AGENT_TYPE_SEED_SET, id)
+    }
+
+    /// The keys a seed report names for shipped types `ids`.
+    fn keys(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| reset_id(id)).collect()
+    }
+
+    /// The shipped file with `field` of entry `index` set to `value`.
+    fn shipped_with(index: usize, field: &str, value: &str) -> String {
+        let mut file: Json = serde_json::from_str(SEED_AGENT_TYPES).expect("the shipped file");
+        file[index]["declaration"][field] = Json::from(value);
+        file.to_string()
+    }
+
+    fn shipped(id: &str) -> ShippedAgentType {
+        shipped_agent_types()
+            .expect("the shipped seed parses")
+            .into_iter()
+            .find(|t| t.id == id)
+            .expect("a shipped id")
+    }
+
+    async fn seeded() -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_agent_types().await.expect("seed");
+        db
+    }
+
+    async fn open_file(path: &Utf8PathBuf) -> SettingsDb {
+        SettingsDb::open(path).await.expect("open the file")
+    }
+
+    fn temp_file() -> (tempfile::TempDir, Utf8PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        (dir, path)
+    }
+
+    /// Every column of the row under `id`, as stored, or `None` when there is none.
+    async fn raw_row(db: &SettingsDb, id: &str) -> Option<Vec<Value>> {
+        let width = COLUMNS.split(',').count();
+        db.conn()
+            .query(
+                &format!("SELECT {COLUMNS} FROM agent_types WHERE uuid = ?1"),
+                [Value::Text(id.to_owned())],
+            )
+            .await
+            .expect("read the row")
+            .next()
+            .map(|row| {
+                (0..width)
+                    .map(|i| row.get::<Value>(i).expect("column"))
+                    .collect()
+            })
+    }
+
+    /// The seed record of `id`, as stored, or `None` when there is none.
+    async fn raw_record(db: &SettingsDb, id: &str) -> Option<Vec<Value>> {
+        db.conn()
+            .query(
+                "SELECT seeded_at, seeded_hash FROM shipped_seed_rows
+                 WHERE seed_set = ?1 AND seed_key = ?2",
+                [
+                    Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                    Value::Text(id.to_owned()),
+                ],
+            )
+            .await
+            .expect("read the record")
+            .next()
+            .map(|row| {
+                vec![
+                    row.get::<Value>(0).expect("seeded_at"),
+                    row.get::<Value>(1).expect("seeded_hash"),
+                ]
+            })
+    }
+
+    async fn declaration(db: &SettingsDb, id: &str) -> Option<AgentTypeDeclaration> {
+        db.agent_type_get(id)
+            .await
+            .expect("get")
+            .map(|row| row.declaration)
+    }
+
+    /// The ids a review lists for this set.
+    async fn reviewed(db: &SettingsDb) -> Vec<String> {
+        db.shipped_differences()
+            .await
+            .expect("review")
+            .into_iter()
+            .filter(|d| d.set == AGENT_TYPE_SEED_SET)
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// A fresh store holds exactly builder, orch and researcher, under their fixed ids, each
+    /// with its own lagom limit.
+    #[tokio::test]
+    async fn a_fresh_store_holds_exactly_the_three_shipped_types() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let report = db.seed_default_agent_types().await.expect("seed");
+        assert_eq!(
+            report.inserted,
+            keys(&[BUILDER, RESEARCHER, ORCH]),
+            "{report:?}"
+        );
+        let listed = db.agent_type_list(None).await.expect("list");
+        let found: Vec<(&str, &str, &str)> = listed
+            .items
+            .iter()
+            .map(|row| {
+                (
+                    row.id.as_str(),
+                    row.declaration.name.as_str(),
+                    row.declaration.lagom_limit.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (BUILDER, "builder", "builder"),
+                (ORCH, "orch", "orchestrator"),
+                (RESEARCHER, "researcher", "researcher"),
+            ]
+        );
+        let again = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(
+            again,
+            ShippedSeedReport::default(),
+            "a second seed has nothing to do"
+        );
+    }
+
+    /// A builder and a researcher count from 1 with no dash; the orch has no number, so one
+    /// orch at a time holds the name.
+    #[tokio::test]
+    async fn the_shipped_naming_rules_count_builders_and_researchers_and_keep_one_orch() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_agent_types().await.expect("seed");
+        let listed = db.agent_type_list(None).await.expect("list");
+        let rules: Vec<(&str, &str)> = listed
+            .items
+            .iter()
+            .map(|row| {
+                (
+                    row.declaration.name.as_str(),
+                    row.declaration.naming_rule.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                ("builder", "{type}{n}"),
+                ("orch", "{type}"),
+                ("researcher", "{type}{n}"),
+            ]
+        );
+    }
+
+    /// Each shipped body is one a person could write: the normal create accepts it on an
+    /// empty store and stores it as shipped.
+    #[tokio::test]
+    async fn every_shipped_entry_passes_the_writes_own_checks() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for t in shipped_agent_types().expect("the shipped seed parses") {
+            let row = db
+                .agent_type_upsert(None, &t.declaration.stated())
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e}", t.declaration.name));
+            assert_eq!(row.declaration, t.declaration);
+        }
+    }
+
+    /// The shipped file holds no verifier, no headless default, and empty constitutions, start
+    /// profile, first-prompt parts and skills; the two cut-off and done choices are the code's
+    /// own defaults.
+    #[test]
+    fn the_shipped_file_holds_no_verifier_no_headless_default_and_nothing_to_point_at() {
+        let lowered = SEED_AGENT_TYPES.to_lowercase();
+        assert!(!lowered.contains("verifier"), "no verifier entry ships");
+        assert!(!lowered.contains("headless"), "no headless default ships");
+        let types = shipped_agent_types().expect("the shipped seed parses");
+        let mut names: Vec<&str> = types.iter().map(|t| t.declaration.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["builder", "orch", "researcher"]);
+        for t in &types {
+            let d = &t.declaration;
+            assert!(d.constitutions.is_empty(), "{}", d.name);
+            assert!(d.profile.is_empty(), "{}", d.name);
+            assert!(d.prompt_parts.is_empty(), "{}", d.name);
+            assert!(d.skills.is_empty(), "{}", d.name);
+            assert_eq!(d.when_cut_off, WhenCutOff::default(), "{}", d.name);
+            assert_eq!(
+                d.fresh_or_kept,
+                AgentTypeFreshOrKept::default(),
+                "{}",
+                d.name
+            );
+        }
+    }
+
+    /// A removed shipped type stays removed at the next seed and after a real close and
+    /// reopen of the file, and a review does not list it.
+    #[tokio::test]
+    async fn a_removed_type_stays_removed_after_a_seed_and_a_reopen() {
+        let (_dir, path) = temp_file();
+        let db = open_file(&path).await;
+        db.seed_default_agent_types().await.expect("seed");
+        assert!(db.agent_type_delete(BUILDER).await.expect("remove"));
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report, ShippedSeedReport::default(), "{report:?}");
+        assert_eq!(
+            declaration(&db, BUILDER).await,
+            None,
+            "removal survives a seed"
+        );
+        drop(db);
+
+        let db = open_file(&path).await;
+        let report = db
+            .seed_default_agent_types()
+            .await
+            .expect("seed after reopen");
+        assert_eq!(report, ShippedSeedReport::default(), "{report:?}");
+        assert_eq!(
+            declaration(&db, BUILDER).await,
+            None,
+            "removal survives a reopen"
+        );
+        assert!(declaration(&db, ORCH).await.is_some(), "the others stay");
+        assert_eq!(reviewed(&db).await, Vec::<String>::new());
+    }
+
+    /// An edited shipped type is kept and reported at the next seed, and again after a real
+    /// close and reopen of the file.
+    #[tokio::test]
+    async fn an_edited_type_is_kept_and_reported_across_a_reopen() {
+        let (_dir, path) = temp_file();
+        let db = open_file(&path).await;
+        db.seed_default_agent_types().await.expect("seed");
+        let mut edited = shipped(RESEARCHER).declaration;
+        edited.skills = vec!["research-and-debate".to_owned()];
+        db.agent_type_upsert(Some(RESEARCHER), &edited.stated())
+            .await
+            .expect("edit");
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report.edited_kept, keys(&[RESEARCHER]), "{report:?}");
+        assert_eq!(declaration(&db, RESEARCHER).await, Some(edited.clone()));
+        drop(db);
+
+        let db = open_file(&path).await;
+        let report = db
+            .seed_default_agent_types()
+            .await
+            .expect("seed after reopen");
+        assert_eq!(report.edited_kept, keys(&[RESEARCHER]), "{report:?}");
+        assert!(
+            report.inserted.is_empty() && report.updated.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(declaration(&db, RESEARCHER).await, Some(edited));
+    }
+
+    /// A row still holding what an earlier release wrote, recorded with that body's hash, is
+    /// unedited, so the next seed moves it to this release's body under the same id.
+    #[tokio::test]
+    async fn an_unedited_type_moves_to_a_newer_shipped_body() {
+        let db = seeded().await;
+        let created_at = db
+            .agent_type_get(ORCH)
+            .await
+            .expect("get")
+            .expect("row")
+            .created_at;
+        let mut earlier = shipped(ORCH).declaration;
+        earlier.naming_rule = "orch-{n}".to_owned();
+        db.conn()
+            .execute(
+                "UPDATE agent_types SET naming_rule = ?1 WHERE uuid = ?2",
+                [
+                    Value::Text(earlier.naming_rule.clone()),
+                    Value::Text(ORCH.to_owned()),
+                ],
+            )
+            .await
+            .expect("the body an earlier release wrote");
+        let earlier_hash = canonical_hash(&declared_json(&earlier)).expect("hash");
+        db.conn()
+            .execute(
+                "UPDATE shipped_seed_rows SET seeded_hash = ?1
+                 WHERE seed_set = ?2 AND seed_key = ?3",
+                [
+                    Value::Text(earlier_hash),
+                    Value::Text(AGENT_TYPE_SEED_SET.to_owned()),
+                    Value::Text(ORCH.to_owned()),
+                ],
+            )
+            .await
+            .expect("the record an earlier release kept");
+
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report.updated, keys(&[ORCH]), "{report:?}");
+        let row = db.agent_type_get(ORCH).await.expect("get").expect("row");
+        assert_eq!(row.declaration, shipped(ORCH).declaration);
+        assert_eq!(row.created_at, created_at, "the same row, moved");
+        assert_eq!(
+            raw_record(&db, ORCH).await.expect("record")[1],
+            Value::Text(shipped(ORCH).hash),
+            "the record holds this release's hash"
+        );
+    }
+
+    /// A reset brings a removed shipped type back under the SAME id with the shipped body,
+    /// records it as shipped, and the next seed finds nothing to do.
+    #[tokio::test]
+    async fn a_reset_brings_a_removed_type_back_with_the_same_id() {
+        let db = seeded().await;
+        assert!(db.agent_type_delete(ORCH).await.expect("remove"));
+        db.reset_to_shipped(&reset_id(ORCH)).await.expect("reset");
+        let back = db.agent_type_get(ORCH).await.expect("get").expect("back");
+        assert_eq!(back.id, ORCH);
+        assert_eq!(back.declaration, shipped(ORCH).declaration);
+        assert_eq!(
+            raw_record(&db, ORCH).await.expect("record")[1],
+            Value::Text(shipped(ORCH).hash)
+        );
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report, ShippedSeedReport::default(), "{report:?}");
+    }
+
+    /// A reset of a shipped type the user renamed is refused naming the row's id and its
+    /// current name, and the row and its seed record stay byte for byte. Renaming it back is
+    /// the control: the same reset then succeeds.
+    #[tokio::test]
+    async fn a_reset_of_a_renamed_type_is_refused_naming_it_and_writes_nothing() {
+        let db = seeded().await;
+        let mut renamed = shipped(BUILDER).declaration;
+        renamed.name = "my-builder".to_owned();
+        db.agent_type_upsert(Some(BUILDER), &renamed.stated())
+            .await
+            .expect("rename");
+        let row_before = raw_row(&db, BUILDER).await.expect("row");
+        let record_before = raw_record(&db, BUILDER).await.expect("record");
+
+        let err = db
+            .reset_to_shipped(&reset_id(BUILDER))
+            .await
+            .expect_err("a renamed shipped type must not be reset");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::AgentTypeRenamed { id, name }
+                    if id == BUILDER && name == "my-builder"
+            ),
+            "{err:?}"
+        );
+        let shown = err.to_string();
+        assert!(
+            shown.contains(BUILDER) && shown.contains("my-builder"),
+            "{shown}"
+        );
+        assert_eq!(raw_row(&db, BUILDER).await, Some(row_before));
+        assert_eq!(raw_record(&db, BUILDER).await, Some(record_before));
+
+        let mut back = renamed;
+        back.name = "builder".to_owned();
+        db.agent_type_upsert(Some(BUILDER), &back.stated())
+            .await
+            .expect("rename back");
+        db.reset_to_shipped(&reset_id(BUILDER))
+            .await
+            .expect("control: the same reset once the name is back");
+        assert_eq!(
+            declaration(&db, BUILDER).await,
+            Some(shipped(BUILDER).declaration)
+        );
+    }
+
+    /// While another type holds the shipped name, a reset is refused naming it, the other
+    /// row stays as it is, the shipped id stays absent and its record unchanged.
+    #[tokio::test]
+    async fn a_reset_when_another_type_holds_the_shipped_name_is_refused() {
+        let db = seeded().await;
+        assert!(db.agent_type_delete(RESEARCHER).await.expect("remove"));
+        let mut theirs = shipped(RESEARCHER).declaration;
+        theirs.skills = vec!["their-own".to_owned()];
+        let other = db
+            .agent_type_upsert(None, &theirs.stated())
+            .await
+            .expect("the user's own type takes the name");
+        assert_ne!(other.id, RESEARCHER);
+        let other_before = raw_row(&db, &other.id).await.expect("row");
+        let record_before = raw_record(&db, RESEARCHER).await.expect("record");
+
+        let err = db
+            .reset_to_shipped(&reset_id(RESEARCHER))
+            .await
+            .expect_err("a reset must not take another type's name");
+        assert!(
+            matches!(&err, SettingsError::AgentTypeNameTaken { name } if name == "researcher"),
+            "{err:?}"
+        );
+        assert_eq!(raw_row(&db, &other.id).await, Some(other_before));
+        assert_eq!(raw_row(&db, RESEARCHER).await, None);
+        assert_eq!(raw_record(&db, RESEARCHER).await, Some(record_before));
+    }
+
+    /// A type of the user's that holds a shipped name before the first seed keeps it: the
+    /// seed writes the other shipped types, and no row or record for that one. Once the user
+    /// removes their type, the next seed writes the shipped one under its fixed id.
+    #[tokio::test]
+    async fn a_seed_leaves_a_shipped_name_the_user_already_holds() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut theirs = shipped(BUILDER).declaration;
+        theirs.naming_rule = "b-{n}".to_owned();
+        let other = db
+            .agent_type_upsert(None, &theirs.stated())
+            .await
+            .expect("the user's own builder");
+        let report = db.seed_default_agent_types().await.expect("seed");
+        assert_eq!(report.inserted, keys(&[RESEARCHER, ORCH]), "{report:?}");
+        assert_eq!(raw_row(&db, BUILDER).await, None);
+        assert_eq!(raw_record(&db, BUILDER).await, None);
+        assert_eq!(declaration(&db, &other.id).await, Some(theirs));
+
+        assert!(
+            db.agent_type_delete(&other.id)
+                .await
+                .expect("free the name")
+        );
+        let report = db
+            .seed_default_agent_types()
+            .await
+            .expect("seed once the name is free");
+        assert_eq!(report.inserted, keys(&[BUILDER]), "{report:?}");
+        assert_eq!(
+            declaration(&db, BUILDER).await,
+            Some(shipped(BUILDER).declaration)
+        );
+    }
+
+    /// A shipped type the user renamed, whose shipped name another type of theirs then took,
+    /// is kept and reported by the seed, and its reset is refused naming the renamed row.
+    /// Neither row nor the seed record changes.
+    #[tokio::test]
+    async fn a_renamed_type_whose_name_another_took_is_kept_and_not_reset() {
+        let db = seeded().await;
+        let mut renamed = shipped(BUILDER).declaration;
+        renamed.name = "my-builder".to_owned();
+        db.agent_type_upsert(Some(BUILDER), &renamed.stated())
+            .await
+            .expect("rename");
+        let mut theirs = shipped(BUILDER).declaration;
+        theirs.naming_rule = "b-{n}".to_owned();
+        let other = db
+            .agent_type_upsert(None, &theirs.stated())
+            .await
+            .expect("the user's own type takes the shipped name");
+        let renamed_before = raw_row(&db, BUILDER).await.expect("row");
+        let other_before = raw_row(&db, &other.id).await.expect("row");
+        let record_before = raw_record(&db, BUILDER).await.expect("record");
+
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report.edited_kept, keys(&[BUILDER]), "{report:?}");
+        assert_eq!(report.written(), 0, "{report:?}");
+        let err = db
+            .reset_to_shipped(&reset_id(BUILDER))
+            .await
+            .expect_err("a renamed shipped type must not be reset");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::AgentTypeRenamed { id, name }
+                    if id == BUILDER && name == "my-builder"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(raw_row(&db, BUILDER).await, Some(renamed_before));
+        assert_eq!(raw_row(&db, &other.id).await, Some(other_before));
+        assert_eq!(raw_record(&db, BUILDER).await, Some(record_before));
+    }
+
+    /// The seed makes the write's own checks on what it ships: a naming rule that does not
+    /// parse refuses the file, and a lagom limit that names no ceiling refuses the seed and
+    /// writes no row and no record, the types before it in the file included.
+    #[tokio::test]
+    async fn the_seed_refuses_a_shipped_body_the_write_would_refuse() {
+        let bad_rule = parse_shipped(&shipped_with(0, "naming_rule", "{type}-{count}"));
+        assert!(
+            matches!(&bad_rule, Err(SettingsError::InvalidNamingRule { .. })),
+            "{:?}",
+            bad_rule.err()
+        );
+        let blank = parse_shipped(&shipped_with(0, "name", ""));
+        assert!(
+            matches!(&blank, Err(SettingsError::InvalidAgentTypeName { .. })),
+            "{:?}",
+            blank.err()
+        );
+
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let last = shipped_agent_types().expect("parses").len() - 1;
+        let unknown = parse_shipped(&shipped_with(last, "lagom_limit", "no-such-ceiling"))
+            .expect("a lagom limit is checked against the store, not the file");
+        let err = db
+            .seed_agent_types(unknown)
+            .await
+            .expect_err("an unknown lagom limit must refuse the seed");
+        assert!(
+            matches!(
+                &err,
+                SettingsError::UnknownLagomAsset { name, .. } if name == "no-such-ceiling"
+            ),
+            "{err:?}"
+        );
+        let listed = db.agent_type_list(None).await.expect("list");
+        assert!(listed.items.is_empty(), "nothing is written");
+        for id in [BUILDER, RESEARCHER, ORCH] {
+            assert_eq!(raw_record(&db, id).await, None, "{id} is not recorded");
+        }
+    }
+
+    /// An id no release shipped is refused as not shipped, also the id of a type the user made.
+    #[tokio::test]
+    async fn a_reset_of_an_id_never_shipped_is_not_shipped() {
+        let db = seeded().await;
+        let mut theirs = shipped(BUILDER).declaration;
+        theirs.name = "their-type".to_owned();
+        let made = db
+            .agent_type_upsert(None, &theirs.stated())
+            .await
+            .expect("a type of the user's");
+        for id in ["00000000-0000-4000-8000-000000000000", made.id.as_str()] {
+            let named = reset_id(id);
+            let err = db.reset_to_shipped(&named).await.expect_err(&named);
+            assert!(
+                matches!(&err, SettingsError::NotShipped { id } if id == &named),
+                "{named}: {err:?}"
+            );
+        }
+        assert_eq!(declaration(&db, &made.id).await, Some(theirs));
+    }
+
+    /// A review lists an edited shipped type under this set with both sides, and a reset
+    /// clears it; the next seed then reads the row as unedited.
+    #[tokio::test]
+    async fn the_review_lists_an_edited_shipped_type_and_the_reset_clears_it() {
+        let db = seeded().await;
+        assert_eq!(reviewed(&db).await, Vec::<String>::new());
+        let mut edited = shipped(ORCH).declaration;
+        edited.working_folder_rule = "lanes/wt-{name}".to_owned();
+        db.agent_type_upsert(Some(ORCH), &edited.stated())
+            .await
+            .expect("edit");
+
+        let review = db.shipped_differences().await.expect("review");
+        let ours: Vec<&ShippedDifference> = review
+            .iter()
+            .filter(|d| d.set == AGENT_TYPE_SEED_SET)
+            .collect();
+        let [diff] = ours.as_slice() else {
+            panic!("one difference: {review:?}");
+        };
+        assert_eq!(diff.id, reset_id(ORCH));
+        assert_eq!(diff.yours["working_folder_rule"], "lanes/wt-{name}");
+        assert_eq!(diff.shipped["working_folder_rule"], "");
+
+        db.reset_to_shipped(&diff.id).await.expect("reset");
+        assert_eq!(reviewed(&db).await, Vec::<String>::new());
+        assert_eq!(
+            declaration(&db, ORCH).await,
+            Some(shipped(ORCH).declaration)
+        );
+        let report = db.seed_default_agent_types().await.expect("re-seed");
+        assert_eq!(report, ShippedSeedReport::default(), "{report:?}");
+    }
+}

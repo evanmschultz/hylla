@@ -3,6 +3,7 @@
 import { saveBeforeQuit, tauriQuitClient } from "@/app/hooks/useAppCloseGuard";
 import { useBoardDraft } from "@/features/kanban/boardDraft";
 import { DraftBoard } from "@/features/kanban/boardDraft.test-support";
+import { readDraft, useEditorDraft } from "@/modules/editor/lib/drafts";
 import { initWorkbench } from "@/modules/workbench/store";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -61,6 +62,50 @@ describe("the shared quit and update draft drain", () => {
           : "record cannot be read",
     );
     expect(drafts.unsuccessfulKeys()).toEqual(["new-card"]);
+  });
+
+  /** An open file with unsaved changes the keystroke pause has not kept yet. */
+  function unsavedFile(path: string, text: string) {
+    const editor = renderHook(
+      ({ dirty }) =>
+        useEditorDraft({
+          enabled: true,
+          path,
+          ready: true,
+          failed: false,
+          diskContent: "on disk\n",
+          dirty,
+          apply: () => {},
+        }),
+      { initialProps: { dirty: false } },
+    );
+    act(() => editor.result.current.note(text));
+    editor.rerender({ dirty: true });
+  }
+
+  it("keeps a recovery copy of an unsaved file, then waits for the store to hold it", async () => {
+    const drafts = await recovery(async () => ({ kind: "written" }));
+    unsavedFile("/w/notes.md", "typed, not saved\n");
+    expect(drafts.read("editor//w/notes.md")).toBeUndefined();
+    let left: unknown;
+    await act(async () => {
+      left = await flushDrafts();
+    });
+    expect(left).toEqual([]);
+    expect(readDraft("/w/notes.md")?.content).toBe("typed, not saved\n");
+    expect(drafts.state("editor//w/notes.md").kind).toBe("kept");
+  });
+
+  it("names an unsaved file whose recovery copy the store refuses", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await recovery(async () => Promise.reject("disk refused"));
+    unsavedFile("/w/notes.md", "typed, not saved\n");
+    let left: { id: string; why: string }[] = [];
+    await act(async () => {
+      left = await flushDrafts();
+    });
+    expect(left.map((d) => d.id)).toEqual(["device/editor//w/notes.md"]);
+    expect(left[0].why).toContain("disk refused");
   });
 
   it("reports a pending device write at the quit deadline", async () => {

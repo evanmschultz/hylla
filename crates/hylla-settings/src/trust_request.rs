@@ -18,7 +18,7 @@ use crate::{SealDriverError, SettingsDb, SettingsError, TrustDecision, TrustKind
 /// One pending request: a path no stored decision covers yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustRequest {
-    /// The row's uuid (DL-321).
+    /// The row's uuid.
     pub uuid: String,
     /// Canonical-absolute path the owner is asked to trust.
     pub path: Utf8PathBuf,

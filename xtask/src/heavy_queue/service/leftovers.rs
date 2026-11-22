@@ -1,0 +1,180 @@
+//! The scheduler's own free of a leftover slot claim. On every tick, beside the operator job's
+//! hold, each held run whose plain proof holds now is freed with no person, through the console's
+//! own check ([`super::console`]) and its own free, under the lock the scheduler already holds.
+//!
+//! Three kinds qualify. A run a restart found spawning or running, with its pid, group and start
+//! time recorded, is freed once its group lists empty and no process has that pid with that start
+//! time. A run a restart found admitting started nothing, since only the spawning write comes
+//! before a start; its lock is found by a search of the slot locks when its record names none. A
+//! run that ended with its slot kept as `group-live`, `cancelled` or `cancelled; group-live`, with
+//! its pid, group and start time recorded, is freed on the same proof as the first kind, restart or
+//! not.
+//!
+//! Never here: a run held because its output stayed open after its group was empty (`no-eof`),
+//! held as not our child, as an uncertain watch or as a spawn not recorded; a release that failed;
+//! a record with no exact slot and lock line; and an operator job's run. Those wait for the
+//! console, and `held` there says which command applies.
+//!
+//! The candidates are kept in memory, so a tick reads only their records: a restart's ordinary
+//! leftovers, and each run whose end keeps its slot while the service runs. A candidate leaves once
+//! it is freed or its record shows another kind. A check that waits (a child that lives, a group
+//! with members) writes nothing. The audit gets one `leftover-freed` line for each free, with the
+//! run, its slot, the kind of proof and the readings, and one `leftover-check-failed` line the
+//! first time a check of a run fails. A lock whose line is gone is recorded free; a replacement
+//! lock on the slot is never touched, and nothing is ever signalled. The proof is weaker than a
+//! runner's: a process that left the run's group is not seen.
+
+use super::console::{FreeFailed, assess, group_kept};
+use super::*;
+
+/// The plain proof a held run may be freed on by the scheduler's tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proof {
+    /// The run's recorded child is gone: its group lists empty, and no process has its pid with
+    /// its start time.
+    ChildGone,
+    /// A restart found the run admitting, so it started nothing.
+    StartedNothing,
+}
+
+/// The proof the scheduler's tick may free run `meta`'s held claim on, or `None` when the tick
+/// never frees it.
+pub(super) fn proof_of(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Proof> {
+    let claim = meta.lock_open() || meta.slot.is_some();
+    if meta.lock_released_at.is_some()
+        || !claim
+        || !meta.state.is_finished()
+        || inner.unrecorded.contains_key(&meta.id)
+        || shared.operator_run(inner, meta)
+    {
+        return None;
+    }
+    let spawned = matches!(
+        (meta.child_pid, meta.pgid, meta.child_start_time),
+        (Some(_), Some(_), Some(_))
+    );
+    let exact = meta.slot.is_some() && meta.lock_line.is_some();
+    let kept = group_kept(meta.held.as_deref());
+    match meta.interrupted {
+        Some(State::Admitting) if exact || meta.lock_line.is_none() => Some(Proof::StartedNothing),
+        Some(State::Spawning | State::Running) if spawned && exact => Some(Proof::ChildGone),
+        None if spawned && exact && kept && meta.evidence.is_none() => Some(Proof::ChildGone),
+        _ => None,
+    }
+}
+
+impl Shared {
+    /// Frees each leftover claim whose plain proof holds now. The scheduler calls it under the
+    /// service's lock on every tick; it does nothing when the service was started without it.
+    pub(super) fn free_leftovers(&self, inner: &mut Inner) {
+        if !self.frees_leftovers || inner.leftovers.is_empty() {
+            return;
+        }
+        let ids: Vec<RunId> = inner.leftovers.iter().copied().collect();
+        for id in ids {
+            self.free_leftover(inner, id);
+        }
+    }
+
+    /// One look at leftover run `id`: frees it when its proof holds, drops it when the tick never
+    /// frees it, and otherwise leaves it for the next tick.
+    fn free_leftover(&self, inner: &mut Inner, id: RunId) {
+        let meta = match inner.store.meta(id) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => {
+                forget(inner, id);
+                return;
+            }
+            Err(e) => {
+                let why = format!("cannot read the run's record: {e:#}");
+                self.leftover_failed(inner, id, "read", &why);
+                return;
+            }
+        };
+        let Some(proof) = proof_of(self, inner, &meta) else {
+            forget(inner, id);
+            return;
+        };
+        if proof == Proof::ChildGone {
+            match self.child_gone(&meta) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(why) => {
+                    self.leftover_failed(inner, id, "process-table", &why);
+                    return;
+                }
+            }
+        }
+        let plan = match assess(self, inner, &meta, false) {
+            Ok(plan) => plan,
+            Err(why) => {
+                self.leftover_failed(inner, id, "refused", &why);
+                return;
+            }
+        };
+        match self.free_planned(inner, &meta, &plan) {
+            Ok(freed_now) => self.audit.write(
+                "leftover-freed",
+                json!({
+                    "id": id.to_string(),
+                    "holder": meta.holder,
+                    "by": "scheduler",
+                    "kind": plan.evidence["kind"],
+                    "slot": plan.lock.as_ref().map(|(slot, _)| slot.to_string_lossy()),
+                    "lock_line": plan
+                        .lock
+                        .as_ref()
+                        .map(|(_, line)| cut_to(line, AUDIT_DETAIL_MAX)),
+                    "evidence": plan.evidence,
+                    "freed_now": freed_now,
+                }),
+            ),
+            Err(FreeFailed { outcome, why, .. }) => self.leftover_failed(inner, id, outcome, &why),
+        }
+    }
+
+    /// What the process table says now of run `meta`'s recorded child: gone (`true`) when its
+    /// group lists empty and no process has its pid with its start time, still there (`false`)
+    /// otherwise, or why the table cannot tell.
+    fn child_gone(&self, meta: &Meta) -> std::result::Result<bool, String> {
+        let (Some(pid), Some(pgid), Some(start)) =
+            (meta.child_pid, meta.pgid, meta.child_start_time)
+        else {
+            return Err("no spawn of the run was recorded".to_string());
+        };
+        if pid <= 1 || pgid <= 1 {
+            let why = format!("the recorded pid {pid} or group {pgid} cannot be a run's child");
+            return Err(why);
+        }
+        match self.processes.start_time(pid) {
+            Ok(Some(now)) if now == start => return Ok(false),
+            Ok(_) => {}
+            Err(errno) => return Err(format!("pid {pid} cannot be read (errno {errno})")),
+        }
+        match self.processes.group_is_empty(pgid) {
+            Some(empty) => Ok(empty),
+            None => Err(format!("process group {pgid} cannot be read whole")),
+        }
+    }
+
+    /// Audits that a tick's check of leftover run `id` failed at `step` with `why`, the first
+    /// time only; the run stays a candidate, so a cause that passes lets a later tick free it.
+    fn leftover_failed(&self, inner: &mut Inner, id: RunId, step: &str, why: &str) {
+        if inner.leftover_erred.insert(id) {
+            self.audit.write(
+                "leftover-check-failed",
+                json!({
+                    "id": id.to_string(),
+                    "step": step,
+                    "error": cut_to(why, AUDIT_DETAIL_MAX),
+                }),
+            );
+        }
+    }
+}
+
+/// Takes run `id` out of the tick's candidates.
+fn forget(inner: &mut Inner, id: RunId) {
+    inner.leftovers.remove(&id);
+    inner.leftover_erred.remove(&id);
+}

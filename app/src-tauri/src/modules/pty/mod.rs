@@ -59,7 +59,7 @@ impl PtyState {
 }
 
 /// `pty_open`'s arguments. Every terminal is the desktop's, wherever it was
-/// started: the phone never owns one (DL-645 item 1).
+/// started: the phone never owns one.
 pub(crate) struct OpenRequest {
     pub cols: u16,
     pub rows: u16,
@@ -122,7 +122,7 @@ pub enum KeptWhy {
     Unread,
 }
 
-/// A desktop tab whose shell is gone though nobody closed it (DL-661). Only
+/// A desktop tab whose shell is gone though nobody closed it. Only
 /// the window knows its tabs, so it hands them here, and every paired phone
 /// lists them as the desktop shows them: one truth on both devices.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -193,9 +193,8 @@ fn replaced() -> std::sync::MutexGuard<'static, HashMap<u32, u32>> {
 }
 
 /// What every desktop window hears when a phone asks, through the computer,
-/// to read again which shells still run, as the window's own Try again does
-/// (DL-661 item 3). `READ_AGAIN_EVENT` in `src/modules/terminal/lib/reattach.ts`
-/// must match.
+/// to read again which shells still run, as the window's own Try again does.
+/// `READ_AGAIN_EVENT` in `src/modules/terminal/lib/reattach.ts` must match.
 pub(crate) const READ_AGAIN_EVENT: &str = "hylla:pty-read-again";
 
 /// What `remote_sessions` answers: every live terminal a phone can attach,
@@ -369,10 +368,9 @@ pub(crate) async fn open<R: tauri::Runtime>(
                 .expect("spawn pty drop thread");
         }
     }
-    // Opening a terminal is using it (DL-657 item 2): whichever device opened
+    // Opening a terminal is using it: whichever device opened
     // it holds control first, before any window, list or phone hears of it,
-    // so no other device can type into it before that hold stands (DL-686
-    // item 1).
+    // so no other device can type into it before that hold stands.
     let opener: Option<HoldFirst> = if asked_by_a_window {
         Some(Box::new(crate::modules::remote::opened_locally))
     } else {
@@ -432,7 +430,7 @@ fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String>
     })?;
     // Recorded, so a phone attached to this session never interleaves into the
     // burst. Never delayed by a phone's typing; refused only inside a phone's
-    // opener hold, which binds every device alike (DL-686 item 1).
+    // opener hold, which binds every device alike.
     let typed = crate::modules::remote::is_interaction(bytes);
     if typed {
         crate::modules::remote::typed_locally(id)?;
@@ -500,7 +498,7 @@ fn adopt_once<R: tauri::Runtime>(
 
 /// Every session the daemon holds that this process does not, taken in,
 /// ended or not, and never closed here, for a page to reattach, wherever it
-/// was started (DL-653 item 1). Also lifts `next_id` above every id the
+/// was started. Also lifts `next_id` above every id the
 /// daemon holds.
 #[cfg(unix)]
 fn adopt_from(
@@ -553,7 +551,7 @@ fn adopt_from(
         };
         sessions.write().unwrap().insert(id, session);
         // Control is the terminal's, kept by the daemon: a launch starts from
-        // it rather than handing every terminal back to this computer (DL-660).
+        // it rather than handing every terminal back to this computer.
         if let Some(owner) = &listed.owner {
             crate::modules::remote::restore_terminal_owner(id, &owner.device, &owner.label);
         }
@@ -601,7 +599,7 @@ fn desktop_sessions_in(map: &Sessions) -> Vec<RemoteSessionInfo> {
             continue;
         }
         // No shell is behind it: the window lists it as a kept tab instead,
-        // under its own name, ended (DL-661).
+        // under its own name, ended.
         if session::is_lost(session) {
             continue;
         }
@@ -835,7 +833,7 @@ pub(crate) fn unattached(cmd: &str, id: u32) -> String {
     }
 }
 
-/// Closing from a phone ends the terminal (DL-429), as the desktop's own
+/// Closing from a phone ends the terminal, as the desktop's own
 /// Settings and MCP may: ended, not dropped, so the desktop's page hears the
 /// exit as it hears any shell's and closes its pane. An id no longer live
 /// answers Ok, as the desktop's own close does. Every list is told at once:
@@ -978,8 +976,8 @@ pub fn pty_close<R: tauri::Runtime>(
     Ok(())
 }
 
-/// A shell that ended by itself, with `exit`, is a terminal the person closed
-/// (DL-685 item 2): it leaves every list and the terminal service now, so no
+/// A shell that ended by itself, with `exit`, is a terminal the person closed:
+/// it leaves every list and the terminal service now, so no
 /// tab keeps it as ended and no launch brings it back. A page bound to it
 /// has already heard the exit and closes its pane.
 fn close_exited<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: u32) {
@@ -1157,7 +1155,7 @@ pub async fn pty_sessions() -> Result<Vec<TerminalSession>, String> {
 
 /// What every window, and every phone listening, hears when a terminal opens,
 /// ends, closes or runs another program, so every list of terminals shows it
-/// at once (DL-656).
+/// at once.
 pub(crate) const SESSIONS_EVENT: &str = "hylla:pty-sessions";
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -1459,8 +1457,8 @@ fn shell_has_children(shell_pid: u32) -> bool {
 /// filling the replay ring until a tab reattaches; the page gives any that no
 /// saved tab claims a tab of its own, and closes none. On a fresh launch
 /// these are the sessions the daemon kept from the last one. Fails when the
-/// daemon cannot say which shells live: the page then changes no saved tab
-/// (DL-661 item 3). A daemon too old to say which a person closed names none,
+/// daemon cannot say which shells live: the page then changes no saved tab.
+/// A daemon too old to say which a person closed names none,
 /// so no saved tab goes.
 #[tauri::command]
 pub async fn pty_detach_all(
@@ -1485,7 +1483,7 @@ pub async fn pty_detach_all(
 }
 
 /// The same answer as [`pty_detach_all`], asked again by a page whose first
-/// read failed (DL-661 item 3), while other tabs show their shells: it cuts
+/// read failed, while other tabs show their shells: it cuts
 /// none of them off. A shell an old tab names may still be running.
 #[tauri::command]
 pub async fn pty_shells_read(
@@ -1532,8 +1530,8 @@ async fn shells_read<R: tauri::Runtime>(
 /// may run on, and a read that only re-listed it would bind the pane to the
 /// lost connection and say "lost" again. A shell the service still runs is
 /// taken back on a new connection, live; one it no longer runs says so; a
-/// service that still does not answer fails the read, so no tab changes
-/// (DL-661 item 3). A shell let go of here and not taken back is kept as it
+/// service that still does not answer fails the read, so no tab changes.
+/// A shell let go of here and not taken back is kept as it
 /// was, lost, so no tab is left holding nothing while the shell runs on.
 #[cfg(unix)]
 fn retake_lost(
@@ -1625,7 +1623,7 @@ pub fn pty_service_notice() -> Option<ServiceNotice> {
 }
 
 /// Why a saved terminal's shell is gone when no person closed it, in the
-/// words the page shows (DL-661 item 2).
+/// words the page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellsEnded {
@@ -1811,26 +1809,10 @@ fn bind(
 }
 
 /// Quitting keeps every terminal the daemon holds running for the next
-/// launch, wherever it was opened (DL-645 item 1), and ends only a shell this
+/// launch, wherever it was opened, and ends only a shell this
 /// process holds itself, which cannot outlive it. Returns how many ended.
 pub fn quit_sessions() -> usize {
     quit(&LIVE)
-}
-
-/// How many terminals a quit now would end, for the question that asks
-/// before it: every one [`quit_sessions`] does not keep.
-#[tauri::command]
-pub fn pty_quit_ends() -> usize {
-    quit_ends(&LIVE)
-}
-
-fn quit_ends(sessions: &Sessions) -> usize {
-    sessions
-        .read()
-        .unwrap()
-        .values()
-        .filter(|s| !kept_on_quit(s))
-        .count()
 }
 
 /// A terminal the daemon holds lives on into the next launch, wherever it
@@ -2167,7 +2149,7 @@ mod tests {
     }
 
     /// A desktop tab whose shell ended with nobody closing it is still one of
-    /// the desktop's terminals (DL-661), so a phone lists it, ended, under the
+    /// the desktop's terminals, so a phone lists it, ended, under the
     /// tab's own name. A live terminal holding the number is that terminal.
     #[test]
     fn a_phone_lists_the_desktops_kept_tabs_beside_its_live_terminals() {
@@ -2602,7 +2584,7 @@ mod tests {
 
     /// The host hears each command the shell marks starting or ending, so
     /// the lists naming the running program follow it, and hears the shell's
-    /// own exit once, so the lists show it ended (DL-656).
+    /// own exit once, so the lists show it ended.
     #[test]
     fn a_shells_command_marks_and_its_own_exit_reach_its_host() {
         let _fresh = crate::modules::remote::testing::fresh();
@@ -2890,7 +2872,6 @@ mod tests {
         let first = spawn_in(map.clone(), 51, cat(), data, exit);
         let (data, exit) = quiet();
         let second = spawn_in(map.clone(), 52, cat(), data, exit);
-        assert_eq!(quit_ends(&map), 2, "both are told as ending");
         assert_eq!(quit(&map), 2);
         wait_for("both shells to end", || !first.alive() && !second.alive());
     }
@@ -3186,7 +3167,7 @@ mod tests {
             a_shell_gone_by_the_end_of_its_open_is_held_by_nobody();
         }
 
-        /// A window that opens a terminal holds it (DL-657 item 2), but a
+        /// A window that opens a terminal holds it, but a
         /// shell already gone when the open ends has nothing to hold: no end
         /// may be told the desktop holds, or types into, a terminal that ended.
         #[test]
@@ -3290,7 +3271,7 @@ mod tests {
             map.read().unwrap()[&31].kill().expect("end the shell");
         }
 
-        /// Control is the terminal's state, kept by the real daemon (DL-660):
+        /// Control is the terminal's state, kept by the real daemon:
         /// after the app relaunches, a phone that had control still has it,
         /// named while it is away and on no connection the desktop could
         /// mistake for its own; once the phone attaches on its new link, it
@@ -3378,7 +3359,7 @@ mod tests {
             wait_for("the shell to go", || !alive(pid));
         }
 
-        /// Closing a tab ends everything in its terminal (DL-429): a job
+        /// Closing a tab ends everything in its terminal: a job
         /// started with `nohup` ignores the hang-up, and is killed once the
         /// declared grace has passed. zsh, the shell most terminals run, is
         /// the one that leaves such a job running after its own hang-up.
@@ -3471,7 +3452,7 @@ mod tests {
         /// Closed from the phone while no page holds it, as a tab restored
         /// and never shown: no pane is left to close it, so it is forgotten
         /// at once, here and in the daemon, and neither a reload nor a
-        /// relaunch brings it back (DL-660 item 2).
+        /// relaunch brings it back.
         #[test]
         fn a_terminal_ended_from_outside_with_no_page_is_forgotten_everywhere() {
             let _fresh = crate::modules::remote::testing::fresh();
@@ -3509,7 +3490,7 @@ mod tests {
         /// A shell that ended while no page held it, then closed by a person
         /// (Settings, the phone): it will never end again, so nothing else
         /// would ever let it go. Kept instead, it would sit in every list as
-        /// a terminal nobody can close (DL-661).
+        /// a terminal nobody can close.
         #[test]
         fn a_terminal_that_ended_with_no_page_is_let_go_of_when_a_person_closes_it() {
             let _fresh = crate::modules::remote::testing::fresh();
@@ -3809,12 +3790,11 @@ mod tests {
             wait_for("the daemon to forget it", || names(link).is_empty());
         }
 
-        /// The phone never owns a terminal (DL-645 item 1): one it starts is
+        /// The phone never owns a terminal: one it starts is
         /// opened with no window, and lives in the daemon like the desktop's
         /// own. A desktop tab binds it at once with all it printed so far; a
         /// quit ends nothing; the next launch brings it back with the output
-        /// from before the quit, typed into from the desktop and the phone
-        /// (DL-653 item 1).
+        /// from before the quit, typed into from the desktop and the phone.
         #[test]
         fn a_terminal_no_window_asked_for_is_a_desktop_tab_before_and_after_a_quit() {
             let _fresh = crate::modules::remote::testing::fresh();
@@ -3835,11 +3815,6 @@ mod tests {
             assert_eq!((bound.exited, bound.replayed), (None, Replayed::Full));
             assert!(has(&tab, "be2fore"), "the tab shows what it printed before");
 
-            assert_eq!(
-                quit_ends(&map),
-                0,
-                "the question tells no terminal as ending"
-            );
             assert_eq!(quit(&map), 0, "a quit ends no terminal");
             thread::sleep(Duration::from_millis(400));
             assert!(alive(phone_pid), "the phone's shell died with the app");
@@ -4045,7 +4020,7 @@ mod tests {
             !replay.truncated && text.contains("line-000000 ") && text.contains("line-024575 ")
         }
 
-        /// DL-524: the phone's 2 MiB is not cut by a smaller ring behind it.
+        /// The phone's 2 MiB is not cut by a smaller ring behind it.
         /// The desktop page keeps its shipped 1 MiB; the daemon keeps as much
         /// as the phone, so a relaunch still hands the phone the whole replay.
         #[test]
@@ -4146,7 +4121,7 @@ mod tests {
             map.read().unwrap()[&11].kill().expect("end the shell");
         }
 
-        /// DL-661: a relaunch reads which terminals a person closed from the
+        /// A relaunch reads which terminals a person closed from the
         /// daemon, so only their saved tabs go; a terminal still running is
         /// not among them.
         #[test]
@@ -4444,7 +4419,7 @@ mod tests {
             serving.join().expect("the stand-in daemon");
             wait_for("the page to be told", || !lost.lock().unwrap().is_empty());
             let told = lost.lock().unwrap().clone();
-            // Stopped, so the window keeps the tab ended at once (DL-661).
+            // Stopped, so the window keeps the tab ended at once.
             assert_eq!(
                 told,
                 [session::Lost {
@@ -4825,7 +4800,7 @@ mod tests {
         }
 
         /// A service that still does not answer fails the read: no tab may
-        /// change on a guess (DL-661 item 3).
+        /// change on a guess.
         #[test]
         fn reading_again_while_the_service_is_still_paused_fails() {
             let _fresh = crate::modules::remote::testing::fresh();

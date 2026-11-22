@@ -40,7 +40,7 @@ If you cannot name the commit, stop. Do not guess.
 
 **If Hylla is already installed and has data, never put a new `hylla` over it by hand.**
 A new program upgrades the databases it opens, with no backup.
-Use the install script. It waits for you to quit the app, backs up every database and checks each copy, then swaps the app and the program together:
+Use the install script. It asks the running app to quit for the update, and the app says "Updating Hylla…" and quits by itself. If the app does not, the script waits for you to quit it. It then backs up every database and checks each copy, swaps the app and the program together, and opens the new app:
 
 ```sh
 scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>

@@ -1,14 +1,20 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CLI, DATA, WEBDRIVER } from "./links-relaunch";
 import type { WebDriver } from "./webdriver";
 
 /**
- * WHAT THE PAGE KEPT JUST BEFORE AN ANSWERED QUIT IS THERE AFTER A RELAUNCH,
- * AND WHAT IT COULD NOT KEEP IS SAID BEFORE IT QUITS, on the real desktop
- * app. Two specs on one data dir, home and bundle id (`quit_flush` in
- * `src-tauri/tests/real_app_board_specs.rs`):
+ * WHAT THE PAGE KEPT JUST BEFORE A QUIT IS THERE AFTER A RELAUNCH, AND WHAT
+ * IT COULD NOT KEEP IS LOGGED AS IT QUITS ANYWAY, WITH NOTHING ASKED, on the
+ * real desktop app. Two specs on one data dir, home and bundle id
+ * (`quit_flush` in `src-tauri/tests/real_app_board_specs.rs`):
  *
  *   quit-flush-before.test.ts  writes, then quits
  *                              `HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS` after the
@@ -19,23 +25,24 @@ import type { WebDriver } from "./webdriver";
  * `HYLLA_REALAPP_QUIT_FLUSH_MODE` says what is written:
  *
  *   storage   one localStorage key, nothing else, then `app_quit`, the exit
- *             the page's answered Quit takes
+ *             the page's own quit takes
  *   burst     many localStorage writes in a row, the last just before
  *             `app_quit`
  *   board     words typed into a comment box, whose board copy follows the
- *             typing only once it rests, then a quit answered in
- *             "Quit Hylla?" as a person answers it; read back from the board
- *             before the box opens, so the relaunched box's own save cannot
- *             hide a loss
+ *             typing only once it rests, then the menu's Quit as a person
+ *             chooses it; read back from the board before the box opens, so
+ *             the relaunched box's own save cannot hide a loss
  *   device    words typed into a comment box, each write to this device's
  *             recovery store held at the page's IPC for `DEVICE_HOLD_MS`,
- *             then "Quit Hylla?" answered Quit in the same script as the last
- *             words: the app ends only once the store has the last words, so
- *             a quit that did not wait for the store loses them. Read from the
- *             store before the box opens, then seen in the reopened box
+ *             then the menu's Quit in the same script as the last words: the
+ *             app ends only once the store has the last words, so a quit that
+ *             did not wait for the store loses them. Read from the store
+ *             before the box opens, then seen in the reopened box
  *
- * and, as `board` but with the board unable to take the last words, so
- * "Quit Hylla?" must say what it did not save, then quit on "Quit anyway":
+ * and, as `board` but with the board unable to take the last words, so the
+ * quit must log what it did not save and quit anyway. The test holds the
+ * page's `app_quit` at its IPC (`holdQuit`) to read the log on a page still
+ * open, then lets it go:
  *
  *   offline   every draft save the page sends fails, as a board it cannot
  *             reach does
@@ -44,8 +51,8 @@ import type { WebDriver } from "./webdriver";
  *   newer     another device saved newer words first: they must stay
  *   readonly  the data folder moves away while the app runs: recovery and
  *             layout writes fail, but open board handles may still write.
- *             Cancel rejects the loss; after the folder returns, both draft
- *             copies must drain before a new answered quit.
+ *             With the quit held and the folder back, both draft copies must
+ *             drain before the quit is let go.
  */
 
 export const PHASE = process.env.HYLLA_REALAPP_QUIT_FLUSH;
@@ -154,9 +161,9 @@ export type Made =
       last: string;
       /** What another device saved, for `newer`. */
       other?: string;
-      /** What "Quit Hylla?" said it did not save. */
+      /** What the quit logged as not saved. */
       said?: string;
-      /** A cancelled quit followed by a proven save after the directory returned. */
+      /** A held quit followed by a proven save after the directory returned. */
       restoredDrain?: boolean;
       quitAt: number;
     };
@@ -166,65 +173,79 @@ const NATIVE_REPORT = path.join(
   tmpdir(),
   `hylla-quit-flush-native-${process.pid}.json`,
 );
-const QUIT_BUTTON = `[...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent.trim() === "Quit")`;
-const QUIT_ANYWAY = `[...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent.trim() === "Quit anyway")`;
-export const NOT_SAVED = '[data-testid="quit-not-saved"]';
-
 /**
- * Starts a quit as a person does, the menu's Quit through AppKit, and waits
- * for "Quit Hylla?". Its Quit is not pressed yet.
+ * Script text choosing the menu's Quit through AppKit, as a person does and
+ * as `WebDriver.nativeInput` asks for it, so a page script can quit in the
+ * same turn as an edit. AppKit's report goes to `NATIVE_REPORT`.
  */
-export async function askToQuit(wd: WebDriver): Promise<void> {
-  await wd.nativeInput(NATIVE_REPORT, { kind: "quit_menu_item" });
-  await wd.until(
-    "Quit Hylla?",
-    async () =>
-      (await wd.run<boolean>(`return !!${QUIT_BUTTON};`)) ? true : null,
-    20_000,
-  );
+export const MENU_QUIT = `window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+  event: "wdio-native-input",
+  payload: { input: { kind: "quit_menu_item" }, report: ${JSON.stringify(NATIVE_REPORT)} },
+})`;
+
+/** Clears an old report, so the next one read is this quit's. */
+export function forgetMenuQuit(): void {
+  rmSync(NATIVE_REPORT, { force: true });
 }
 
 /**
- * Runs `edit` in the page, if any, then presses "Quit Hylla?"'s Quit `wait`
- * ms later, in one script: nothing of the test's runs between them. The
+ * Waits for AppKit's report that the menu's Quit was chosen, and removes it.
+ * Read from the file alone: the app may be gone by now.
+ */
+export async function menuQuitChosen(wait = 0): Promise<void> {
+  const until = Date.now() + wait + 20_000;
+  while (!existsSync(NATIVE_REPORT)) {
+    if (Date.now() > until) {
+      throw new Error("AppKit never reported the menu's Quit");
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  const answer = JSON.parse(readFileSync(NATIVE_REPORT, "utf8"));
+  rmSync(NATIVE_REPORT, { force: true });
+  if (answer.error) throw new Error(`native input: ${answer.error}`);
+}
+
+/**
+ * Runs `edit` in the page, if any, then quits `wait` ms later as a person
+ * does, by the menu's Quit, in one script: nothing of the test's runs between
+ * them. Nothing is asked: the page saves, and the app ends. The script's
  * answer may never come: the app may be gone.
  */
-export async function answerQuit(
-  wd: WebDriver,
-  wait: number,
-  edit = "",
-): Promise<void> {
+export async function quit(wd: WebDriver, wait = 0, edit = ""): Promise<void> {
+  forgetMenuQuit();
   await wd
     .runAsync(
       `const done = arguments[arguments.length - 1];
        ${edit}
-       setTimeout(() => ${QUIT_BUTTON}.click(), arguments[0]);
+       setTimeout(() => ${MENU_QUIT}, arguments[0]);
        done(true);`,
       wait,
     )
     .catch(() => null);
+  await menuQuitChosen(wait);
 }
 
 /**
  * Runs `edit` in the page, then saves `text` as `host`'s draft over `base`
  * as another of the person's devices does, straight to the desktop, then
- * presses Quit: the box holds words typed here that the board has not seen,
- * over a version the other device already wrote on.
+ * quits by the menu's Quit: the box holds words typed here that the board has
+ * not seen, over a version the other device already wrote on.
  */
-export async function answerQuitAfterAnotherDevice(
+export async function quitAfterAnotherDevice(
   wd: WebDriver,
   edit: string,
   host: string,
   text: string,
   base: string,
 ): Promise<void> {
+  forgetMenuQuit();
   const out = await wd.runAsync<unknown>(
     `const done = arguments[arguments.length - 1];
      ${edit}
      window.__TAURI_INTERNALS__.invoke("hylla_draft_save", {
        request: { card_id: arguments[0], text: arguments[1], to: [], links: [], base: arguments[2] },
      }).then((out) => {
-       ${QUIT_BUTTON}.click();
+       ${MENU_QUIT};
        done(out);
      }, (e) => done({ error: String(e) }));`,
     host,
@@ -234,33 +255,70 @@ export async function answerQuitAfterAnotherDevice(
   if ((out as { outcome?: string }).outcome !== "saved") {
     throw new Error(`another device's save: ${JSON.stringify(out)}`);
   }
+  await menuQuitChosen();
 }
 
 /**
- * Waits for "Quit Hylla?" to say what it did not save, with the app still
- * open, and returns what it says.
+ * Holds the page's `app_quit` at its own IPC and keeps every line the page
+ * logs as an error, in `window.__quitFlushQuit`: the page has saved what it
+ * could and told the app to quit, and it is still open to be read.
+ * `letQuitGo` sends the held `app_quit` on.
  */
-export async function notSavedSaid(wd: WebDriver): Promise<string> {
+export async function holdQuit(wd: WebDriver): Promise<void> {
+  const ok = await wd.runAsync<boolean>(
+    `const done = arguments[arguments.length - 1];
+     const internals = window.__TAURI_INTERNALS__;
+     const original = window.fetch.bind(window);
+     const quit = internals.convertFileSrc("app_quit", "ipc");
+     const held = { logged: [], asked: false, release: () => {} };
+     window.__quitFlushQuit = held;
+     const error = console.error.bind(console);
+     console.error = (...args) => {
+       held.logged.push(args.map(String).join(" "));
+       error(...args);
+     };
+     window.fetch = (input, options) => {
+       if (input !== quit) return original(input, options);
+       held.asked = true;
+       return new Promise((resolve) => {
+         held.release = () => resolve(original(input, options));
+       });
+     };
+     done(true);`,
+  );
+  if (ok !== true) throw new Error("the quit hold was not installed");
+}
+
+/** What `notSavedLogged` returns when the quit logged nothing as not saved. */
+const NOTHING_LOGGED = "(the quit logged nothing as not saved)";
+
+/**
+ * Waits for the page to tell the app to quit (`holdQuit` holds it there),
+ * and returns the line it logged for what it did not save. A question on
+ * screen by then is said as one: a quit asks nothing.
+ */
+export async function notSavedLogged(wd: WebDriver): Promise<string> {
   return wd.until(
-    "what the quit did not save",
+    "the quit's log of what it did not save",
     () =>
       wd.run<string | null>(
-        `const a = document.querySelector(arguments[0]);
-         const quit = ${QUIT_ANYWAY};
-         return a && quit && a.getAttribute("role") === "alert" ? a.textContent : null;`,
-        NOT_SAVED,
+        `const held = window.__quitFlushQuit;
+         if (!held.asked) return null;
+         if (document.querySelector('[role="alertdialog"]')) return "(the quit asked a question)";
+         return held.logged.find((line) => line.startsWith("quit: not saved:")) ?? arguments[0];`,
+        NOTHING_LOGGED,
       ),
     // The quit's own bound is 5 s; the rest is the page's.
     20_000,
   );
 }
 
-/** Presses "Quit anyway". The answer may never come: the app may be gone. */
-export async function quitAnyway(wd: WebDriver): Promise<void> {
+/** Sends the held `app_quit` on. The answer may never come: the app may be gone. */
+export async function letQuitGo(wd: WebDriver): Promise<void> {
   await wd
     .runAsync(
       `const done = arguments[arguments.length - 1];
-       setTimeout(() => ${QUIT_ANYWAY}.click(), 0);
+       setTimeout(() => window.__quitFlushQuit.release(), 0);
        done(true);`,
     )
     .catch(() => null);

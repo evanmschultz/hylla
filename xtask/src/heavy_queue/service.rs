@@ -1,0 +1,3807 @@
+//! The heavy queue service: a Unix socket in the config's `state_dir`, one thread per
+//! connection, one FIFO queue and a scheduler that hands each admitted run to a [`Runner`] once a
+//! slot is free.
+//!
+//! [`start_private`] makes the same service with no socket and no listener: its owner hands it
+//! one end of a socket pair per connection ([`PrivateService::serve_stream`]) and keeps the other,
+//! so only that process reaches it. `heavy serve-fixture` runs one this way.
+//!
+//! The service opens the run store first, which takes `serve.lock`, so only one service binds
+//! the socket and a socket file left behind is stale. Only a peer of the service's own uid is
+//! served. Neither the peer's uid nor a holder name proves who asks: every request carries a
+//! credential, the trusted [`Issuer`] names the session and holder it was issued to, and the
+//! holder the request names must be that holder. A wait asks the issuer again before each line it
+//! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by
+//! holder and key first, then checked, stored with the submitting session and its grant, its
+//! submitted notice recorded, and queued. Only that session, presenting a grant of the same
+//! authority ([`grants_match`]), may wait on the run, cancel it while it is still queued, read
+//! its result, see it in a list, or look at, claim or settle its notices; a list counts other
+//! runs and names none of them. Another session's run, and a run submitted under another grant,
+//! get the same denial as a run that does not exist. Only an operator's act (below) reaches
+//! another session's run. A submit whose key names its own session's
+//! run under a retired grant is denied with a fixed text and starts nothing; the run itself goes
+//! on. A submit the run counter cannot number safely is denied. A counter restored at or past
+//! every number already given out resumes numbering safely, and a restart renews the store
+//! epoch. A client in a wait blocks on a condition variable the run's end signals, so it is woken
+//! without polling. The service makes no board call: the submitting session's client claims its
+//! notices and reports what became of each; a claim whose reply the service could not send
+//! becomes uncertain. Every event goes to `audit.jsonl` with env key names only, never their
+//! values, and never a credential.
+//!
+//! The scheduler calls the slots' checks under a panic guard. A panic there, or any exit of its
+//! thread while the service runs, marks the scheduler stopped with one audit line: every submit is
+//! then denied and every list shows why, so a dead scheduler never accepts a run it will not start.
+//!
+//! The scheduler's start decision is taken under the service's one lock: the admission checks the
+//! stop flag and marks the run it will hand to the runner in flight as one step, before its take.
+//! A stop sets that flag no later than it takes the lock, so once a stop has begun no new start
+//! begins, and a start decided before it is in flight, named by the stop. A private service's
+//! stop that times out with a start in flight says so and names the run, since its child and its
+//! reap are not yet accounted for; nothing may then claim a completed stop. Its stop takes the lock
+//! within its bound too: a lock not taken in time leaves the stop unresolved in the same way.
+//!
+//! A runner's start that fails is uncertain unless the runner affirms that it attempted no spawn
+//! ([`StartError::SpawnNotAttempted`]), as when its dispatch check fails. An uncertain start, a
+//! runner that panics and an ambiguous spawn error all end the run failed with its slot held. A
+//! start whose spawn was not attempted, with no spawn called and its completion let go of, ends the
+//! run failed with that outcome recorded as proof ([`SlotEvidence::SpawnNotAttempted`]) against the
+//! run's exact lock line, before its slot is released once by that line; the next run is then
+//! admitted. That proof is distinct from a runner never invoked (a failed admission) and from an
+//! uncertain spawn. An outcome that cannot be recorded, or a release that fails, keeps the claim.
+//!
+//! An operator frees a held slot through the service's own console
+//! ([`Service::until_stopped_on_stdin`]), or as a holder the config's `[operators]` names, over
+//! the socket (`operator_act`): the console's commands, through the same functions and checks,
+//! with a required reason in place of typing the run id again, plus the cancel of any holder's
+//! queued run and the runner's cancel of a running one. Every act is audited and noticed to that
+//! operator. No other requester can free, cancel or stop another's work. The scheduler frees a
+//! leftover claim on its own, on each tick, only on the console's plain proof that the run's child
+//! is gone or that it started nothing (`leftovers`); every other held claim waits for the console
+//! or an operator's act.
+//!
+//! A requester hears its run's number, holder, key, state, exit code and a fixed reason
+//! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
+//! line, why it is kept and every error a fixed reason stands for stay with the console and the
+//! audit log. Each error, built reason, kept-slot text, lock line and run-home path the service
+//! writes there is cut to [`AUDIT_DETAIL_MAX`]. Its other fields are fixed texts, numbers and ids;
+//! slot and notice-file paths the service builds from its config; stored proof, whose lock line
+//! the service built and whose reason was cut when stored; and a request's own fields (holder,
+//! key, checkout, argv and env key names, notice id), logged as the request sent them, inside the
+//! protocol's line bound. A denial quotes a requester's value cut to [`request::ECHO_MAX`] (its
+//! checkout to [`request::ECHO_PATH_MAX`]), and a submit's denial is itself cut to
+//! [`AUDIT_DETAIL_MAX`], so its reply stays inside that bound too. What it hears of a stored
+//! reason or notice body is decided when it asks, from the record's structured fields and the service's fixed texts, so a record an older service
+//! wrote with paths or argv in its texts shows none.
+//!
+//! Facts can change while a run waits (a jobs cap raised, a build folder gone, the gate's mark
+//! made), so just before the queue's head takes a slot the service reads its facts again and runs
+//! the submit check on them. A run that now fails the check, or whose start or jobs cap differ from
+//! what its submit admitted, ends cancelled with the reason before any write of its admission and
+//! before any slot is taken, and the runs behind it go on. That read runs with the service's lock
+//! let go, so a slow checkout stalls no other session's calls; a read the queue changed under while
+//! it ran starts nothing, and the head as it is then is read again. One scheduler thread makes the
+//! read, so a read stuck in the kernel (a stalled mount) still stops all admission and the
+//! scheduler's join at shutdown.
+//!
+//! A grant can be withdrawn while a run waits too (its session reassigned), so after the facts
+//! read, still with the lock let go, the scheduler asks the [`GrantCheck`] whether the submitting
+//! principal's grant still holds. A refusal ends the run as a failed recheck does, with a fixed
+//! reason; only the audit keeps the check's own. A withdrawal after that answer, during the store
+//! writes, the take or the spawn, is not seen: nothing orders a grant change against admission.
+//! A principal with no grant is not asked about.
+//!
+//! Each admitted run gets its own folders under `state_dir` ([`RunHome`]): its `CARGO_HOME`, its
+//! `HOME` and its `TMPDIR`, named in the run's environment by the submit check. They are made
+//! fresh once the run's slot claim is recorded, so they live with that claim: they go when the
+//! claim is recorded free, and stay with a claim an uncertain end keeps. Making them is part of
+//! the admission, so a failure there ends the admission with the claim kept, as any other failure
+//! after the take. Only folders whose owner file names the run are removed, so a leftover a make
+//! refused is never deleted; at start the service also removes each run's folders whose claim is
+//! no longer open, since a crash between the release and the removal leaves them behind.
+//!
+//! A runner that starts the request's own program starts it only through
+//! [`Admitted::command`], with the checked environment and working directory. The fixture runner
+//! starts no request's program: it runs its own reviewed job in its own owned folders with its own
+//! cleared environment, so the admitted environment and folders do not reach that job.
+//!
+//! An operator job ([`super::operator_job`]) is no queued run: the service starts it itself on a
+//! thread of its own, with no slot, no runner and no submit check, through the same store, outbox
+//! and audit as a run. A strict job starts once no ordinary run is live, and while it waits to
+//! start, runs, or its marker still stands, every session's admission is held with one fixed
+//! reason. A beside job starts with ordinary runs live, and holds their admission, with another
+//! fixed reason, only while its marker stands. A second job is refused, never queued.
+//!
+//! Slots, the facts a submit check reads, the runner and the process table the console reads are
+//! traits, so tests drive the whole service with stand-ins and no real job starts.
+
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use super::config::Config;
+use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
+use super::operator_job::{Active, JobControl};
+use super::outbox::{
+    ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
+};
+use super::owned::{self, Owned};
+use super::protocol::{self, Hello, ListView, Op, OtherRuns, Reply, RunRow, capacity_held};
+use super::request::{
+    self, Admitted, Denied, Facts, Request, RunHome, cut_to, echo, valid_holder, valid_key,
+};
+use super::run_home;
+use super::store::{
+    Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
+};
+
+mod console;
+pub use console::input_is_terminal;
+mod leftovers;
+mod operator;
+mod operator_act;
+mod requester_text;
+
+/// The socket, inside `state_dir`.
+pub const SOCKET_FILE: &str = "sock";
+/// One JSON line per event, inside `state_dir`.
+pub const AUDIT_FILE: &str = "audit.jsonl";
+const AUDIT_ROTATE_BYTES: u64 = 16 << 20;
+/// How often the scheduler rechecks a held head with no other wake-up.
+const TICK: Duration = Duration::from_secs(1);
+/// A client that stops reading cannot hold a connection thread forever.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const FINISHED_SHOWN: usize = 20;
+/// Settled notices stay this long, so a late report still finds them.
+const NOTICE_KEEP_SECS: u64 = 72 * 3600;
+const ITEM_MAX: usize = 200;
+const REASON_MAX: usize = 1000;
+/// The end a run gets when its runner lets its [`Completion`] go without a report.
+const DROPPED: &str = "the runner dropped the run without reporting its end";
+/// The end of a queued run whose admitted request the service no longer has.
+const LOST_START: &str = "the service lost what the run starts";
+/// The one denial for a run that is missing or another session's, so it tells nothing of either.
+const NO_SUCH_RUN: &str = "no such run for this session";
+/// The start of the end reason of a run whose dispatch recheck failed.
+pub const DISPATCH_REFUSED: &str = "refused at dispatch";
+/// The end reason of a run whose runner accepted a cancel.
+const CANCELLED: &str = "cancelled";
+/// The end reason of a queued run its own session cancelled before it started.
+const CANCELLED_QUEUED: &str = "cancelled by its submitter while queued; it never started";
+/// The end reason of a queued run an operator's `cancel-run` act ended.
+const CANCELLED_BY_OPERATOR: &str = "cancelled by an operator while queued; it never started";
+/// The end reason of a run whose admission failed; the `admission-failed` audit line keeps why.
+const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
+/// What a run's end reason adds when the store could not record that end; the `end-unrecorded`
+/// audit line keeps why.
+const END_UNRECORDED: &str = "the service could not record this end, so its capacity may stay \
+     held until an operator check; the operator's audit log has the detail";
+/// The message of an error reply; the `service-error` audit line keeps the error itself, since
+/// a store error names the service's own paths.
+const SERVICE_ERROR: &str = "the service failed to answer; the operator's audit log has the detail";
+/// The end reason of a run whose start failed; the `start-failed` or
+/// `start-spawn-not-attempted` audit line keeps the runner's reason, which may name the runner's
+/// own paths.
+const START_FAILED: &str = "start failed: the operator's audit log has the detail";
+/// The end reason, and the recorded proof's why, of a run whose runner affirmed it attempted no
+/// spawn; the `start-spawn-not-attempted` audit line keeps the runner's reason.
+const SPAWN_NOT_ATTEMPTED: &str = "spawn not attempted: the operator's audit log has the detail";
+/// Why a run keeps its slot when releasing it failed; the `release-failed` audit line keeps the
+/// error, which names the slot and the line found in its lock.
+const RELEASE_FAILED: &str = "releasing the slot failed; the operator's audit log has the detail";
+/// The hold of a queued head whose slot take failed for a cause outside the run and left no lock;
+/// the `take-failed` audit line keeps the cause, which may name the lock root.
+const TAKE_FAILED: &str =
+    "taking a slot failed and left no lock; the operator's audit log has the detail";
+/// The denial when the store cannot give out a run number; the `denied` audit line keeps why,
+/// which names the store's own files.
+const NUMBERING_DENIED: &str =
+    "the store cannot give out a run number now; the operator's audit log has the detail";
+/// The denial of a credential the issuer refused; the `identity-refused` audit line keeps the
+/// issuer's reason.
+const CREDENTIAL_REFUSED: &str = "credential refused";
+/// What follows [`DISPATCH_REFUSED`] in the end reason of a queued run whose grant the grant check
+/// refused; the `dispatch-refused` audit line keeps the check's reason.
+const GRANT_NOT_HELD: &str = "the session's grant for this run no longer holds";
+/// The denial of a submit whose key names a run its own session submitted under another grant;
+/// the `denied` audit line keeps both grants.
+const RETIRED_GRANT: &str = "this key names a run submitted under a retired grant; use another key";
+/// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
+/// log.
+const AUDIT_DETAIL_MAX: usize = 4096;
+/// Once the scheduler has stopped: every submit's denial, every list's and the console's
+/// scheduler note, and the start of the end reason of each queued run the stop cancels.
+const SCHEDULER_DOWN: &str = "the scheduler is not running";
+
+/// An admitted run, as the service hands it to a [`Runner`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartRun {
+    pub id: RunId,
+    pub holder: String,
+    pub admitted: Admitted,
+    /// Where the run's merged output goes.
+    pub output: PathBuf,
+    pub slot: PathBuf,
+}
+
+/// Why a runner's start failed, as the runner affirms it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartError {
+    /// The runner was invoked but affirms it attempted no spawn for the run, such as when its
+    /// dispatch check failed: no process, no file outside its own scratch, nothing to clean, and
+    /// it lets go of the run's [`Completion`] before `start` returns. The service records that as
+    /// proof and frees the run's slot. A start that called [`Completion::spawned`], or kept its
+    /// completion, never stands as this: the service treats it as uncertain.
+    SpawnNotAttempted(String),
+    /// The runner may have done something before it failed, so the run's slot stays held.
+    Uncertain(String),
+}
+
+/// A plain error says nothing about what the runner did, so it is uncertain.
+impl From<String> for StartError {
+    fn from(reason: String) -> Self {
+        StartError::Uncertain(reason)
+    }
+}
+
+/// Starts admitted runs. `start` returns once the run is under way, and the run reports its end
+/// through `done`, from any thread. An uncertain error, like a panic, ends the run for its client,
+/// but its slot stays held: the service cannot tell what the runner did before it failed. A
+/// spawn-not-attempted error frees the slot, since the runner affirms no spawn was attempted. A
+/// runner that spawns a process records it through [`Completion::spawned`] before `start`
+/// returns.
+pub trait Runner: Send + Sync {
+    fn start(&self, run: StartRun, done: Completion) -> std::result::Result<(), StartError>;
+
+    /// Asks the runner to cancel run `id`. It only posts a message to whatever owns the run, and
+    /// never signals from the calling thread; the run still reports its own end. A runner with
+    /// no way to cancel refuses.
+    fn cancel(&self, id: RunId) -> std::result::Result<(), String> {
+        Err(format!("this runner cannot cancel run {id}"))
+    }
+}
+
+/// Why a slot take failed, split by whether a lock of the run's may stand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakeError {
+    /// The run itself cannot take a slot (its holder text cannot name a lock), so nothing was
+    /// made: the run holds no claim and ends. The text says why; it is that run's own end reason.
+    Refused(String),
+    /// The take failed for a cause outside the run, such as a lock root that refuses a folder or a
+    /// holder file that could not be written, and made nothing or removed what it made: the run
+    /// holds no claim and stays queued, held with a fixed reason. Only the operator's audit log
+    /// keeps this text.
+    Failed(String),
+    /// A lock the take made may still stand, at `slot` when the take knows which, so the run's
+    /// claim is kept and never freed without proof.
+    Uncertain { slot: Option<PathBuf>, why: String },
+}
+
+/// Why no run may be admitted now: what every session sees, and what only the operator's audit
+/// keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// Every session's list and wait lines show this fixed text, so it names no holder, run, lock
+    /// line, path, measured value or system error.
+    pub reason: String,
+    /// What only the `held` audit line keeps: a measured value or a system error.
+    pub detail: Option<String>,
+}
+
+impl Hold {
+    /// A hold whose reason is all there is to say.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            detail: None,
+        }
+    }
+
+    /// A hold whose `detail` only the operator reads.
+    pub fn with_detail(reason: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            detail: Some(detail.into()),
+        }
+    }
+}
+
+/// The builder slots a run takes before it starts.
+pub trait Slots: Send + Sync {
+    /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
+    fn hold(&self) -> Option<Hold>;
+    /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
+    /// slot and the exact line written into its lock, or `None` when every slot is busy or a hold
+    /// set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing and
+    /// ends the admission with no claim; a [`TakeError::Failed`] took nothing and holds the run
+    /// with its reason; a [`TakeError::Uncertain`] may have left a lock in place, so the run's
+    /// claim is kept.
+    fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError>;
+    /// Frees `slot` only if its lock still carries `line`.
+    fn release(&self, slot: &Path, line: &str) -> std::result::Result<(), String>;
+    /// Whether the lock of `slot` still carries exactly `line`. False when the lock is free or
+    /// carries another line; an error when the lock cannot be read.
+    fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
+    /// The slot whose lock carries a line `owns` accepts, with that exact line, or `None` when no
+    /// lock does. An error when a lock cannot be read, or stands with no holder line, so a lock
+    /// that may be the one sought is never missed; slots that cannot be searched always err.
+    fn find_line(
+        &self,
+        _owns: &dyn Fn(&str) -> bool,
+    ) -> std::result::Result<Option<(PathBuf, String)>, String> {
+        Err("these slots cannot be searched for a lock line".to_string())
+    }
+    /// What the slots measured when they admitted the run whose lock carries `lock_line`, for the
+    /// `admitted` audit line; `None` from slots that measure nothing.
+    fn admitted_readings(&self, _lock_line: &str) -> Option<String> {
+        None
+    }
+}
+
+/// What the console reads of the process table to free the slot of a run a restart found live.
+/// It reads only and sends no signal.
+pub trait Processes: Send + Sync {
+    /// Whether one whole listing of process group `pgid` reads empty; `None` when none could be
+    /// read whole.
+    fn group_is_empty(&self, pgid: i32) -> Option<bool>;
+    /// The start time of process `pid` in microseconds since the epoch, as a spawn record takes
+    /// it; `Ok(None)` when no process has that pid, the errno of a read that failed otherwise.
+    fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32>;
+}
+
+/// The process table itself.
+pub struct ProcessTable;
+
+impl Processes for ProcessTable {
+    fn group_is_empty(&self, pgid: i32) -> Option<bool> {
+        super::command_runner::group_is_empty(pgid)
+    }
+
+    fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32> {
+        match super::fixture_runner::read_proc_info(pid) {
+            Ok(info) => Ok(Some(info.start)),
+            Err(libc::ESRCH) => Ok(None),
+            Err(errno) => Err(errno),
+        }
+    }
+}
+
+/// Reads what a submit check needs about a request's checkout. The dispatch recheck calls it again
+/// with the service's lock let go, so a slow read stalls no other session's calls, though it still
+/// stops admission, which one scheduler thread makes; a reader starts no process, and the
+/// production reader opens every file without blocking and reads only regular files of bounded
+/// size.
+pub trait FactsReader: Send + Sync {
+    fn read(&self, config: &Config, request: &Request) -> Facts;
+}
+
+/// What a service is built from.
+pub struct Parts {
+    pub config: Config,
+    pub runner: Arc<dyn Runner>,
+    pub slots: Arc<dyn Slots>,
+    pub facts: Arc<dyn FactsReader>,
+    /// Says which session and holder each request's credential was issued to.
+    pub issuer: Arc<dyn Issuer>,
+    /// Says whether a queued run's grant still holds when the run is about to start.
+    pub grant_check: Arc<dyn GrantCheck>,
+    /// The only peer uid served; `None` serves the service's own effective uid.
+    pub peer_uid: Option<u32>,
+    /// How often a waiting client hears why its run has not ended; normally
+    /// [`protocol::STATUS_EVERY`].
+    pub status_every: Duration,
+}
+
+/// How a run ended, as its runner reports it.
+enum Outcome {
+    Exit(i32),
+    Failed(String),
+    /// An accepted cancel, whatever the exit: the exit code, when there was one, is kept apart,
+    /// with the fixed reason the run's record gets.
+    Cancelled(Option<i32>, &'static str),
+}
+
+/// What becomes of a run's slot at its end. The outcome never decides it: only affirmative
+/// evidence that no work of the run remains frees the slot.
+enum SlotEnd {
+    Released,
+    /// The runner affirmed it attempted no spawn, with why: the slot is freed on that proof,
+    /// recorded first.
+    SpawnNotAttempted(String),
+    /// Kept, with why.
+    Held(String),
+}
+
+struct End {
+    outcome: Outcome,
+    slot: SlotEnd,
+}
+
+impl End {
+    /// An end nobody can vouch for: the run's client hears it, and its slot stays held with the
+    /// same reason.
+    fn unconfirmed(reason: String) -> Self {
+        Self {
+            outcome: Outcome::Failed(reason.clone()),
+            slot: SlotEnd::Held(reason),
+        }
+    }
+}
+
+/// A started run's way to report its end. Reporting twice changes nothing. Dropped without a
+/// report while the service runs, it ends the run as failed and keeps its slot held, since
+/// nothing affirmed that the run's work is gone.
+pub struct Completion {
+    shared: Arc<Shared>,
+    id: RunId,
+    reported: bool,
+}
+
+impl Completion {
+    pub fn id(&self) -> RunId {
+        self.id
+    }
+
+    /// Records the run's child (its pid, process group and start time as the process table gives
+    /// it) while the run is still spawning, so a restart finds the process the claim belongs to.
+    /// The runner calls it before `start` returns. An error means nothing was recorded: the
+    /// runner still owns the child, and must end the run with its claim held.
+    pub fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> std::result::Result<(), String> {
+        // Marked before the record, so a spawn whose record fails still makes a spawn-not-attempted
+        // error uncertain.
+        if let Some(start) = self
+            .shared
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .filter(|start| start.id == self.id)
+        {
+            start.spawn_called = true;
+        }
+        let mut inner = self.shared.lock();
+        let id = self.id;
+        match inner.store.meta(id) {
+            Ok(Some(meta)) if meta.state == State::Spawning => {}
+            Ok(Some(meta)) => return Err(format!("run {id} is {}, not spawning", meta.state)),
+            Ok(None) => return Err(format!("run {id} has no meta")),
+            Err(e) => return Err(format!("{e:#}")),
+        }
+        let change = Change {
+            child_pid: Some(pid),
+            pgid: Some(pgid),
+            child_start_time: Some(start_time),
+            ..Change::default()
+        };
+        inner
+            .store
+            .set_state(id, State::Spawning, change, unix_now())
+            .map_err(|e| format!("{e:#}"))?;
+        self.shared.audit.write(
+            "spawned",
+            json!({ "id": id.to_string(), "pid": pid, "pgid": pgid, "start_time": start_time }),
+        );
+        Ok(())
+    }
+
+    /// The run's program exited with `code` (ok for 0, failed for any other), and the runner has
+    /// affirmative evidence that no work of the run remains, so its slot is freed.
+    pub fn exited_released(self, code: i32) {
+        self.report(Outcome::Exit(code), SlotEnd::Released);
+    }
+
+    /// The run's program exited with `code`, but the runner cannot affirm that no work of the run
+    /// remains: the slot stays held, with `reason` as why; no recorded proof can free it.
+    pub fn exited_held(self, code: i32, reason: impl Into<String>) {
+        self.report(Outcome::Exit(code), SlotEnd::Held(reason.into()));
+    }
+
+    /// The run ended without an exit code of its own, and no work of the run remains.
+    pub fn failed_released(self, reason: impl Into<String>) {
+        self.report(Outcome::Failed(reason.into()), SlotEnd::Released);
+    }
+
+    /// The run ended without an exit code of its own, and the runner cannot affirm that no work
+    /// of the run remains: the slot stays held with the same reason.
+    pub fn failed_held(self, reason: impl Into<String>) {
+        self.report_end(End::unconfirmed(reason.into()));
+    }
+
+    /// The run was cancelled and the cancel was accepted: it ends cancelled even when its program
+    /// then exited 0, with the observed exit `code` kept apart. A cancel never affirms that no
+    /// work remains, so the slot stays held with `reason`.
+    pub fn cancelled_held(self, code: Option<i32>, reason: impl Into<String>) {
+        self.report(
+            Outcome::Cancelled(code, CANCELLED),
+            SlotEnd::Held(reason.into()),
+        );
+    }
+
+    /// The runner stopped the run because its output passed the bound
+    /// ([`super::command_runner::OUTPUT_MAX`]): it ends cancelled, as an accepted cancel does,
+    /// with [`super::command_runner::OUTPUT_STOPPED`] as its reason, and its slot stays held with
+    /// `reason`.
+    pub fn output_stopped_held(self, code: Option<i32>, reason: impl Into<String>) {
+        let outcome = Outcome::Cancelled(code, super::command_runner::OUTPUT_STOPPED);
+        self.report(outcome, SlotEnd::Held(reason.into()));
+    }
+
+    /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
+    /// sent the run's one SIGTERM for it; `errno` names a `killpg` that failed. Only the audit
+    /// hears it: a run not signalled goes on, and the end comes as for any run.
+    pub fn output_passed(&self, size: u64, bound: u64, signalled: bool, errno: Option<i32>) {
+        self.shared.audit.write(
+            "output-bound",
+            json!({
+                "id": self.id.to_string(),
+                "size": size,
+                "bound": bound,
+                "signalled": signalled,
+                "errno": errno,
+            }),
+        );
+    }
+
+    fn report(self, outcome: Outcome, slot: SlotEnd) {
+        self.report_end(End { outcome, slot });
+    }
+
+    fn report_end(mut self, end: End) {
+        self.reported = true;
+        self.shared.end(self.id, end);
+    }
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        // After a stop the run is left to the next start's recovery, which finds it live.
+        if self.reported || self.shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        {
+            let mut starting = self
+                .shared
+                .starting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Inside the runner's start, the scheduler ends the run once start returns, with the
+            // start's own error when it has one.
+            if let Some(start) = starting.as_mut().filter(|start| start.id == self.id) {
+                start.dropped = true;
+                return;
+            }
+        }
+        self.shared.end(self.id, End::unconfirmed(DROPPED.into()));
+    }
+}
+
+/// A running service. Dropping it stops it.
+pub struct Service {
+    shared: Arc<Shared>,
+    socket: PathBuf,
+    accept: Option<JoinHandle<()>>,
+    scheduler: Option<JoinHandle<()>>,
+}
+
+impl Service {
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// One line for each run this start found keeping a slot, naming the run, its slot and what
+    /// at the console frees it, then one for the operator job's run whose hold it kept, if any.
+    pub fn leftover_lines(&self) -> &[String] {
+        &self.shared.leftover_lines
+    }
+
+    /// Stops accepting, ends every wait without an end line, joins the service's threads and
+    /// removes the socket. Runs already handed to the runner are the runner's.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        signal_stop(&self.shared);
+        if let Some(accept) = self.accept.take() {
+            // The accept loop sees the stop only once a connection arrives.
+            if UnixStream::connect(&self.socket).is_ok() {
+                let _ = accept.join();
+            }
+        }
+        if let Some(scheduler) = self.scheduler.take() {
+            let _ = scheduler.join();
+        }
+        match fs::remove_file(&self.socket) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => eprintln!(
+                "heavy: cannot remove the socket {}: {e}",
+                self.socket.display()
+            ),
+        }
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
+/// notices a crash may have left unrecorded, reports any notices file set apart, removes the run
+/// folders no open claim keeps, and makes the state a service runs on. It starts no thread.
+/// `frees_leftovers` says whether the scheduler frees a leftover claim on its own once its plain
+/// proof holds.
+fn open_shared(
+    parts: Parts,
+    processes: Arc<dyn Processes>,
+    frees_leftovers: bool,
+) -> Result<Arc<Shared>> {
+    let Parts {
+        config,
+        runner,
+        slots,
+        facts,
+        issuer,
+        grant_check,
+        peer_uid,
+        status_every,
+    } = parts;
+    let state_dir = config.state_dir.clone();
+    let now = unix_now();
+    let Owned {
+        mut store,
+        mut outbox,
+        leftovers,
+        replaced_epoch,
+    } = owned::open(&state_dir, now)?;
+    let audit = Audit::new(&state_dir);
+    if let Some(reason) = &replaced_epoch {
+        audit.write(
+            "epoch-replaced",
+            json!({ "reason": cut_to(reason, AUDIT_DETAIL_MAX), "epoch": store.epoch() }),
+        );
+    }
+    for left in &leftovers {
+        audit.write(
+            "leftover",
+            json!({
+                "id": left.id.to_string(),
+                "holder": left.holder,
+                "interrupted": left.interrupted.as_str(),
+                "lock_line": left.lock_line.as_deref().map(|l| cut_to(l, AUDIT_DETAIL_MAX)),
+            }),
+        );
+    }
+    let reconciled = outbox.reconcile(&config, &store.runs()?, now)?;
+    for id in &reconciled.unassigned {
+        audit.write("notice-unassigned", json!({ "id": id.to_string() }));
+    }
+    for id in &reconciled.unbound {
+        audit.write("notice-unbound", json!({ "id": id.to_string() }));
+    }
+    for (id, error) in &reconciled.failed {
+        audit.write(
+            "notice-error",
+            json!({
+                "id": id.to_string(),
+                "kind": "reconcile",
+                "error": cut_to(error, AUDIT_DETAIL_MAX),
+            }),
+        );
+    }
+    let mut broken_seen = HashSet::new();
+    report_broken(&audit, &outbox, &mut broken_seen);
+    let mut leftover_lines = leftover_lines(&config, &leftovers, frees_leftovers);
+    let leftover_ids: BTreeSet<RunId> = leftovers
+        .iter()
+        .filter(|left| !config.operators.contains_key(&left.holder))
+        .map(|left| left.id)
+        .collect();
+    let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
+    leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
+    store.sweep(now, &Limits::default())?;
+    let runs = store.runs()?;
+    let claim_open = |owner: &str| {
+        runs.iter()
+            .any(|m| m.id.to_string() == owner && m.lock_released_at.is_none())
+    };
+    for swept in run_home::sweep(&state_dir, claim_open) {
+        match swept {
+            run_home::Swept::Removed { root, owner } => audit.write(
+                "home-swept",
+                json!({
+                    "id": owner,
+                    "path": cut_to(&root.display().to_string(), AUDIT_DETAIL_MAX),
+                }),
+            ),
+            run_home::Swept::Left { root, why } => audit.write(
+                "home-left",
+                json!({
+                    "path": cut_to(&root.display().to_string(), AUDIT_DETAIL_MAX),
+                    "error": cut_to(&why, AUDIT_DETAIL_MAX),
+                }),
+            ),
+        }
+    }
+
+    Ok(Arc::new(Shared {
+        config,
+        runner,
+        slots,
+        facts,
+        issuer,
+        grant_check,
+        processes,
+        leftover_lines,
+        frees_leftovers,
+        peer_uid: peer_uid.unwrap_or_else(effective_uid),
+        status_every,
+        starting: Mutex::new(None),
+        job_starting: Mutex::new(None),
+        inner: Mutex::new(Inner {
+            store,
+            outbox,
+            queue: VecDeque::new(),
+            admitted: HashMap::new(),
+            hold: None,
+            take_failed_cause: None,
+            generation: 0,
+            unrecorded: HashMap::new(),
+            waiters: 0,
+            broken_seen,
+            operator: recovered_job,
+            job_thread: None,
+            job_control: None,
+            leftovers: leftover_ids,
+            leftover_erred: HashSet::new(),
+            run_stops: HashSet::new(),
+        }),
+        changed: Condvar::new(),
+        stopping: AtomicBool::new(false),
+        scheduler_up: AtomicBool::new(true),
+        scheduler_stop: Mutex::new(None),
+        audit,
+    }))
+}
+
+/// The start's line for each ordinary run in `leftovers` that may keep a slot: one whose record
+/// names its slot, or one found admitting, whose lock may stand before its record names it. An
+/// operator job's run takes no slot, so it has none. Each line names, from the run's record, what
+/// at the console frees it, and, when `frees`, that the scheduler frees it on its own on the same
+/// proof.
+fn leftover_lines(
+    config: &Config,
+    leftovers: &[super::store::Leftover],
+    frees: bool,
+) -> Vec<String> {
+    let by_itself = if frees {
+        "; the scheduler also frees it on its own on that proof"
+    } else {
+        ""
+    };
+    let mut lines = Vec::new();
+    for left in leftovers {
+        if config.operators.contains_key(&left.holder) {
+            continue;
+        }
+        let (id, holder, was) = (left.id, &left.holder, left.interrupted);
+        let Some(slot) = &left.slot else {
+            if was == State::Admitting && config.holders.contains_key(holder) {
+                lines.push(format!(
+                    "heavy: {id} ({holder}) was found admitting by a restart, so it started \
+                     nothing, and may keep a slot its record does not name; reconcile {id} at \
+                     the console finds and frees it{by_itself}"
+                ));
+            }
+            continue;
+        };
+        let slot = slot.display();
+        let spawned = matches!(
+            (left.child_pid, left.pgid, left.child_start_time),
+            (Some(pid), Some(pgid), Some(_)) if pid > 1 && pgid > 1
+        );
+        lines.push(match was {
+            State::Admitting => format!(
+                "heavy: {id} ({holder}) was found admitting by a restart, so it started nothing, \
+                 and keeps slot {slot}; reconcile {id} at the console frees it{by_itself}"
+            ),
+            State::Spawning | State::Running if spawned => {
+                // The tick frees only a record that names its exact slot and lock line.
+                let by_itself = if left.lock_line.is_some() {
+                    by_itself
+                } else {
+                    ""
+                };
+                format!(
+                    "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; \
+                     reconcile {id} at the console frees it once its group has ended{by_itself}"
+                )
+            }
+            State::Spawning | State::Running => format!(
+                "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; no \
+                 spawn was recorded, so only reconcile {id} attest at the console frees it, on \
+                 your word"
+            ),
+            _ => format!(
+                "heavy: {id} ({holder}) ended {was} and keeps slot {slot}; held at the console \
+                 says why"
+            ),
+        });
+    }
+    lines
+}
+
+/// Starts the scheduler thread.
+fn spawn_scheduler(shared: &Arc<Shared>) -> Result<JoinHandle<()>> {
+    let shared = Arc::clone(shared);
+    thread::Builder::new()
+        .name("heavy-scheduler".into())
+        .spawn(move || schedule(&shared))
+        .context("cannot start the scheduler thread")
+}
+
+/// Tells the scheduler and every waiter to stop, and returns the run whose start the scheduler
+/// had already decided, if one is in flight. The flag is set under the service's lock, where the
+/// scheduler also checks it and decides each start, so a start is either decided before the stop
+/// (and named here) or never decided: once this returns no new start begins.
+fn signal_stop(shared: &Shared) -> Option<RunId> {
+    let _inner = shared.lock();
+    shared.stopping.store(true, Ordering::SeqCst);
+    // Under the lock, so no waiter checks the flag and then misses this wake-up.
+    shared.changed.notify_all();
+    in_flight(shared)
+}
+
+/// [`signal_stop`] within `limit`, or why the service's lock was not taken in time.
+fn signal_stop_within(
+    shared: &Arc<Shared>,
+    limit: Duration,
+) -> std::result::Result<Option<RunId>, String> {
+    // Unlocked: an admission checks this and marks its start in flight as one step, so it is named.
+    shared.stopping.store(true, Ordering::SeqCst);
+    // std Mutex has no timed lock, so a helper takes it; late, it only re-signals, then ends.
+    let (tx, rx) = mpsc::channel();
+    let helper = Arc::clone(shared);
+    let spawned = thread::Builder::new()
+        .name("heavy-stop".into())
+        .spawn(move || {
+            let _ = tx.send(signal_stop(&helper));
+        });
+    if let Err(e) = spawned {
+        return Err(format!(
+            "the stop did not take the service's lock: it could not start the thread that takes \
+             it ({e})"
+        ));
+    }
+    match rx.recv_timeout(limit) {
+        Ok(decided) => Ok(decided),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "the stop did not take the service's lock within {}s",
+            limit.as_secs_f64()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(
+            "the stop did not take the service's lock: the thread that takes it ended with no \
+             result"
+                .into(),
+        ),
+    }
+}
+
+/// The run the scheduler is admitting or handing to the runner now, or the operator job whose start
+/// is under way, if any.
+fn in_flight(shared: &Shared) -> Option<RunId> {
+    let run = shared
+        .starting
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|start| start.id);
+    run.or_else(|| {
+        *shared
+            .job_starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    })
+}
+
+/// Stops the scheduler and joins it: a scheduler that panicked is an error.
+fn stop_scheduler(
+    shared: &Shared,
+    scheduler: Option<JoinHandle<()>>,
+) -> std::result::Result<(), String> {
+    signal_stop(shared);
+    match scheduler {
+        Some(scheduler) => scheduler
+            .join()
+            .map_err(|_| "the scheduler thread panicked".to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
+/// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
+/// owner-only, and starts the scheduler and the accept loop.
+pub fn start(parts: Parts) -> Result<Service> {
+    start_reading(parts, Arc::new(ProcessTable), true)
+}
+
+/// Starts as [`start`] does, with `processes` as the process table the console and the
+/// scheduler read, so a test can stand in for it. `frees_leftovers` says whether the scheduler
+/// frees a leftover claim on its own; a test of the console's own reconcile turns it off.
+pub(crate) fn start_reading(
+    parts: Parts,
+    processes: Arc<dyn Processes>,
+    frees_leftovers: bool,
+) -> Result<Service> {
+    let shared = open_shared(parts, processes, frees_leftovers)?;
+    let socket = shared.config.state_dir.join(SOCKET_FILE);
+    // This service holds serve.lock, so a socket file here is a dead service's.
+    match fs::remove_file(&socket) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot remove {}", socket.display()));
+        }
+    }
+    let listener =
+        UnixListener::bind(&socket).with_context(|| format!("cannot bind {}", socket.display()))?;
+    // The state folder is owner-only, so nobody else reaches the socket before this.
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("cannot make {} owner-only", socket.display()))?;
+    let scheduler = spawn_scheduler(&shared)?;
+    let accept = {
+        let shared = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("heavy-accept".into())
+            .spawn(move || accept_loop(&shared, &listener))
+    };
+    let accept = match accept {
+        Ok(accept) => accept,
+        Err(e) => {
+            let _ = stop_scheduler(&shared, Some(scheduler));
+            let _ = fs::remove_file(&socket);
+            return Err(e).context("cannot start the accept thread");
+        }
+    };
+    shared
+        .audit
+        .write("serving", json!({ "pid": std::process::id() }));
+    Ok(Service {
+        shared,
+        socket,
+        accept: Some(accept),
+        scheduler: Some(scheduler),
+    })
+}
+
+/// A service with no socket and no listener: it serves only the connected streams its owner hands
+/// it ([`PrivateService::serve_stream`]), each one end of a socket pair whose other end the owner
+/// keeps, so no other process can reach it. Dropping it stops it.
+pub struct PrivateService {
+    shared: Arc<Shared>,
+    scheduler: Option<JoinHandle<()>>,
+    /// Why an earlier stop could not confirm the scheduler's end; every later stop says it again.
+    unconfirmed: Option<String>,
+}
+
+/// Opens the state as [`start`] does, then starts the scheduler; nothing is bound and no listener
+/// runs.
+pub fn start_private(parts: Parts) -> Result<PrivateService> {
+    let shared = open_shared(parts, Arc::new(ProcessTable), true)?;
+    let scheduler = spawn_scheduler(&shared)?;
+    shared.audit.write(
+        "serving",
+        json!({ "pid": std::process::id(), "private": true }),
+    );
+    Ok(PrivateService {
+        shared,
+        scheduler: Some(scheduler),
+        unconfirmed: None,
+    })
+}
+
+impl PrivateService {
+    /// Serves `stream` on its own thread, as the accept loop serves a connection, and returns that
+    /// thread. The owner made `stream` as one end of a socket pair and holds the other, so the
+    /// peer is this process: the peer is recorded as this process and its uid, not read from the
+    /// kernel.
+    pub fn serve_stream(&self, stream: UnixStream) -> io::Result<JoinHandle<()>> {
+        let shared = Arc::clone(&self.shared);
+        let peer_pid = i32::try_from(std::process::id()).ok();
+        thread::Builder::new()
+            .name("heavy-conn".into())
+            .spawn(move || {
+                let peer_uid = shared.peer_uid;
+                serve_session(&shared, stream, peer_uid, peer_pid);
+            })
+    }
+
+    /// Run `id`'s record as the store holds it now.
+    pub fn run_meta(&self, id: RunId) -> Result<Option<Meta>> {
+        self.shared.lock().store.meta(id)
+    }
+
+    /// Where run `id`'s merged output goes.
+    pub fn output_path(&self, id: RunId) -> PathBuf {
+        self.shared.lock().store.output_path(id)
+    }
+
+    /// Every run in the store, oldest id first.
+    pub fn runs(&self) -> Result<Vec<Meta>> {
+        self.shared.lock().store.runs()
+    }
+
+    /// Ends every wait without an end line and joins the scheduler within `limit`. The stop sets
+    /// the flag the scheduler checks before each start, then takes the lock within `limit`
+    /// ([`signal_stop_within`]), so once it begins no new start begins. An error says the
+    /// scheduler panicked or did not end in time, or that the lock was not taken in time. A
+    /// scheduler that did not end, or whose lock was not taken, is let go unjoined, so dropping the
+    /// service does not wait on it either, and when a start was in flight then, the error names
+    /// that run: its child and its reap are unresolved, since the runner may still be spawning it.
+    /// A second stop gives the first one's error again, or does nothing after a confirmed stop.
+    /// Runs already handed to the runner are the runner's, connection threads are their owner's to
+    /// join, and the store stays open for [`PrivateService::run_meta`] until the service drops.
+    /// After an error, read nothing from the store: each reader takes the lock with no bound.
+    pub fn stop(&mut self, limit: Duration) -> std::result::Result<(), String> {
+        if let Some(why) = &self.unconfirmed {
+            return Err(why.clone());
+        }
+        if self.scheduler.is_none() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + limit;
+        let decided = match signal_stop_within(&self.shared, limit) {
+            Ok(decided) => decided,
+            Err(lock) => {
+                // Let go unjoined, as at the bound below, so the drop does not wait on it.
+                drop(self.scheduler.take());
+                let why = match in_flight(&self.shared) {
+                    Some(id) => format!(
+                        "{lock} while the start of {id} was in flight, so {id}'s child and its \
+                         reap are unresolved"
+                    ),
+                    None => format!("{lock}, so the scheduler's end is unconfirmed"),
+                };
+                self.unconfirmed = Some(why.clone());
+                return Err(why);
+            }
+        };
+        let Some(scheduler) = self.scheduler.take() else {
+            return Ok(());
+        };
+        while !scheduler.is_finished() {
+            if Instant::now() >= deadline {
+                let secs = limit.as_secs_f64();
+                let why = match in_flight(&self.shared).or(decided) {
+                    Some(id) => format!(
+                        "the scheduler thread did not end within {secs}s while the start of {id} \
+                         was in flight, so {id}'s child and its reap are unresolved"
+                    ),
+                    None => format!("the scheduler thread did not end within {secs}s"),
+                };
+                self.unconfirmed = Some(why.clone());
+                return Err(why);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        scheduler.join().map_err(|_| {
+            let why = "the scheduler thread panicked".to_string();
+            self.unconfirmed = Some(why.clone());
+            why
+        })
+    }
+}
+
+impl Drop for PrivateService {
+    fn drop(&mut self) {
+        // An unconfirmed stop has set the flag already, and the lock may still be held.
+        if self.unconfirmed.is_some() {
+            return;
+        }
+        let _ = stop_scheduler(&self.shared, self.scheduler.take());
+    }
+}
+
+/// What a run's completion did while the runner's start was under way, which decides whether a
+/// refusal stands.
+#[derive(Debug, Clone, Copy)]
+struct Starting {
+    id: RunId,
+    /// The completion was dropped inside the start, so the runner kept no way to act for the run.
+    dropped: bool,
+    /// [`Completion::spawned`] was entered, whether or not its record was written.
+    spawn_called: bool,
+}
+
+impl Starting {
+    fn new(id: RunId) -> Self {
+        Self {
+            id,
+            dropped: false,
+            spawn_called: false,
+        }
+    }
+}
+
+/// Only the service's own user may connect: whoever connects chooses what runs.
+pub fn peer_allowed(peer_uid: u32, served_uid: u32) -> bool {
+    peer_uid == served_uid
+}
+
+struct Shared {
+    config: Config,
+    runner: Arc<dyn Runner>,
+    slots: Arc<dyn Slots>,
+    facts: Arc<dyn FactsReader>,
+    issuer: Arc<dyn Issuer>,
+    grant_check: Arc<dyn GrantCheck>,
+    processes: Arc<dyn Processes>,
+    /// What [`Service::leftover_lines`] gives.
+    leftover_lines: Vec<String>,
+    /// The scheduler frees a leftover claim on its own once its plain proof holds.
+    frees_leftovers: bool,
+    peer_uid: u32,
+    status_every: Duration,
+    /// The run the scheduler is admitting or handing to the runner, and what its completion saw
+    /// meanwhile.
+    starting: Mutex<Option<Starting>>,
+    /// The operator job run whose start is under way: marked where its start checks the stop,
+    /// cleared once its program's start or its end is recorded.
+    job_starting: Mutex<Option<RunId>>,
+    inner: Mutex<Inner>,
+    /// Signalled on every submit and every run state change.
+    changed: Condvar,
+    stopping: AtomicBool,
+    /// False once the scheduler has stopped while the service runs; it never comes back.
+    scheduler_up: AtomicBool,
+    /// Why the scheduler stopped; set once, under this lock, with its one audit line.
+    scheduler_stop: Mutex<Option<String>>,
+    audit: Audit,
+}
+
+struct Inner {
+    store: Store,
+    outbox: Outbox,
+    queue: VecDeque<RunId>,
+    /// Each queued run's request and what its submit check admitted. A restart cancels queued
+    /// runs, so this lives in memory only.
+    admitted: HashMap<RunId, Queued>,
+    /// Why the queue's head last could not start.
+    hold: Option<String>,
+    /// The cause the last `take-failed` audit line named, so a new cause under the one fixed
+    /// hold is audited too.
+    take_failed_cause: Option<String>,
+    /// Bumped on every change to `queue` or `admitted`, so a head read with the lock let go is
+    /// known stale when the lock comes back. A queued run's grant is not tracked here: the head
+    /// read asks the grant check instead.
+    generation: u64,
+    /// Runs whose end the store could not record. Each client still hears its end, with the held
+    /// capacity text while the run's record keeps its claim, and the run's meta, still live, comes
+    /// back from the next start's recovery as a leftover with that claim.
+    unrecorded: HashMap<RunId, Unrecorded>,
+    waiters: usize,
+    /// The broken notices files already reported to the audit log.
+    broken_seen: HashSet<PathBuf>,
+    /// The operator job that waits to start, runs, or whose hold is kept past its end; while it is
+    /// set, no other job starts, and every session's admission is held as its form says.
+    operator: Option<Active>,
+    /// The operator job run whose thread in this service still owns its end: until its end is
+    /// recorded and, for output a process of the job holds open, until that output's bound passes.
+    job_thread: Option<RunId>,
+    /// The one stop of the operator job run whose program this service runs, once spawned.
+    job_control: Option<(RunId, Arc<JobControl>)>,
+    /// The runs whose record may still hold a slot claim the scheduler could free on its own: a
+    /// restart's ordinary leftovers and each run whose end kept its slot. Each tick reads only
+    /// these, and a run leaves once it is freed or its record shows another kind.
+    leftovers: BTreeSet<RunId>,
+    /// The candidates whose check has already failed once, so the audit names a failure once per
+    /// run, never once per tick.
+    leftover_erred: HashSet<RunId>,
+    /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, so the
+    /// same act again asks nothing more.
+    run_stops: HashSet<RunId>,
+}
+
+/// An end its client hears though the store could not record it.
+struct Unrecorded {
+    state: State,
+    code: Option<i32>,
+    reason: Option<String>,
+}
+
+impl Unrecorded {
+    /// The end its client hears; `meta` is the run's record as the store still holds it.
+    fn reply(&self, meta: &Meta) -> Reply {
+        Reply::End {
+            id: meta.id,
+            state: self.state,
+            code: self.code,
+            reason: self.reason.clone(),
+            held: unrecorded_held(meta),
+        }
+    }
+
+    /// The run's row for its requester: the end it heard, with the held capacity text while the
+    /// run's record keeps its claim.
+    fn row(&self, meta: &Meta, now: u64) -> RunRow {
+        RunRow {
+            state: self.state,
+            code: self.code,
+            held: unrecorded_held(meta),
+            ..RunRow::of(meta, self.reason.clone(), now)
+        }
+    }
+}
+
+/// [`protocol::CAPACITY_HELD`] while a run whose end went unrecorded may still hold its slot: its
+/// record shows an open claim, or names a slot with no recorded release. Nothing is released for
+/// such a run, so its slot stays taken until an operator check.
+fn unrecorded_held(meta: &Meta) -> Option<String> {
+    let claim = meta.lock_open() || (meta.slot.is_some() && meta.lock_released_at.is_none());
+    claim.then(|| protocol::CAPACITY_HELD.to_string())
+}
+
+impl Inner {
+    /// Queues run `id` at the tail with what its submit admitted.
+    fn enqueue(&mut self, id: RunId, queued: Queued) {
+        self.admitted.insert(id, queued);
+        self.queue.push_back(id);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Takes the head out of the queue, with what its submit admitted, and returns its id.
+    fn pop_head(&mut self) -> Option<RunId> {
+        let id = self.queue.pop_front()?;
+        self.admitted.remove(&id);
+        self.generation = self.generation.wrapping_add(1);
+        Some(id)
+    }
+
+    /// Takes run `id` out of the queue wherever it stands, with what its submit admitted. False
+    /// when it is not queued. The generation moves, so a head read under way for it starts
+    /// nothing.
+    fn remove_queued(&mut self, id: RunId) -> bool {
+        let Some(at) = self.queue.iter().position(|queued| *queued == id) else {
+            return false;
+        };
+        self.queue.remove(at);
+        self.admitted.remove(&id);
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+}
+
+/// A queued run's request and the principal that submitted it, kept for its dispatch recheck,
+/// and what its submit check admitted.
+#[derive(Clone, PartialEq, Eq)]
+struct Queued {
+    request: Request,
+    principal: Principal,
+    admitted: Admitted,
+}
+
+/// The queue's head as the scheduler took it to read its facts with the lock let go: its id, its
+/// queued entry, and the queue's generation then.
+struct HeadRead {
+    id: RunId,
+    queued: Queued,
+    generation: u64,
+}
+
+/// What the queue's head comes to before its facts are read.
+enum Head {
+    /// Read the head's facts, then try its admission.
+    Read(Box<HeadRead>),
+    /// Nothing starts now.
+    Idle,
+    /// The head left the queue; the next one may start.
+    Next,
+}
+
+/// What a failed admission may hold.
+enum Claim {
+    /// No lock of the run's was taken.
+    Nothing,
+    /// A slot take failed, so a lock of the run's may be left in place: at `slot` when the take
+    /// knows which, with the take's error.
+    Unknown { slot: Option<PathBuf>, why: String },
+    /// The slot and the lock line the take returned.
+    Taken(PathBuf, String),
+}
+
+/// What one try at the queue's head came to.
+enum Admission {
+    Start(Box<(StartRun, Completion)>),
+    /// Nothing starts now.
+    Idle,
+    /// The head left the queue; the next one may start.
+    Next,
+}
+
+/// One served connection. Its writer is the socket; tests put a writer of their own there to
+/// make a reply's send fail on purpose.
+struct Conn {
+    out: Box<dyn Write + Send>,
+    peer_uid: u32,
+    peer_pid: Option<i32>,
+}
+
+impl Conn {
+    fn send(&mut self, reply: &Reply) -> io::Result<()> {
+        protocol::write_line(&mut self.out, reply)
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Marks the scheduler stopped, with why, and ends every queued run and an operator job that
+    /// waits to start, since nothing will start them. Only the first call counts and audits.
+    /// Called under the service's lock, so no submit checks the scheduler between the stop and the
+    /// queue's end.
+    fn scheduler_stopped(&self, inner: &mut Inner, why: String) {
+        {
+            let mut stop = self
+                .scheduler_stop
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if stop.is_some() {
+                return;
+            }
+            self.audit.write(
+                "scheduler-stopped",
+                json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) }),
+            );
+            *stop = Some(why.clone());
+            self.scheduler_up.store(false, Ordering::SeqCst);
+        }
+        let reason = format!("{SCHEDULER_DOWN}: {why}");
+        inner.hold = None;
+        while let Some(id) = inner.pop_head() {
+            // A head stopped mid-admission may have taken its slot's lock before meta recorded
+            // the line, so its end keeps the claim, with why; no recorded proof can free it.
+            let held = match inner.store.meta(id) {
+                Ok(Some(meta)) if meta.state == State::Admitting => Some(format!(
+                    "the scheduler stopped while {id} was admitting; a lock of {id} may be left \
+                     in place, so the claim is held; no proof exists to free it"
+                )),
+                _ => None,
+            };
+            self.cancel_queued(inner, id, &reason, held);
+        }
+        if let Some(id) = operator::pending_job(inner) {
+            self.cancel_pending(inner, id, &reason, "scheduler-stopped");
+        }
+        self.changed.notify_all();
+    }
+
+    /// Why no run will start, when the scheduler has stopped.
+    fn scheduler_down(&self) -> Option<String> {
+        if self.scheduler_up.load(Ordering::SeqCst) {
+            return None;
+        }
+        let stop = self
+            .scheduler_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Some(match stop.as_deref() {
+            Some(why) => format!("{SCHEDULER_DOWN}: {why}"),
+            None => SCHEDULER_DOWN.to_string(),
+        })
+    }
+
+    /// The slots' hold check, with a panic turned into an error.
+    fn slots_hold(&self) -> std::result::Result<Option<Hold>, String> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.hold()))
+            .map_err(|_| "the slots' hold check panicked".to_string())
+    }
+
+    /// The session and holder `credential` was issued to, when the issuer accepts it and
+    /// `holder`, if the request names one, is that holder. Otherwise the denial to send.
+    fn authorize(
+        &self,
+        op: &str,
+        credential: &Credential,
+        holder: Option<&str>,
+        conn: &Conn,
+    ) -> std::result::Result<Principal, Reply> {
+        let fields = json!({ "op": op, "peer_uid": conn.peer_uid, "peer_pid": conn.peer_pid });
+        let principal = match self.issuer.verify(credential) {
+            Ok(principal) => principal,
+            // The issuer's own words may name its internals, so only the audit keeps them.
+            Err(refused) => {
+                let detail = cut_to(&refused.0, AUDIT_DETAIL_MAX);
+                self.audit.write(
+                    "identity-refused",
+                    with(
+                        &fields,
+                        json!({ "reason": CREDENTIAL_REFUSED, "detail": detail }),
+                    ),
+                );
+                return Err(Reply::Denied {
+                    reason: CREDENTIAL_REFUSED.into(),
+                });
+            }
+        };
+        if let Some(holder) = holder
+            && holder != principal.holder
+        {
+            let reason = format!(
+                "holder {} is not the credential's holder {}",
+                echo(holder),
+                echo(&principal.holder)
+            );
+            let audited = cut_to(&reason, AUDIT_DETAIL_MAX);
+            self.audit.write(
+                "identity-refused",
+                with(
+                    &fields,
+                    json!({ "reason": audited, "session": principal.session_id }),
+                ),
+            );
+            return Err(Reply::Denied { reason });
+        }
+        Ok(principal)
+    }
+
+    /// `authorize` again, for a reply sent long after the request: the credential must still be
+    /// accepted, and still name the same session and a grant of the same authority.
+    fn reauthorize(
+        &self,
+        op: &str,
+        credential: &Credential,
+        principal: &Principal,
+        conn: &Conn,
+    ) -> std::result::Result<(), Reply> {
+        let now = self.authorize(op, credential, Some(principal.holder.as_str()), conn)?;
+        if now.session_id != principal.session_id {
+            let reason = "the credential now names another session".to_string();
+            self.audit.write(
+                "identity-refused",
+                json!({ "op": op, "reason": reason, "session": principal.session_id }),
+            );
+            return Err(Reply::Denied { reason });
+        }
+        if !grants_match(now.grant.as_ref(), principal.grant.as_ref()) {
+            let reason = "the credential now names another grant".to_string();
+            self.audit.write(
+                "identity-refused",
+                json!({ "op": op, "reason": reason, "session": principal.session_id }),
+            );
+            return Err(Reply::Denied { reason });
+        }
+        Ok(())
+    }
+
+    /// Run `id`'s meta when `principal`'s session submitted it under a grant of the same
+    /// authority; otherwise the reply to send. A missing run, another session's run and a run
+    /// submitted under another grant get the same denial.
+    fn run_of(
+        &self,
+        inner: &Inner,
+        op: &str,
+        id: RunId,
+        principal: &Principal,
+    ) -> std::result::Result<Meta, Reply> {
+        let meta = match inner.store.meta(id) {
+            Ok(meta) => meta.filter(|meta| owns(principal, meta)),
+            Err(e) => return Err(self.error_reply(op, &e)),
+        };
+        meta.ok_or_else(|| {
+            self.audit.write(
+                "access-denied",
+                json!({
+                    "op": op,
+                    "id": id.to_string(),
+                    "session": principal.session_id,
+                    "reason": NO_SUCH_RUN,
+                }),
+            );
+            Reply::Denied {
+                reason: NO_SUCH_RUN.into(),
+            }
+        })
+    }
+
+    fn submit(&self, credential: &Credential, request: &Request, conn: &Conn) -> Result<Reply> {
+        let authorized = self.authorize("submit", credential, Some(request.holder.as_str()), conn);
+        let principal = match authorized {
+            Ok(principal) => principal,
+            Err(reply) => return Ok(reply),
+        };
+        let env_keys: Vec<&String> = request.env.keys().collect();
+        let fields = json!({
+            "holder": request.holder,
+            "session": principal.session_id,
+            "key": request.key,
+            "checkout": request.checkout.to_string_lossy(),
+            "argv": request.argv,
+            "env_keys": env_keys,
+            "peer_uid": conn.peer_uid,
+            "peer_pid": conn.peer_pid,
+        });
+        if !valid_holder(&request.holder) {
+            return Ok(self.deny(
+                &fields,
+                format!(
+                    "holder {} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
+                    echo(&request.holder)
+                ),
+            ));
+        }
+        if !valid_key(&request.key) {
+            return Ok(self.deny(
+                &fields,
+                format!(
+                    "key {} is not 1 to 128 of [A-Za-z0-9._-]",
+                    echo(&request.key)
+                ),
+            ));
+        }
+        let hash = request_hash(request);
+        // The key lookup runs before any check, so a reconnecting client gets its own run back.
+        if let Some(reply) = self.dedup(&self.lock(), request, &principal, &hash, &fields)? {
+            return Ok(reply);
+        }
+        // Read outside the lock: it may list worktrees.
+        let facts = self.facts.read(&self.config, request);
+        let admitted = match request::check(&self.config, request, &facts) {
+            Ok(admitted) => admitted,
+            Err(denied) => return Ok(self.deny_with(&fields, denied)),
+        };
+        let mut inner = self.lock();
+        if let Some(reply) = self.dedup(&inner, request, &principal, &hash, &fields)? {
+            return Ok(reply);
+        }
+        // Checked under the lock, where every stop happens, so no run queues behind a stopped
+        // scheduler; after the key lookup, so a reconnecting client still gets its own run back.
+        if let Some(down) = self.scheduler_down() {
+            return Ok(self.deny(&fields, down));
+        }
+        // A run whose end went unrecorded has ended for its holder.
+        let active = inner
+            .store
+            .active_run(&request.holder, |id| inner.unrecorded.contains_key(&id))?;
+        if let Some(active) = active {
+            // Another session's run is not named.
+            let own = inner
+                .store
+                .meta(active)?
+                .is_some_and(|meta| owns(&principal, &meta));
+            let which = if own {
+                format!("run {active}")
+            } else {
+                "a run".to_string()
+            };
+            return Ok(self.deny(
+                &fields,
+                format!(
+                    "holder {} already has {which} queued or running; one at a time",
+                    echo(&request.holder)
+                ),
+            ));
+        }
+        let now = unix_now();
+        let spec = RunSpec::from_request(
+            request,
+            principal.session_id.as_str(),
+            principal.grant.clone(),
+            hash,
+        );
+        let id = match inner.store.submit(&spec, now) {
+            Ok(Submitted::New(id)) => id,
+            Ok(Submitted::Existing { id, state, .. }) => {
+                if let Err(reply) = self.run_of(&inner, "submit", id, &principal) {
+                    return Ok(reply);
+                }
+                self.audit.write(
+                    "dedup-hit",
+                    with(
+                        &fields,
+                        json!({ "id": id.to_string(), "state": state.as_str() }),
+                    ),
+                );
+                return Ok(Reply::Submitted {
+                    id,
+                    state,
+                    dedup: true,
+                });
+            }
+            Err(SubmitError::KeyReused) => {
+                return Ok(self.deny(&fields, "key reused with a different request".into()));
+            }
+            Err(SubmitError::Invalid(why)) => {
+                return Ok(self.deny(&fields, why));
+            }
+            Err(SubmitError::Numbering(why)) => {
+                let denied = Denied {
+                    reason: NUMBERING_DENIED.into(),
+                    detail: Some(why),
+                };
+                return Ok(self.deny_with(&fields, denied));
+            }
+            Err(SubmitError::Store(e)) => return Err(e),
+        };
+        self.audit
+            .write("submitted", with(&fields, json!({ "id": id.to_string() })));
+        let meta = inner
+            .store
+            .meta(id)?
+            .ok_or_else(|| anyhow!("run {id} has no meta after its submit"))?;
+        // A notice that failed to record here is recorded by the next start's reconcile.
+        if let Err(e) = inner
+            .outbox
+            .enqueue(&self.config, &meta, EventKind::Submitted, now)
+        {
+            self.audit.write(
+                "notice-error",
+                json!({
+                    "id": id.to_string(),
+                    "kind": "submitted",
+                    "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+                }),
+            );
+        }
+        inner.enqueue(
+            id,
+            Queued {
+                request: request.clone(),
+                principal: principal.clone(),
+                admitted,
+            },
+        );
+        self.audit.write(
+            "queued",
+            json!({ "id": id.to_string(), "holder": meta.holder, "position": inner.queue.len() }),
+        );
+        self.changed.notify_all();
+        Ok(Reply::Submitted {
+            id,
+            state: State::Queued,
+            dedup: false,
+        })
+    }
+
+    /// The reply for a holder and key seen before: the same run to the session that submitted it
+    /// under a grant of the same authority, or a denial for another session, a retired grant or a
+    /// changed request. A grant is retired when the session that submitted the run under it now
+    /// presents a grant of another authority; that denial is a fixed text, and its audit line
+    /// keeps both grants.
+    fn dedup(
+        &self,
+        inner: &Inner,
+        request: &Request,
+        principal: &Principal,
+        hash: &str,
+        fields: &Value,
+    ) -> Result<Option<Reply>> {
+        let Some(record) = inner.store.key_record(&request.holder, &request.key)? else {
+            return Ok(None);
+        };
+        // A run whose meta is gone has no session to match, so its key is no one's.
+        let meta = inner.store.meta(record.id)?;
+        if let Some(meta) = &meta
+            && meta.submitted_by(&principal.session_id)
+            && let (Some(stored), Some(presented)) = (&meta.grant, &principal.grant)
+            && !stored.same_authority(presented)
+        {
+            let detail = json!({
+                "id": record.id.to_string(),
+                "stored": stored,
+                "presented": presented,
+            });
+            let denied = Denied {
+                reason: RETIRED_GRANT.into(),
+                detail: Some(detail.to_string()),
+            };
+            return Ok(Some(self.deny_with(fields, denied)));
+        }
+        let Some(meta) = meta.filter(|meta| owns(principal, meta)) else {
+            return Ok(Some(self.deny(
+                fields,
+                format!(
+                    "key {} names a run this session did not submit; use another key",
+                    echo(&request.key)
+                ),
+            )));
+        };
+        if record.request_hash != hash {
+            return Ok(Some(
+                self.deny(fields, "key reused with a different request".into()),
+            ));
+        }
+        let state = meta.state;
+        self.audit.write(
+            "dedup-hit",
+            with(
+                fields,
+                json!({ "id": record.id.to_string(), "state": state.as_str() }),
+            ),
+        );
+        Ok(Some(Reply::Submitted {
+            id: record.id,
+            state,
+            dedup: true,
+        }))
+    }
+
+    /// The error reply for `op`: the requester hears [`SERVICE_ERROR`], and the audit log keeps
+    /// the error, which may name the service's own paths.
+    fn error_reply(&self, op: &str, e: &anyhow::Error) -> Reply {
+        self.audit.write(
+            "service-error",
+            json!({ "op": op, "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX) }),
+        );
+        Reply::Error {
+            message: SERVICE_ERROR.into(),
+        }
+    }
+
+    fn deny(&self, fields: &Value, reason: String) -> Reply {
+        self.deny_with(fields, Denied::new(reason))
+    }
+
+    /// Audits `denied` with its operator-only detail and replies with its reason alone. The
+    /// reason is cut to [`AUDIT_DETAIL_MAX`] for both, so the reply stays inside the protocol's
+    /// line bound whatever the reason quotes.
+    fn deny_with(&self, fields: &Value, denied: Denied) -> Reply {
+        let Denied { reason, detail } = denied;
+        let reason = cut_to(&reason, AUDIT_DETAIL_MAX);
+        self.audit.write(
+            "denied",
+            with_detail(with(fields, json!({ "reason": reason })), detail),
+        );
+        Reply::Denied { reason }
+    }
+
+    /// Admits the queue's head when nothing holds it and a slot is free. Returns the run to hand
+    /// to the runner, which the caller does outside the lock. A head that cannot be admitted and
+    /// never will (its request lost, its admission failed part way) leaves the queue, so the runs
+    /// behind it go on. The head's facts are read with the lock let go, so a slow checkout read
+    /// stalls no other session's calls, only admission; the lock comes back before anything of the
+    /// admission happens.
+    fn admit_head<'a>(
+        self: &'a Arc<Self>,
+        mut inner: MutexGuard<'a, Inner>,
+    ) -> (MutexGuard<'a, Inner>, Option<(StartRun, Completion)>) {
+        loop {
+            let read = match self.head_to_read(&mut inner) {
+                Head::Read(read) => *read,
+                Head::Idle => return (inner, None),
+                Head::Next => continue,
+            };
+            drop(inner);
+            // The grant is asked after the facts read, which may be slow, so no slow read
+            // stands between its answer and the start: only the store writes, the take and the
+            // spawn do.
+            let facts = self.read_facts(&read.queued.request).map_err(Denied::new);
+            let checked = self.check_grant(&read.queued.principal).and(facts);
+            inner = self.lock();
+            match self.try_admit(&mut inner, read, checked) {
+                Admission::Start(start) => return (inner, Some(*start)),
+                Admission::Idle => {
+                    self.unmark_start();
+                    return (inner, None);
+                }
+                Admission::Next => self.unmark_start(),
+            }
+        }
+    }
+
+    /// Clears the in-flight mark [`Shared::try_admit`] sets, for a try that started nothing.
+    fn unmark_start(&self) {
+        *self.starting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The head and what its facts read needs, when nothing holds it and its request is kept.
+    fn head_to_read(&self, inner: &mut Inner) -> Head {
+        let Some(&id) = inner.queue.front() else {
+            inner.hold = None;
+            return Head::Idle;
+        };
+        if self.head_held(inner, id) {
+            return Head::Idle;
+        }
+        let Some(queued) = inner.admitted.get(&id).cloned() else {
+            inner.pop_head();
+            self.cancel_queued(inner, id, LOST_START, None);
+            return Head::Next;
+        };
+        Head::Read(Box::new(HeadRead {
+            id,
+            queued,
+            generation: inner.generation,
+        }))
+    }
+
+    /// Whether an operator job or the slots' hold keeps head `id` waiting. The job's hold is asked
+    /// first, so its text is the one shown when both hold. A hold check that panics stops the
+    /// scheduler, which holds the head too.
+    fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
+        if let Some(hold) = self.operator_hold(inner) {
+            self.set_hold(inner, id, hold);
+            return true;
+        }
+        match self.slots_hold() {
+            Ok(Some(hold)) => {
+                self.set_hold(inner, id, hold);
+                true
+            }
+            Ok(None) => false,
+            Err(why) => {
+                self.scheduler_stopped(inner, why);
+                true
+            }
+        }
+    }
+
+    /// One try at the head, with what the head read found (its grant check, then its facts):
+    /// admitting is recorded before the slot is taken, the slot and its lock line after, then
+    /// spawning. A read the queue changed under is stale and starts nothing, writes nothing and
+    /// audits nothing, so the caller reads again for the head as it is now. A failed write, a
+    /// refused take or a take that may have left a lock ends the head's admission at once, so a
+    /// failure is audited once and never blocks the runs behind it. A take that failed for a cause
+    /// outside the run and left nothing holds the head with that reason instead, so one lasting
+    /// cause ends no run. A claim the run may hold is kept: never freed here, so no lock is
+    /// released twice or left unaccounted for.
+    fn try_admit(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        read: HeadRead,
+        checked: std::result::Result<Facts, Denied>,
+    ) -> Admission {
+        let HeadRead {
+            id,
+            queued,
+            generation,
+        } = read;
+        {
+            // One step under the start mark's lock: a stop that sets the flag unlocked and then
+            // reads the mark either finds this run marked or was seen by this check.
+            let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
+                return Admission::Idle;
+            }
+            // The caller clears it after a try that starts nothing.
+            *starting = Some(Starting::new(id));
+        }
+        let current = inner.generation == generation
+            && inner.queue.front() == Some(&id)
+            && inner.admitted.get(&id) == Some(&queued);
+        if !current {
+            return Admission::Next;
+        }
+        if self.head_held(inner, id) {
+            return Admission::Idle;
+        }
+        // Before the admitting write and the take, so a refused run holds no claim.
+        if let Err(Denied { reason, detail }) = self.recheck(&queued, checked) {
+            inner.pop_head();
+            self.audit.write(
+                "dispatch-refused",
+                with_detail(
+                    json!({ "id": id.to_string(), "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
+                    detail,
+                ),
+            );
+            self.cancel_queued(inner, id, &reason, None);
+            return Admission::Next;
+        }
+        let admitted = queued.admitted;
+        let now = unix_now();
+        let meta = match inner
+            .store
+            .set_state(id, State::Admitting, Change::default(), now)
+        {
+            Ok(meta) => meta,
+            Err(e) => {
+                self.fail_admission(inner, id, Claim::Nothing, &e, now);
+                return Admission::Next;
+            }
+        };
+        let holder = id.lock_holder(&meta.holder);
+        let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(|| self.slots.take(&holder))) else {
+            // The take may have left its lock in place, so the claim is kept; a slot set that
+            // panics is not trusted with the next run.
+            let why = "taking a slot panicked";
+            let e = anyhow!("{why}");
+            let claim = Claim::Unknown {
+                slot: None,
+                why: why.into(),
+            };
+            self.fail_admission(inner, id, claim, &e, now);
+            self.scheduler_stopped(inner, why.into());
+            return Admission::Idle;
+        };
+        let (slot, line) = match taken {
+            Ok(Some(taken)) => taken,
+            Ok(None) => {
+                // A take rechecks what the hold check read, so a hold that set in between (the
+                // floor, the gate marker, the volume) is the true reason.
+                return self.hold_head(inner, id, None, now);
+            }
+            // Nothing of the run's stands, and the cause lies outside it, so the run waits held
+            // with a fixed reason, each new cause audited once, rather than every queued run ending
+            // on one lasting cause.
+            Err(TakeError::Failed(why)) => {
+                let new_cause = inner.take_failed_cause.as_deref() != Some(why.as_str());
+                if inner.hold.as_deref() != Some(TAKE_FAILED) || new_cause {
+                    self.audit.write(
+                        "take-failed",
+                        json!({ "id": id.to_string(), "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
+                    );
+                    inner.take_failed_cause = Some(why);
+                }
+                return self.hold_head(inner, id, Some(TAKE_FAILED.into()), now);
+            }
+            // The run itself can never take a slot, so it ends with no claim, its reason audited.
+            Err(TakeError::Refused(why)) => {
+                let e = anyhow!("taking a slot was refused and left no lock: {why}");
+                self.fail_admission(inner, id, Claim::Nothing, &e, now);
+                return Admission::Next;
+            }
+            // A failed take may have left its lock in place, so the claim is kept.
+            Err(TakeError::Uncertain { slot, why }) => {
+                let e = anyhow!("taking a slot failed: {why}");
+                let claim = Claim::Unknown {
+                    slot,
+                    why: format!("{e:#}"),
+                };
+                self.fail_admission(inner, id, claim, &e, now);
+                return Admission::Next;
+            }
+        };
+        let recorded = inner.store.set_state(
+            id,
+            State::Admitting,
+            Change {
+                slot: Some(slot.clone()),
+                lock_line: Some(line.clone()),
+                ..Change::default()
+            },
+            now,
+        );
+        if let Err(e) = recorded {
+            self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
+            return Admission::Next;
+        }
+        // Only now, so the folders exist only while a recorded claim can account for them.
+        if let Err(why) = run_home::create(&admitted.home, &id.to_string()) {
+            let e = anyhow!("making the run's owned folders failed: {why}");
+            self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
+            return Admission::Next;
+        }
+        self.audit.write(
+            "admitted",
+            json!({
+                "id": id.to_string(),
+                "holder": meta.holder,
+                "slot": slot.to_string_lossy(),
+                "lock_line": cut_to(&line, AUDIT_DETAIL_MAX),
+                "readings": self.slots.admitted_readings(&line),
+                "run_env": self.config.run_env.word(),
+            }),
+        );
+        if let Err(e) = inner
+            .store
+            .set_state(id, State::Spawning, Change::default(), now)
+        {
+            self.fail_admission(inner, id, Claim::Taken(slot, line), &e, now);
+            return Admission::Next;
+        }
+        inner.pop_head();
+        inner.hold = None;
+        let run = StartRun {
+            id,
+            holder: meta.holder,
+            admitted,
+            output: inner.store.output_path(id),
+            slot,
+        };
+        let done = Completion {
+            shared: Arc::clone(self),
+            id,
+            reported: false,
+        };
+        Admission::Start(Box::new((run, done)))
+    }
+
+    /// Asks the grant check whether `principal`'s grant still holds, with a panic turned into a
+    /// refusal. A principal with no grant is not asked about. The run's end reason is a fixed
+    /// text; only the audit detail keeps the check's own reason. The scheduler calls it with the
+    /// service's lock let go.
+    fn check_grant(&self, principal: &Principal) -> std::result::Result<(), Denied> {
+        let Some(grant) = &principal.grant else {
+            return Ok(());
+        };
+        let holds = || self.grant_check.holds(&principal.session_id, grant);
+        let detail = match panic::catch_unwind(AssertUnwindSafe(holds)) {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(refused)) => refused.0,
+            Err(_) => "the grant check panicked".to_string(),
+        };
+        Err(Denied {
+            reason: format!("{DISPATCH_REFUSED}: {GRANT_NOT_HELD}"),
+            detail: Some(detail),
+        })
+    }
+
+    /// Reads a queued run's facts again, with a panic turned into the run's refusal reason. The
+    /// scheduler calls it with the service's lock let go.
+    fn read_facts(&self, request: &Request) -> std::result::Result<Facts, String> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.facts.read(&self.config, request)))
+            .map_err(|_| format!("{DISPATCH_REFUSED}: reading the run's facts panicked"))
+    }
+
+    /// Reruns the queued run's submit check on the facts read again. Why the run may not start, if
+    /// its grant was refused, the check now fails, the read panicked, or the start or the jobs cap
+    /// the check gives differ from what the submit admitted. Only the reason reaches the run's
+    /// end; the detail stays in the audit log.
+    fn recheck(
+        &self,
+        queued: &Queued,
+        checked: std::result::Result<Facts, Denied>,
+    ) -> std::result::Result<(), Denied> {
+        let facts = checked?;
+        let now = match request::check(&self.config, &queued.request, &facts) {
+            Ok(now) => now,
+            Err(denied) => {
+                return Err(Denied {
+                    reason: format!("{DISPATCH_REFUSED}: {}", denied.reason),
+                    ..denied
+                });
+            }
+        };
+        let was = &queued.admitted;
+        // The caps are the checkout's config values, so only the audit detail names them.
+        if now.jobs != was.jobs {
+            return Err(Denied {
+                reason: format!(
+                    "{DISPATCH_REFUSED}: the jobs value in {} changed since its submit was checked",
+                    now.jobs.from.display()
+                ),
+                detail: Some(format!(
+                    "the jobs cap is {} from {} now, not the {} from {} its submit was checked \
+                     with",
+                    now.jobs.jobs,
+                    now.jobs.from.display(),
+                    was.jobs.jobs,
+                    was.jobs.from.display()
+                )),
+            });
+        }
+        if now != *was {
+            return Err(Denied::new(format!(
+                "{DISPATCH_REFUSED}: what the run would start changed since its submit"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Takes the head, whose admission failed, out of the queue and ends it cancelled. A run
+    /// that took no lock is recorded free; any other keeps its claim with why, and with the slot
+    /// and line it took when it has them. The failure is audited once. Should that record fail
+    /// too, the client still hears the end, and the run's meta, still live, comes back from the
+    /// next start's recovery as a leftover.
+    fn fail_admission(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        claim: Claim,
+        error: &anyhow::Error,
+        now: u64,
+    ) {
+        inner.pop_head();
+        inner.hold = None;
+        let error = format!("{error:#}");
+        let reason = ADMISSION_FAILED.to_string();
+        // Every failure here comes before the runner is called, which the run's own record keeps
+        // as proof, against the exact lock line taken, with the failure's cause for the operator:
+        // no requester view reads the evidence.
+        let evidence = match &claim {
+            Claim::Taken(_, line) => Some(SlotEvidence::RunnerNotInvoked {
+                lock_line: line.clone(),
+                at: now,
+                why: cut_to(&error, AUDIT_DETAIL_MAX),
+            }),
+            Claim::Nothing | Claim::Unknown { .. } => None,
+        };
+        let (slot, line, held) = match claim {
+            Claim::Nothing => (None, None, None),
+            Claim::Unknown { slot, why } => (
+                slot,
+                None,
+                Some(format!(
+                    "{why}; a lock of {id} may be left in place, so the claim is held; no proof \
+                     exists to free it"
+                )),
+            ),
+            Claim::Taken(slot, line) => (
+                Some(slot),
+                Some(line),
+                Some(format!(
+                    "the admission of {id} failed after its slot was taken; the slot is kept \
+                     until a console reconcile frees it on proof"
+                )),
+            ),
+        };
+        let freed = if held.is_none() {
+            inner.store.mark_released(id, now)
+        } else {
+            Ok(())
+        };
+        let ended = freed.and_then(|()| {
+            inner.store.set_state(
+                id,
+                State::Cancelled,
+                Change {
+                    slot: slot.clone(),
+                    lock_line: line.clone(),
+                    reason: Some(reason.clone()),
+                    held: held.clone(),
+                    evidence,
+                    ..Change::default()
+                },
+                now,
+            )
+        });
+        let mut fields = json!({
+            "id": id.to_string(),
+            "slot": slot.as_ref().map(|s| s.to_string_lossy()),
+            "lock_line": line.as_deref().map(|l| cut_to(l, AUDIT_DETAIL_MAX)),
+            "held": held.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
+            "error": cut_to(&error, AUDIT_DETAIL_MAX),
+            "recorded": ended.is_ok(),
+        });
+        if let Err(e) = &ended {
+            let record_error = cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX);
+            fields = with(&fields, json!({ "record_error": record_error }));
+        }
+        self.audit.write("admission-failed", fields);
+        match ended {
+            Ok(meta) => self.record_end(inner, &meta, now),
+            Err(_) => {
+                inner.unrecorded.insert(
+                    id,
+                    Unrecorded {
+                        state: State::Cancelled,
+                        code: None,
+                        reason: Some(format!("{reason}; {END_UNRECORDED}")),
+                    },
+                );
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// Cancels a run already out of the queue, with `reason`. A run that may hold a slot lock
+    /// passes `held`, why its claim is kept; a run that took no slot passes none.
+    fn cancel_queued(&self, inner: &mut Inner, id: RunId, reason: &str, held: Option<String>) {
+        let now = unix_now();
+        let cancelled = inner.store.set_state(
+            id,
+            State::Cancelled,
+            Change {
+                reason: Some(reason.into()),
+                held,
+                ..Change::default()
+            },
+            now,
+        );
+        match cancelled {
+            Ok(meta) => self.record_end(inner, &meta, now),
+            Err(e) => {
+                let reason = Some(reason.to_string());
+                self.unrecorded_end(inner, id, State::Cancelled, None, reason, &e);
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// Ends run `id` for its client though the store could not record the end, and audits it once.
+    /// Nothing is released: the run's meta keeps its claim for the next start's recovery. The client
+    /// hears the reason as [`requester_text::told`] gives it; only the audit keeps it as given.
+    fn unrecorded_end(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        state: State,
+        code: Option<i32>,
+        reason: Option<String>,
+        error: &anyhow::Error,
+    ) {
+        let error = format!("{error:#}");
+        self.audit.write(
+            "end-unrecorded",
+            json!({
+                "id": id.to_string(),
+                "state": state.as_str(),
+                "code": code,
+                "reason": reason.as_deref().map(|r| cut_to(r, AUDIT_DETAIL_MAX)),
+                "error": cut_to(&error, AUDIT_DETAIL_MAX),
+            }),
+        );
+        let reason = Some(match reason {
+            Some(reason) => format!("{}; {END_UNRECORDED}", requester_text::told(state, &reason)),
+            None => END_UNRECORDED.to_string(),
+        });
+        inner.unrecorded.insert(
+            id,
+            Unrecorded {
+                state,
+                code,
+                reason,
+            },
+        );
+    }
+
+    /// Puts the head `id`, whose take left no lock, back in the queue and holds it with `reason`,
+    /// or with the slots' own hold when none is given.
+    fn hold_head(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        reason: Option<String>,
+        now: u64,
+    ) -> Admission {
+        let undone = inner.store.mark_released(id, now).and_then(|()| {
+            inner
+                .store
+                .set_state(id, State::Queued, Change::default(), now)
+        });
+        if let Err(e) = undone {
+            self.fail_admission(inner, id, Claim::Nothing, &e, now);
+            return Admission::Next;
+        }
+        let hold = match reason {
+            Some(reason) => Hold::new(reason),
+            None => match self.slots_hold() {
+                Ok(Some(hold)) => hold,
+                _ => Hold::new("no free slot"),
+            },
+        };
+        self.set_hold(inner, id, hold);
+        Admission::Idle
+    }
+
+    /// Shows `hold`'s reason, audited with its detail once per reason, so a measured value that
+    /// moves under one hold adds no line.
+    fn set_hold(&self, inner: &mut Inner, id: RunId, hold: Hold) {
+        let Hold { reason, detail } = hold;
+        if inner.hold.as_deref() != Some(reason.as_str()) {
+            self.audit.write(
+                "held",
+                with_detail(json!({ "id": id.to_string(), "reason": reason }), detail),
+            );
+            inner.hold = Some(reason);
+        }
+    }
+
+    /// Removes run `meta`'s owned folders, once its claim is recorded free. A failure, or folders
+    /// another run or no run made, is audited, and the folders stay for the operator.
+    fn remove_home(&self, meta: &Meta) {
+        let home = RunHome::of(&self.config.state_dir, &meta.holder, &meta.key);
+        if let Err(why) = run_home::remove(&home, &meta.id.to_string()) {
+            self.audit.write(
+                "home-left",
+                json!({ "id": meta.id.to_string(), "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
+            );
+        }
+    }
+
+    /// Frees `slot` if its lock still carries `line`; a failure is audited and returned.
+    fn release_slot(&self, id: RunId, slot: &Path, line: &str) -> std::result::Result<(), String> {
+        self.slots.release(slot, line).inspect_err(|e| {
+            self.audit.write(
+                "release-failed",
+                json!({
+                    "id": id.to_string(),
+                    "slot": slot.to_string_lossy(),
+                    "lock_line": cut_to(line, AUDIT_DETAIL_MAX),
+                    "error": cut_to(e, AUDIT_DETAIL_MAX),
+                }),
+            );
+        })
+    }
+
+    /// Records what the runner's start did.
+    fn after_start(
+        &self,
+        inner: &mut Inner,
+        seen: Starting,
+        started: std::result::Result<(), StartError>,
+    ) {
+        let id = seen.id;
+        match started {
+            Ok(()) => match inner.store.meta(id) {
+                // A run that already ended through its completion stays ended.
+                Ok(Some(meta)) if meta.state == State::Spawning => {
+                    match inner
+                        .store
+                        .set_state(id, State::Running, Change::default(), unix_now())
+                    {
+                        Ok(meta) => {
+                            self.audit.write(
+                                "started",
+                                json!({ "id": id.to_string(), "holder": meta.holder }),
+                            );
+                            self.changed.notify_all();
+                        }
+                        Err(e) => self.error("recording a start", &e),
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => self.error("reading a started run", &e),
+            },
+            // An uncertain error may come after the runner did something, so the slot stays held.
+            Err(StartError::Uncertain(reason)) => {
+                self.audit.write(
+                    "start-failed",
+                    json!({ "id": id.to_string(), "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
+                );
+                self.end_locked(inner, id, End::unconfirmed(START_FAILED.into()));
+            }
+            Err(StartError::SpawnNotAttempted(reason)) => {
+                self.spawn_not_attempted(inner, seen, reason);
+            }
+        }
+    }
+
+    /// Ends a run whose runner affirmed it attempted no spawn. That stands only for a run still
+    /// spawning, with its lock line recorded, no spawn called or recorded, and a completion the
+    /// runner let go of inside the start: a spawn wins, a kept completion could still act, and any
+    /// doubt ends the run as an uncertain start, its slot held. A run that already ended through
+    /// its completion stays ended.
+    fn spawn_not_attempted(&self, inner: &mut Inner, seen: Starting, reason: String) {
+        let id = seen.id;
+        // A store error names the service's own paths, so only the audit line keeps it.
+        let mut read_error = None;
+        let doubt = match inner.store.meta(id) {
+            Ok(Some(meta)) if meta.state != State::Spawning => {
+                self.audit.write(
+                    "start-spawn-not-attempted",
+                    json!({
+                        "id": id.to_string(),
+                        "reason": cut_to(&reason, AUDIT_DETAIL_MAX),
+                        "ignored": format!("the run already ended {}", meta.state),
+                    }),
+                );
+                self.changed.notify_all();
+                return;
+            }
+            Ok(Some(meta)) if meta.child_pid.is_some() => Some(
+                "the runner said spawn not attempted after a child was recorded, so its start is \
+                 uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(_)) if seen.spawn_called => Some(
+                "the runner said spawn not attempted after it reported a spawn, so its start is \
+                 uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(_)) if !seen.dropped => Some(
+                "the runner said spawn not attempted but kept its completion, so its start is \
+                 uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(meta)) if meta.lock_line.is_none() => Some(
+                "the runner said spawn not attempted, but the run's lock line is not recorded, so \
+                 its start is uncertain"
+                    .to_string(),
+            ),
+            Ok(Some(_)) => None,
+            Ok(None) => Some(format!("run {id} has no meta")),
+            Err(e) => {
+                read_error = Some(cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX));
+                Some(
+                    "reading the run whose spawn was not attempted failed, so its start is \
+                     uncertain"
+                        .to_string(),
+                )
+            }
+        };
+        self.audit.write(
+            "start-spawn-not-attempted",
+            json!({
+                "id": id.to_string(),
+                "reason": cut_to(&reason, AUDIT_DETAIL_MAX),
+                "uncertain": doubt,
+                "error": read_error,
+            }),
+        );
+        let end = match doubt {
+            Some(doubt) => End::unconfirmed(format!("{START_FAILED}; {doubt}")),
+            // The proof keeps the runner's cause for the operator: no requester view reads it.
+            None => End {
+                outcome: Outcome::Failed(SPAWN_NOT_ATTEMPTED.into()),
+                slot: SlotEnd::SpawnNotAttempted(cut_to(&reason, AUDIT_DETAIL_MAX)),
+            },
+        };
+        self.end_locked(inner, id, end);
+    }
+
+    fn end(&self, id: RunId, end: End) {
+        let mut inner = self.lock();
+        self.end_locked(&mut inner, id, end);
+    }
+
+    fn end_locked(&self, inner: &mut Inner, id: RunId, end: End) {
+        self.try_end(inner, id, end);
+        self.changed.notify_all();
+    }
+
+    /// Records the end; frees the slot by its exact line only when the end says no work remains,
+    /// and otherwise records why the slot is held; then records the ended notice and sweeps. An end
+    /// the store cannot record still reaches its client, and frees nothing.
+    fn try_end(&self, inner: &mut Inner, id: RunId, end: End) {
+        let now = unix_now();
+        let End {
+            outcome,
+            slot: slot_end,
+        } = end;
+        let (state, code, reason) = match outcome {
+            Outcome::Exit(0) => (State::Ok, Some(0), None),
+            Outcome::Exit(code) => (State::Failed, Some(code), None),
+            Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
+            Outcome::Cancelled(code, why) => (State::Cancelled, code, Some(why.to_string())),
+        };
+        let held = match &slot_end {
+            SlotEnd::Released | SlotEnd::SpawnNotAttempted(_) => None,
+            SlotEnd::Held(reason) => Some(reason.clone()),
+        };
+        let outcome_text = match (code, &reason) {
+            (Some(code), _) => format!("{state} exit {code}"),
+            (None, Some(reason)) => format!("{state}: {reason}"),
+            (None, None) => state.to_string(),
+        };
+        let meta = match inner.store.meta(id) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => {
+                self.error(
+                    &format!("ending run {id}"),
+                    &anyhow!("run {id} has no meta"),
+                );
+                return;
+            }
+            Err(e) => {
+                self.unrecorded_end(inner, id, state, code, reason, &e);
+                return;
+            }
+        };
+        if meta.state.is_finished() || inner.unrecorded.contains_key(&id) {
+            return;
+        }
+        let ran = if meta.state == State::Spawning && code.is_some() {
+            inner
+                .store
+                .set_state(id, State::Running, Change::default(), now)
+                .map(drop)
+        } else {
+            Ok(())
+        };
+        // The runner's affirmation is recorded with the end, before any release is tried, so a
+        // release or its record that fails, or a restart between them, leaves proof an operator
+        // may reconcile on, and the claim stays open until the release is recorded.
+        let evidence = match (&slot_end, &meta.lock_line) {
+            (SlotEnd::Released, Some(line)) => Some(SlotEvidence::RunnerCompleted {
+                lock_line: line.clone(),
+                at: now,
+                outcome: cut_to(&outcome_text, AUDIT_DETAIL_MAX),
+            }),
+            (SlotEnd::SpawnNotAttempted(why), Some(line)) => {
+                Some(SlotEvidence::SpawnNotAttempted {
+                    lock_line: line.clone(),
+                    at: now,
+                    why: why.clone(),
+                })
+            }
+            _ => None,
+        };
+        let change = Change {
+            code,
+            reason: reason.clone(),
+            held,
+            evidence,
+            ..Change::default()
+        };
+        let recorded = ran.and_then(|()| inner.store.set_state(id, state, change, now));
+        let mut meta = match recorded {
+            Ok(meta) => meta,
+            Err(e) => match inner.store.meta(id) {
+                // Only the key record's write failed: meta holds the end, which stands.
+                Ok(Some(meta)) if meta.state.is_finished() => {
+                    self.error(&format!("recording the end of run {id}"), &e);
+                    meta
+                }
+                _ => {
+                    self.unrecorded_end(inner, id, state, code, reason, &e);
+                    return;
+                }
+            },
+        };
+        if matches!(slot_end, SlotEnd::Released | SlotEnd::SpawnNotAttempted(_))
+            && let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone())
+        {
+            match self.release_slot(id, &slot, &line) {
+                Ok(()) => match inner.store.mark_released(id, now) {
+                    Ok(()) => {
+                        meta.lock_released_at = Some(now);
+                        self.remove_home(&meta);
+                    }
+                    // The lock is free but meta says open: a claim too many, never one too few.
+                    // The end's recorded proof lets an operator's reconcile record it free.
+                    Err(e) => self.error(&format!("recording the release of run {id}"), &e),
+                },
+                // `release_slot` audits the error; the run keeps only the fixed text.
+                Err(_) => {
+                    let why = RELEASE_FAILED.to_string();
+                    match inner.store.hold_lock(id, why.clone()) {
+                        Ok(held) => meta = held,
+                        Err(e) => {
+                            self.error(&format!("recording why run {id} keeps its slot"), &e);
+                            meta.held = Some(why);
+                        }
+                    }
+                }
+            }
+        }
+        if meta.lock_open() {
+            inner.leftovers.insert(id);
+        }
+        self.record_end(inner, &meta, now);
+    }
+
+    /// Audits a run's end, records its ended notice and sweeps.
+    fn record_end(&self, inner: &mut Inner, meta: &Meta, now: u64) {
+        let id = meta.id;
+        self.audit.write(
+            "ended",
+            json!({
+                "id": id.to_string(),
+                "holder": meta.holder,
+                "state": meta.state.as_str(),
+                "code": meta.code,
+                "reason": meta.reason.as_deref().map(|r| cut_to(r, AUDIT_DETAIL_MAX)),
+                "held": meta
+                    .held
+                    .as_deref()
+                    .filter(|_| meta.lock_open())
+                    .map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
+                "duration_secs": meta.started_at.map(|s| now.saturating_sub(s)),
+            }),
+        );
+        if let Err(e) = inner
+            .outbox
+            .enqueue(&self.config, meta, EventKind::Ended, now)
+        {
+            self.audit.write(
+                "notice-error",
+                json!({
+                    "id": id.to_string(),
+                    "kind": "ended",
+                    "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+                }),
+            );
+        }
+        self.sweep(inner, now);
+    }
+
+    fn sweep(&self, inner: &mut Inner, now: u64) {
+        match inner.store.sweep(now, &Limits::default()) {
+            Ok(swept) => {
+                if !(swept.outputs.is_empty() && swept.runs.is_empty() && swept.keys.is_empty()) {
+                    let outputs: Vec<String> = swept.outputs.iter().map(RunId::to_string).collect();
+                    let runs: Vec<String> = swept.runs.iter().map(RunId::to_string).collect();
+                    self.audit.write(
+                        "swept",
+                        json!({ "outputs": outputs, "runs": runs, "keys": swept.keys.len() }),
+                    );
+                }
+            }
+            Err(e) => self.error("sweeping the store", &e),
+        }
+        let held: Vec<RunId> = match inner.store.runs() {
+            Ok(runs) => runs.iter().map(|m| m.id).collect(),
+            Err(e) => {
+                self.error("listing runs for the notice prune", &e);
+                return;
+            }
+        };
+        if let Err(e) = inner.outbox.prune(now, NOTICE_KEEP_SECS, &held) {
+            self.error("pruning notices", &e);
+        }
+        report_broken(&self.audit, &inner.outbox, &mut inner.broken_seen);
+    }
+
+    /// Blocks until run `id` ends, its timeout passes or the service stops, sending a progress
+    /// line every `status_every`. A stop ends the wait with no line, so the client reads the
+    /// service as gone. A timeout too far off to count is no deadline. Only the session that
+    /// submitted the run may wait on it, and the issuer is asked again before each line, so a
+    /// credential revoked meanwhile gets a denial instead.
+    fn wait(
+        &self,
+        conn: &mut Conn,
+        credential: &Credential,
+        principal: &Principal,
+        id: RunId,
+        timeout: Option<Duration>,
+    ) -> io::Result<()> {
+        let started = Instant::now();
+        let deadline = timeout.and_then(|t| started.checked_add(t));
+        let mut next_status = started + self.status_every;
+        let mut inner = self.lock();
+        if let Err(reply) = self.run_of(&inner, "wait", id, principal) {
+            drop(inner);
+            return conn.send(&reply);
+        }
+        inner.waiters += 1;
+        let reply = loop {
+            let meta = match inner.store.meta(id) {
+                Ok(Some(meta)) => meta,
+                Ok(None) => {
+                    break Some(Reply::Denied {
+                        reason: NO_SUCH_RUN.into(),
+                    });
+                }
+                Err(e) => break Some(self.error_reply("wait", &e)),
+            };
+            if meta.state.is_finished() {
+                break Some(end_reply(&meta));
+            }
+            if let Some(end) = inner.unrecorded.get(&id) {
+                break Some(end.reply(&meta));
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                break None;
+            }
+            let now = Instant::now();
+            if deadline.is_some_and(|d| now >= d) {
+                break Some(Reply::Timeout {
+                    id,
+                    state: meta.state,
+                });
+            }
+            if now >= next_status {
+                next_status = now + self.status_every;
+                let queued = inner.queue.iter().position(|q| *q == id);
+                // A stopped scheduler ends every queued run and a job that waits to start, so
+                // either has a live one.
+                let hold = match queued {
+                    Some(0) => inner.hold.clone(),
+                    Some(ahead) => Some(format!("queued behind {ahead} runs")),
+                    None if operator::pending_job(&inner) == Some(id) => {
+                        Some(operator::pending_waits(&inner).to_string())
+                    }
+                    None => None,
+                };
+                let line = Reply::Waiting {
+                    id,
+                    state: meta.state,
+                    hold,
+                };
+                drop(inner);
+                if let Err(denied) = self.reauthorize("wait", credential, principal, conn) {
+                    inner = self.lock();
+                    break Some(denied);
+                }
+                let sent = conn.send(&line);
+                inner = self.lock();
+                if sent.is_err() {
+                    break None;
+                }
+                continue;
+            }
+            let until = deadline.map_or(next_status, |d| d.min(next_status));
+            inner = self
+                .changed
+                .wait_timeout(inner, until.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        };
+        inner.waiters -= 1;
+        drop(inner);
+        let reply = match reply {
+            Some(reply @ Reply::Denied { .. }) => reply,
+            Some(reply) => self
+                .reauthorize("wait", credential, principal, conn)
+                .map_or_else(|denied| denied, |()| reply),
+            None => return Err(io::Error::other("the wait ended without an end line")),
+        };
+        conn.send(&reply)
+    }
+
+    /// Ends run `id`, which `principal`'s session submitted and which is still queued, cancelled
+    /// with [`CANCELLED_QUEUED`]. A queued run took no slot and has no process, so nothing is
+    /// signalled or released; its ended notice follows as for any end, and the runs behind it
+    /// move up. The reply is the run's end, as a wait hears it, and a run this op already
+    /// cancelled answers that same end again. Another session's run gets the denial of a run that
+    /// does not exist; an operator job that waits to start, and a run in any other state, get a
+    /// fixed denial, and nothing changes.
+    fn cancel(&self, principal: &Principal, id: RunId) -> Reply {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let meta = match self.run_of(inner, "cancel", id, principal) {
+            Ok(meta) => meta,
+            Err(reply) => return reply,
+        };
+        let fields = json!({
+            "op": "cancel",
+            "id": id.to_string(),
+            "holder": meta.holder,
+            "session": principal.session_id,
+        });
+        if operator::pending_job(inner) == Some(id) {
+            let reason = format!(
+                "run {id} is an operator job; only the service's console or an operator's \
+                 clear-job act can cancel it"
+            );
+            return self.deny(&fields, reason);
+        }
+        // A cancel this op already made answers its end again, recorded or not.
+        if let Some(reply) = cancelled_end(inner, &meta, CANCELLED_QUEUED) {
+            self.audit.write("cancel-repeated", fields);
+            return reply;
+        }
+        let audit = || self.audit.write("cancel-queued", fields.clone());
+        match self.cancel_if_queued(inner, &meta, CANCELLED_QUEUED, audit) {
+            Some(reply) => reply,
+            None => {
+                let reason = format!("run {id} is not queued; only a queued run can be cancelled");
+                self.deny(&fields, reason)
+            }
+        }
+    }
+
+    /// Ends run `meta`, while this service still queues it, cancelled with `reason`, once `audit`
+    /// has written its line, and gives its end as a wait hears it. `None` when it is not queued
+    /// here; then nothing changed.
+    fn cancel_if_queued(
+        &self,
+        inner: &mut Inner,
+        meta: &Meta,
+        reason: &str,
+        audit: impl FnOnce(),
+    ) -> Option<Reply> {
+        let id = meta.id;
+        let queued = meta.state == State::Queued && !inner.unrecorded.contains_key(&id);
+        if !(queued && inner.remove_queued(id)) {
+            return None;
+        }
+        audit();
+        self.cancel_queued(inner, id, reason, None);
+        Some(match inner.store.meta(id) {
+            Ok(Some(meta)) => match inner.unrecorded.get(&id) {
+                Some(end) => end.reply(&meta),
+                None => end_reply(&meta),
+            },
+            Ok(None) => Reply::Denied {
+                reason: NO_SUCH_RUN.into(),
+            },
+            Err(e) => self.error_reply("cancel", &e),
+        })
+    }
+
+    /// The run's row once it has finished, for the session that submitted it. The record's slot,
+    /// lock line, evidence and held reason stay with the operator's console.
+    fn result(&self, principal: &Principal, id: RunId) -> Reply {
+        let inner = self.lock();
+        let meta = match self.run_of(&inner, "result", id, principal) {
+            Ok(meta) => meta,
+            Err(reply) => return reply,
+        };
+        if meta.state.is_finished() {
+            Reply::RunResult {
+                run: Box::new(requester_text::row(&meta, unix_now())),
+            }
+        } else if let Some(end) = inner.unrecorded.get(&id) {
+            // The requester already heard this end, so its result is that end.
+            Reply::RunResult {
+                run: Box::new(end.row(&meta, unix_now())),
+            }
+        } else {
+            Reply::NotFinished {
+                id,
+                state: meta.state,
+            }
+        }
+    }
+
+    /// The queue as the asking session may see it. Its own live runs, its ended runs whose slot is
+    /// still held and its latest finished runs show as rows; every other session's run in each of
+    /// those rows is only counted, with no id, holder, checkout, argv, slot or pid, so a session
+    /// learns how busy the queue is and nothing of what others run.
+    fn list(&self, principal: &Principal) -> Result<Reply> {
+        let mut inner = self.lock();
+        let operator_hold = self.operator_hold(&mut inner).map(|hold| hold.reason);
+        let now = unix_now();
+        let runs = inner.store.runs()?;
+        let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
+        let unrecorded = |m: &Meta| inner.unrecorded.contains_key(&m.id);
+        let (running, running_others) = own_rows(
+            runs.iter().filter(|m| {
+                matches!(m.state, State::Admitting | State::Spawning | State::Running)
+                    && !unrecorded(m)
+            }),
+            principal,
+            now,
+        );
+        let (lost, lost_others) = own_rows(
+            runs.iter()
+                .filter(|m| m.state == State::Lost && m.lock_released_at.is_none()),
+            principal,
+            now,
+        );
+        let (held, held_others) = own_rows(
+            runs.iter().filter(|m| {
+                let kept = m.state.is_finished() && m.state != State::Lost && m.lock_open();
+                kept || (unrecorded(m) && unrecorded_held(m).is_some())
+            }),
+            principal,
+            now,
+        );
+        // A run whose end went unrecorded shows the end its requester heard.
+        let held = held
+            .into_iter()
+            .map(
+                |row| match (inner.unrecorded.get(&row.id), by_id.get(&row.id)) {
+                    (Some(end), Some(meta)) => end.row(meta, now),
+                    _ => row,
+                },
+            )
+            .collect();
+        // An operator job that waits to start is queued too, though not in the queue.
+        let pending = operator::pending_job(&inner);
+        let (mut queued, queued_others) = own_rows(
+            inner
+                .queue
+                .iter()
+                .chain(pending.iter())
+                .filter_map(|id| by_id.get(id).copied()),
+            principal,
+            now,
+        );
+        for row in &mut queued {
+            if Some(row.id) == pending {
+                row.reason = Some(operator::pending_waits(&inner).to_string());
+            }
+        }
+        // A run whose end went unrecorded and that keeps no claim holds no capacity, so it shows
+        // with the finished runs, as the end its requester heard. Its store record has no end
+        // time, so it sorts as ending now.
+        let ended_free = |m: &Meta| unrecorded(m) && unrecorded_held(m).is_none();
+        let (mut finished, finished_others): (Vec<&Meta>, Vec<&Meta>) = runs
+            .iter()
+            .filter(|m| m.state.is_finished() || ended_free(m))
+            .partition(|m| owns(principal, m));
+        finished.sort_by_key(|m| {
+            let ended = if ended_free(m) {
+                now
+            } else {
+                m.ended_at.unwrap_or(0)
+            };
+            std::cmp::Reverse((ended, m.id))
+        });
+        let finished = finished
+            .into_iter()
+            .take(FINISHED_SHOWN)
+            .map(|m| match inner.unrecorded.get(&m.id) {
+                Some(end) if !m.state.is_finished() => end.row(m, now),
+                _ => requester_text::row(m, now),
+            })
+            .collect();
+        let others = OtherRuns {
+            running: running_others,
+            queued: queued_others,
+            lost: lost_others,
+            held: held_others,
+            finished: finished_others.len(),
+        };
+        let scheduler = self.scheduler_down();
+        let hold = if scheduler.is_some() {
+            scheduler.clone()
+        } else if inner.queue.is_empty() {
+            operator_hold.or_else(|| {
+                self.slots_hold()
+                    .map(|hold| hold.map(|hold| hold.reason))
+                    .unwrap_or_else(Some)
+            })
+        } else {
+            inner.hold.clone()
+        };
+        // A folder that cannot be listed counts as one broken file; the audit log says why.
+        let broken_notices = inner.outbox.broken().map_or(1, |broken| broken.len());
+        Ok(Reply::List {
+            view: Box::new(ListView {
+                hold,
+                waiters: inner.waiters,
+                running,
+                queued,
+                lost,
+                held,
+                finished,
+                others,
+                broken_notices,
+                scheduler,
+            }),
+        })
+    }
+
+    /// The owed notices of the principal's own runs, as they stand; a look marks nothing.
+    fn notices(&self, principal: &Principal) -> Result<Reply> {
+        let inner = self.lock();
+        let mut records = inner.outbox.owed(
+            &principal.holder,
+            &principal.session_id,
+            principal.grant.as_ref(),
+            unix_now(),
+        )?;
+        requester_text::tell_ends(&inner.store, principal, &mut records);
+        requester_text::address(&self.config, principal, &mut records);
+        Ok(Reply::Notices { records })
+    }
+
+    /// Claims the pending notices of the principal's own runs for its client to write; each is
+    /// claimed first and never handed out again.
+    fn claim_notices(&self, principal: &Principal) -> Result<Vec<Record>> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let mut records = inner.outbox.hand_out(
+            &principal.holder,
+            &principal.session_id,
+            principal.grant.as_ref(),
+            unix_now(),
+        )?;
+        requester_text::tell_ends(&inner.store, principal, &mut records);
+        requester_text::address(&self.config, principal, &mut records);
+        if !records.is_empty() {
+            self.audit.write(
+                "notices-handed-out",
+                json!({
+                    "holder": principal.holder,
+                    "session": principal.session_id,
+                    "events": records.iter().map(|r| r.event.id.to_string()).collect::<Vec<_>>(),
+                }),
+            );
+        }
+        report_broken(&self.audit, &inner.outbox, &mut inner.broken_seen);
+        Ok(records)
+    }
+
+    /// Sends the notices a claim handed out. A send the OS reports failed may still have put part
+    /// of the reply in front of the client, so exactly the notices this claim handed out, while
+    /// still under it, become uncertain; none is resent. A send the OS accepted proves nothing
+    /// about the client reading it, so it changes nothing and the claim's own expiry
+    /// ([`CLAIM_TIMEOUT_SECS`](super::outbox::CLAIM_TIMEOUT_SECS)) settles an unread one.
+    fn hand_over(
+        &self,
+        conn: &mut Conn,
+        principal: &Principal,
+        records: Vec<Record>,
+    ) -> io::Result<()> {
+        let handed: Vec<(EventId, u64)> = records
+            .iter()
+            .filter_map(|r| match r.delivery {
+                Delivery::Claimed { at } => Some((r.event.id.clone(), at)),
+                _ => None,
+            })
+            .collect();
+        let sent = conn.send(&Reply::Notices { records });
+        if let Err(e) = &sent
+            && !handed.is_empty()
+        {
+            let settled = self.lock().outbox.claim_unsent(
+                &principal.holder,
+                &principal.session_id,
+                principal.grant.as_ref(),
+                &handed,
+                REPLY_UNSENT,
+                unix_now(),
+            );
+            match settled {
+                Ok(events) => self.audit.write(
+                    "notices-unsent",
+                    json!({
+                        "holder": principal.holder,
+                        "session": principal.session_id,
+                        "events": events.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        "error": cut_to(&e.to_string(), AUDIT_DETAIL_MAX),
+                    }),
+                ),
+                Err(err) => self.error("recording a claim whose reply failed to send", &err),
+            }
+        }
+        sent
+    }
+
+    fn report(&self, event: EventId, principal: &Principal, report: ClientReport) -> Reply {
+        let (name, detail) = match &report {
+            ClientReport::Delivered { item_id } => ("notice-acked", json!({ "item": item_id })),
+            ClientReport::Uncertain { reason } => (
+                "notice-uncertain",
+                json!({ "reason": cut_to(reason, AUDIT_DETAIL_MAX) }),
+            ),
+        };
+        // "event" names the audit line itself, so the notice goes under its own key.
+        let fields = json!({
+            "notice": event.to_string(),
+            "holder": principal.holder,
+            "session": principal.session_id,
+        });
+        let reported = {
+            let mut inner = self.lock();
+            inner.outbox.report(
+                &event,
+                &principal.holder,
+                &principal.session_id,
+                principal.grant.as_ref(),
+                report,
+                unix_now(),
+            )
+        };
+        match reported {
+            Ok(delivery) => {
+                self.audit.write(name, with(&fields, detail));
+                Reply::NoticeSettled { event, delivery }
+            }
+            // A refusal names only what the client sent; any other error is the store's own,
+            // which names the service's files.
+            Err(e) => match e.downcast_ref::<ReportRefused>() {
+                Some(refused) => {
+                    let reason = refused.0.clone();
+                    self.audit.write(
+                        "notice-report-denied",
+                        with(
+                            &fields,
+                            json!({ "reason": cut_to(&reason, AUDIT_DETAIL_MAX) }),
+                        ),
+                    );
+                    Reply::Denied { reason }
+                }
+                None => self.error_reply("notice-report", &e),
+            },
+        }
+    }
+
+    fn error(&self, what: &str, e: &anyhow::Error) {
+        self.audit.write(
+            "error",
+            json!({ "what": what, "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX) }),
+        );
+    }
+}
+
+/// Marks the scheduler stopped when its thread ends, by a return or a panic, while the service
+/// still runs.
+struct SchedulerExit<'a>(&'a Shared);
+
+impl Drop for SchedulerExit<'_> {
+    fn drop(&mut self) {
+        if self.0.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let why = if thread::panicking() {
+            "the scheduler thread panicked"
+        } else {
+            "the scheduler thread ended"
+        };
+        // Under the service's lock, as every stop is, so a submit that checks the scheduler
+        // under it never queues a run behind a dead scheduler.
+        let mut inner = self.0.lock();
+        self.0.scheduler_stopped(&mut inner, why.into());
+    }
+}
+
+fn schedule(shared: &Arc<Shared>) {
+    // Declared before the lock guard, so it drops after it.
+    let _exit = SchedulerExit(shared);
+    let mut inner = shared.lock();
+    loop {
+        if shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if !shared.scheduler_up.load(Ordering::SeqCst) {
+            return;
+        }
+        // Each tick, so a job's marker that goes lifts its hold with no run queued, and a job
+        // that waits to start starts once nothing it waits on remains.
+        shared.refresh_operator(&mut inner);
+        // Before the job's look, so a leftover freed now lets a job that waits on it start.
+        shared.free_leftovers(&mut inner);
+        shared.start_pending_job(&mut inner);
+        let (guard, admitted) = shared.admit_head(inner);
+        inner = guard;
+        if let Some((run, done)) = admitted {
+            let id = run.id;
+            // The admission marked this start in flight where it checked the stop, so a stop
+            // either came first and no start was decided, or finds this start in flight.
+            drop(inner);
+            // Outside the lock: the runner may report the end before it returns. A runner that
+            // panics fails its run, keeps its slot held and leaves the scheduler running.
+            let started = panic::catch_unwind(AssertUnwindSafe(|| shared.runner.start(run, done)))
+                .unwrap_or_else(|_| Err(StartError::Uncertain("the runner panicked".into())));
+            // The service's lock first, then the start mark, as every stop that takes the lock
+            // takes them, and the mark cleared only under that lock: such a stop either finds this
+            // start in flight or comes once its result is recorded. A stop that cannot take the
+            // lock within its bound reads the mark alone, so it names this start while the mark
+            // is still set.
+            inner = shared.lock();
+            let seen = shared
+                .starting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or_else(|| Starting::new(id));
+            if seen.dropped && started.is_ok() {
+                shared.end_locked(&mut inner, id, End::unconfirmed(DROPPED.into()));
+            } else {
+                shared.after_start(&mut inner, seen, started);
+            }
+            continue;
+        }
+        // A stop that came while the facts were read with the lock let go has already woken
+        // everyone, so the loop ends now rather than a tick later.
+        if shared.stopping.load(Ordering::SeqCst) {
+            continue;
+        }
+        inner = shared
+            .changed
+            .wait_timeout(inner, TICK)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
+fn accept_loop(shared: &Arc<Shared>, listener: &UnixListener) {
+    for conn in listener.incoming() {
+        if shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        match conn {
+            Ok(stream) => {
+                let conn_shared = Arc::clone(shared);
+                let spawned = thread::Builder::new()
+                    .name("heavy-conn".into())
+                    .spawn(move || serve_conn(&conn_shared, stream));
+                if let Err(e) = spawned {
+                    shared.error("starting a connection thread", &anyhow::Error::from(e));
+                }
+            }
+            Err(e) => shared.error("accepting a connection", &anyhow::Error::from(e)),
+        }
+    }
+}
+
+fn serve_conn(shared: &Arc<Shared>, stream: UnixStream) {
+    let (peer_uid, peer_pid) = match peer_ids(&stream) {
+        Ok(ids) => ids,
+        Err(e) => {
+            shared.audit.write(
+                "connect-denied",
+                json!({
+                    "reason": cut_to(&format!("cannot read the peer's uid: {e}"), AUDIT_DETAIL_MAX)
+                }),
+            );
+            return;
+        }
+    };
+    if !peer_allowed(peer_uid, shared.peer_uid) {
+        shared.audit.write(
+            "connect-denied",
+            json!({
+                "reason": format!("peer uid {peer_uid}"),
+                "peer_uid": peer_uid,
+                "peer_pid": peer_pid,
+            }),
+        );
+        return;
+    }
+    serve_session(shared, stream, peer_uid, peer_pid);
+}
+
+/// Serves one connection whose peer is known: the hello, then one request at a time until the
+/// peer closes its end.
+fn serve_session(shared: &Arc<Shared>, stream: UnixStream, peer_uid: u32, peer_pid: Option<i32>) {
+    if stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err() {
+        return;
+    }
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(LineDeadline::new(read_half, protocol::HANDSHAKE));
+    let mut conn = Conn {
+        out: Box::new(stream),
+        peer_uid,
+        peer_pid,
+    };
+    let Ok(Some(line)) = next_line(&mut reader) else {
+        return;
+    };
+    match protocol::parse::<Hello>(&line) {
+        Ok(Hello { hello }) if hello == protocol::VERSION => {
+            if conn
+                .send(&Reply::Hello {
+                    hello: protocol::VERSION,
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+        Ok(Hello { hello }) => {
+            let _ = conn.send(&Reply::Refused {
+                reason: format!(
+                    "rebuild heavy: the client speaks protocol {hello}, this service {}",
+                    protocol::VERSION
+                ),
+            });
+            return;
+        }
+        Err(e) => {
+            let _ = conn.send(&Reply::Refused {
+                reason: format!("rebuild heavy: the first line is not a hello ({e})"),
+            });
+            return;
+        }
+    }
+    loop {
+        let line = match next_line(&mut reader) {
+            Ok(Some(line)) => line,
+            Ok(None) => return,
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                let _ = conn.send(&Reply::Error {
+                    message: e.to_string(),
+                });
+                return;
+            }
+            Err(_) => return,
+        };
+        let op = match protocol::parse::<Op>(&line) {
+            Ok(op) => op,
+            Err(e) => {
+                let reply = Reply::Error {
+                    message: format!("not a request: {e}"),
+                };
+                if conn.send(&reply).is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        if handle(shared, &mut conn, op).is_err() {
+            return;
+        }
+    }
+}
+
+/// A connection's read half that gives each line `limit` in all, however slowly its bytes come.
+struct LineDeadline {
+    stream: UnixStream,
+    limit: Duration,
+    until: Instant,
+}
+
+impl LineDeadline {
+    fn new(stream: UnixStream, limit: Duration) -> Self {
+        Self {
+            stream,
+            limit,
+            until: Instant::now() + limit,
+        }
+    }
+
+    fn restart(&mut self) {
+        self.until = Instant::now() + self.limit;
+    }
+}
+
+impl Read for LineDeadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "a line took longer than its read deadline",
+            ));
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf).map_err(|e| {
+            // A read timeout shows as WouldBlock on macOS.
+            if e.kind() == ErrorKind::WouldBlock {
+                io::Error::new(
+                    ErrorKind::TimedOut,
+                    "a line took longer than its read deadline",
+                )
+            } else {
+                e
+            }
+        })
+    }
+}
+
+/// Reads one line within a fresh deadline.
+fn next_line(reader: &mut BufReader<LineDeadline>) -> io::Result<Option<String>> {
+    reader.get_mut().restart();
+    protocol::read_line(reader)
+}
+
+fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
+    let reply = match op {
+        Op::Submit {
+            credential,
+            holder,
+            key,
+            checkout,
+            argv,
+            env,
+        } => {
+            let request = Request {
+                holder,
+                key,
+                checkout,
+                argv,
+                env,
+            };
+            shared
+                .submit(&credential, &request, conn)
+                .unwrap_or_else(|e| shared.error_reply("submit", &e))
+        }
+        Op::SubmitJob {
+            credential,
+            holder,
+            job,
+            key,
+        } => shared
+            .submit_job(&credential, &holder, &job, &key, conn)
+            .unwrap_or_else(|e| shared.error_reply("submit-job", &e)),
+        Op::Wait {
+            credential,
+            id,
+            timeout_secs,
+        } => match shared.authorize("wait", &credential, None, conn) {
+            Ok(principal) => {
+                let timeout = timeout_secs.map(Duration::from_secs);
+                return shared.wait(conn, &credential, &principal, id, timeout);
+            }
+            Err(reply) => reply,
+        },
+        Op::RunResult { credential, id } => {
+            match shared.authorize("result", &credential, None, conn) {
+                Ok(principal) => shared.result(&principal, id),
+                Err(reply) => reply,
+            }
+        }
+        Op::Cancel {
+            credential,
+            holder,
+            id,
+        } => match shared.authorize("cancel", &credential, Some(holder.as_str()), conn) {
+            Ok(principal) => shared.cancel(&principal, id),
+            Err(reply) => reply,
+        },
+        Op::List { credential } => match shared.authorize("list", &credential, None, conn) {
+            Ok(principal) => shared
+                .list(&principal)
+                .unwrap_or_else(|e| shared.error_reply("list", &e)),
+            Err(reply) => reply,
+        },
+        Op::Notices { credential, holder } => {
+            match shared.authorize("notices", &credential, Some(holder.as_str()), conn) {
+                Ok(principal) => shared
+                    .notices(&principal)
+                    .unwrap_or_else(|e| shared.error_reply("notices", &e)),
+                Err(reply) => reply,
+            }
+        }
+        Op::NoticesClaim { credential, holder } => {
+            match shared.authorize("notices-claim", &credential, Some(holder.as_str()), conn) {
+                Ok(principal) => match shared.claim_notices(&principal) {
+                    Ok(records) => return shared.hand_over(conn, &principal, records),
+                    Err(e) => shared.error_reply("notices-claim", &e),
+                },
+                Err(reply) => reply,
+            }
+        }
+        Op::NoticeAck {
+            credential,
+            event,
+            holder,
+            item,
+        } => {
+            let authorized =
+                shared.authorize("notice-ack", &credential, Some(holder.as_str()), conn);
+            let principal = match authorized {
+                Ok(principal) => principal,
+                Err(reply) => return conn.send(&reply),
+            };
+            if item.is_empty()
+                || item.len() > ITEM_MAX
+                || !item.bytes().all(|b| b.is_ascii_graphic())
+            {
+                Reply::Denied {
+                    reason: format!(
+                        "item {} is not 1 to {ITEM_MAX} printable characters with no space",
+                        echo(&item)
+                    ),
+                }
+            } else {
+                shared.report(event, &principal, ClientReport::Delivered { item_id: item })
+            }
+        }
+        Op::NoticeUncertain {
+            credential,
+            event,
+            holder,
+            reason,
+        } => {
+            let authorized =
+                shared.authorize("notice-uncertain", &credential, Some(holder.as_str()), conn);
+            let principal = match authorized {
+                Ok(principal) => principal,
+                Err(reply) => return conn.send(&reply),
+            };
+            if reason.trim().is_empty() || reason.len() > REASON_MAX {
+                Reply::Denied {
+                    reason: format!("a reason needs 1 to {REASON_MAX} characters"),
+                }
+            } else {
+                shared.report(event, &principal, ClientReport::Uncertain { reason })
+            }
+        }
+        Op::OperatorAct {
+            credential,
+            holder,
+            action,
+            id,
+            reason,
+        } => {
+            let ask = operator_act::Ask {
+                credential: &credential,
+                holder: &holder,
+                action,
+                id,
+                reason: &reason,
+            };
+            shared.operator_act(&ask, conn)
+        }
+    };
+    conn.send(&reply)
+}
+
+/// Run `meta`'s end when a cancel with `reason` already ended it, recorded or not.
+fn cancelled_end(inner: &Inner, meta: &Meta, reason: &str) -> Option<Reply> {
+    match inner.unrecorded.get(&meta.id) {
+        Some(end) => {
+            let ours = end.reason.as_deref().is_some_and(|r| r.starts_with(reason));
+            (end.state == State::Cancelled && ours).then(|| end.reply(meta))
+        }
+        None => {
+            let ours = meta.reason.as_deref() == Some(reason);
+            (meta.state == State::Cancelled && ours).then(|| end_reply(meta))
+        }
+    }
+}
+
+/// Whether `principal` may see run `meta`: its session submitted the run under a grant of the
+/// same authority.
+fn owns(principal: &Principal, meta: &Meta) -> bool {
+    meta.owned_by(&principal.session_id, principal.grant.as_ref())
+}
+
+/// The rows of the runs `principal` may see, and how many other runs there are.
+fn own_rows<'a>(
+    runs: impl Iterator<Item = &'a Meta>,
+    principal: &Principal,
+    now: u64,
+) -> (Vec<RunRow>, usize) {
+    let mut rows = Vec::new();
+    let mut others = 0;
+    for meta in runs {
+        if owns(principal, meta) {
+            rows.push(requester_text::row(meta, now));
+        } else {
+            others += 1;
+        }
+    }
+    (rows, others)
+}
+
+/// Writes each notices file the outbox has set apart to the audit log once, with its path.
+fn report_broken(audit: &Audit, outbox: &Outbox, seen: &mut HashSet<PathBuf>) {
+    match outbox.broken() {
+        Ok(broken) => {
+            for file in broken {
+                if seen.insert(file.path.clone()) {
+                    audit.write(
+                        "notice-file-broken",
+                        json!({
+                            "path": file.path.to_string_lossy(),
+                            "error": cut_to(&file.error, AUDIT_DETAIL_MAX),
+                        }),
+                    );
+                }
+            }
+        }
+        Err(e) => audit.write(
+            "error",
+            json!({
+                "what": "listing the notices files",
+                "error": cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX),
+            }),
+        ),
+    }
+}
+
+fn end_reply(meta: &Meta) -> Reply {
+    Reply::End {
+        id: meta.id,
+        state: meta.state,
+        code: meta.code,
+        reason: requester_text::reason(meta),
+        held: capacity_held(meta),
+    }
+}
+
+/// The digest a same-key resubmit must match. It is stored, and an admitted request carries only
+/// the allowed env keys, none of them a secret.
+fn request_hash(request: &Request) -> String {
+    let canonical = json!({
+        "holder": request.holder,
+        "key": request.key,
+        "checkout": request.checkout.to_string_lossy(),
+        "argv": request.argv,
+        "env": request.env,
+    });
+    let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `fields` with a denial's operator-only detail, cut to [`AUDIT_DETAIL_MAX`], when it has one.
+fn with_detail(fields: Value, detail: Option<String>) -> Value {
+    match detail {
+        Some(detail) => with(
+            &fields,
+            json!({ "detail": cut_to(&detail, AUDIT_DETAIL_MAX) }),
+        ),
+        None => fields,
+    }
+}
+
+/// `base` with `extra`'s fields added.
+fn with(base: &Value, extra: Value) -> Value {
+    let mut merged = base.clone();
+    if let (Value::Object(target), Value::Object(fields)) = (&mut merged, extra) {
+        target.extend(fields);
+    }
+    merged
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub(super) fn effective_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The peer's effective uid, and its pid when the kernel gives it.
+fn peer_ids(stream: &UnixStream) -> io::Result<(u32, Option<i32>)> {
+    let fd = stream.as_raw_fd();
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: both pointers are to live locals, as getpeereid(3) needs.
+    if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: getsockopt writes at most `len` bytes into a live local.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut len,
+        )
+    };
+    Ok((uid, (rc == 0).then_some(pid)))
+}
+
+/// `audit.jsonl`, renamed to `audit.jsonl.1` once it passes 16 MiB.
+struct Audit {
+    path: PathBuf,
+    write: Mutex<()>,
+}
+
+impl Audit {
+    fn new(state_dir: &Path) -> Self {
+        Self {
+            path: state_dir.join(AUDIT_FILE),
+            write: Mutex::new(()),
+        }
+    }
+
+    fn write(&self, event: &str, fields: Value) {
+        let mut line = Map::new();
+        line.insert("time".into(), json!(unix_now()));
+        line.insert("event".into(), json!(event));
+        if let Value::Object(fields) = fields {
+            line.extend(fields);
+        }
+        let mut bytes = serde_json::to_vec(&Value::Object(line)).unwrap_or_default();
+        bytes.push(b'\n');
+        let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = self.append(&bytes) {
+            eprintln!(
+                "heavy: cannot write the audit log {}: {e}",
+                self.path.display()
+            );
+        }
+    }
+
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        if fs::metadata(&self.path).is_ok_and(|m| m.len() >= AUDIT_ROTATE_BYTES) {
+            fs::rename(&self.path, self.path.with_extension("jsonl.1"))?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)?;
+        file.write_all(bytes)
+    }
+}
+
+// The admission's partial-write failures, through the store's test-only write seam.
+#[cfg(test)]
+mod admission_tests;
+
+// The console's reconcile over the admission tests' harness and the store's write seams.
+#[cfg(test)]
+mod reconcile_tests;
+
+#[cfg(test)]
+mod claim_reply_tests;
+
+// A runner's spawn record and a cancelled end, over the admission tests' harness.
+#[cfg(test)]
+mod spawned_tests;
+
+// A start whose spawn the runner did not attempt, or could not vouch for, over the admission
+// tests' harness.
+#[cfg(test)]
+mod refused_tests;
+
+// The production lock-folder slots under an owned lock root, over the admission tests' harness.
+#[cfg(test)]
+mod lock_slots_tests;
+
+// Each run's owned CARGO_HOME and HOME, over the admission tests' harness.
+#[cfg(test)]
+mod home_tests;
+
+// A state folder an older service wrote, opened again, over the admission tests' harness.
+#[cfg(test)]
+mod upgrade_tests;
+
+// A private service's stop against the scheduler's start decision, over the admission tests'
+// harness.
+#[cfg(test)]
+mod stop_tests;
+
+// A queued run's grant asked about just before its start, over the admission tests' harness.
+#[cfg(test)]
+mod grant_tests;
+
+// Operator jobs started by name with real sh children, over the admission tests' harness.
+#[cfg(test)]
+mod operator_job_tests;
+
+// The console's reconcile of a run a restart found live, over the admission tests' harness.
+#[cfg(test)]
+mod restart_reconcile_tests;
+
+// A session's cancel of its own queued run, over the admission tests' harness.
+#[cfg(test)]
+mod cancel_tests;
+
+// The scheduler's own free of a leftover claim, over the admission tests' harness.
+#[cfg(test)]
+mod leftover_tick_tests;
+
+// An operator's acts over the socket, over the admission tests' harness and the operator job
+// tests' setups.
+#[cfg(test)]
+mod operator_act_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_served_uid_is_allowed() {
+        assert!(peer_allowed(501, 501));
+        assert!(!peer_allowed(502, 501));
+        assert!(!peer_allowed(0, 501));
+    }
+
+    #[test]
+    fn the_request_hash_covers_env_values_and_argv() {
+        let request = Request {
+            holder: "ada".into(),
+            key: "k".into(),
+            checkout: "/repo/lanes/wt-ada".into(),
+            argv: vec!["cargo".into(), "check".into(), "--locked".into()],
+            env: [("RUST_LOG".to_string(), "info".to_string())].into(),
+        };
+        let mut other_env = request.clone();
+        other_env.env.insert("RUST_LOG".into(), "debug".into());
+        let mut other_argv = request.clone();
+        other_argv.argv.push("--lib".into());
+        assert_eq!(request_hash(&request), request_hash(&request.clone()));
+        assert_ne!(request_hash(&request), request_hash(&other_env));
+        assert_ne!(request_hash(&request), request_hash(&other_argv));
+    }
+
+    #[test]
+    fn the_audit_log_rotates_once_it_reaches_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(AUDIT_FILE);
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(AUDIT_ROTATE_BYTES)
+            .unwrap();
+        Audit::new(dir.path()).write("x", json!({}));
+        let rotated = dir.path().join(format!("{AUDIT_FILE}.1"));
+        assert_eq!(fs::metadata(&rotated).unwrap().len(), AUDIT_ROTATE_BYTES);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("\"event\":\"x\""), "{text}");
+    }
+
+    #[test]
+    fn a_line_that_trickles_in_past_its_deadline_is_cut_off() {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        let trickle = thread::spawn(move || {
+            // One byte every 50 ms, never a newline: each read alone is quick.
+            for _ in 0..40 {
+                if writer.write_all(b"a").is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let mut reader = BufReader::new(LineDeadline::new(reader, Duration::from_millis(300)));
+        let started = Instant::now();
+        let err = next_line(&mut reader).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut, "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(reader);
+        trickle.join().unwrap();
+    }
+}

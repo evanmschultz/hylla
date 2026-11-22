@@ -1,0 +1,2669 @@
+//! A submit request and the one pure check that admits or denies it.
+//!
+//! [`check`] reads no file and runs nothing: the caller gathers [`Facts`] (the worktree list,
+//! the gate mark, the build folder) and this decides from them and the config alone. Every
+//! denial carries a plain reason; nothing denied is queued.
+//!
+//! [`check`] refuses the argv flags and env keys that move the build folder or lift the caps, and
+//! checks that the build folder the caller read for the checkout is that worktree's own and
+//! exists. It derives the run's effective jobs cap, the number cargo will compile with: the cap the
+//! caller proved from the checkout's cargo config chain ([`Facts::config_jobs`]), from 1 to
+//! [`JOBS_MAX`], with no override anywhere cargo would take one. Cargo ranks `-j`/`--jobs` over
+//! `--config build.jobs`, that over `CARGO_BUILD_JOBS`, and that over its config files; every such
+//! override is refused, whatever its value, so no two sources ever need ranking. A boolean or the
+//! mere presence of `jobs` proves nothing: only the number counts. The cap is proven only for a
+//! cargo run in the checkout: `playwright` and `knip` run in `app`, where any cargo they start
+//! reads config the reader does not prove, so they are refused. The service runs the check at
+//! submit and again at dispatch. It does not contain the code a run executes: whoever can write in
+//! the bound worktree chooses that, and can change the chain between the dispatch check and the
+//! spawn.
+//!
+//! The reader names one working directory and one environment ([`JobEnv`]) for the run and checks
+//! cargo's config against exactly those. The check admits only that working directory and that
+//! environment, and [`Admitted::command`] starts the run with them and nothing else, so what was
+//! checked and what runs cannot differ. The config's `run_env` decides what that environment is.
+//!
+//! Sealed, the default: a run never sees the operator's Cargo home, home or temporary folder. It
+//! gets an owned, empty `HOME`, an owned `CARGO_HOME` and an owned `TMPDIR` under the service's
+//! `state_dir` ([`RunHome`]) and `CARGO_NET_OFFLINE=true`. A job whose dependencies are not
+//! verified offline inputs is never qualified ([`Facts::dependency_inputs`]); no repository job has
+//! such inputs yet, so the production reader marks every one unqualified.
+//!
+//! Operator: a run gets the service's own `HOME`, and when the service has them its `CARGO_HOME`,
+//! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a plain `cargo xtask
+//! heavy-run` gives. Nothing is sealed: the run reads and writes the operator's Cargo home and may
+//! fetch dependencies. The owned folders are still named and made, but the environment does not
+//! point at them. The reader proves the jobs cap against the Cargo home the run really uses
+//! ([`JobEnv::cargo_home`]). This keeps honest agents in order; it does not defend against a
+//! hostile process of the service's user, which can change the operator's Cargo home or the
+//! checkout between the check and the start.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Deserialize;
+
+use super::config::{Config, EXCLUDED_CI_JOBS, RunEnv};
+
+/// The environment keys the child takes from the service's own environment in every mode. `HOME`
+/// and `TMPDIR` are never among them: a sealed run gets an owned, empty home, so no cargo it starts
+/// can find the operator's Cargo home, and an owned temporary folder, so it shares no writable
+/// folder with the operator or another run.
+pub const BASE_ENV: [&str; 3] = ["USER", "LOGNAME", "LANG"];
+
+/// The keys a run under `run_env = "operator"` takes from the service's own environment besides
+/// [`BASE_ENV`], each only when the service has it. `RUSTUP_TOOLCHAIN` is never among them: the
+/// checkout's toolchain files and the argv rules pick the toolchain.
+pub const OPERATOR_ENV: [&str; 4] = ["HOME", "CARGO_HOME", "RUSTUP_HOME", "TMPDIR"];
+
+/// The folder under the config's `state_dir` that holds every run's owned folders.
+pub const RUN_HOMES_DIR: &str = "homes";
+
+/// Why a repository job is not qualified: no separately provisioned, verified read-only
+/// dependency inputs exist for it, and a job that would need the network never runs.
+pub const NO_OFFLINE_INPUTS: &str = "no verified offline dependency inputs";
+
+/// The only keys a request may add to the child's environment.
+pub const EXTRA_ENV: [&str; 4] = ["RUST_BACKTRACE", "RUST_LOG", "CARGO_TERM_COLOR", "NO_COLOR"];
+
+/// The most jobs a run beside the gate may compile with, the cap every builder run keeps.
+pub const JOBS_MAX: u32 = 6;
+
+/// The environment key cargo reads as `build.jobs`.
+pub const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
+
+const HOLDER_MAX: usize = 64;
+const KEY_MAX: usize = 128;
+
+/// One submit, as the client sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub holder: String,
+    pub key: String,
+    pub checkout: PathBuf,
+    /// A program word (`cargo`, `playwright`, `knip`), then its arguments.
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// What the caller read for this request, so the check itself touches nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The main checkout, canonical.
+    pub main_checkout: PathBuf,
+    /// The request's checkout, canonical; `None` when it names none of the operator's checkouts.
+    pub checkout: Option<PathBuf>,
+    /// The main checkout and every worktree its git metadata names, canonical, as read for this
+    /// check.
+    pub worktrees: Vec<PathBuf>,
+    /// Whether the checkout holds `.hylla/gate-checkout`.
+    pub gate_marked: bool,
+    /// The `[build] target-dir` the checkout's proven cargo config chain names. When it names
+    /// this worktree's own build folder ([`own_build_folder`]) and a link stands there, it is the
+    /// path the link's own text names, never looked up; any other path stands as written and was
+    /// never looked up.
+    pub build_folder: Option<PathBuf>,
+    /// Whether that build folder exists as a folder.
+    pub build_folder_is_dir: bool,
+    /// The `[build] jobs` the checkout's cargo config chain sets, with the file it comes from, or
+    /// why the reader proved none. [`check`] derives the run's effective cap from it.
+    pub config_jobs: Result<JobsCap, String>,
+    /// Each input outside the checkout the reader could not read or prove, with why: it names a
+    /// path the requester never hears. Any entry denies the request first: doubt never admits a
+    /// run.
+    pub unreadable: Vec<String>,
+    /// The service's own environment as the reader read it. A run takes only the [`BASE_ENV`] keys
+    /// from it, and under `run_env = "operator"` the [`OPERATOR_ENV`] keys too.
+    pub service_env: Vec<(String, String)>,
+    /// The run's controlled working directory and environment, as the reader computed them and
+    /// checked cargo's config against, or why it could not.
+    pub job: Result<JobEnv, String>,
+    /// The requesting holder's configured checkout, canonical, when that path resolves to itself;
+    /// otherwise why not, for the operator alone. A configured path that resolves elsewhere binds
+    /// nothing: a link there must never lend the holder another lane, so the check refuses every
+    /// request of that holder as unbound.
+    pub bound: Result<PathBuf, String>,
+    /// The operator's diagnostic when the requesting holder's own checkout is not registered
+    /// because its `.git` is there but its read was refused (a read budget or another refusal of
+    /// that one file), so the registration is not proven; `None` otherwise, a missing `.git`
+    /// among them. It concerns this holder alone: nothing about another holder's `.git` is kept
+    /// here. The requester hears the one reason a missing registration gets, and this goes only
+    /// to the denial's [`Denied::detail`].
+    pub holder_unproven: Option<String>,
+    /// Whether the job may run with the dependencies it will use, or why not. Sealed, a job's
+    /// dependencies must come from verified offline inputs, and a reader that qualifies a
+    /// repository job must also prove every cargo config above the run's working directory, which
+    /// the production reader never reads, since a folder there may be the operator's home. Under
+    /// `run_env = "operator"` a run uses the operator's own Cargo home and network, so the
+    /// production reader qualifies a repository job.
+    pub dependency_inputs: Result<(), String>,
+}
+
+/// The folders the service owns for one run: its `CARGO_HOME`, its `HOME` and its `TMPDIR`, under
+/// `<state_dir>/homes/<holder>/key-<key>`. A key names one run of its holder, so the path is
+/// known before the run has a number, and the submit check, the dispatch recheck and the start
+/// all name the same folders. The `key-` prefix keeps a key of `.` or `..` a plain name. Under
+/// `run_env = "operator"` the service still makes and removes them, but the run's environment does
+/// not name them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunHome {
+    pub root: PathBuf,
+}
+
+impl RunHome {
+    pub fn of(state_dir: &Path, holder: &str, key: &str) -> Self {
+        Self {
+            root: state_dir
+                .join(RUN_HOMES_DIR)
+                .join(holder)
+                .join(format!("key-{key}")),
+        }
+    }
+
+    /// The run's `CARGO_HOME`, made empty and private, so cargo reads no config and no cache of
+    /// the operator's.
+    pub fn cargo_home(&self) -> PathBuf {
+        self.root.join("cargo-home")
+    }
+
+    /// The run's `HOME`, made empty and read-only.
+    pub fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    /// The run's `TMPDIR`, made empty and private.
+    pub fn tmp(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+}
+
+/// The one working directory and the one environment a run is checked with and started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobEnv {
+    /// Where the run starts. Cargo reads the config of this folder and of every folder above it.
+    pub cwd: PathBuf,
+    /// The run's environment before the request's extras: the [`BASE_ENV`] keys the service has
+    /// and `PATH` from config. Sealed, also the owned `CARGO_HOME`, `HOME` and `TMPDIR`, and
+    /// `CARGO_NET_OFFLINE=true`; under `run_env = "operator"`, the [`OPERATOR_ENV`] keys the
+    /// service has instead.
+    pub env: BTreeMap<String, String>,
+    pub home: RunHome,
+}
+
+impl JobEnv {
+    /// The run of `request` started in `cwd` by a service whose own environment is
+    /// `service_env`. Only the [`BASE_ENV`] keys are taken from it, and under
+    /// `run_env = "operator"` the [`OPERATOR_ENV`] keys too; no other value is looked at.
+    pub fn new(
+        config: &Config,
+        request: &Request,
+        cwd: PathBuf,
+        service_env: &[(String, String)],
+    ) -> Self {
+        let home = RunHome::of(&config.state_dir, &request.holder, &request.key);
+        let taken: &[&str] = match config.run_env {
+            RunEnv::Sealed => &[],
+            RunEnv::Operator => {
+                // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+                &OPERATOR_ENV
+            }
+        };
+        let mut env: BTreeMap<String, String> = service_env
+            .iter()
+            .filter(|(k, _)| BASE_ENV.contains(&k.as_str()) || taken.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        env.insert("PATH".into(), config.path.clone());
+        if config.run_env == RunEnv::Sealed {
+            env.insert("CARGO_HOME".into(), home.cargo_home().display().to_string());
+            env.insert("HOME".into(), home.home().display().to_string());
+            env.insert("TMPDIR".into(), home.tmp().display().to_string());
+            env.insert("CARGO_NET_OFFLINE".into(), "true".into());
+        }
+        Self { cwd, env, home }
+    }
+
+    /// The Cargo home cargo uses for this run: `CARGO_HOME` when the environment sets it, else
+    /// `.cargo` in `HOME`. Either must be absolute. Cargo would resolve a relative `CARGO_HOME`
+    /// from the run's folder, and with neither key set it asks the system for the user's home,
+    /// which this does not follow, so both cases are refused.
+    pub fn cargo_home(&self) -> Result<PathBuf, String> {
+        // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+        if let Some(cargo) = self.env.get("CARGO_HOME") {
+            let cargo = PathBuf::from(cargo);
+            if !cargo.is_absolute() {
+                return Err("the run's CARGO_HOME is not an absolute path".into());
+            }
+            return Ok(cargo);
+        }
+        match self.env.get("HOME").map(Path::new) {
+            Some(home) if home.is_absolute() => Ok(home.join(".cargo")),
+            Some(_) => Err("the run's HOME is not an absolute path".into()),
+            None => Err(
+                "the run has neither CARGO_HOME nor HOME, so its Cargo home is not known".into(),
+            ),
+        }
+    }
+}
+
+/// A jobs cap and the file cargo reads it from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobsCap {
+    pub jobs: u32,
+    /// Relative to the checkout, so a reason that names it names no folder outside the file.
+    pub from: PathBuf,
+}
+
+/// Why a jobs cap outside 1 to [`JOBS_MAX`] is refused: the file it comes from, never the value
+/// the checkout's config sets there.
+fn cap_not_allowed(cap: &JobsCap) -> String {
+    format!(
+        "the jobs value in {} is not allowed; only a whole number from 1 to {JOBS_MAX} is a cap",
+        cap.from.display()
+    )
+}
+
+/// A request the service may queue: what to start, where, and with what environment. The
+/// program comes from config, never from the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admitted {
+    pub program: PathBuf,
+    /// The arguments after the program.
+    pub args: Vec<String>,
+    /// The working directory the reader checked cargo's config from.
+    pub cwd: PathBuf,
+    /// The child's whole environment: the reader's [`JobEnv::env`] and the allowed extras.
+    pub env: BTreeMap<String, String>,
+    /// The run's owned folders, which the service makes at admission and removes with its claim.
+    pub home: RunHome,
+    /// The jobs cap cargo will use for the run, as the check derived it.
+    pub jobs: JobsCap,
+}
+
+impl Admitted {
+    /// The command that starts the run: a cleared environment holding exactly [`Admitted::env`],
+    /// in exactly [`Admitted::cwd`]. A runner starts a repository job only through this, so it
+    /// runs as it was checked.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .env_clear()
+            .envs(&self.env)
+            .current_dir(&self.cwd);
+        command
+    }
+}
+
+/// What the requester hears when the reader could not read or prove an input the check needs.
+/// The reader's entries name paths outside the requester's checkout, so only the operator's audit
+/// log holds them, as the denial's [`Denied::detail`].
+pub const UNREADABLE_FACTS: &str = "the service could not read or prove what the check needs; the \
+     operator's audit log has the detail";
+
+/// Why a request was denied, in plain words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denied {
+    /// What the requester hears, and the audit log keeps.
+    pub reason: String,
+    /// What only the operator's audit log keeps: it names paths outside the requester's checkout.
+    pub detail: Option<String>,
+}
+
+impl Denied {
+    /// A denial whose reason the requester may read in full.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            detail: None,
+        }
+    }
+
+    /// The denial for the inputs the reader could not read or prove: a fixed reason for the requester, the
+    /// reader's entries for the operator, each cut to [`UNREADABLE_ENTRY_MAX`].
+    fn unreadable(entries: &[String]) -> Self {
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|entry| cut_to(entry, UNREADABLE_ENTRY_MAX))
+            .collect();
+        Self {
+            reason: UNREADABLE_FACTS.into(),
+            detail: Some(entries.join("; ")),
+        }
+    }
+}
+
+/// The most bytes one unreadable entry keeps in a denial's detail: a path and an io error fit
+/// many times over, and one long entry cannot crowd out the others.
+pub const UNREADABLE_ENTRY_MAX: usize = 1024;
+/// What ends a text [`cut_to`] shortened.
+pub const CUT_MARK: &str = " [cut]";
+
+/// The most bytes of one value the requester sent (a holder, a key, an argv word, an env key or
+/// value) a reason quotes back: enough to tell which value it was, and few enough that a reason
+/// quoting it, escaped, stays far inside the protocol's line bound.
+pub const ECHO_MAX: usize = 128;
+/// The most bytes of the requester's checkout path a reason quotes back: a whole path of any real
+/// checkout.
+pub const ECHO_PATH_MAX: usize = 1024;
+
+/// `value`, which the requester sent, as a reason quotes it: cut to [`ECHO_MAX`] bytes, then
+/// escaped.
+pub fn echo(value: &str) -> String {
+    format!("{:?}", cut_to(value, ECHO_MAX))
+}
+
+/// The requester's checkout `path` as a reason names it, cut to [`ECHO_PATH_MAX`] bytes.
+pub fn echo_path(path: &Path) -> String {
+    cut_to(&path.display().to_string(), ECHO_PATH_MAX)
+}
+
+/// `text` whole when it holds at most `max` bytes; otherwise its start, cut on a char boundary,
+/// and [`CUT_MARK`], together at most `max` bytes.
+pub fn cut_to(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max.saturating_sub(CUT_MARK.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{CUT_MARK}", &text[..end])
+}
+
+impl fmt::Display for Denied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "denied: {}", self.reason)
+    }
+}
+
+impl std::error::Error for Denied {}
+
+fn deny<T>(why: impl Into<String>) -> Result<T, Denied> {
+    Err(Denied::new(why))
+}
+
+/// A holder name: 1 to 64 of `[A-Za-z0-9._-]`, so it cannot forge fields in a lock line; never
+/// `.` or `..`, since it also names a folder in the run store; and never starting with `-`, so
+/// no tool that takes it as an argument reads it as a flag.
+pub fn valid_holder(name: &str) -> bool {
+    safe_word(name, HOLDER_MAX) && name != "." && name != ".." && !name.starts_with('-')
+}
+
+/// A request key: 1 to 128 of `[A-Za-z0-9._-]`.
+pub fn valid_key(key: &str) -> bool {
+    safe_word(key, KEY_MAX)
+}
+
+fn safe_word(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Admits `request` or says why not. The `(holder, key)` lookup runs before this, in the store.
+pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitted, Denied> {
+    if !valid_holder(&request.holder) {
+        return deny(format!(
+            "holder {} is not 1 to {HOLDER_MAX} of [A-Za-z0-9._-] starting with no '-'",
+            echo(&request.holder)
+        ));
+    }
+    if !valid_key(&request.key) {
+        return deny(format!(
+            "key {} is not 1 to {KEY_MAX} of [A-Za-z0-9._-]",
+            echo(&request.key)
+        ));
+    }
+    if !facts.unreadable.is_empty() {
+        return Err(Denied::unreadable(&facts.unreadable));
+    }
+    let checkout = check_checkout(config, request, facts)?;
+    check_build_folder(config, checkout, facts)?;
+    let (program, cwd) = check_argv(config, &request.argv, checkout)?;
+    // After the argv check, which already refuses every cargo flag that sets jobs, and before the
+    // env check, so a jobs key in either environment is named as such.
+    let jobs = effective_jobs(
+        &facts.config_jobs,
+        &request.argv,
+        &request.env,
+        &facts.service_env,
+    )
+    .map_err(Denied::new)?;
+    // Under run_env = "operator" this admits the service's own home, Cargo home and network.
+    // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+    let job = check_job(config, request, facts, &cwd)?;
+    let env = child_env(&request.env, job)?;
+    // Last, so a job that passes every other check is named unqualified for this alone.
+    if let Err(why) = &facts.dependency_inputs {
+        return deny(format!("the job is not qualified to run: {why}"));
+    }
+    Ok(Admitted {
+        program,
+        args: request.argv[1..].to_vec(),
+        cwd,
+        env,
+        home: job.home.clone(),
+        jobs,
+    })
+}
+
+/// The reader's run environment, started where the argv check says the run starts, and exactly
+/// the one [`JobEnv::new`] gives for the config's `run_env`: a reader that put anything else there
+/// is refused. Under `run_env = "operator"` each [`OPERATOR_ENV`] path it takes from the service
+/// must be absolute, since a relative one would resolve from the requester's checkout, and its
+/// Cargo home must be known.
+fn check_job<'a>(
+    config: &Config,
+    request: &Request,
+    facts: &'a Facts,
+    cwd: &Path,
+) -> Result<&'a JobEnv, Denied> {
+    let job = match &facts.job {
+        Ok(job) => job,
+        Err(why) => return deny(format!("no controlled run environment: {why}")),
+    };
+    if job.cwd != cwd {
+        return deny("the run would not start in the folder its cargo config was read from");
+    }
+    if *job != JobEnv::new(config, request, job.cwd.clone(), &facts.service_env) {
+        return deny(match config.run_env {
+            RunEnv::Sealed => SEALED_ENV_DIFFERS,
+            RunEnv::Operator => OPERATOR_ENV_DIFFERS,
+        });
+    }
+    if config.run_env == RunEnv::Operator {
+        // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+        let relative = OPERATOR_ENV.iter().find(|key| {
+            job.env
+                .get(**key)
+                .is_some_and(|v| !Path::new(v).is_absolute())
+        });
+        if let Some(key) = relative {
+            return deny(format!(
+                "no controlled run environment: the run's {key} is not an absolute path"
+            ));
+        }
+        if let Err(why) = job.cargo_home() {
+            return deny(format!("no controlled run environment: {why}"));
+        }
+    }
+    Ok(job)
+}
+
+/// Why a sealed run's environment is refused when it is not the one [`JobEnv::new`] gives.
+const SEALED_ENV_DIFFERS: &str = "the run's environment is not the allow-list's keys with its own \
+     owned CARGO_HOME, HOME and TMPDIR, and CARGO_NET_OFFLINE";
+
+/// Why an operator run's environment is refused when it is not the one [`JobEnv::new`] gives.
+const OPERATOR_ENV_DIFFERS: &str = "the run's environment is not the allow-list's keys with the \
+     service's own HOME, CARGO_HOME, RUSTUP_HOME and TMPDIR";
+
+/// The checkout is the holder's one bound worktree, whose configured path resolves to itself, a
+/// live worktree, and neither main nor the gate's.
+fn check_checkout<'a>(
+    config: &Config,
+    request: &Request,
+    facts: &'a Facts,
+) -> Result<&'a Path, Denied> {
+    let Some(bound) = config.holders.get(&request.holder) else {
+        return deny(format!(
+            "holder {} has no worktree in the config's [holders]",
+            echo(&request.holder)
+        ));
+    };
+    if !request.checkout.is_absolute() {
+        return deny(format!(
+            "checkout {} is not an absolute path",
+            echo_path(&request.checkout)
+        ));
+    }
+    // A checkout that is not the holder's own gets one reason, whether it is another holder's
+    // or none of the service's, so the reason tells the requester nothing about other bindings.
+    // It names the checkout as the request wrote it: the bound worktree is the service's setting,
+    // and the resolved path may lead where a link points. Which case it was goes to the operator.
+    let unbound = |detail: String| Denied {
+        reason: format!(
+            "checkout {} is not the worktree the service binds to holder {}",
+            echo_path(&request.checkout),
+            echo(&request.holder)
+        ),
+        detail: Some(detail),
+    };
+    // The one binding rule the reader applies too: the configured path must resolve to itself,
+    // compared by components, or it binds no checkout at all.
+    match &facts.bound {
+        Ok(own) if own.as_path() == bound.as_path() => {}
+        Ok(own) => {
+            return Err(unbound(format!(
+                "the configured path {} for holder {} resolves elsewhere, to {}",
+                bound.display(),
+                echo(&request.holder),
+                own.display()
+            )));
+        }
+        Err(why) => {
+            return Err(unbound(format!(
+                "the configured path {} for holder {} {why}",
+                bound.display(),
+                echo(&request.holder)
+            )));
+        }
+    }
+    let Some(checkout) = facts.checkout.as_deref() else {
+        return Err(unbound("it is none of the service's checkouts".to_string()));
+    };
+    if checkout == facts.main_checkout {
+        return deny("the main checkout never runs here");
+    }
+    if checkout != bound {
+        let other = config
+            .holders
+            .iter()
+            .find(|(_, path)| path.as_path() == checkout)
+            .map(|(holder, _)| echo(holder));
+        return Err(unbound(match other {
+            Some(holder) => format!(
+                "it is {}, the checkout the service binds to holder {holder}",
+                checkout.display()
+            ),
+            None => format!(
+                "it is {}, a checkout of the service's bound to no holder",
+                checkout.display()
+            ),
+        }));
+    }
+    if facts.gate_marked {
+        return deny(format!(
+            "checkout {} is the gate's checkout",
+            echo_path(&request.checkout)
+        ));
+    }
+    if !facts.worktrees.iter().any(|w| w == checkout) {
+        // One reason whether the holder's `.git` is missing or its read was refused: which one
+        // it was reaches only the operator's detail.
+        return Err(Denied {
+            reason: format!(
+                "checkout {} is not in the worktree list",
+                echo_path(&request.checkout)
+            ),
+            detail: facts
+                .holder_unproven
+                .as_deref()
+                .map(|why| cut_to(why, UNREADABLE_ENTRY_MAX)),
+        });
+    }
+    Ok(checkout)
+}
+
+/// The checkout builds into its own folder on `disk`, the one the worktree hook claims for it
+/// (`hylla-build-<worktree folder name>`), which exists, and its config chain sets a jobs cap
+/// from 1 to [`JOBS_MAX`]. Any other folder could be another lane's, main's, the gate's or this
+/// service's own state.
+fn check_build_folder(config: &Config, checkout: &Path, facts: &Facts) -> Result<(), Denied> {
+    let refuse = |why: String| deny(format!("no capped build folder on the build volume: {why}"));
+    let Some(folder) = facts.build_folder.as_deref() else {
+        return refuse(match &facts.config_jobs {
+            Err(why) => format!("the checkout names no build folder: {why}"),
+            Ok(_) => "the checkout names no build folder".into(),
+        });
+    };
+    let Some(own) = own_build_folder(&config.disk, checkout) else {
+        return refuse("the checkout has no folder name".into());
+    };
+    // Both refusals below name the service's own build volume path, so only the audit log keeps
+    // it. The detail names the config key, never the folder it sets: that is a config value.
+    let hidden = |why: &str, detail: String| {
+        Err(Denied {
+            reason: format!("no capped build folder on the build volume: {why}"),
+            detail: Some(detail),
+        })
+    };
+    if folder != own {
+        return hidden(
+            "the checkout's build folder is not this worktree's own build folder",
+            format!(
+                "the checkout's `.hylla/cargo-build.toml` [build] target-dir does not resolve to \
+                 this worktree's own build folder {}",
+                own.display()
+            ),
+        );
+    }
+    if !facts.build_folder_is_dir {
+        return hidden(
+            "the checkout's build folder is not an existing folder",
+            format!(
+                "the checkout's `.hylla/cargo-build.toml` [build] target-dir is not an existing \
+                 folder; this worktree's own build folder is {}",
+                own.display()
+            ),
+        );
+    }
+    match &facts.config_jobs {
+        Err(why) => refuse(why.clone()),
+        Ok(cap) if !(1..=JOBS_MAX).contains(&cap.jobs) => refuse(cap_not_allowed(cap)),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// The build folder the worktree hook claims for `checkout` on the build volume `disk`:
+/// `hylla-build-<checkout folder name>`. `None` for a folder name that is not text, which the
+/// check refuses. The reader looks up only this folder, so both name it from this one place.
+pub fn own_build_folder(disk: &Path, checkout: &Path) -> Option<PathBuf> {
+    let name = checkout.file_name()?.to_str()?;
+    Some(disk.join(format!("hylla-build-{name}")))
+}
+
+/// The jobs cap cargo will use for `argv` run with `request_env` by a service whose own
+/// environment is `service_env`, when the checkout's config chain sets `config_jobs`. Any jobs
+/// setting in the argv, in either environment, or in more than one of them is refused with every
+/// place named: the cap is only ever the config chain's own, so cargo's precedence never decides.
+/// A program other than cargo is refused: whatever cargo it starts reads config the reader did not
+/// prove.
+pub fn effective_jobs(
+    config_jobs: &Result<JobsCap, String>,
+    argv: &[String],
+    request_env: &BTreeMap<String, String>,
+    service_env: &[(String, String)],
+) -> Result<JobsCap, String> {
+    match argv.first() {
+        Some(word) if word == "cargo" => {}
+        Some(word) => {
+            return Err(format!(
+                "the jobs cap is proven only for cargo run in the checkout; {} may start \
+                 cargo under config the reader does not prove",
+                echo(word)
+            ));
+        }
+        None => return Err("argv is empty".to_string()),
+    }
+    let mut overrides: Vec<String> = argv_jobs(&argv[1..])
+        .iter()
+        .map(ArgvJobs::describe)
+        .collect();
+    if let Some(value) = request_env.get(JOBS_ENV) {
+        overrides.push(env_jobs("the request's env", value));
+    }
+    // The service's own environment is the operator's, so the requester hears only that the key
+    // is set there, never its value.
+    if service_env.iter().any(|(key, _)| key == JOBS_ENV) {
+        overrides.push(format!("{JOBS_ENV} is set in the service's env"));
+    }
+    if !overrides.is_empty() {
+        return Err(format!(
+            "setting jobs outside the checkout's cargo config is not allowed: {}",
+            overrides.join("; ")
+        ));
+    }
+    let cap = config_jobs
+        .as_ref()
+        .map_err(|why| format!("no jobs cap: {why}"))?;
+    if !(1..=JOBS_MAX).contains(&cap.jobs) {
+        return Err(cap_not_allowed(cap));
+    }
+    Ok(cap.clone())
+}
+
+fn env_jobs(place: &str, value: &str) -> String {
+    match parse_jobs(value) {
+        Ok(_) => format!("{JOBS_ENV}={} in {place}", echo(value)),
+        Err(why) => format!(
+            "{JOBS_ENV}={} in {place} ({})",
+            echo(value),
+            cut_to(&why, ECHO_MAX)
+        ),
+    }
+}
+
+/// One cargo argument that sets the jobs cargo compiles with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgvJobs {
+    /// The argument as written, with its separate value when it has one.
+    pub written: String,
+    /// The value as a cap, or why it is none.
+    pub value: Result<u32, String>,
+}
+
+impl ArgvJobs {
+    fn describe(&self) -> String {
+        match &self.value {
+            Ok(_) => format!("`{}` in argv", cut_to(&self.written, ECHO_MAX)),
+            Err(why) => format!(
+                "`{}` in argv ({})",
+                cut_to(&self.written, ECHO_MAX),
+                cut_to(why, ECHO_MAX)
+            ),
+        }
+    }
+}
+
+/// Every argument of a cargo argv (`args`, after the program word) that sets the jobs cargo
+/// compiles with: `-j N`, `-jN`, `--jobs N`, `--jobs=N`, nextest's `--build-jobs`, a cluster of
+/// short flags holding `j`, and `--config` with a `build.jobs` key in any TOML spelling. A
+/// `--config` value that is no TOML key-value names a config file, which may set jobs, so it
+/// counts too. The scan stops at `--`: what follows goes to a test binary, or for clippy to the
+/// compiler as lint flags, and never to cargo.
+pub fn argv_jobs(args: &[String]) -> Vec<ArgvJobs> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        let jobs_flag = matches!(name, "-j" | "--jobs" | "--build-jobs");
+        if jobs_flag || name == "--config" {
+            let next = args.get(i + 1).map(String::as_str);
+            let (value, written, used) = match (inline, next) {
+                (Some(value), _) => (Some(value), arg.to_string(), 1),
+                (None, Some(next)) => (Some(next), format!("{arg} {next}"), 2),
+                (None, None) => (None, arg.to_string(), 1),
+            };
+            let parsed = match value {
+                None => Some(Err("it has no value".to_string())),
+                Some(value) if jobs_flag => Some(parse_jobs(value)),
+                Some(value) => config_arg_jobs(value),
+            };
+            if let Some(value) = parsed {
+                found.push(ArgvJobs { written, value });
+            }
+            i += used;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("-j").filter(|rest| !rest.is_empty()) {
+            found.push(ArgvJobs {
+                written: arg.to_string(),
+                value: parse_jobs(rest),
+            });
+        } else if !arg.starts_with("--") && arg.starts_with('-') && arg[1..].contains('j') {
+            found.push(ArgvJobs {
+                written: arg.to_string(),
+                value: Err("a cluster of short flags may set jobs".to_string()),
+            });
+        }
+        i += 1;
+    }
+    found
+}
+
+/// The jobs a `--config` value sets, if it may set any.
+fn config_arg_jobs(value: &str) -> Option<Result<u32, String>> {
+    let Ok(table) = value.parse::<toml::Table>() else {
+        return Some(Err(
+            "it is no TOML key-value, so cargo reads it as a config file, which may set jobs"
+                .to_string(),
+        ));
+    };
+    let jobs = table.get("build")?.as_table()?.get("jobs")?;
+    Some(toml_jobs(jobs))
+}
+
+/// A jobs value written as cargo's `-j` or `CARGO_BUILD_JOBS` takes it, when it is a cap: a whole
+/// number from 1 to [`JOBS_MAX`]. `default`, 0 and a negative number all reach past the cap.
+pub fn parse_jobs(value: &str) -> Result<u32, String> {
+    if value == "default" {
+        return Err("\"default\" takes every core".to_string());
+    }
+    let n: i64 = value
+        .parse()
+        .map_err(|_| format!("{value:?} is not a whole number"))?;
+    jobs_in_range(n)
+}
+
+/// A `jobs` value in a TOML config, when it is a cap: an integer from 1 to [`JOBS_MAX`]. Cargo
+/// reads a string there only as `default`, so a string is never a cap. The reason names the
+/// value's kind, never the value: a config file's words reach no reply, notice or audit line.
+pub fn toml_jobs(value: &toml::Value) -> Result<u32, String> {
+    match value {
+        toml::Value::Integer(n) => jobs_in_range(*n).map_err(|_| {
+            let why = if *n < 0 {
+                "is negative, which counts back from every core"
+            } else if *n == 0 {
+                "= 0 is no cap"
+            } else {
+                "is above the cap"
+            };
+            format!("jobs {why}; only a whole number from 1 to {JOBS_MAX} is a cap")
+        }),
+        toml::Value::String(_) => Err(format!(
+            "jobs is a string; only a whole number from 1 to {JOBS_MAX} is a cap"
+        )),
+        other => {
+            let kind = match other {
+                toml::Value::Float(_) => "float",
+                toml::Value::Boolean(_) => "boolean",
+                _ => "value of another type",
+            };
+            Err(format!(
+                "jobs is a {kind}; only a whole number from 1 to {JOBS_MAX} is a cap"
+            ))
+        }
+    }
+}
+
+fn jobs_in_range(n: i64) -> Result<u32, String> {
+    if n < 0 {
+        return Err(format!("{n} counts back from every core"));
+    }
+    if n == 0 {
+        return Err("0 is no cap".to_string());
+    }
+    match u32::try_from(n) {
+        Ok(jobs) if jobs <= JOBS_MAX => Ok(jobs),
+        _ => Err(format!("{n} is above the cap of {JOBS_MAX}")),
+    }
+}
+
+/// The program path and cwd the allow-list entry for `argv` gives, once every argument passes.
+fn check_argv(
+    config: &Config,
+    argv: &[String],
+    checkout: &Path,
+) -> Result<(PathBuf, PathBuf), Denied> {
+    let Some((word, args)) = argv.split_first() else {
+        return deny("argv is empty");
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match word.as_str() {
+        "cargo" => {
+            check_cargo(config, &args)?;
+            Ok((config.cargo.clone(), checkout.to_path_buf()))
+        }
+        "playwright" => {
+            check_playwright(&args)?;
+            Ok((config.node_bin.join("playwright"), checkout.join("app")))
+        }
+        "knip" => {
+            if let Some(arg) = args.first() {
+                return deny(format!("knip takes no arguments, got {}", echo(arg)));
+            }
+            Ok((config.node_bin.join("knip"), checkout.join("app")))
+        }
+        other => deny(format!(
+            "program {} is not allowed; only cargo, playwright and knip",
+            echo(other)
+        )),
+    }
+}
+
+/// Which cargo subcommand runs, for the flags only some of them take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    Plain,
+    Clippy,
+    Test,
+    Nextest,
+}
+
+fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
+    if let Some(first) = args.first().filter(|a| a.starts_with('+')) {
+        return deny(format!(
+            "cargo toolchain override {} is not allowed",
+            echo(first)
+        ));
+    }
+    if args.first() == Some(&"xtask") {
+        return check_ci_job(config, &args[1..]);
+    }
+    if args.first() == Some(&"fmt") {
+        return check_fmt(&args[1..]);
+    }
+    let (sub, rest) = match args {
+        ["build" | "check" | "doc", rest @ ..] => (Sub::Plain, rest),
+        ["clippy", rest @ ..] => (Sub::Clippy, rest),
+        ["test", rest @ ..] => (Sub::Test, rest),
+        ["nextest", "run", rest @ ..] => (Sub::Nextest, rest),
+        [] => return deny("cargo needs a subcommand"),
+        [first, ..] => {
+            return deny(format!(
+                "cargo {} is not allowed; only build, check, test, nextest run, clippy, doc, fmt \
+                 --check and xtask ci-job",
+                echo(first)
+            ));
+        }
+    };
+    let testing = matches!(sub, Sub::Test | Sub::Nextest);
+    let mut locked = false;
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        if arg == "--" {
+            if sub == Sub::Clippy {
+                check_clippy_lints(rest.as_slice())?;
+                break;
+            }
+            if !testing {
+                return deny("cargo `--` is allowed only for test, nextest run and clippy");
+            }
+            // `--list` makes each test binary print its tests and run none; the build before it
+            // still runs. Only `cargo test` hands it to the test binaries: nextest reads the
+            // words after `--` itself.
+            let list = sub == Sub::Test;
+            if let Some(flag) = rest
+                .by_ref()
+                .find(|a| a.starts_with('-') && !(list && **a == "--list"))
+            {
+                let follow = if list {
+                    "only test names and `--list` follow `--`"
+                } else {
+                    "only test names follow `--` for nextest run"
+                };
+                return deny(format!(
+                    "test-binary flag {} is not allowed; {follow}",
+                    echo(flag)
+                ));
+            }
+            break;
+        }
+        if arg.starts_with('+') {
+            return deny(format!(
+                "cargo toolchain override {} is not allowed",
+                echo(arg)
+            ));
+        }
+        if !arg.starts_with('-') {
+            if testing {
+                continue;
+            }
+            return deny(format!("cargo argument {} is not allowed here", echo(arg)));
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        let takes_value = match name {
+            "--locked" | "--frozen" => {
+                locked = true;
+                false
+            }
+            "--offline" => false,
+            "--workspace"
+            | "--lib"
+            | "--bins"
+            | "--tests"
+            | "--all-targets"
+            | "--all-features"
+            | "--no-default-features"
+            | "--release" => false,
+            "--no-fail-fast" | "--no-run" if testing => false,
+            "-p" | "--package" | "--bin" | "--test" | "--features" => true,
+            "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
+            _ => return deny(format!("cargo flag {} is not allowed", echo(name))),
+        };
+        let value = match (takes_value, inline) {
+            (false, Some(_)) => return deny(format!("cargo flag {} takes no value", echo(name))),
+            (false, None) => continue,
+            (true, Some(value)) => Some(value),
+            (true, None) => rest.next().copied(),
+        };
+        if !is_value(value) {
+            return deny(format!("cargo flag {} needs a value", echo(name)));
+        }
+    }
+    // --locked keeps Cargo.lock as it is in every mode. A sealed run also has
+    // CARGO_NET_OFFLINE=true, so there --locked runs as --frozen.
+    if !locked {
+        return deny("cargo needs --locked or --frozen");
+    }
+    Ok(())
+}
+
+/// What follows `--` in `cargo clippy`: only separate `-D`, `-W` or `-A` flags, each with one
+/// lint name. Clippy hands these words to rustc, where any other flag could change the build or
+/// where it writes: `-C`, `--cfg`, `-Z`, `-L`, `--extern`, `--emit`, `-o` or an `@file`.
+fn check_clippy_lints(args: &[&str]) -> Result<(), Denied> {
+    let mut words = args.iter();
+    while let Some(&flag) = words.next() {
+        if !matches!(flag, "-D" | "-W" | "-A") {
+            return deny(format!(
+                "clippy argument {} after `--` is not allowed; only -D, -W or -A, each with a \
+                 lint name",
+                echo(flag)
+            ));
+        }
+        if !matches!(words.next(), Some(lint) if is_lint_name(lint)) {
+            return deny(format!(
+                "clippy flag {flag} after `--` needs a lowercase lint name as the next word"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A lint name as rustc takes it, such as `warnings`, `unused_imports` or `clippy::all`. `help`
+/// is no lint: rustc reads `-W help` as a request to print its lint list.
+fn is_lint_name(name: &str) -> bool {
+    name != "help"
+        && !name.starts_with('-')
+        && name.len() <= ECHO_MAX
+        && name
+            .split("::")
+            .all(|part| !part.is_empty() && part.bytes().all(is_lint_byte))
+}
+
+fn is_lint_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+}
+
+/// `cargo fmt` in check mode only: `--all`, `-p` or `--package` with a name, and `--check`
+/// exactly once, as cargo-fmt's own flag or as the one word after `--`. It compiles nothing and
+/// takes no `--locked`, so it needs neither the lock flag nor a jobs flag; its jobs cap is still
+/// the checkout's proven one. `--manifest-path` would format another tree, and any other rustfmt
+/// option could write files or read another config.
+fn check_fmt(args: &[&str]) -> Result<(), Denied> {
+    let mut checks = 0;
+    let mut rest = args.iter();
+    while let Some(&arg) = rest.next() {
+        if arg == "--" {
+            if rest.as_slice() != ["--check"] {
+                return deny(FMT_AFTER_SEPARATOR);
+            }
+            checks += 1;
+            break;
+        }
+        if !arg.starts_with('-') {
+            return deny(format!("cargo fmt argument {} is not allowed", echo(arg)));
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        match name {
+            "--check" | "--all" => {
+                if inline.is_some() {
+                    return deny(format!("cargo fmt flag {} takes no value", echo(name)));
+                }
+                if name == "--check" {
+                    checks += 1;
+                }
+            }
+            "-p" | "--package" => {
+                if !is_value(inline.or_else(|| rest.next().copied())) {
+                    return deny(format!("cargo fmt flag {} needs a value", echo(name)));
+                }
+            }
+            _ => return deny(format!("cargo fmt flag {} is not allowed", echo(name))),
+        }
+    }
+    if checks != 1 {
+        return deny(FMT_CHECK_ONCE);
+    }
+    Ok(())
+}
+
+/// Why words after `cargo fmt --` are refused: they go to rustfmt, where only `--check` keeps it
+/// from writing files.
+const FMT_AFTER_SEPARATOR: &str = "cargo fmt takes only `--check` after `--`";
+
+/// Why a `cargo fmt` with no `--check`, or with two, is refused: without it rustfmt rewrites the
+/// checkout's files.
+const FMT_CHECK_ONCE: &str = "cargo fmt runs only in check mode, with `--check` exactly once";
+
+/// `cargo xtask ci-job <name>`, nothing more, and refused for every name: the tracked `xtask`
+/// alias runs cargo with neither `--locked` nor `--frozen`, and the cargo runs a ci-job starts
+/// are not checked here, so any of them could rewrite `Cargo.lock`. The requester hears one text
+/// for every name, so a denial tells nothing of the service's `ci_jobs` setting; whether the name
+/// is on it goes to the audit detail.
+fn check_ci_job(config: &Config, args: &[&str]) -> Result<(), Denied> {
+    let ["ci-job", name] = args else {
+        return deny("cargo xtask runs only `ci-job <name>`, with nothing else");
+    };
+    let listed = !EXCLUDED_CI_JOBS.contains(name) && config.ci_jobs.iter().any(|j| j == name);
+    Err(Denied {
+        reason: CI_JOB_REFUSED.into(),
+        detail: Some(format!("on the config's ci_jobs list: {listed}")),
+    })
+}
+
+/// The one denial of every `cargo xtask ci-job <name>`.
+pub const CI_JOB_REFUSED: &str = "cargo xtask ci-job is not admitted: the tracked xtask alias \
+     runs cargo with neither --locked nor --frozen, and the cargo runs a ci-job starts are not \
+     checked, so any of them could rewrite Cargo.lock";
+
+/// `playwright test`, then test paths, `--grep` and `--project` only.
+fn check_playwright(args: &[&str]) -> Result<(), Denied> {
+    let Some((&"test", rest)) = args.split_first() else {
+        return deny("playwright runs only `test`");
+    };
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        if !matches!(name, "--grep" | "--project") {
+            return deny(format!("playwright flag {} is not allowed", echo(name)));
+        }
+        if !is_value(inline.or_else(|| rest.next().copied())) {
+            return deny(format!("playwright flag {} needs a value", echo(name)));
+        }
+    }
+    Ok(())
+}
+
+/// A flag's value, inline or separate, is present, non-empty and not itself a flag.
+fn is_value(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && !v.starts_with('-'))
+}
+
+/// The child's cleared environment: the reader's run environment and the request's extras, when
+/// every one is allowed.
+fn child_env(
+    extras: &BTreeMap<String, String>,
+    job: &JobEnv,
+) -> Result<BTreeMap<String, String>, Denied> {
+    if let Some(key) = extras.keys().find(|k| !EXTRA_ENV.contains(&k.as_str())) {
+        return deny(format!(
+            "env key {} is not allowed; only {}",
+            echo(key),
+            EXTRA_ENV.join(", ")
+        ));
+    }
+    let mut env = job.env.clone();
+    env.extend(extras.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heavy_queue::config::tests::GOOD;
+
+    const MAIN: &str = "/repo/main";
+    const ADA: &str = "/repo/lanes/wt-ada";
+    const BO: &str = "/repo/lanes/wt-bo";
+    const GATE: &str = "/repo/lanes/wt-batch3";
+
+    fn config() -> Config {
+        Config::parse(GOOD).unwrap()
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            main_checkout: MAIN.into(),
+            checkout: Some(ADA.into()),
+            worktrees: [MAIN, ADA, BO, GATE].map(PathBuf::from).to_vec(),
+            gate_marked: false,
+            build_folder: Some("/Volumes/HyllaBuild/hylla-build-wt-ada".into()),
+            build_folder_is_dir: true,
+            config_jobs: Ok(cap(6)),
+            unreadable: Vec::new(),
+            service_env: [
+                ("HOME", "/Users/u"),
+                ("USER", "u"),
+                ("LOGNAME", "u"),
+                ("TMPDIR", "/tmp/u"),
+                ("LANG", "C"),
+                ("SECRET", "s"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
+            job: Ok(job()),
+            bound: Ok(ADA.into()),
+            holder_unproven: None,
+            dependency_inputs: Ok(()),
+        }
+    }
+
+    /// The run environment a reader computes for [`request`]'s run in `ADA`.
+    fn job() -> JobEnv {
+        let service_env = [
+            ("HOME", "/Users/u"),
+            ("USER", "u"),
+            ("LOGNAME", "u"),
+            ("TMPDIR", "/tmp/u"),
+            ("LANG", "C"),
+            ("SECRET", "s"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        JobEnv::new(&config(), &request(CARGO_OK), ADA.into(), &service_env)
+    }
+
+    fn cap(jobs: u32) -> JobsCap {
+        JobsCap {
+            jobs,
+            from: PathBuf::from(".hylla/cargo-build.toml"),
+        }
+    }
+
+    /// The reason a cap outside 1 to 6 gets: the file, never the value.
+    fn not_allowed(why: &str, jobs: u32) {
+        assert!(
+            why.contains("the jobs value in .hylla/cargo-build.toml is not allowed"),
+            "{jobs}: {why}"
+        );
+        // The fixed text names only the allowed bounds, 1 and 6.
+        if ![1, 6].contains(&jobs) {
+            assert!(!why.contains(&jobs.to_string()), "{jobs}: {why}");
+        }
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    fn request(argv: &[&str]) -> Request {
+        Request {
+            holder: "ada".into(),
+            key: "build-1".into(),
+            checkout: ADA.into(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    const CARGO_OK: &[&str] = &["cargo", "test", "--locked", "-p", "hylla-work"];
+
+    fn denied(config: &Config, request: &Request, facts: &Facts) -> String {
+        match check(config, request, facts) {
+            Ok(admitted) => panic!("admitted {admitted:?}"),
+            Err(denied) => denied.reason,
+        }
+    }
+
+    fn denied_argv(argv: &[&str]) -> String {
+        denied(&config(), &request(argv), &facts())
+    }
+
+    #[test]
+    fn cargo_test_is_admitted_with_the_config_program_and_the_checkout_cwd() {
+        let admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        assert_eq!(admitted.program, PathBuf::from("/opt/cargo/bin/cargo"));
+        assert_eq!(admitted.args, ["test", "--locked", "-p", "hylla-work"]);
+        assert_eq!(admitted.cwd, PathBuf::from(ADA));
+    }
+
+    #[test]
+    fn cargo_nextest_run_with_a_filter_and_test_names_is_admitted() {
+        let argv = [
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--workspace",
+            "-E",
+            "test(foo)",
+            "--no-fail-fast",
+            "--",
+            "some_test",
+        ];
+        assert!(check(&config(), &request(&argv), &facts()).is_ok());
+    }
+
+    #[test]
+    fn cargo_build_with_inline_flag_values_is_admitted() {
+        let argv = [
+            "cargo",
+            "build",
+            "--locked",
+            "--package=xtask",
+            "--features=a,b",
+            "--release",
+        ];
+        assert!(check(&config(), &request(&argv), &facts()).is_ok());
+    }
+
+    #[test]
+    fn a_listed_ci_job_is_refused_since_its_cargo_runs_are_not_locked() {
+        let why = denied_argv(&["cargo", "xtask", "ci-job", "lint"]);
+        assert_eq!(why, CI_JOB_REFUSED);
+        assert!(why.contains("--locked nor --frozen"), "{why}");
+    }
+
+    /// The config's list decides nothing the requester hears; only the audit detail says whether
+    /// the name is on it.
+    fn ci_job_denial(config: &Config, job: &str) -> Denied {
+        check(
+            config,
+            &request(&["cargo", "xtask", "ci-job", job]),
+            &facts(),
+        )
+        .unwrap_err()
+    }
+
+    #[test]
+    fn playwright_test_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
+        let argv = [
+            "playwright",
+            "test",
+            "e2e/board.spec.ts",
+            "--grep",
+            "drag",
+            "--project=chromium",
+        ];
+        let (program, cwd) = check_argv(&config(), &strings(&argv), Path::new(ADA)).unwrap();
+        assert_eq!(program, PathBuf::from("/opt/node/bin/playwright"));
+        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
+        let why = denied_argv(&argv);
+        assert!(why.contains("proven only for cargo"), "{why}");
+    }
+
+    #[test]
+    fn knip_passes_its_argv_check_but_is_denied_with_no_proven_cap() {
+        let (program, cwd) = check_argv(&config(), &strings(&["knip"]), Path::new(ADA)).unwrap();
+        assert_eq!(program, PathBuf::from("/opt/node/bin/knip"));
+        assert_eq!(cwd, PathBuf::from(ADA).join("app"));
+        let why = denied_argv(&["knip"]);
+        assert!(why.contains("proven only for cargo"), "{why}");
+    }
+
+    #[test]
+    fn the_child_env_is_cleared_to_base_keys_config_path_owned_homes_and_allowed_extras() {
+        let mut req = request(CARGO_OK);
+        req.env.insert("RUST_BACKTRACE".into(), "1".into());
+        let admitted = check(&config(), &req, &facts()).unwrap();
+        let env = &admitted.env;
+        let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "CARGO_HOME",
+                "CARGO_NET_OFFLINE",
+                "HOME",
+                "LANG",
+                "LOGNAME",
+                "PATH",
+                "RUST_BACKTRACE",
+                "TMPDIR",
+                "USER"
+            ]
+        );
+        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        assert_eq!(admitted.home, home);
+        assert_eq!(env["HOME"], home.home().display().to_string());
+        assert_eq!(env["CARGO_HOME"], home.cargo_home().display().to_string());
+        assert_eq!(env["TMPDIR"], home.tmp().display().to_string());
+        assert!(
+            !env.values().any(|v| v == "/tmp/u"),
+            "the service's TMPDIR never reaches the run: {env:?}"
+        );
+        assert_eq!(env["CARGO_NET_OFFLINE"], "true");
+        assert_eq!(env["PATH"], config().path);
+        assert!(
+            !env.values().any(|v| v.contains("/Users/u")),
+            "the service's HOME never reaches the run: {env:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_home_is_under_the_state_dir_and_a_dot_key_stays_a_plain_name() {
+        let state = Path::new("/state");
+        for key in [".", "..", "k1"] {
+            let home = RunHome::of(state, "ada", key);
+            let named = state.join("homes/ada").join(format!("key-{key}"));
+            assert_eq!(home.root, named);
+            assert!(home.cargo_home().starts_with(&home.root));
+            assert!(home.home().starts_with(&home.root));
+            assert!(home.tmp().starts_with(&home.root));
+        }
+    }
+
+    #[test]
+    fn a_job_with_no_verified_offline_inputs_is_not_qualified() {
+        let mut facts = facts();
+        facts.dependency_inputs = Err(NO_OFFLINE_INPUTS.into());
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert_eq!(
+            why,
+            format!("the job is not qualified to run: {NO_OFFLINE_INPUTS}")
+        );
+    }
+
+    #[test]
+    fn a_run_env_other_than_the_one_the_reader_must_compute_is_denied() {
+        let mut facts = facts();
+        facts.job = Err("the checkout does not resolve".into());
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("no controlled run environment"), "{why}");
+
+        let mut facts = self::facts();
+        facts.job.as_mut().unwrap().cwd = PathBuf::from(ADA).join("app");
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(
+            why.contains("the folder its cargo config was read from"),
+            "{why}"
+        );
+
+        for (key, value) in [
+            ("HOME", "/Users/u"),
+            ("CARGO_HOME", "/Users/u/.cargo"),
+            ("CARGO_NET_OFFLINE", "false"),
+            ("TMPDIR", "/tmp/u"),
+            ("SECRET", "s"),
+        ] {
+            let mut facts = self::facts();
+            facts
+                .job
+                .as_mut()
+                .unwrap()
+                .env
+                .insert(key.into(), value.into());
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            assert!(why.contains("owned CARGO_HOME"), "{key}: {why}");
+        }
+
+        let mut facts = self::facts();
+        facts.job.as_mut().unwrap().home = RunHome::of(Path::new("/elsewhere"), "ada", "build-1");
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("owned CARGO_HOME"), "{why}");
+    }
+
+    #[test]
+    fn frozen_or_locked_with_offline_is_admitted_and_neither_lock_is_denied() {
+        for argv in [
+            &["cargo", "build", "--frozen"][..],
+            &["cargo", "build", "--locked", "--offline"],
+            &["cargo", "test", "--offline", "--frozen", "-p", "xtask"],
+        ] {
+            let checked = check(&config(), &request(argv), &facts());
+            assert!(checked.is_ok(), "{argv:?}: {checked:?}");
+        }
+        let why = denied_argv(&["cargo", "build", "--offline"]);
+        assert!(why.contains("--locked or --frozen"), "{why}");
+        let why = denied_argv(&["cargo", "build", "--frozen=1"]);
+        assert!(why.contains("takes no value"), "{why}");
+    }
+
+    /// The command a runner starts holds exactly the checked env, with nothing of the test
+    /// process's own, and starts in exactly the checked folder.
+    #[cfg(unix)]
+    #[test]
+    fn the_command_runs_with_exactly_the_checked_env_and_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let mut admitted = check(&config(), &request(CARGO_OK), &facts()).unwrap();
+        admitted.cwd = cwd.clone();
+        admitted.program = "/usr/bin/env".into();
+        admitted.args = Vec::new();
+        let out = admitted.command().output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let seen: BTreeMap<String, String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let (k, v) = line.split_once('=').unwrap();
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        assert_eq!(seen, admitted.env);
+        admitted.program = "/bin/pwd".into();
+        admitted.args = vec!["-P".into()];
+        let out = admitted.command().output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let pwd = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(pwd.trim_end(), cwd.to_str().unwrap());
+        assert_eq!(admitted.command().get_current_dir(), Some(cwd.as_path()));
+    }
+
+    #[test]
+    fn a_holder_with_a_space_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.holder = "a da".into();
+        let why = denied(&config(), &req, &facts());
+        assert!(why.contains("is not 1 to 64"), "{why}");
+    }
+
+    #[test]
+    fn a_holder_too_long_or_a_dot_name_is_denied() {
+        for holder in ["a".repeat(65), ".".into(), "..".into(), String::new()] {
+            let mut req = request(CARGO_OK);
+            req.holder = holder.clone();
+            let why = denied(&config(), &req, &facts());
+            assert!(why.contains("is not 1 to 64"), "{holder:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_holder_starting_with_a_dash_is_denied() {
+        for holder in ["-ada", "--locked", "-"] {
+            let mut req = request(CARGO_OK);
+            req.holder = holder.into();
+            let why = denied(&config(), &req, &facts());
+            assert!(why.contains("starting with no '-'"), "{holder:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_key_outside_its_charset_or_length_is_denied() {
+        for key in ["a".repeat(129), String::new(), "a/b".into(), "a b".into()] {
+            let mut req = request(CARGO_OK);
+            req.key = key.clone();
+            assert!(denied(&config(), &req, &facts()).contains("key"), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_holder_with_no_bound_worktree_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.holder = "cy".into();
+        assert!(denied(&config(), &req, &facts()).contains("[holders]"));
+    }
+
+    #[test]
+    fn the_main_checkout_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.checkout = MAIN.into();
+        let mut facts = facts();
+        facts.checkout = Some(MAIN.into());
+        assert!(denied(&config(), &req, &facts).contains("main checkout"));
+    }
+
+    #[test]
+    fn a_holder_bound_to_the_main_checkout_is_denied() {
+        let mut config = config();
+        config.holders.insert("ada".into(), MAIN.into());
+        let mut req = request(CARGO_OK);
+        req.checkout = MAIN.into();
+        let mut facts = facts();
+        facts.checkout = Some(MAIN.into());
+        facts.bound = Ok(MAIN.into());
+        assert!(denied(&config, &req, &facts).contains("main checkout"));
+    }
+
+    #[test]
+    fn a_gate_marked_checkout_is_denied() {
+        let mut facts = facts();
+        facts.gate_marked = true;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("gate"));
+    }
+
+    #[test]
+    fn another_holders_lane_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.checkout = BO.into();
+        let mut facts = facts();
+        facts.checkout = Some(BO.into());
+        let why = denied(&config(), &req, &facts);
+        assert!(why.contains("not the worktree the service binds"), "{why}");
+        assert!(
+            !why.contains(ADA),
+            "the bound worktree is the service's setting: {why}"
+        );
+    }
+
+    #[test]
+    fn another_holders_checkout_and_an_unknown_path_get_one_reason_and_distinct_details() {
+        let mut req = request(CARGO_OK);
+        req.checkout = BO.into();
+        let mut bound_elsewhere = facts();
+        bound_elsewhere.checkout = Some(BO.into());
+        let mut unknown = facts();
+        unknown.checkout = None;
+        let other = check(&config(), &req, &bound_elsewhere).unwrap_err();
+        let none = check(&config(), &req, &unknown).unwrap_err();
+        assert_eq!(other.reason, none.reason);
+        assert_eq!(
+            other.reason,
+            format!(
+                "checkout {BO} is not the worktree the service binds to holder {}",
+                echo("ada")
+            )
+        );
+        let other = other.detail.expect("the operator hears which case it was");
+        let none = none.detail.expect("the operator hears which case it was");
+        assert_ne!(other, none);
+        assert!(other.contains(&echo("bo")), "{other}");
+        assert!(none.contains("none of the service's checkouts"), "{none}");
+    }
+
+    #[test]
+    fn a_holder_whose_configured_path_resolves_elsewhere_gets_the_unbound_reason() {
+        let mut unknown = facts();
+        unknown.checkout = None;
+        let none = check(&config(), &request(CARGO_OK), &unknown).unwrap_err();
+        let mut by_reader = facts();
+        by_reader.checkout = None;
+        by_reader.bound = Err(format!("resolves elsewhere, to {BO}"));
+        let mut by_value = facts();
+        by_value.checkout = Some(BO.into());
+        by_value.bound = Ok(BO.into());
+        for facts in [by_reader, by_value] {
+            let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+            assert_eq!(denied.reason, none.reason);
+            let detail = denied.detail.expect("the operator hears the cause");
+            assert!(detail.contains("resolves elsewhere"), "{detail}");
+            assert!(detail.contains(&echo("ada")), "{detail}");
+        }
+    }
+
+    #[test]
+    fn a_checkout_missing_from_the_worktree_list_is_denied() {
+        let mut facts = facts();
+        facts.worktrees.retain(|w| w != Path::new(ADA));
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("worktree list"));
+    }
+
+    #[test]
+    fn an_unproven_own_registration_gets_the_missing_registration_reason_and_its_detail_alone() {
+        let mut missing = facts();
+        missing.worktrees.retain(|w| w != Path::new(ADA));
+        let mut unproven = missing.clone();
+        let why = format!("{ADA}/.git is longer than 1048576 bytes");
+        unproven.holder_unproven = Some(why.clone());
+        let missing = check(&config(), &request(CARGO_OK), &missing).unwrap_err();
+        let unproven = check(&config(), &request(CARGO_OK), &unproven).unwrap_err();
+        assert_eq!(unproven.reason, missing.reason);
+        assert_eq!(
+            missing.reason,
+            format!("checkout {ADA} is not in the worktree list")
+        );
+        assert_eq!(missing.detail, None);
+        assert_eq!(unproven.detail, Some(why));
+        let mut long = facts();
+        long.worktrees.retain(|w| w != Path::new(ADA));
+        long.holder_unproven = Some("x".repeat(UNREADABLE_ENTRY_MAX * 2));
+        let detail = check(&config(), &request(CARGO_OK), &long)
+            .unwrap_err()
+            .detail
+            .unwrap();
+        assert_eq!(detail.len(), UNREADABLE_ENTRY_MAX);
+        assert!(detail.ends_with(CUT_MARK), "{detail}");
+    }
+
+    #[test]
+    fn a_relative_checkout_or_one_no_root_names_is_denied() {
+        let mut req = request(CARGO_OK);
+        req.checkout = "lanes/wt-ada".into();
+        assert!(denied(&config(), &req, &facts()).contains("absolute"));
+        let mut facts = facts();
+        facts.checkout = None;
+        let reason = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(
+            reason.contains("is not the worktree the service binds to holder"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_checkout_with_no_jobs_cap_is_denied() {
+        let mut facts = facts();
+        facts.config_jobs = Err("cargo-build.toml has no [build] jobs".into());
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("no capped build folder"), "{why}");
+        assert!(why.contains("has no [build] jobs"), "{why}");
+        facts.build_folder = None;
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(
+            why.contains("names no build folder: cargo-build.toml"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_config_cap_outside_one_to_six_is_denied() {
+        for jobs in [0, 7, 64] {
+            let mut facts = facts();
+            facts.config_jobs = Ok(cap(jobs));
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            not_allowed(&why, jobs);
+        }
+    }
+
+    #[test]
+    fn the_admitted_run_carries_the_config_chains_numeric_cap() {
+        for jobs in [1, 4, 6] {
+            let mut facts = facts();
+            facts.config_jobs = Ok(cap(jobs));
+            let admitted = check(&config(), &request(CARGO_OK), &facts).unwrap();
+            assert_eq!(admitted.jobs, cap(jobs));
+        }
+    }
+
+    #[test]
+    fn anything_the_reader_could_not_read_denies() {
+        let mut facts = facts();
+        facts.unreadable = vec!["the main checkout /repo/main cannot be resolved".into()];
+        let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+        assert_eq!(denied.reason, UNREADABLE_FACTS);
+        assert!(!denied.reason.contains("/repo/main"), "{denied:?}");
+        let detail = denied
+            .detail
+            .expect("the operator keeps the reader's entries");
+        assert_eq!(detail, "the main checkout /repo/main cannot be resolved");
+    }
+
+    #[test]
+    fn a_jobs_value_is_a_cap_only_from_one_to_six() {
+        for (value, jobs) in [("1", 1), ("6", 6), ("+3", 3)] {
+            assert_eq!(parse_jobs(value), Ok(jobs), "{value}");
+        }
+        for (value, why) in [
+            ("0", "no cap"),
+            ("7", "above the cap"),
+            ("-1", "counts back"),
+            ("default", "every core"),
+            ("six", "not a whole number"),
+            ("", "not a whole number"),
+            (" 6", "not a whole number"),
+            ("99999999999999999999", "not a whole number"),
+        ] {
+            let err = parse_jobs(value).unwrap_err();
+            assert!(err.contains(why), "{value:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_toml_jobs_value_is_a_cap_only_as_an_integer_from_one_to_six() {
+        let jobs = |text: &str| {
+            let table: toml::Table = text.parse().unwrap();
+            toml_jobs(table.get("jobs").unwrap())
+        };
+        assert_eq!(jobs("jobs = 6"), Ok(6));
+        assert_eq!(jobs("jobs = 1"), Ok(1));
+        for (text, why) in [
+            ("jobs = 0", "no cap"),
+            ("jobs = 7", "above the cap"),
+            ("jobs = -2", "counts back"),
+            ("jobs = \"6\"", "is a string"),
+            ("jobs = \"default\"", "is a string"),
+            ("jobs = 6.0", "is a float"),
+            ("jobs = true", "is a boolean"),
+        ] {
+            let err = jobs(text).unwrap_err();
+            assert!(err.contains(why), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn every_argv_form_that_sets_jobs_is_found_with_its_value() {
+        for (args, written, value) in [
+            (&["-j", "4"][..], "-j 4", Ok(4)),
+            (&["-j4"], "-j4", Ok(4)),
+            (&["--jobs", "4"], "--jobs 4", Ok(4)),
+            (&["--jobs=4"], "--jobs=4", Ok(4)),
+            (&["--build-jobs", "2"], "--build-jobs 2", Ok(2)),
+            (
+                &["--config", "build.jobs=4"],
+                "--config build.jobs=4",
+                Ok(4),
+            ),
+            (&["--config=build.jobs=4"], "--config=build.jobs=4", Ok(4)),
+            (
+                &["--config", "build.jobs = 4"],
+                "--config build.jobs = 4",
+                Ok(4),
+            ),
+            (
+                &["--config", "build = { jobs = 3 }"],
+                "--config build = { jobs = 3 }",
+                Ok(3),
+            ),
+            (&["-j", "12"], "-j 12", Err("above the cap")),
+            (&["-j", "0"], "-j 0", Err("no cap")),
+            (&["-j", "-1"], "-j -1", Err("counts back")),
+            (&["--jobs", "default"], "--jobs default", Err("every core")),
+            (&["--jobs=x"], "--jobs=x", Err("not a whole number")),
+            (&["-j"], "-j", Err("no value")),
+            (
+                &["--config", "build.jobs=\"6\""],
+                "--config build.jobs=\"6\"",
+                Err("is a string"),
+            ),
+            (
+                &["--config", "jobs.toml"],
+                "--config jobs.toml",
+                Err("config file"),
+            ),
+            (&["-vj6"], "-vj6", Err("cluster")),
+        ] {
+            let mut args = strings(args);
+            args.insert(0, "build".into());
+            let found = argv_jobs(&args);
+            assert_eq!(found.len(), 1, "{args:?}: {found:?}");
+            assert_eq!(found[0].written, written, "{args:?}");
+            match (&found[0].value, value) {
+                (Ok(got), Ok(want)) => assert_eq!(*got, want, "{args:?}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{args:?}: {got}"),
+                (got, want) => panic!("{args:?}: {got:?}, not {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn argv_that_sets_no_jobs_finds_none() {
+        for args in [
+            &["test", "--locked", "-p", "hylla-work"][..],
+            &["build", "--config", "net.offline=true"],
+            &["test", "--locked", "--", "-j", "12"],
+            &["nextest", "run", "-E", "test(jobs)"],
+        ] {
+            let found = argv_jobs(&strings(args));
+            assert!(found.is_empty(), "{args:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn the_effective_cap_is_the_config_chains_when_nothing_overrides_it() {
+        let env = BTreeMap::new();
+        let argv = strings(CARGO_OK);
+        assert_eq!(effective_jobs(&Ok(cap(6)), &argv, &env, &[]), Ok(cap(6)));
+        let why = effective_jobs(&Err("x is missing".into()), &argv, &env, &[]).unwrap_err();
+        assert!(why.contains("no jobs cap: x is missing"), "{why}");
+        let why = effective_jobs(&Ok(cap(7)), &argv, &env, &[]).unwrap_err();
+        not_allowed(&why, 7);
+        // Any other program may start cargo where the reader proved nothing.
+        for argv in [&["knip"][..], &["playwright", "test"]] {
+            let why = effective_jobs(&Ok(cap(6)), &strings(argv), &env, &[]).unwrap_err();
+            assert!(why.contains("proven only for cargo"), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn any_override_is_refused_whatever_its_value() {
+        let none = BTreeMap::new();
+        for args in [
+            &["cargo", "test", "--locked", "-j", "1"][..],
+            &["cargo", "test", "--locked", "-j6"],
+            &["cargo", "test", "--locked", "--jobs", "6"],
+            &["cargo", "test", "--locked", "--jobs=2"],
+            &["cargo", "test", "--locked", "--config", "build.jobs=1"],
+            &["cargo", "test", "--locked", "--config=build.jobs = 1"],
+        ] {
+            let why = effective_jobs(&Ok(cap(6)), &strings(args), &none, &[]).unwrap_err();
+            assert!(why.contains("not allowed"), "{args:?}: {why}");
+            assert!(why.contains("in argv"), "{args:?}: {why}");
+        }
+        let argv = strings(CARGO_OK);
+        for value in ["1", "6", "12", "0", "default", "-1"] {
+            let env = BTreeMap::from([(JOBS_ENV.to_string(), value.to_string())]);
+            let why = effective_jobs(&Ok(cap(6)), &argv, &env, &[]).unwrap_err();
+            assert!(why.contains("in the request's env"), "{value}: {why}");
+            let service = [(JOBS_ENV.to_string(), value.to_string())];
+            let why = effective_jobs(&Ok(cap(6)), &argv, &none, &service).unwrap_err();
+            assert!(why.contains("in the service's env"), "{value}: {why}");
+            assert!(!why.contains(&format!("{value:?}")), "{value}: {why}");
+        }
+    }
+
+    #[test]
+    fn two_overrides_are_refused_with_both_named() {
+        let env = BTreeMap::from([(JOBS_ENV.to_string(), "8".to_string())]);
+        let service = [(JOBS_ENV.to_string(), "4".to_string())];
+        let argv = strings(&["cargo", "build", "--locked", "-j", "2"]);
+        let why = effective_jobs(&Ok(cap(6)), &argv, &env, &service).unwrap_err();
+        for part in [
+            "`-j 2` in argv",
+            "in the request's env",
+            "in the service's env",
+            "above",
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_check_with_a_jobs_override_is_denied() {
+        // The allow-list refuses every jobs flag before the cap is derived.
+        let why = denied_argv(&["cargo", "test", "--locked", "-j", "4"]);
+        assert_eq!(why, r#"cargo flag "-j" is not allowed"#);
+        let mut req = request(CARGO_OK);
+        req.env.insert(JOBS_ENV.into(), "4".into());
+        let why = denied(&config(), &req, &facts());
+        assert!(why.contains("setting jobs"), "{why}");
+        let mut facts = facts();
+        facts.service_env.push((JOBS_ENV.into(), "12".into()));
+        let why = denied(&config(), &request(CARGO_OK), &facts);
+        assert!(why.contains("in the service's env"), "{why}");
+    }
+
+    #[test]
+    fn a_build_folder_off_the_disk_is_denied() {
+        for folder in [
+            "/Users/u/repo/target",
+            "/Volumes/HyllaBuild",
+            "/Volumes/HyllaBuildX/f",
+            "/Volumes/HyllaBuild/../x",
+        ] {
+            let mut facts = facts();
+            facts.build_folder = Some(folder.into());
+            let why = denied(&config(), &request(CARGO_OK), &facts);
+            assert!(why.contains("no capped build folder"), "{folder}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_build_folder_that_is_not_the_worktrees_own_is_denied() {
+        for folder in [
+            "/Volumes/HyllaBuild/heavy-queue",
+            "/Volumes/HyllaBuild/heavy-queue/runs",
+            "/Volumes/HyllaBuild/hylla-build-wt-bo",
+            "/Volumes/HyllaBuild/hylla-build-main",
+            "/Volumes/HyllaBuild/hylla-build-wt-ada/debug",
+        ] {
+            let mut facts = facts();
+            facts.build_folder = Some(folder.into());
+            let denied = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+            assert!(
+                denied
+                    .reason
+                    .contains("not this worktree's own build folder"),
+                "{folder}: {denied:?}"
+            );
+            // The build volume lies outside the checkout: only the operator's detail names it.
+            assert!(!denied.reason.contains("/Volumes"), "{folder}: {denied:?}");
+            // The operator's detail names the key and the own folder, never the value set.
+            let detail = denied.detail.expect("the operator keeps the key");
+            assert!(detail.contains("[build] target-dir"), "{folder}: {detail}");
+            assert!(!detail.contains(folder), "{folder}: {detail}");
+        }
+    }
+
+    #[test]
+    fn a_missing_build_folder_is_denied() {
+        let mut facts = facts();
+        facts.build_folder_is_dir = false;
+        let missing = check(&config(), &request(CARGO_OK), &facts).unwrap_err();
+        assert!(
+            missing.reason.contains("no capped build folder"),
+            "{missing:?}"
+        );
+        assert!(!missing.reason.contains("/Volumes"), "{missing:?}");
+        assert!(
+            missing
+                .detail
+                .is_some_and(|d| d.contains("not an existing folder"))
+        );
+        facts.build_folder = None;
+        assert!(denied(&config(), &request(CARGO_OK), &facts).contains("no capped build folder"));
+    }
+
+    #[test]
+    fn sh_and_unlisted_programs_are_denied() {
+        for argv in [
+            &["sh", "-c", "cargo test"][..],
+            &["/opt/cargo/bin/cargo", "test", "--locked"],
+            &["vitest", "run"],
+            &["node", "x.js"],
+        ] {
+            assert!(denied_argv(argv).contains("not allowed"), "{argv:?}");
+        }
+        assert!(denied_argv(&[]).contains("empty"));
+    }
+
+    #[test]
+    fn cargo_run_install_and_a_bare_nextest_are_denied() {
+        for sub in ["run", "install", "nextest"] {
+            assert!(
+                denied_argv(&["cargo", sub, "--locked"]).contains("not allowed"),
+                "{sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_without_locked_is_denied() {
+        assert!(denied_argv(&["cargo", "build", "-p", "xtask"]).contains("--locked"));
+    }
+
+    #[test]
+    fn all_features_and_clippy_lint_pairs_are_admitted() {
+        for argv in [
+            &["cargo", "build", "--locked", "--all-features"][..],
+            &["cargo", "test", "--locked", "--all-features", "-p", "xtask"],
+            &[
+                "cargo",
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+                "-W",
+                "clippy::pedantic",
+                "-A",
+                "unused-imports",
+            ],
+            &["cargo", "clippy", "--locked", "--"],
+        ] {
+            let checked = check(&config(), &request(argv), &facts());
+            assert!(checked.is_ok(), "{argv:?}: {checked:?}");
+        }
+    }
+
+    #[test]
+    fn the_gates_clippy_and_fmt_forms_are_admitted() {
+        for argv in [
+            &[
+                "cargo",
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+            ][..],
+            &[
+                "cargo",
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            &["cargo", "fmt", "--all", "--", "--check"],
+            &["cargo", "fmt", "--all", "--check"],
+        ] {
+            let checked = check(&config(), &request(argv), &facts());
+            assert!(checked.is_ok(), "{argv:?}: {checked:?}");
+        }
+    }
+
+    #[test]
+    fn clippy_takes_only_separate_lint_pairs_after_the_separator() {
+        for tail in [
+            &["-C", "opt-level=3"][..],
+            &["--cfg", "x"],
+            &["-Z", "unstable-options"],
+            &["-L", "/tmp"],
+            &["--extern", "a=/tmp/a.rlib"],
+            &["@/tmp/args"],
+            &["--emit", "asm"],
+            &["-o", "/tmp/x"],
+            &["-Dwarnings"],
+            &["-D=warnings"],
+            &["-F", "warnings"],
+            &["--cap-lints", "allow"],
+            &["warnings"],
+            &["-D", "warnings", "-C", "x"],
+        ] {
+            let mut argv = vec!["cargo", "clippy", "--locked", "--"];
+            argv.extend_from_slice(tail);
+            let why = denied_argv(&argv);
+            assert!(why.contains("after `--` is not allowed"), "{tail:?}: {why}");
+        }
+        for tail in [
+            &["-W", "help"][..],
+            &["-D"],
+            &["-D", "-W"],
+            &["-A", "Warnings"],
+            &["-D", "clippy::"],
+            &["-D", "a b"],
+        ] {
+            let mut argv = vec!["cargo", "clippy", "--locked", "--"];
+            argv.extend_from_slice(tail);
+            let why = denied_argv(&argv);
+            assert!(
+                why.contains("needs a lowercase lint name"),
+                "{tail:?}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn clippy_fix_is_denied() {
+        for flag in ["--fix", "--allow-dirty", "--allow-staged"] {
+            let why = denied_argv(&["cargo", "clippy", "--locked", flag]);
+            assert!(why.contains("is not allowed"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn fmt_in_check_mode_is_admitted_with_no_lock_flag_and_the_proven_cap() {
+        for argv in [
+            &["cargo", "fmt", "--all", "--", "--check"][..],
+            &["cargo", "fmt", "--check"],
+            &["cargo", "fmt", "--all", "--check"],
+            &[
+                "cargo",
+                "fmt",
+                "-p",
+                "xtask",
+                "--package=hylla-work",
+                "--check",
+            ],
+        ] {
+            let admitted = match check(&config(), &request(argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{argv:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+            assert_eq!(admitted.jobs, cap(6));
+            assert!(argv_jobs(&strings(&argv[1..])).is_empty(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn fmt_outside_check_mode_is_denied() {
+        for argv in [
+            &["cargo", "fmt"][..],
+            &["cargo", "fmt", "--all"],
+            &["cargo", "fmt", "--check", "--", "--check"],
+            &["cargo", "fmt", "--", "--check", "--check"],
+            &["cargo", "fmt", "--"],
+            &["cargo", "fmt", "--", "--check", "--emit", "files"],
+            &["cargo", "fmt", "--", "--config-path", "/tmp/rustfmt.toml"],
+            &[
+                "cargo",
+                "fmt",
+                "--manifest-path",
+                "x/Cargo.toml",
+                "--",
+                "--check",
+            ],
+            &["cargo", "fmt", "--manifest-path=x/Cargo.toml", "--check"],
+            &["cargo", "fmt", "--check", "--locked"],
+            &["cargo", "fmt", "--check", "-j", "2"],
+            &["cargo", "fmt", "--check", "--config", "build.jobs=12"],
+            &["cargo", "fmt", "--check", "src/main.rs"],
+            &["cargo", "fmt", "--check=1"],
+            &["cargo", "fmt", "--check", "-p"],
+            &["cargo", "fmt", "--check", "-p", "--all"],
+            &["cargo", "fmt", "+nightly", "--check"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains("cargo fmt"), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn cargo_cap_and_place_flags_are_denied() {
+        for flag in [
+            &["--config", "build.jobs=12"][..],
+            &["--config=build.jobs=12"],
+            &["--profile", "gate"],
+            &["--profile=ci"],
+            &["-P", "gate"],
+            &["--cargo-profile", "release"],
+            &["--test-threads", "12"],
+            &["--test-threads=12"],
+            &["--manifest-path", "x"],
+            &["--manifest-path=x"],
+            &["--target-dir", "/tmp/t"],
+            &["--target-dir=/tmp/t"],
+            &["-j", "12"],
+            &["-j12"],
+            &["--jobs", "12"],
+            &["-Zbuild-std"],
+            &["-Z", "unstable-options"],
+        ] {
+            let mut argv = vec!["cargo", "nextest", "run", "--locked"];
+            argv.extend_from_slice(flag);
+            let why = denied_argv(&argv);
+            assert!(why.contains("not allowed"), "{flag:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_toolchain_override_is_denied() {
+        assert!(denied_argv(&["cargo", "+nightly", "build", "--locked"]).contains("toolchain"));
+        assert!(denied_argv(&["cargo", "build", "+nightly", "--locked"]).contains("toolchain"));
+    }
+
+    #[test]
+    fn test_binary_flags_after_the_separator_are_denied() {
+        let why = denied_argv(&["cargo", "test", "--locked", "--", "--test-threads=12"]);
+        assert!(why.contains("test-binary flag"), "{why}");
+        for tail in [
+            &["--list", "--nocapture"][..],
+            &["--list=1"],
+            &["--ignored"],
+            &["-l"],
+        ] {
+            let mut argv = vec!["cargo", "test", "--locked", "-p", "xtask", "--"];
+            argv.extend_from_slice(tail);
+            let why = denied_argv(&argv);
+            assert!(why.contains("test-binary flag"), "{tail:?}: {why}");
+        }
+        // nextest reads the words after `--` itself, so `--list` there reaches no test binary.
+        let why = denied_argv(&["cargo", "nextest", "run", "--locked", "--", "--list"]);
+        assert!(
+            why.contains("test-binary flag") && why.contains("only test names follow"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn the_list_flag_after_the_separator_is_admitted_for_cargo_test() {
+        for argv in [
+            &["cargo", "test", "--locked", "-p", "xtask", "--", "--list"][..],
+            &[
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "xtask",
+                "--",
+                "heavy_queue",
+                "--list",
+            ],
+        ] {
+            let admitted = match check(&config(), &request(argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{argv:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+            assert!(argv_jobs(&strings(&argv[1..])).is_empty(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_flag_value_that_is_itself_a_flag_is_denied() {
+        let why = denied_argv(&["cargo", "build", "-p", "--config", "--locked"]);
+        assert!(why.contains("needs a value"), "{why}");
+        for flag in ["--package=-x", "--features=-y", "--package="] {
+            let why = denied_argv(&["cargo", "build", "--locked", flag]);
+            assert!(why.contains("needs a value"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_separator_is_denied_outside_test_and_nextest() {
+        let why = denied_argv(&["cargo", "build", "--locked", "--", "x"]);
+        assert!(why.contains("allowed only for test"), "{why}");
+    }
+
+    #[test]
+    fn a_positional_argument_is_denied_outside_test_and_nextest() {
+        let why = denied_argv(&["cargo", "build", "--locked", "foo"]);
+        assert!(why.contains("not allowed here"), "{why}");
+    }
+
+    #[test]
+    fn no_run_is_admitted_for_test_and_nextest_and_denied_elsewhere() {
+        for argv in [
+            &[
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "--no-run",
+            ][..],
+            &["cargo", "test", "--locked", "-p", "xtask", "--no-run"],
+        ] {
+            assert!(
+                check(&config(), &request(argv), &facts()).is_ok(),
+                "{argv:?}"
+            );
+        }
+        let why = denied_argv(&["cargo", "build", "--locked", "--no-run"]);
+        assert!(why.contains(r#"flag "--no-run" is not allowed"#), "{why}");
+    }
+
+    #[test]
+    fn no_fail_fast_is_denied_outside_test_and_nextest() {
+        let why = denied_argv(&["cargo", "build", "--locked", "--no-fail-fast"]);
+        assert!(
+            why.contains(r#"flag "--no-fail-fast" is not allowed"#),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_no_value_flag_with_an_inline_value_is_denied() {
+        let why = denied_argv(&["cargo", "build", "--locked", "--release=x"]);
+        assert!(why.contains("takes no value"), "{why}");
+    }
+
+    #[test]
+    fn filter_expressions_are_denied_outside_nextest() {
+        for flag in ["-E", "--filterset", "--filter-expr"] {
+            let why = denied_argv(&["cargo", "test", "--locked", flag, "all()"]);
+            assert!(why.contains("not allowed"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn an_unlisted_or_excluded_ci_job_is_denied() {
+        for job in ["changed", "all", "e2e", "e2e-full", "deps-security"] {
+            let denied = ci_job_denial(&config(), job);
+            assert_eq!(denied.reason, CI_JOB_REFUSED, "{job}");
+            assert_eq!(
+                denied.detail.as_deref(),
+                Some("on the config's ci_jobs list: false"),
+                "{job}"
+            );
+        }
+        let listed = ci_job_denial(&config(), "lint");
+        assert_eq!(listed.reason, CI_JOB_REFUSED);
+        assert_eq!(
+            listed.detail.as_deref(),
+            Some("on the config's ci_jobs list: true")
+        );
+    }
+
+    #[test]
+    fn an_excluded_ci_job_is_denied_even_when_listed() {
+        let mut config = config();
+        config.ci_jobs.push("changed".into());
+        let denied = ci_job_denial(&config, "changed");
+        assert_eq!(denied.reason, CI_JOB_REFUSED);
+        assert_eq!(
+            denied.detail.as_deref(),
+            Some("on the config's ci_jobs list: false")
+        );
+    }
+
+    #[test]
+    fn other_xtask_commands_and_extra_ci_job_args_are_denied() {
+        assert!(denied_argv(&["cargo", "xtask", "heavy-run", "--status"]).contains("ci-job"));
+        assert!(denied_argv(&["cargo", "xtask", "ci-job", "lint", "--x"]).contains("ci-job"));
+    }
+
+    #[test]
+    fn playwright_config_and_worker_flags_are_denied() {
+        for flag in [
+            &["-c", "x.ts"][..],
+            &["--config", "x.ts"],
+            &["--config=x.ts"],
+            &["--workers", "12"],
+            &["--workers=12"],
+        ] {
+            let mut argv = vec!["playwright", "test"];
+            argv.extend_from_slice(flag);
+            assert!(denied_argv(&argv).contains("not allowed"), "{flag:?}");
+        }
+        assert!(denied_argv(&["playwright", "show-report"]).contains("only `test`"));
+    }
+
+    #[test]
+    fn a_playwright_flag_without_a_value_is_denied() {
+        for argv in [
+            &["playwright", "test", "--grep"][..],
+            &["playwright", "test", "--project", "--workers"],
+            &["playwright", "test", "--grep="],
+            &["playwright", "test", "--project=-x"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains("needs a value"), "{argv:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn knip_with_any_argument_is_denied() {
+        assert!(denied_argv(&["knip", "--fix"]).contains("no arguments"));
+    }
+
+    #[test]
+    fn disallowed_env_keys_are_denied() {
+        for key in [
+            "CI",
+            "CARGO_TARGET_DIR",
+            "INSTA_UPDATE",
+            "NEXTEST_PROFILE",
+            "XTASK_VITEST_WORKERS",
+            "CASCADE_SCRATCH_ROOT",
+            "PATH",
+            "HOME",
+            "CARGO_HOME",
+            "CARGO_NET_OFFLINE",
+            "TMPDIR",
+        ] {
+            let mut req = request(CARGO_OK);
+            req.env.insert(key.into(), "1".into());
+            assert!(
+                denied(&config(), &req, &facts()).contains("env key"),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_with_an_unknown_field_does_not_parse() {
+        let json =
+            r#"{"holder":"ada","key":"k","checkout":"/x","argv":["knip"],"env":{},"cwd":"/"}"#;
+        let err = serde_json::from_str::<Request>(json)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field `cwd`"), "{err}");
+    }
+
+    /// The config with `run_env = "operator"`.
+    fn operator_config() -> Config {
+        let mut config = config();
+        config.run_env = RunEnv::Operator;
+        config
+    }
+
+    /// A made-up service environment for an operator run: never the test process's own.
+    fn operator_service_env() -> Vec<(String, String)> {
+        [
+            ("HOME", "/Users/u"),
+            ("CARGO_HOME", "/Users/u/.cargo"),
+            ("RUSTUP_HOME", "/Users/u/.rustup"),
+            ("RUSTUP_TOOLCHAIN", "nightly"),
+            ("CARGO_NET_OFFLINE", "true"),
+            ("TMPDIR", "/tmp/u"),
+            ("USER", "u"),
+            ("LOGNAME", "u"),
+            ("LANG", "C"),
+            ("SECRET", "s"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec()
+    }
+
+    /// [`facts`] as a reader gives them for an operator run of [`request`] in `ADA`.
+    fn operator_facts() -> Facts {
+        let service_env = operator_service_env();
+        let job = JobEnv::new(
+            &operator_config(),
+            &request(CARGO_OK),
+            ADA.into(),
+            &service_env,
+        );
+        Facts {
+            service_env,
+            job: Ok(job),
+            ..facts()
+        }
+    }
+
+    #[test]
+    fn the_default_run_env_is_sealed() {
+        assert_eq!(config().run_env, RunEnv::Sealed);
+    }
+
+    #[test]
+    fn an_operator_run_gets_the_services_home_and_cargo_home_and_no_offline_flag() {
+        let admitted = check(&operator_config(), &request(CARGO_OK), &operator_facts()).unwrap();
+        let env = &admitted.env;
+        let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "CARGO_HOME",
+                "HOME",
+                "LANG",
+                "LOGNAME",
+                "PATH",
+                "RUSTUP_HOME",
+                "TMPDIR",
+                "USER"
+            ]
+        );
+        assert_eq!(env["HOME"], "/Users/u");
+        assert_eq!(env["CARGO_HOME"], "/Users/u/.cargo");
+        assert_eq!(env["RUSTUP_HOME"], "/Users/u/.rustup");
+        assert_eq!(env["TMPDIR"], "/tmp/u");
+        assert_eq!(env["PATH"], config().path);
+        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        assert_eq!(admitted.home, home, "the owned folders are still named");
+        let owned = home.root.display().to_string();
+        assert!(
+            !env.values().any(|v| v.starts_with(&owned)),
+            "no owned folder reaches the env: {env:?}"
+        );
+    }
+
+    #[test]
+    fn an_operator_run_with_no_cargo_home_set_uses_cargo_in_home() {
+        let mut service_env = operator_service_env();
+        service_env.retain(|(k, _)| k != "CARGO_HOME");
+        let job = JobEnv::new(
+            &operator_config(),
+            &request(CARGO_OK),
+            ADA.into(),
+            &service_env,
+        );
+        assert!(!job.env.contains_key("CARGO_HOME"), "{job:?}");
+        assert_eq!(job.cargo_home(), Ok(PathBuf::from("/Users/u/.cargo")));
+        let facts = Facts {
+            service_env,
+            job: Ok(job),
+            ..facts()
+        };
+        let checked = check(&operator_config(), &request(CARGO_OK), &facts);
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    #[test]
+    fn an_operator_run_whose_cargo_home_is_not_known_is_denied() {
+        for (removed, value) in [
+            (&["CARGO_HOME", "HOME"][..], None),
+            (&["CARGO_HOME"][..], Some(("HOME", "relative/home"))),
+            (&[][..], Some(("CARGO_HOME", "relative/cargo"))),
+            (&[][..], Some(("CARGO_HOME", ""))),
+        ] {
+            let mut service_env = operator_service_env();
+            service_env.retain(|(k, _)| !removed.contains(&k.as_str()));
+            if let Some((key, value)) = value {
+                service_env.retain(|(k, _)| k != key);
+                service_env.push((key.into(), value.into()));
+            }
+            let job = JobEnv::new(
+                &operator_config(),
+                &request(CARGO_OK),
+                ADA.into(),
+                &service_env,
+            );
+            let facts = Facts {
+                service_env,
+                job: Ok(job),
+                ..facts()
+            };
+            let why = denied(&operator_config(), &request(CARGO_OK), &facts);
+            assert!(
+                why.contains("no controlled run environment"),
+                "{removed:?}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_run_with_a_relative_or_empty_home_folder_is_denied() {
+        for (key, value) in [
+            ("HOME", "relative/home"),
+            ("RUSTUP_HOME", "relative/rustup"),
+            ("RUSTUP_HOME", ""),
+            ("TMPDIR", "relative/tmp"),
+            ("TMPDIR", ""),
+        ] {
+            let mut service_env = operator_service_env();
+            service_env.retain(|(k, _)| k != key);
+            service_env.push((key.into(), value.into()));
+            let job = JobEnv::new(
+                &operator_config(),
+                &request(CARGO_OK),
+                ADA.into(),
+                &service_env,
+            );
+            let facts = Facts {
+                service_env,
+                job: Ok(job),
+                ..facts()
+            };
+            let why = denied(&operator_config(), &request(CARGO_OK), &facts);
+            let expected =
+                format!("no controlled run environment: the run's {key} is not an absolute path");
+            assert_eq!(why, expected, "{key} = {value:?}");
+        }
+    }
+
+    #[test]
+    fn an_operator_request_cannot_add_home_cargo_home_or_an_unlisted_key() {
+        for key in [
+            "HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "TMPDIR",
+            "CARGO_NET_OFFLINE",
+            "PATH",
+            "SECRET",
+        ] {
+            let mut req = request(CARGO_OK);
+            req.env.insert(key.into(), "/elsewhere".into());
+            let why = denied(&operator_config(), &req, &operator_facts());
+            assert!(why.contains("is not allowed; only"), "{key}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_sealed_job_under_operator_and_an_operator_job_under_sealed_are_denied() {
+        let why = denied(&operator_config(), &request(CARGO_OK), &facts());
+        assert_eq!(why, OPERATOR_ENV_DIFFERS);
+        let why = denied(&config(), &request(CARGO_OK), &operator_facts());
+        assert_eq!(why, SEALED_ENV_DIFFERS);
+        for (key, value) in [
+            ("CARGO_NET_OFFLINE", "true"),
+            ("RUSTUP_TOOLCHAIN", "nightly"),
+            ("HOME", "/Users/other"),
+            ("SECRET", "s"),
+        ] {
+            let mut facts = operator_facts();
+            facts
+                .job
+                .as_mut()
+                .unwrap()
+                .env
+                .insert(key.into(), value.into());
+            let why = denied(&operator_config(), &request(CARGO_OK), &facts);
+            assert_eq!(why, OPERATOR_ENV_DIFFERS, "{key}");
+        }
+    }
+
+    #[test]
+    fn an_operator_run_keeps_every_argv_rule_and_refuses_playwright_and_knip() {
+        let config = operator_config();
+        let facts = operator_facts();
+        for (argv, why) in [
+            (&["cargo", "build"][..], "--locked or --frozen"),
+            (&["cargo", "+nightly", "check"][..], "toolchain override"),
+            (&["cargo", "build", "-j", "4"][..], "is not allowed"),
+            (&["cargo", "xtask", "ci-job", "lint"][..], "not admitted"),
+            (&["playwright", "test"][..], "proven only for cargo"),
+            (&["knip"][..], "proven only for cargo"),
+        ] {
+            let reason = denied(&config, &request(argv), &facts);
+            assert!(reason.contains(why), "{argv:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn the_dispatch_recheck_admits_an_operator_run_as_its_submit_did() {
+        let config = operator_config();
+        let submit = check(&config, &request(CARGO_OK), &operator_facts()).unwrap();
+        let dispatch = check(&config, &request(CARGO_OK), &operator_facts()).unwrap();
+        assert_eq!(submit, dispatch);
+        // A service whose Cargo home moved between the two checks admits another run, so the
+        // whole-Admitted comparison at dispatch sees the change.
+        let mut service_env = operator_service_env();
+        service_env.retain(|(k, _)| k != "CARGO_HOME");
+        service_env.push(("CARGO_HOME".into(), "/Users/u/other-cargo".into()));
+        let job = JobEnv::new(&config, &request(CARGO_OK), ADA.into(), &service_env);
+        let moved = Facts {
+            service_env,
+            job: Ok(job),
+            ..facts()
+        };
+        let dispatch = check(&config, &request(CARGO_OK), &moved).unwrap();
+        assert_ne!(submit, dispatch);
+        assert_eq!(dispatch.env["CARGO_HOME"], "/Users/u/other-cargo");
+    }
+}
