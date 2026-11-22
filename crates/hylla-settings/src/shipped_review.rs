@@ -6,6 +6,7 @@
 //! request. A reset records the shipped hash, so the row follows the next
 //! release again instead of being read as an edit forever.
 
+use crate::agent_types::AGENT_TYPE_SEED_SET;
 use crate::artifact_type::ARTIFACT_TYPE_SEED_SET;
 use crate::harness::PROFILE_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
@@ -24,16 +25,18 @@ enum SeededSet {
     AgentRoutes,
     ArtifactTypes,
     UnitRules,
+    AgentTypes,
 }
 
 impl SeededSet {
     /// In the order a review lists them.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::LanguageServers,
         Self::HarnessProfiles,
         Self::AgentRoutes,
         Self::ArtifactTypes,
         Self::UnitRules,
+        Self::AgentTypes,
     ];
 
     /// The `<set>` half of a row's id.
@@ -44,6 +47,7 @@ impl SeededSet {
             Self::AgentRoutes => ROUTE_SEED_SET,
             Self::ArtifactTypes => ARTIFACT_TYPE_SEED_SET,
             Self::UnitRules => UNIT_RULES_SEED_SET,
+            Self::AgentTypes => AGENT_TYPE_SEED_SET,
         }
     }
 
@@ -58,6 +62,7 @@ impl SeededSet {
             Self::AgentRoutes => db.routes_shipped_differences().await,
             Self::ArtifactTypes => db.artifact_types_shipped_differences().await,
             Self::UnitRules => db.unit_rules_shipped_differences().await,
+            Self::AgentTypes => db.agent_types_shipped_differences().await,
         }
     }
 
@@ -68,14 +73,15 @@ impl SeededSet {
             Self::AgentRoutes => db.routes_reset_to_shipped(key).await,
             Self::ArtifactTypes => db.artifact_type_reset_to_shipped(key).await,
             Self::UnitRules => db.unit_rules_reset_to_shipped(key).await,
+            Self::AgentTypes => db.agent_type_reset_to_shipped(key).await,
         }
     }
 }
 
 impl SettingsDb {
-    /// Every language server, harness profile, agent route, artifact type and language's unit
-    /// rules whose stored row is not what this release ships. Composites are added by the
-    /// workflow crate, which owns their shipped bodies.
+    /// Every language server, harness profile, agent route, artifact type, language's unit
+    /// rules and agent type whose stored row is not what this release ships. Composites are
+    /// added by the workflow crate, which owns their shipped bodies.
     ///
     /// # Errors
     /// A malformed shipped seed, or driver failures.
