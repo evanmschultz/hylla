@@ -26,6 +26,9 @@ pub mod admission;
 
 /// Agent end: an ended agent's record is ended, then its unfinished duties are marked.
 pub mod agent_end;
+
+/// Agent start: one agent program started headless for one prompt, recorded, and ended.
+mod agent_start;
 pub mod command_run;
 
 /// Core host: the functions the core calls at its start and on each tick, and a host for tests.
@@ -1237,9 +1240,11 @@ pub mod run {
     /// # Errors
     /// [`DeclaredRunError::Admission`] for a token that does not bind this run or a gate naming a
     /// workflow the grant never admitted; [`DeclaredRunError::UnknownDefinition`];
-    /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired),
-    /// `GateExpired`, [`RuntimeError::ReplayUnbound`], [`RuntimeError::DefinitionChanged`] or
-    /// [`RuntimeError::SeedMismatch`]; [`DeclaredRunError::Unaudited`], carrying the report, for a
+    /// [`DeclaredRunError::Runtime`] carrying `EndUnknown` for a run with a step whose agent's
+    /// end is unknown (or `EventLog` when the log cannot be read to tell), `GateNotWaiting`
+    /// (absent, answered, expired), `GateExpired`, [`RuntimeError::ReplayUnbound`],
+    /// [`RuntimeError::DefinitionChanged`] or [`RuntimeError::SeedMismatch`];
+    /// [`DeclaredRunError::Unaudited`], carrying the report, for a
     /// run that finished but could not be audited; [`DeclaredRunError::Unprojected`], carrying the
     /// report, for one the board could not follow; [`DeclaredRunError::FailedUnaudited`] as
     /// [`run_declared`]; otherwise the refusal named.
@@ -1293,8 +1298,9 @@ pub mod run {
     /// Every pre-admission check of [`resume_run`] past the grant. Read-only, so a refusal costs
     /// no durable state. Returns the gate's definition and the seed to drive with.
     ///
-    /// The gate's state and deadline are checked here although the engine re-checks both at the
-    /// answer: a developer resume mints an admission, and a refusal must come before the mint.
+    /// The gate's state and deadline, and the run's unknown agent end, are checked here although
+    /// the engine re-checks them at the answer: a developer resume mints an admission, and a
+    /// refusal must come before the mint.
     async fn resumable(
         settings: &SettingsDb,
         grant: &AdmissionRecord,
@@ -1315,6 +1321,12 @@ pub mod run {
             .ok_or_else(|| not_waiting("absent"))?;
         let definition = load_definition(settings, &row.open.workflow_id).await?;
         check_ancestry(grant, &definition.id)?;
+        // After the grant's reach is proven, so a grant outside this gate's ancestry reads its own
+        // refusal and nothing of the run; before every effect, as a run whose agent's end is
+        // unknown is never resumed.
+        hylla_workflow::refuse_unknown_end(settings, run_id)
+            .await
+            .map_err(RuntimeError::from)?;
         match row.status {
             GateStatus::Waiting => {}
             GateStatus::Answered => return Err(not_waiting("answered").into()),

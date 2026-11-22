@@ -1,5 +1,5 @@
-//! Live REAL-BINARY workflow-spawner e2e (unit W9-G, SPEC §1.1.30 / §14.1 /
-//! §14.5) — ONE production [`WorkflowAgentSpawner`] spawn driving an ACTUAL
+//! Live REAL-BINARY workflow-spawner e2e (unit W9-G) — ONE production
+//! [`WorkflowAgentSpawner`] spawn driving an ACTUAL
 //! installed harness binary (`claude` — api-key auth; probed) under a FAKE
 //! POLLUTED parent `$HOME`, proving the workflow→harness keystone end-to-end with
 //! zero parent-config inheritance and honest audit linkage.
@@ -39,7 +39,7 @@
 //! observable surface is the returned [`AgentOutcome`] + `audit.db`, so THIS binary
 //! asserts:
 //! - terminal output returns through the workflow spawner ([`AgentOutcome::output`]);
-//! - the child audit row is queryable by `workflow_id` + `step_key` (§14.5);
+//! - the child audit row is queryable by `workflow_id` + `step_key`;
 //! - the returned `audit_run_id` == that promoted row;
 //! - NO promoted audit tool-call references the parent sentinel (leak check on the
 //!   audited action surface);
@@ -287,7 +287,7 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
         .audit_run_id
         .expect("a promoted child carries an audit run id");
 
-    // §14.5 audit linkage: exactly one promoted child run, queryable by
+    // Audit linkage: exactly one promoted child run, queryable by
     // workflow_id + step_key; the returned id == that row; harness=claude; a real
     // transcript hash recorded.
     let runs = audit

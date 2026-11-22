@@ -410,6 +410,10 @@ pub(super) fn release_slot(slot: &Path, line: &str) -> Result<(), String> {
              line"
         )),
         Release::Failed(why) => Err(format!("could not release {slot_shown}: {why}")),
+        // Only the wrapper's own release, which waits for its program's group, gives these.
+        Release::StillRunning(_) | Release::Unread(_) => Err(format!(
+            "could not release {slot_shown}: its lock is not a line of this queue's"
+        )),
     }
 }
 
@@ -975,9 +979,12 @@ mod tests {
             },
         );
         let dirs = s.dirs();
-        let theirs = heavy_run::take(&dirs[0], "me").unwrap().unwrap();
+        let theirs = heavy_run::take(&dirs[0], "me", None).unwrap().unwrap();
         let their_line = holder_of(&dirs[0]);
-        let freed = heavy_run::take(&dirs[1], "other").unwrap().unwrap().keep();
+        let freed = heavy_run::take(&dirs[1], "other", None)
+            .unwrap()
+            .unwrap()
+            .keep();
         assert_eq!(hold_of(&p, &s).as_deref(), Some("all 2 slots busy"));
         *FREED_DURING_TAKE.lock().unwrap() = Some(freed);
         match s.take("ada run=r1") {
@@ -1222,7 +1229,7 @@ mod tests {
         let p = place();
         let s = slots(&p);
         let dirs = s.dirs();
-        let theirs = heavy_run::take(&dirs[0], "me").unwrap().unwrap();
+        let theirs = heavy_run::take(&dirs[0], "me", None).unwrap().unwrap();
         let their_line = holder_of(&dirs[0]);
         let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
         assert_eq!(slot, dirs[1], "the queue takes the slot heavy-run left");
@@ -1242,17 +1249,19 @@ mod tests {
         let s = slots(&p);
         let dirs = s.dirs();
         let (a, a_line) = s.take("ada run=r1").unwrap().unwrap();
-        let status = heavy_run::status(&a);
+        let table = heavy_run::RealProcTable;
+        let status = heavy_run::status(&a, &table);
         let expected = format!("held: {} by {}", a.display(), a_line.trim_end());
         assert_eq!(status, expected);
         assert!(status.contains("by ada run=r1 pid="), "{status}");
-        assert_eq!(heavy_run::holder(&a), a_line.trim_end());
-        assert_eq!(heavy_run::take(&a, "me").unwrap().map(|l| l.keep()), None);
+        assert_eq!(holder_of(&a), a_line);
+        let again = heavy_run::take(&a, "me", None).unwrap();
+        assert_eq!(again.map(|l| l.keep()), None);
         let (b, b_line) = s.take("bo run=r2").unwrap().unwrap();
-        let statuses = heavy_run::statuses(&dirs);
+        let statuses = heavy_run::statuses(&dirs, &table);
         assert!(statuses.contains("by bo run=r2 pid="), "{statuses}");
         let program = ["true".to_string()];
-        let outcome = heavy_run::heavy_run(&dirs, "me", None, &program).unwrap();
+        let outcome = heavy_run::heavy_run(&dirs, "me", None, &program, &table).unwrap();
         let a_held = a_line.trim_end().to_string();
         let b_held = b_line.trim_end().to_string();
         assert_eq!(

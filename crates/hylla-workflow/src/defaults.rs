@@ -5,8 +5,8 @@
 //!
 //! The assets are JSON beside the composites, so changing our default is an
 //! edit to data. A row a user edited, or wrote before seeding ever ran, is
-//! never touched. Prompt components, bodies and profiles seed ONCE PER NAME
-//! (DL-378 item 1): a shipped one the user deleted stays deleted. Composites
+//! never touched. Prompt components, bodies and profiles seed ONCE PER NAME:
+//! a shipped one the user deleted stays deleted. Composites
 //! follow the dpkg conffile rule instead: a deleted one is not resurrected, an
 //! unedited one takes a changed shipped body, and an edited one is kept and
 //! reported.
@@ -464,9 +464,10 @@ impl From<SeedError> for ResetError {
     }
 }
 
-/// Every seeded row — language server, harness profile, agent route, composite — whose stored
-/// body is not what this release ships, each with both sides. A row the user removed is not
-/// listed.
+/// Every seeded row — language server, harness profile, agent route, artifact type, language's
+/// unit rules, composite — whose stored body is not what this release ships, each with both
+/// sides. A row the user removed is not listed; for unit rules that means a language removed
+/// whole, while one part removed alone is listed.
 ///
 /// # Errors
 /// A malformed shipped asset, or [`SeedError::Settings`].

@@ -49,7 +49,7 @@ enum Beh {
 
 /// Real-subprocess [`AgentSpawner`] + spawn spy: counts spawns, records received
 /// step keys (order = spawn order), and returns a DETERMINISTIC per-step audit
-/// run id so the golden pins the §14.5 audit-linkage field.
+/// run id so the golden pins the audit-linkage field.
 struct ShSpawner {
     spawns: Arc<AtomicUsize>,
     received: Arc<Mutex<Vec<String>>>,
@@ -198,8 +198,8 @@ fn chained_pair(a: &str, b: &str) -> Graph {
 /// `prep -> pipe -> par -> cond -> loop -> judge -> fuse`; the conditional reads
 /// `prep` (predicate steers on its `step` field), the loop runs twice, the
 /// `judge` COMPOSITE reads the conditional and the `fusion` COMPOSITE reads
-/// judge. The judge/fusion stages survive the DL-196 migration as declaration
-/// assets resolved through [`CompositeLibrary`], so their dependency edges and
+/// judge. The judge/fusion stages are declaration assets resolved through
+/// [`CompositeLibrary`], so their dependency edges and
 /// observable outputs stay golden while the compiled variants are gone.
 fn golden_def() -> WorkflowDefinition {
     let declaration = golden_declaration();
@@ -385,7 +385,7 @@ fn normalize_events(run_id: &str, workflow_id: &str, events: &[hylla_workflow::E
 }
 
 /// Drain the full event log for `run_id` (cursor-drained, no limit ⇒ no silent
-/// cap, SPEC §1.1.22).
+/// cap).
 async fn drain_events(emitter: &EventEmitter, run_id: &str) -> Vec<hylla_workflow::Event> {
     let listing = emitter
         .events_after(Some("0"), Some(run_id), None)

@@ -152,7 +152,7 @@ fn two_runs_take_real_locks_and_each_exact_release_admits_the_next() {
     );
     assert_eq!(holder_of(&a_slot), a_line);
     assert_eq!(holder_of(&b_slot), b_line);
-    let status = heavy_run::statuses(&dirs);
+    let status = heavy_run::statuses(&dirs, &heavy_run::RealProcTable);
     assert!(status.contains(a_line.trim_end()), "{status}");
     assert!(status.contains(b_line.trim_end()), "{status}");
 

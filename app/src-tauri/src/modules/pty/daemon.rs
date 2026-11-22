@@ -11,6 +11,10 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(all(feature = "wdio", target_os = "macos"))]
+#[path = "quit_spawn.rs"]
+mod quit_spawn;
+
 use hylla_sessions::{Client, ClientError, Listed, Open};
 use hylla_settings::{TerminalSessionBounds, TERMINAL_SESSIONS_KEY};
 use portable_pty::CommandBuilder;
@@ -43,7 +47,7 @@ pub(crate) struct Link {
     /// this version's terminal service, and what they are about.
     notice: Mutex<Option<(NoticeKind, String)>>,
     /// Why the service before the one this app last started is gone, so a
-    /// saved tab whose shell went with it can say so (DL-661 item 2).
+    /// saved tab whose shell went with it can say so when restored.
     ended: Mutex<Option<super::ShellsEnded>>,
     /// The log said once that the service does not say its input bound.
     unsaid_bound: std::sync::atomic::AtomicBool,
@@ -225,7 +229,7 @@ mod process_dir_tests {
 }
 
 /// The name the daemon holds terminal `id` under, wherever it was started:
-/// the phone never owns a terminal (DL-645 item 1).
+/// the phone never owns a terminal.
 pub(crate) fn session_name(id: u32) -> String {
     hylla_sessions::terminals::session_name(id)
 }
@@ -297,7 +301,7 @@ fn booted_at() -> Option<std::time::SystemTime> {
 /// The terminal number in a name this app gives, or one an older build gave
 /// a terminal a phone started; `None` for any other name. Whatever a launch
 /// finds in the daemon is a desktop terminal, usable from the desktop and any
-/// paired phone (DL-653 item 1).
+/// paired phone.
 pub(crate) fn parse_name(name: &str) -> Option<u32> {
     hylla_sessions::terminals::id_of(name)
 }
@@ -612,7 +616,7 @@ impl Link {
 
     /// Ends `name` in the daemon without attaching to it: its shell is hung
     /// up, and whatever is still running in its session after the declared
-    /// `close_grace_ms` is killed (DL-429). A daemon that is not running, or
+    /// `close_grace_ms` is killed. A daemon that is not running, or
     /// that no longer holds the session, has nothing left to end, so neither
     /// starts a daemon nor fails.
     pub(crate) fn dismiss(&self, name: &str) -> Result<(), String> {
@@ -638,7 +642,7 @@ impl Link {
     }
 
     /// Keeps who has control of `name` with the session, so it outlives this
-    /// app and every link (DL-660). False when the daemon holds no such
+    /// app and every link. False when the daemon holds no such
     /// session.
     pub(crate) fn set_owner(
         &self,
@@ -808,6 +812,14 @@ impl Link {
                     self.program.display()
                 )
             })?;
+        #[cfg(all(feature = "wdio", target_os = "macos"))]
+        if std::env::var_os(quit_spawn::ENABLE).as_deref() == Some(std::ffi::OsStr::new("1")) {
+            if let Err(error) =
+                quit_spawn::record(&child, self.socket.parent().expect("socket directory"))
+            {
+                log::error!("quit fixture cannot bind the daemon at launch: {error}");
+            }
+        }
         log::info!(
             "terminal sessions: started daemon pid {} on {}",
             child.id(),

@@ -802,12 +802,14 @@ async fn seed_and_capture_donor(
     // fix exists that their edit is holding back.
     let workflow = hylla_workflow::seed_shipped_defaults(settings).await?;
     let routes = settings.seed_default_agent_routes().await?;
+    let agent_types = settings.seed_default_agent_types().await?;
     let ingest = settings.seed_default_ingest_declarations().await?;
     let kept_edits = workflow
         .composites_newer_shipped
         .iter()
         .map(|name| hylla_settings::shipped_row_id(hylla_settings::COMPOSITE_SEED_SET, name))
         .chain(routes.edited_kept)
+        .chain(agent_types.edited_kept)
         .chain(ingest.edited_kept)
         .collect();
     settings.seed_default_phone_link().await?;

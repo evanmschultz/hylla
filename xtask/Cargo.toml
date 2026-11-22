@@ -51,8 +51,9 @@ hylla-config = { path = "../crates/hylla-config" }
 rusqlite.workspace = true
 
 # WHY: the mutant watchdog's footprints and pid walks are macOS-only libc
-# syscalls (`proc_listchildpids` is our own libSystem declaration); the same
-# exact pin as hylla-work, hylla-harness and hylla-sessions.
+# syscalls (`proc_listchildpids` is our own libSystem declaration), and so are
+# heavy-run's process table reads; the same exact pin as hylla-work,
+# hylla-harness and hylla-sessions.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "=0.2.186"
 

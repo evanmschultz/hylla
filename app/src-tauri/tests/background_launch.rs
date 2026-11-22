@@ -954,6 +954,20 @@ impl Drop for Sleepers {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn exit_probe_distinguishes_a_live_child_from_its_reaped_instance() {
+    use background::{instance_present, token_of};
+    let mut kids = Sleepers::start(2);
+    let ended = token_of(kids.pid(0)).expect("first child's birth token");
+    let live = token_of(kids.pid(1)).expect("second child's birth token");
+    assert!(instance_present(&ended).expect("before exit"));
+    kids.0[0].kill().expect("stop owned unreaped child");
+    kids.0[0].wait().expect("reap owned child");
+    assert!(!instance_present(&ended).expect("after exit"));
+    assert!(instance_present(&live).expect("other child remains"));
+}
+
 /// The kernel delivers a signal through a token only to the very instance it
 /// names. Every end the launcher sends rests on this; a macOS that changes it
 /// fails here first. Catches: a token read wrongly (another field as the pid

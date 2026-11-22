@@ -12,7 +12,7 @@
 //!   [`EventEmitter`] over the append-only settings.db log.
 //! - [`board`] — the versioned PURE kanban fold ([`Board`]) of events → columns.
 //!
-//! Sandboxed JS hooks (SPEC INV-210 — capability-scoped, guardrails set at
+//! Sandboxed JS hooks (capability-scoped, guardrails set at
 //! construction):
 //! - [`hooks`] — the rquickjs/quickjs-ng [`HookRuntime`] with all four guardrails
 //!   (memory/stack/interrupt-ops+deadline/gc), an injected `hylla` ops-only
@@ -23,7 +23,7 @@
 //! - [`engine`] — the [`Engine`] driving a pinned def by readiness with bounded
 //!   concurrency (`JoinSet` + `Semaphore`), retries, a durable resume [`StepCache`]
 //!   keyed `(run_id, step_key, input_hash)`, cancel-as-tree-kill, and the single
-//!   [`AgentSpawner`] seam (SPEC INV-200 — agents spawn through the harness
+//!   [`AgentSpawner`] seam (agents spawn through the harness
 //!   runner) pinning branch+snapshot onto each [`AgentSpawnRequest`] it builds.
 //!
 //! End-of-workflow audit:
@@ -90,7 +90,7 @@ pub use defaults::{
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Driven, Engine,
     EngineError, RetryPolicy, RunReport, RunSpec, RunStart, RunStatus, SpawnAuthority, StepCache,
-    StepResult, SuspendedGate,
+    StepResult, SuspendedGate, refuse_unknown_end,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,

@@ -257,8 +257,9 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         pat: Pat::File("AGENTS.md"),
-        effects: &[Prose],
-        why: "governance prose",
+        effects: &[T(Tier::Lint)],
+        why: "it holds the shared rules between its marker lines, which lint's constitution check \
+              compares with the rules file",
     },
     Rule {
         pat: Pat::File("CONTRIBUTING.md"),
@@ -684,7 +685,6 @@ pub const READS: &[(&str, &str)] = &[
     // The shipped-command lock checks recovery registration in both hosts.
     ("app/src-tauri/", "mobile/src-tauri/src/lib.rs"),
     ("app/src-tauri/", "app/src/lib/appStore.ts"),
-    ("app/src-tauri/", "app/src/app/hooks/useAppCloseGuard.ts"),
     ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
     (
         "app/src-tauri/",
@@ -2628,7 +2628,6 @@ mod tests {
                 "docs/BOARD_SETUP.md",
                 "fixtures/keys/hylla-fixture-docs.md",
                 "CLAUDE.md",
-                "AGENTS.md",
                 "PLANNING.md",
                 "graphify-out/graph.json",
             ],
@@ -4299,10 +4298,15 @@ GATE_FAILURES=''
 
     /// A constitution edit is data only lint's `constitution check` reads. As an unknown path it
     /// would run every tier, so a red anywhere in main's code or locks would block a JSON-only lane.
+    /// AGENTS.md holds the shared rules that check compares, so an edit of it alone reaches lint too.
     #[test]
     fn a_constitution_document_runs_lint_not_every_tier() {
         let pkgs = real();
-        for f in ["constitutions/hylla.json", "constitutions/other.json"] {
+        for f in [
+            "constitutions/hylla.json",
+            "constitutions/other.json",
+            "AGENTS.md",
+        ] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
