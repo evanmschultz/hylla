@@ -21,7 +21,8 @@
 //! carries that line is freed; a lock whose line is already gone is recorded free; a replacement
 //! lock is never touched, and no process is ever signalled. Every other held claim of such a run
 //! (an unknown claim, an uncertain end, proof that contradicts the record) is refused with its
-//! exact reason and changes nothing. There is no force. A reconcile cut off between freeing the
+//! exact reason and changes nothing; for a claim with no proof at all, that reason names the
+//! attested form below. There is no force. A reconcile cut off between freeing the
 //! lock and recording it is finished by the next one, which finds the line gone. Every attempt
 //! audits its intent, its evidence and its outcome.
 //!
@@ -43,17 +44,28 @@
 //!
 //! A run that ended with its slot kept because its group still had members (`group-live`),
 //! because a cancel left it so (`cancelled`), or both (`cancelled; group-live`), with its pid,
-//! group and start time recorded, is freed by a reconcile on its group's proof: its group lists empty and no process has that pid
-//! with that start time. Its output file is not probed. It has no attested form.
+//! group and start time recorded, is freed by a reconcile on its group's proof: its group lists
+//! empty and no process has that pid with that start time. Its output file is not probed. It has no attested form.
 //!
 //! The scheduler frees the runs these plain proofs cover on its own, on each tick, through the
 //! same check and the same free (`super::leftovers`). `held` says, while it does, whether the
 //! tick frees a run or only a command here does.
 //!
-//! Any other held run with no surviving proof stays held: a gone or reused pid, an empty group
-//! scan or a matching lock line does not show that its work ended. This console offers no clear
-//! for it, and no cold recovery is described here, because the service cannot itself establish a
-//! new execution boundary.
+//! Any other ended run kept with no proof that its work ended (an uncertain end or start, a
+//! dropped completion, a failed admission whose take may have left a lock) is never freed by the
+//! tick or the plain form: a gone or reused pid, an empty group scan or a matching lock line does
+//! not show that its work ended. `reconcile <run id> attest` frees it on the operator's word,
+//! audited as attested with the held reason it overrides and the readings taken. The word stands in
+//! only for the missing proof: the form refuses while a process has the recorded pid with its
+//! recorded start time, or while the recorded group lists members, since a kill by hand comes
+//! first. A group whose leader was the run's child, and whose leader's pid now has another start
+//! time, is the new process's group: the kernel gives no new process a pid that still numbers a
+//! live group, so the run's group ended, and the members listed now are not the run's. A pid that
+//! cannot be read, or a group that cannot be read whole, still refuses. It releases only a lock that still carries the run's recorded line. When the record
+//! names no line, the slot locks are searched for one in the run's holder form, and none found
+//! frees only the record; a lock folder with no holder file stops the search, and once a person
+//! removed that folder the same command frees the record. An operator job's run is not freed
+//! here, since `clear-job` owns its hold.
 //!
 //! An operator job ([`crate::heavy_queue::operator_job`]) holds admission with no slot, so
 //! `held` lists it first, with its form, and two commands reach it, each confirmed by typing the
@@ -84,6 +96,18 @@ pub(super) const OUTPUT_HELD: &str = "a process outside the run's group still ho
 /// What the audit says of a lock freed on the operator's word.
 const ATTESTED: &str =
     "the operator attested that no process of the run remains; this is not evidence";
+/// Why a reconcile refuses a recorded lock line that is not in the run's holder form.
+const NOT_HOLDER_LINE: &str = "the recorded lock line is not this run's holder line, so it may be \
+                               another run's lock; no command here frees it; check the slot locks \
+                               by hand";
+/// What an attested reconcile of an ended run says must come before it while a process of the run
+/// may still run.
+const KILL_FIRST: &str =
+    "the run has ended here, so stop-run no longer reaches it: a kill by hand comes first";
+/// Why a reconcile of an ended run whose record names a lock line but no slot refuses.
+const LINE_NO_SLOT: &str = "the run's record names a lock line but no slot, so its lock cannot be \
+                            told from a replacement; no command here frees it; check the slot \
+                            locks by hand";
 
 /// Whether `input` is a terminal. The console reads only a terminal, so a redirected or null
 /// input never drives it.
@@ -410,6 +434,17 @@ impl Shared {
                 };
                 lines.push(tick);
             }
+            if proofless(meta) && !self.operator_run(&inner, meta) {
+                lines.push(match assess(self, &inner, meta, true) {
+                    Ok(_) => format!(
+                        "  frees it: reconcile {id} attest, on your word, only after you checked \
+                         by hand that none of the run's processes remain"
+                    ),
+                    Err(why) => {
+                        format!("  frees it: no command now: reconcile {id} attest refuses: {why}")
+                    }
+                });
+            }
             if meta.interrupted.is_some() && !self.operator_run(&inner, meta) {
                 lines.push(format!("  restart: {}", self.child_reading(meta)));
                 if matches!(meta.interrupted, Some(State::Spawning | State::Running)) {
@@ -508,7 +543,8 @@ impl Shared {
     }
 
     /// Frees run `id`'s held lock on its recorded proof, or, when `attest`, on the operator's word
-    /// for a run a restart found live, or says exactly why not, as the console asks.
+    /// for a run a restart found live or an ended run no recorded proof covers, or says exactly why
+    /// not, as the console asks.
     pub(crate) fn reconcile(&self, id: RunId, attest: bool) -> Reconciled {
         self.reconcile_by(id, attest, Actor::Console)
     }
@@ -762,8 +798,25 @@ pub(super) fn group_kept(held: Option<&str>) -> bool {
     }
 }
 
+/// Whether ended run `meta`'s claim has the group's plain proof to rest on: it was kept for its
+/// group, with its child, group, start time, slot and lock line recorded, and no other proof.
+fn group_proof_applies(meta: &Meta) -> bool {
+    meta.evidence.is_none()
+        && group_kept(meta.held.as_deref())
+        && spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
+        && meta.slot.is_some()
+        && meta.lock_line.is_some()
+}
+
+/// Whether `meta` is a run that ended under this service with its slot kept and no recorded proof
+/// a plain reconcile reads, so only the attested form frees it.
+fn proofless(meta: &Meta) -> bool {
+    meta.interrupted.is_none() && meta.evidence.is_none() && !group_proof_applies(meta)
+}
+
 /// The exact lock a reconcile may free and the proof it rests on, or why the run's claim must stay
-/// held. `attest` asks for the attested form, which only a run a restart found live has.
+/// held. `attest` asks for the attested form: of a run a restart found live, or of an ended run
+/// no recorded proof covers.
 pub(super) fn assess(
     shared: &Shared,
     inner: &Inner,
@@ -786,11 +839,7 @@ pub(super) fn assess(
         return assess_restarted(shared, inner, meta, was, attest);
     }
     if attest {
-        return Err(format!(
-            "the attest form frees only a run a restart found live; type reconcile {} to free \
-             this one on its recorded proof",
-            meta.id
-        ));
+        return assess_attested(shared, inner, meta);
     }
     if meta.evidence.is_none()
         && group_kept(meta.held.as_deref())
@@ -808,9 +857,20 @@ pub(super) fn assess(
         return group_ended(shared, meta, (slot, line), &child, None);
     }
     let Some(evidence) = meta.evidence.clone() else {
+        let way_out = if shared.operator_run(inner, meta) {
+            String::new()
+        } else if let Some(why) = attest_bar(meta) {
+            format!("; reconcile {} attest refuses too: {why}", meta.id)
+        } else {
+            format!(
+                "; once you checked by hand that none of the run's processes remain, type \
+                 reconcile {} attest to free it on your word",
+                meta.id
+            )
+        };
         return Err(format!(
             "no proof is recorded that the runner was never invoked, that its spawn was not \
-             attempted or that it completed; the slot is held because: {}",
+             attempted or that it completed; the slot is held because: {}{way_out}",
             meta.held.as_deref().unwrap_or(NOT_RECORDED_FREE)
         ));
     };
@@ -897,11 +957,7 @@ fn assess_restarted(
     if let Some(line) = &meta.lock_line
         && !crate::heavy_run::is_holder_line_of(line, &holder)
     {
-        return Err(
-            "the recorded lock line is not this run's holder line, so it may be another run's \
-             lock; no command here frees it; check the slot locks by hand"
-                .to_string(),
-        );
+        return Err(NOT_HOLDER_LINE.to_string());
     }
     if was == State::Admitting {
         return assess_never_spawned(shared, meta, &holder);
@@ -959,6 +1015,151 @@ fn assess_restarted(
     )
 }
 
+/// The lock of ended run `meta`, kept with no recorded proof, that the attested form frees on the
+/// operator's word, with the readings it took, or why not. The word stands in only for the
+/// missing proof, so a reading that contradicts it refuses: the recorded child still has its pid
+/// with its start time, or the recorded group lists members. Only a lock that carries the run's
+/// recorded line is released. When the record names no line, the slot locks are searched for one
+/// in the run's holder form, and none found frees only the record.
+fn assess_attested(
+    shared: &Shared,
+    inner: &Inner,
+    meta: &Meta,
+) -> std::result::Result<Plan, String> {
+    let id = meta.id;
+    if meta.evidence.is_some() || group_proof_applies(meta) {
+        return Err(format!(
+            "the attest form frees only a claim no recorded proof covers; type reconcile {id} to \
+             free this one on its recorded proof"
+        ));
+    }
+    if shared.operator_run(inner, meta) {
+        return Err(format!(
+            "it is an operator job's run, so clear-job {id} owns its hold"
+        ));
+    }
+    if let Some(why) = attest_bar(meta) {
+        return Err(why.to_string());
+    }
+    let holder = id.lock_holder(&meta.holder);
+    let pid_start_now = attested_child_gone(shared, meta)?;
+    let group_reused =
+        meta.child_pid.is_some() && meta.child_pid == meta.pgid && pid_start_now.is_some();
+    let group_empty = attested_group_empty(shared, meta, group_reused)?;
+    let (lock, searched) = match (&meta.slot, &meta.lock_line) {
+        (Some(slot), Some(line)) => (Some((slot.clone(), line.clone())), false),
+        _ => match search_own_line(shared, &holder) {
+            Ok(found) => (found, true),
+            Err(e) => {
+                return Err(format!(
+                    "the run's record names no lock line, and the slot locks cannot be searched \
+                     for one in its holder form: {e}; if a lock folder named there stands with no \
+                     holder file, remove that folder by hand once you checked that no run is \
+                     taking it, then type reconcile {id} attest again, which then frees the \
+                     record; otherwise type it again once the locks can be read"
+                ));
+            }
+        },
+    };
+    let output_free = spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
+        .then(|| {
+            shared
+                .processes
+                .output_free(&inner.store.output_path(id))
+                .ok()
+        })
+        .flatten();
+    Ok(Plan {
+        lock,
+        evidence: json!({
+            "kind": "attested",
+            "attested": ATTESTED,
+            "overrode": meta.held.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
+            "child_pid": meta.child_pid,
+            "pgid": meta.pgid,
+            "child_start_time": meta.child_start_time,
+            "pid_start_now": pid_start_now,
+            "group_empty": group_empty,
+            "group_reused": group_reused,
+            "output_free": output_free,
+            "searched": searched,
+        }),
+        attested: true,
+    })
+}
+
+/// The start time the process table gives the pid of ended run `meta`'s recorded child now, or
+/// why the attested form must refuse: that pid still has the recorded start time, so the child
+/// still runs, or the pid cannot be read. `None` when no child is recorded or its pid is gone.
+fn attested_child_gone(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u64>, String> {
+    let id = meta.id;
+    match (meta.child_pid, meta.child_start_time) {
+        (Some(pid), Some(start)) if pid > 1 => match shared.processes.start_time(pid) {
+            Ok(Some(now)) if now == start => Err(format!(
+                "the run's child, pid {pid} with its recorded start time, still runs; \
+                 {KILL_FIRST}, then type reconcile {id} attest again"
+            )),
+            Ok(now) => Ok(now),
+            Err(errno) => Err(format!(
+                "pid {pid} cannot be read (errno {errno}), so the run's child may still run; \
+                 type reconcile {id} attest again later"
+            )),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Whether the recorded group of ended run `meta` lists empty now, or why the attested form must
+/// refuse: it still lists members, or it cannot be read whole. `None` when no group is recorded.
+/// `reused` says the group's leader was the run's child and its pid now has another start time,
+/// so the members listed now are of the new process's group, not the run's.
+fn attested_group_empty(
+    shared: &Shared,
+    meta: &Meta,
+    reused: bool,
+) -> std::result::Result<Option<bool>, String> {
+    let id = meta.id;
+    let Some(pgid) = meta.pgid.filter(|pgid| *pgid > 1) else {
+        return Ok(None);
+    };
+    match shared.processes.group_is_empty(pgid) {
+        Some(true) => Ok(Some(true)),
+        Some(false) if reused => Ok(Some(false)),
+        Some(false) => Err(format!(
+            "process group {pgid} still lists members, so some of the run's work may still run; \
+             {KILL_FIRST}, then type reconcile {id} attest again"
+        )),
+        None => Err(format!(
+            "process group {pgid} cannot be read whole, so some of the run's work may still run; \
+             type reconcile {id} attest again later"
+        )),
+    }
+}
+
+/// Why the attested form can never free ended run `meta`'s claim, whatever is read later: its
+/// recorded lock line is not in its holder form, or the record names a line but no slot.
+fn attest_bar(meta: &Meta) -> Option<&'static str> {
+    let holder = meta.id.lock_holder(&meta.holder);
+    match (&meta.slot, &meta.lock_line) {
+        (_, Some(line)) if !crate::heavy_run::is_holder_line_of(line, &holder) => {
+            Some(NOT_HOLDER_LINE)
+        }
+        (None, Some(_)) => Some(LINE_NO_SLOT),
+        _ => None,
+    }
+}
+
+/// The slot lock whose line is in the holder form `holder`, found by a search of every slot
+/// lock, or none; or why the search could not read every lock.
+fn search_own_line(
+    shared: &Shared,
+    holder: &str,
+) -> std::result::Result<Option<(PathBuf, String)>, String> {
+    let owns = |line: &str| crate::heavy_run::is_holder_line_of(line, holder);
+    panic::catch_unwind(AssertUnwindSafe(|| shared.slots.find_line(&owns)))
+        .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()))
+}
+
 /// The start time the process table gives the pid of run `meta`'s recorded child now, or why a
 /// reconcile must refuse: that pid still has the recorded start time, so the child lives, or the
 /// pid cannot be read. A pid with another start time is another process.
@@ -983,8 +1184,8 @@ fn child_start_now(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u
 /// The plain proof that run `meta`'s recorded `child` is gone, read now: no process has its pid
 /// with its start time (already read into `child`), and its group lists empty. `lock` is the
 /// run's exact slot and lock line. `restart` is the live state a restart found the run in, with
-/// the run's output file; only such a run has the attested form, so only its refusals name that
-/// form, and only its proof also needs no process to hold that file.
+/// the run's output file. A run kept for its group has no attested form, so only a restart-left
+/// run's refusals here name that form, and only its proof also needs no process to hold that file.
 fn group_ended(
     shared: &Shared,
     meta: &Meta,
@@ -1098,21 +1299,16 @@ fn assess_never_spawned(
     let id = meta.id;
     let (lock, searched) = match (&meta.slot, &meta.lock_line) {
         (Some(slot), Some(line)) => (Some((slot.clone(), line.clone())), false),
-        (_, None) => {
-            let owns = |line: &str| crate::heavy_run::is_holder_line_of(line, holder);
-            let found = panic::catch_unwind(AssertUnwindSafe(|| shared.slots.find_line(&owns)))
-                .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()));
-            match found {
-                Ok(found) => (found, true),
-                Err(e) => {
-                    return Err(format!(
-                        "a restart found the run admitting before its lock line was recorded, \
-                         and the slot locks cannot be searched for its line: {e}; type \
-                         reconcile {id} again once they can be read"
-                    ));
-                }
+        (_, None) => match search_own_line(shared, holder) {
+            Ok(found) => (found, true),
+            Err(e) => {
+                return Err(format!(
+                    "a restart found the run admitting before its lock line was recorded, and \
+                     the slot locks cannot be searched for its line: {e}; type reconcile {id} \
+                     again once they can be read"
+                ));
             }
-        }
+        },
         (None, Some(_)) => {
             return Err(
                 "a restart found the run admitting, and its record names a lock line but no \

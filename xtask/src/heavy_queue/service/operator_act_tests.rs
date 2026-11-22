@@ -5,7 +5,8 @@
 //! queued run; its SIGKILL is audited in one `run-kill` line with the operator's name and reason,
 //! and a run a restart left gets nothing from it; `reconcile` frees a run a restart left only
 //! where the console would, refusing with the console's own text, and `reconcile-attest` frees
-//! one whose spawn was never recorded;
+//! one whose spawn was never recorded, or one that ended kept with no recorded proof, and refuses
+//! a holder that is not an operator;
 //! `clear-job` cancels a job that waits to start, and `clear-job-attest` lifts a hold no evidence
 //! can lift; `stop-job` sends a running job its one SIGTERM. Each act that changed something
 //! writes its intent line with the whole reason, the operator, the session and the peer, and is
@@ -20,6 +21,7 @@ use super::operator_job_tests::{
 };
 use super::reconcile_tests::{OTHER, console, reconcile, take_line};
 use super::*;
+use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::operator_job::{JOB_CLEARED_BY_OPERATOR, STOPPED_BY_OPERATOR};
 use crate::heavy_queue::protocol::OperatorAction;
 
@@ -455,6 +457,49 @@ fn reconcile_attest_frees_a_run_whose_spawn_was_never_recorded_only_in_its_own_f
     assert_eq!(releases(&h), vec![a_line]);
     let attested = audit_lines(&h, "reconcile-intent");
     assert_eq!(attested.last().unwrap()["attest"], true);
+    operator_intents(&h, "reconcile", a, 2);
+    noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
+}
+
+#[test]
+fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder() {
+    let h = harness(gated, false);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let a_line = take_line(&h, 0);
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    h.runner.finish_held(a, fixture::NO_EOF);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+
+    // A holder that is not an operator hears the one fixed text, and nothing is read.
+    assert_eq!(
+        refused(act_as(&h, "ada", OperatorAction::ReconcileAttest, a, WHY)),
+        OPERATOR_ONLY
+    );
+    assert!(audit_lines(&h, "reconcile-intent").is_empty());
+    let why = refused(act(&h, OperatorAction::Reconcile, a));
+    assert!(why.contains("no proof is recorded"), "{why}");
+    assert!(why.contains(&format!("reconcile {a} attest")), "{why}");
+    assert!(releases(&h).is_empty());
+
+    let text = acted(act(&h, OperatorAction::ReconcileAttest, a));
+    assert_eq!(
+        text,
+        format!("{a}: released its lock and recorded it free on your word")
+    );
+    assert_eq!(releases(&h), vec![a_line]);
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let outcome = audit_lines(&h, "reconcile-outcome").pop().unwrap();
+    assert_eq!(outcome["attested"], true, "{outcome}");
+    let evidence = audit_lines(&h, "reconcile-evidence").pop().unwrap();
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert_eq!(
+        evidence["evidence"]["overrode"],
+        fixture::NO_EOF,
+        "{evidence}"
+    );
     operator_intents(&h, "reconcile", a, 2);
     noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
 }

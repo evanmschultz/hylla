@@ -5,7 +5,8 @@
 //!
 //! Each act runs the console's command of the same name through the same function and the same
 //! checks, so no act frees a slot, lifts a hold or sends a signal the console would not:
-//! `reconcile` and `reconcile-attest` ([`Shared::reconcile_by`]), `clear-job` and
+//! `reconcile` and `reconcile-attest` ([`Shared::reconcile_by`]; the attested form frees a run a
+//! restart found live, or an ended run whose kept slot no recorded proof covers), `clear-job` and
 //! `clear-job-attest` ([`Shared::clear_job_by`]), and `stop-job` ([`Shared::stop_job_by`]).
 //! Two acts have no console command. `cancel-run` ends a queued ordinary run of any holder
 //! cancelled, as its submitter's own cancel does: it has no process, so nothing is signalled.
@@ -272,7 +273,8 @@ impl Shared {
                 )),
                 _ if state.is_finished() => Some(format!(
                     "run {id} has ended {state}, so nothing of it is stopped; reconcile {id} frees \
-                     a slot it keeps, on its proof"
+                     a slot it keeps, on its proof, and reconcile-attest {id}, on your word, one \
+                     no recorded proof covers"
                 )),
                 _ => Some(format!(
                     "run {id} is {state}, and its runner does not hold it yet; stop-run {id} again \
