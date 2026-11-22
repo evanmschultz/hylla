@@ -1,4 +1,4 @@
-//! Live isolation acceptance (INV-200) — env-gated REAL
+//! Live isolation acceptance — env-gated REAL
 //! external-harness spawns proving zero parent-config inheritance.
 //!
 //! These tests spawn the ACTUAL installed `claude` / `codex` / `omp` binaries, and
@@ -235,7 +235,7 @@ fn read_transcript(run: &SeededRunDir) -> String {
 }
 
 /// Offline replay of a claude `--output-format stream-json` transcript to recover
-/// the `system/init` loaded-MCP-server set — INV-200's isolation-verification
+/// the `system/init` loaded-MCP-server set — the isolation-verification
 /// input (the live engine's [`hylla_harness::RunOutcome`] does not surface it).
 fn claude_loaded_servers(transcript: &str) -> Vec<String> {
     let mut p = ClaudeJsonParser::default();
@@ -353,8 +353,8 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
 /// used as the explicit [`SpawnCredentials::Subscription`] source. `None` ⇒ no
 /// subscription material on this host (⇒ UNKNOWN).
 ///
-/// This is the dev's OWN ChatGPT subscription on the dev's OWN machine (SPEC
-/// §14.1: caller-supplied `auth.json` path IS the W9-B contract). Copying to a
+/// This is the dev's OWN ChatGPT subscription on the dev's OWN machine (the
+/// caller-supplied `auth.json` path IS the W9-B contract). Copying to a
 /// temp source keeps the real credential file untouched by the run.
 fn host_codex_subscription_source() -> Option<(tempfile::TempDir, Utf8PathBuf)> {
     let real_home = std::env::var("HOME").ok()?;
@@ -492,15 +492,15 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
 }
 
 // ---------------------------------------------------------------------------
-// (f) codex MCP-exec CONFIG-WIRING + isolation (DL-83 gate 1 + 3 + 4): a
+// (f) codex MCP-exec CONFIG-WIRING + isolation: a
 //     lagom-gated codex spawn seeds the per-server
 //     `default_tools_approval_mode="auto"` + `startup_timeout_sec` keys into the
 //     REAL config.toml, reaches a terminal disposition on the real spawn-engine
 //     path with NO #24135 auto-cancel regression, and its subscription auth.json
 //     is REAPED with the run tree. NOTE: this smoke attempts no MCP tool call
 //     (upstream = `sh -c exit 0`; codex lazy-loads tools via un-prompted
-//     `tool_search`, DL-83 gate 2) — the auto-permit key's behavioral EFFECT is
-//     proven by the out-of-band DL-83 manual repro, not by this test.
+//     `tool_search`) — the auto-permit key's behavioral EFFECT is
+//     proven by an out-of-band manual repro, not by this test.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -527,7 +527,7 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
     // gate seam + auto-permit CONFIG wiring end-to-end through the real spawn
     // engine, not a live upstream tool corpus (a full forced-tool_search dispatch
     // needs a real `hylla serve` upstream + tool_search prompting, a caller/skill
-    // concern per DL-83 gate 2, out of this adapter's scope).
+    // concern, out of this adapter's scope).
     let base: Policy = serde_json::from_value(serde_json::json!({
         "default_presence": "keep"
     }))
@@ -571,16 +571,16 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
         .expect("prepare codex gated");
     write_seed_files(&prep);
 
-    // DL-83 gate 1+3 wiring reaches the REAL seeded config.toml (deterministic).
+    // The auto-permit and cold-start wiring reaches the REAL seeded config.toml (deterministic).
     let generated = fs::read_to_string(run.codex_home().join("config.toml").as_std_path())
         .expect("generated codex config.toml present");
     assert!(
         generated.contains("default_tools_approval_mode = \"auto\""),
-        "gated codex config missing MCP tool-exec auto-permit (DL-83 gate 1):\n{generated}"
+        "gated codex config missing MCP tool-exec auto-permit:\n{generated}"
     );
     assert!(
         generated.contains("startup_timeout_sec = 30"),
-        "gated codex config missing MCP cold-start budget (DL-83 gate 3):\n{generated}"
+        "gated codex config missing MCP cold-start budget:\n{generated}"
     );
 
     let isolated_auth = run.codex_home().join("auth.json");
@@ -604,14 +604,14 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
         transcript.contains("thread.started"),
         "codex never opened a session under the isolated CODEX_HOME; transcript:\n{transcript}"
     );
-    // DL-83 gate 1 NON-REGRESSION guard (NOT a behavioral falsifier — see below).
+    // Auto-permit NON-REGRESSION guard (NOT a behavioral falsifier — see below).
     // This smoke's upstream is `sh -c exit 0` and codex 0.144.6 lazy-loads MCP
-    // tools via `tool_search` WITHOUT being prompted (DL-83 gate 2, a caller/skill
+    // tools via `tool_search` WITHOUT being prompted (a caller/skill
     // concern), so NO MCP tool call is attempted here — the auto-cancel signature
     // cannot appear regardless of the key, i.e. this assertion cannot fail for the
     // reason the message states and does NOT prove the auto-permit key's EFFECT.
     // The behavioral proof that `default_tools_approval_mode="auto"` unblocks
-    // MCP execution under `exec` lives in the OUT-OF-BAND DL-83 manual repro
+    // MCP execution under `exec` lives in the OUT-OF-BAND manual repro
     // (2026-07-20), exercised by no test in this suite. What IS locked here: the
     // config-wiring (asserted above against the real seeded config.toml) plus the
     // absence of any auto-cancel regression along the real spawn-engine path.
@@ -629,12 +629,12 @@ async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
         outcome.status
     );
 
-    // DL-83 gate 4: explicit GC reaps the isolated subscription auth.json with the
+    // Explicit GC reaps the isolated subscription auth.json with the
     // whole run tree — the spawn-time secret never outlives the run.
     run.gc().await.expect("gc run tree");
     assert!(
         !isolated_auth.as_std_path().exists(),
-        "isolated subscription auth.json survived RunDir GC (DL-83 gate 4 reap failed)"
+        "isolated subscription auth.json survived RunDir GC (the reap failed)"
     );
 }
 
