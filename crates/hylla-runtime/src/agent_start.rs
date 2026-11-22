@@ -1,7 +1,7 @@
 //! Agent start: one agent program started headless for one prompt, recorded while it lives, and
 //! recorded as ended once its process is gone.
 //!
-//! This is no provenance check. [`start_agent`] takes a route and a request that an existing
+//! This is no provenance check. `start_agent` takes a route and a request that an existing
 //! workflow path built. It mints no authority, and it never falls back to driving the engine
 //! directly. A production entry stays blocked until it can establish a workflow's authority.
 //!
