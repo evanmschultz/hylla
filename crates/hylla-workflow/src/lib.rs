@@ -164,7 +164,7 @@ pub enum WorkflowPersistError {
         definition: String,
     },
     /// A stored DECLARATION referenced a composite that could not be resolved
-    /// into the five executable primitives (unknown name, unbound parameter,
+    /// into the executable node kinds (unknown name, unbound parameter,
     /// malformed reference, unusable stored row). Nothing runs — the refusal
     /// names the composite. Transparent: the composite's own text is already the
     /// headline, and a prefix would only push it further from the reader.
@@ -675,6 +675,58 @@ mod tests {
                 assert!(message.contains(&named), "{named:?} missing: {message}");
             }
         }
+    }
+
+    /// A stored current-version row holding a kind this build does not know is
+    /// refused LOUDLY on both read paths, naming the unknown tag: never a skipped
+    /// step, never a step read as another kind. The version gate passes it (the row
+    /// is at the current version), so the decode refusal is what the reader sees.
+    #[tokio::test]
+    async fn a_stored_row_with_an_unknown_kind_is_refused_naming_it() {
+        const LATER: &str = "agent_of_some_later_kind";
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let body = json!({
+            "id": "wf-later",
+            "name": "n",
+            "schema_version": DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    {"kind": "agent", "id": "a", "agent_type": "enrichment",
+                     "prompt": {"group": "g", "node_type": "enrichment", "action": "act"}},
+                    {"kind": LATER, "id": "b", "agent_type": "builder"}
+                ],
+                "edges": []
+            }
+        });
+        db.workflow_upsert("wf-later", "n", DEFINITION_SCHEMA_VERSION, &body)
+            .await
+            .expect("raw upsert of a row a later build wrote");
+
+        let plain = WorkflowDefinition::load(&db, "wf-later").await.unwrap_err();
+        let WorkflowPersistError::Json(source) = &plain else {
+            panic!("expected a decode refusal, got {plain:?}");
+        };
+        assert!(
+            source
+                .to_string()
+                .contains(&format!("unknown variant `{LATER}`")),
+            "{source}"
+        );
+
+        let stored = WorkflowDefinition::load_stored(&db, "wf-later")
+            .await
+            .unwrap_err();
+        let WorkflowPersistError::CorruptDefinition { id, path, source } = &stored else {
+            panic!("expected a decode refusal naming the row, got {stored:?}");
+        };
+        assert_eq!(id, "wf-later");
+        assert_eq!(path, "/graph/nodes/1/kind");
+        assert!(
+            source
+                .to_string()
+                .contains(&format!("unknown variant `{LATER}`")),
+            "{source}"
+        );
     }
 
     /// AC8 (MINOR): a VALID def seeded under id X survives later REJECTED persists

@@ -18,7 +18,7 @@
 //!
 //! Every module below RESOLVES and ENFORCES a user declaration; none may embed one. No workflow,
 //! route, fusion, judge, hook, isolation policy, or failure taxonomy may be compiled in. `judge`
-//! and `fusion` are shipped DEFINITIONS composed from the seven `hylla_workflow::def::Node`
+//! and `fusion` are shipped DEFINITIONS composed from the six `hylla_workflow::def::Node`
 //! variants — never primitives, never a match arm here. A missing or malformed declaration is a
 //! typed [`RuntimeError`] surfacing the real cause upward; never a default, never a fallback.
 
@@ -381,10 +381,12 @@ pub mod run {
     /// Separate from [`run_admitted`] so the audit handle stops at the spawner.
     ///
     /// # Errors
-    /// [`RuntimeError::StepPrompt`] naming the step and key, [`RuntimeError::UnroutedStep`] naming
-    /// the step and kind, [`RuntimeError::MissingSpawnInputs`] naming the route,
-    /// [`RuntimeError::Config`] naming an unset credential variable, [`RuntimeError::Settings`],
-    /// and whatever lowering a route refuses.
+    /// [`RuntimeError::AgentOfTypeNotStartable`] naming an `agent_of_type` step, which nothing
+    /// starts yet, [`RuntimeError::StepPrompt`] naming the step and key,
+    /// [`RuntimeError::UnroutedStep`] naming the step and kind,
+    /// [`RuntimeError::MissingSpawnInputs`] naming the route, [`RuntimeError::Config`] naming an
+    /// unset credential variable, [`RuntimeError::Settings`], and whatever lowering a route
+    /// refuses.
     pub async fn resolve_spawner(
         admitted: &AdmittedRun,
         composition: SpawnerComposition,
@@ -1927,6 +1929,20 @@ pub enum RuntimeError {
         /// Id of the first step, in declaration order, naming the kind.
         step: String,
         /// The agent kind nothing routes.
+        agent_type: String,
+    },
+    /// A step of kind `agent_of_type`: it names an agent type to start for one task, and
+    /// nothing starts one yet. Refused before the run, so no route is looked up under its agent
+    /// type and nothing is spawned. Carries the step id and the agent type — declaration
+    /// coordinates, not caller content.
+    #[error(
+        "step {step:?}: a step of kind agent_of_type (agent type {agent_type:?}) cannot be \
+         started yet"
+    )]
+    AgentOfTypeNotStartable {
+        /// Id of the first such step, in declaration order.
+        step: String,
+        /// The agent type the step names.
         agent_type: String,
     },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.
