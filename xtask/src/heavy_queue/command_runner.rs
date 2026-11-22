@@ -5,8 +5,9 @@
 //!
 //! [`Admitted::command`](super::request::Admitted::command) carries the program, its
 //! arguments, its working directory and its whole cleared environment. The runner adds stdin
-//! null, a process group of the run's own, and stdout and stderr on one pipe. A reader thread
-//! appends that pipe to the run's output file and keeps at most the runner's output cap
+//! null and stdout and stderr on one pipe, and spawns the child as the leader of a new session,
+//! and so of a new process group, with no controlling terminal. A reader thread appends that pipe
+//! to the run's output file, created owner-only (0o600), and keeps at most the runner's output cap
 //! ([`OUTPUT_MAX`] unless [`CommandRunner::with_output_max`] sets another): past it, the file
 //! gets one [`OUTPUT_CUT`] line, and the rest is read and dropped, so the child never blocks on a
 //! full pipe. No sandbox profile applies: the job runs as the service's user.
@@ -63,9 +64,10 @@
 //! `detached: true` (Playwright starts its browsers and its web server that way), coreutils
 //! `timeout`, a shell with job control on (`set -m`), a daemon that calls `setsid` and closes its
 //! output, and an app opened through launchd (`open`), which launchd starts outside the group.
-//! A run of such a tool is released on evidence that does not cover all its work. Whether such
-//! runs keep their slot, or start in a session of their own that is scanned, is a ruling still
-//! owed.
+//! A run of such a tool is released on evidence that does not cover all its work. Each run leads
+//! a session of its own, but nothing scans that session: the scan is still the process group.
+//! Whether such runs keep their slot, or are scanned and released by their session, is a ruling
+//! still owed.
 //!
 //! It is no defence against a hostile process of the same user either: such a process can leave
 //! the group, close its output, signal the job or trace it. A run whose exit watch or kqueue fails
@@ -80,7 +82,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -248,7 +250,8 @@ impl CommandRunner {
         let mut cmd = admitted.command();
         cmd.stdin(Stdio::null()).stdout(writer).stderr(err_writer);
         // A session of its own: the child leads a new process group, as the group scan needs,
-        // and has no controlling terminal, so it cannot open the terminal the service runs in.
+        // and has no controlling terminal, so /dev/tty and the job-control signals of the
+        // service's terminal do not reach it.
         // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else, so it is
         // sound between the fork and the exec.
         unsafe {
@@ -266,6 +269,7 @@ impl CommandRunner {
         let out = File::options()
             .create(true)
             .append(true)
+            .mode(0o600)
             .open(&output)
             .map_err(|e| format!("cannot open {}: {e}", output.display()))?;
         let (ended, output_end) = mpsc::channel();
@@ -942,15 +946,32 @@ mod tests {
     fn the_child_leads_a_session_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new();
-        let started = start(&runner, &dir, "sleep 1");
+        // Long enough to outlive any load: the cancel below ends it, so the child is alive and
+        // unreaped while its session is read.
+        let started = start(&runner, &dir, "sleep 12");
         started.result.as_ref().unwrap();
         let (pid, pgid, _) = started.spawned.lock().unwrap().unwrap();
         // SAFETY: `getsid` only reads the process table.
         let (session, ours) = unsafe { (libc::getsid(pid), libc::getsid(0)) };
+        runner.cancel(ID).unwrap();
         assert_eq!(session, pid, "the child leads its session");
         assert_eq!(pgid, pid, "and its group");
         assert_ne!(session, ours, "which is not the runner's session");
+        let (end, _) = started.end();
+        assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGTERM)));
+        finish(&runner, &started);
+    }
+
+    #[test]
+    fn a_new_output_file_is_owner_only() {
+        // This guards the mode only under a umask that lets group or other bits through.
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "exit 0");
+        started.result.as_ref().unwrap();
         assert_eq!(started.end(), (Final::Released(0), None));
+        let mode = fs::metadata(&started.output).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
         finish(&runner, &started);
     }
 

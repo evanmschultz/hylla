@@ -4,10 +4,11 @@
 //! allowed. Every path is absolute with no `..` part: a relative path would mean a different place
 //! to each reader, so it is refused, never resolved. No path lies in a `.cargo` or `.rustup`
 //! folder: those are a Cargo or rustup home, most often the operator's, whose binaries, proxies and
-//! config neither the service nor its jobs may use. The one exception is `fixture_rustc`, which may
+//! config neither the service nor its jobs may use. Two exceptions hold. `fixture_rustc` may
 //! name a binary inside one installed toolchain, `.rustup/toolchains/<name>/`: that compiler
 //! distribution is a read-only tool input, not personal state, and only its exact configured path
-//! is used.
+//! is used. Under `run_env = "operator"` the `cargo` program and the `PATH` folders may lie in
+//! a Cargo or rustup home, since such a run uses the operator's own.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
