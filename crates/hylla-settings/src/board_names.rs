@@ -11,11 +11,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-use crate::board_claim::{LockSeen, hold_names_changing, lock_names, lock_seen};
+use crate::board_claim::{LockSeen, NamesChanging, hold_names_changing};
 use crate::db::{Query as _, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::seed::{SeedRow, seed_set};
@@ -335,6 +336,23 @@ fn queue_in(tx: &Transaction) -> Result<Option<BoardQueue>, SettingsError> {
     Ok(Some(declared))
 }
 
+/// The refusal for a board sessions folder whose path no longer names the
+/// folder a change was admitted in, or that could not be opened at all.
+fn folder_unknown(dir: &Path, why: &dyn std::fmt::Display) -> SettingsError {
+    SettingsError::BoardNameOwnershipUnknown {
+        name: format!("every name in {}", dir.display()),
+        reason: format!(
+            "the board sessions folder {} cannot be trusted: {why}",
+            dir.display()
+        ),
+    }
+}
+
+/// Whether `path` is itself a symlink.
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// The names agents that are starting or living hold, read in `tx`.
 fn held_names_in(tx: &Transaction) -> Result<BTreeSet<String>, SettingsError> {
     tx.query("SELECT name FROM agent_records WHERE holds_name = 1", ())
@@ -394,9 +412,13 @@ impl SettingsDb {
     /// against the serves' locks in `sessions`, the board sessions folder. It
     /// holds the admission lock there from before that check until its
     /// commit, so no serve binds in between, and it reads the records in the
-    /// transaction that writes the row. A stored row that does not parse says
-    /// nothing of what any name meant, so its replacement is refused while
-    /// any name at all is held. A refused declaration writes nothing.
+    /// transaction that writes the row. The locks are read in the folder the
+    /// admission lock opened, and the change is refused unless `sessions`
+    /// still names that folder after the reads and again just before the
+    /// write; a symlink in its place is refused. A stored row that does not
+    /// parse says nothing of what any name meant, so its replacement is
+    /// refused while any name at all is held. A refused declaration writes
+    /// nothing.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardNames`],
@@ -425,16 +447,46 @@ impl SettingsDb {
         F: FnOnce() -> Fut,
         Fut: Future<Output = ()>,
     {
+        self.board_aliases_set_hooked(sessions, aliases, inside, || {})
+            .await
+    }
+
+    /// [`Self::board_aliases_set_with`], also running `before_write` inside
+    /// the write transaction just before the folder's last check, so a test
+    /// can change the folder there.
+    async fn board_aliases_set_hooked<F, Fut, W>(
+        &self,
+        sessions: &Path,
+        aliases: &BoardAliases,
+        inside: F,
+        before_write: W,
+    ) -> Result<(), SettingsError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = ()>,
+        W: FnOnce() + Send + 'static,
+    {
         aliases.check()?;
         let dir = sessions.to_path_buf();
-        let admitted = tokio::task::spawn_blocking(move || hold_names_changing(&dir))
-            .await
-            .map_err(|e| SettingsError::BoardNamesBusy {
-                reason: format!("the admission lock was not taken: {e}"),
-            })?
-            .map_err(|e| SettingsError::BoardNamesBusy {
-                reason: e.to_string(),
-            })?;
+        let joined = tokio::task::spawn_blocking(move || hold_names_changing(&dir)).await;
+        let admitted: Arc<NamesChanging> = match joined {
+            Ok(Ok(admitted)) => Arc::new(admitted),
+            // A symlink in the folder's place is refused for good; any other
+            // failure to take the lock is a busy folder, to be tried again.
+            Ok(Err(e)) if is_symlink(sessions) => {
+                return Err(folder_unknown(sessions, &e));
+            }
+            Ok(Err(e)) => {
+                return Err(SettingsError::BoardNamesBusy {
+                    reason: e.to_string(),
+                });
+            }
+            Err(e) => {
+                return Err(SettingsError::BoardNamesBusy {
+                    reason: format!("the admission lock was not taken: {e}"),
+                });
+            }
+        };
         inside().await;
         let before_row = self.setting_get(BOARD_ALIASES_KEY).await?.map(|e| e.value);
         // A row no reader takes says nothing of what any name meant, so its
@@ -442,26 +494,28 @@ impl SettingsDb {
         let before = before_row.clone().map(parsed_aliases).transpose();
         let unknown_before = before.is_err();
         let touched = touched_names(&before.unwrap_or_default().unwrap_or_default(), aliases);
-        let dir = sessions.to_path_buf();
+        let guard = Arc::clone(&admitted);
         let mut names = touched.clone();
         let seen = tokio::task::spawn_blocking(move || {
             if unknown_before {
                 let listed =
-                    lock_names(&dir).map_err(|e| SettingsError::BoardNameOwnershipUnknown {
-                        name: "every held name".to_owned(),
-                        reason: format!("could not list {}: {e}", dir.display()),
-                    })?;
+                    guard
+                        .lock_names()
+                        .map_err(|e| SettingsError::BoardNameOwnershipUnknown {
+                            name: "every held name".to_owned(),
+                            reason: format!("could not list {}: {e}", guard.dir().display()),
+                        })?;
                 names.extend(listed);
             }
-            Ok::<_, SettingsError>(
-                names
-                    .into_iter()
-                    .map(|name| {
-                        let seen = lock_seen(&dir, &name);
-                        (name, seen)
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            let seen = names
+                .into_iter()
+                .map(|name| {
+                    let seen = guard.seen(&name);
+                    (name, seen)
+                })
+                .collect::<Vec<_>>();
+            guard.check().map_err(|e| folder_unknown(guard.dir(), &e))?;
+            Ok::<_, SettingsError>(seen)
         })
         .await
         .map_err(|e| SettingsError::BoardNamesBusy {
@@ -484,6 +538,7 @@ impl SettingsDb {
         let proposed = aliases.clone();
         let value = serde_json::to_string(aliases)?;
         let now = util::now_rfc3339()?;
+        let guard = Arc::clone(&admitted);
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
@@ -519,6 +574,10 @@ impl SettingsDb {
                         by: "an agent Hylla started",
                     });
                 }
+                before_write();
+                // The folder could have been swapped since the lock reads, while no lock
+                // guarded its path; a row written then would rest on another folder's word.
+                guard.check().map_err(|e| folder_unknown(guard.dir(), &e))?;
                 tx.execute(
                     "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
@@ -1108,6 +1167,11 @@ mod tests {
         );
     }
 
+    /// What `name`'s lock in `dir` says now, read under the admission lock.
+    fn seen(dir: &Path, name: &str) -> LockSeen {
+        hold_names_changing(dir).expect("admission").seen(name)
+    }
+
     /// The serve's lock on `name` in `dir`, held.
     fn serve_holds(dir: &Path, name: &str) -> crate::BoardNameClaim {
         crate::claim_board_name(dir, name).expect("a serve holds it")
@@ -1123,11 +1187,7 @@ mod tests {
                 .is_some(),
             "the record still holds {record}"
         );
-        assert_eq!(
-            lock_seen(dir, serve),
-            LockSeen::Held,
-            "{serve} is still held"
-        );
+        assert_eq!(seen(dir, serve), LockSeen::Held, "{serve} is still held");
     }
 
     /// With a record holding one name and a serve holding another, an alias
@@ -1328,7 +1388,7 @@ mod tests {
             BoardAliases::default()
         );
         assert_eq!(claim.name(), "a");
-        assert_eq!(lock_seen(&dir, "a"), LockSeen::Held);
+        assert_eq!(seen(&dir, "a"), LockSeen::Held);
     }
 
     /// A serve that binds while a change is inside its check is refused by
@@ -1385,7 +1445,204 @@ mod tests {
             other => panic!("expected IdentityChanged, got {other:?}"),
         }
         for name in ["a", "b"] {
-            assert_eq!(lock_seen(&dir, name), LockSeen::Free, "{name}");
+            assert_eq!(seen(&dir, name), LockSeen::Free, "{name}");
         }
+    }
+
+    /// The stored aliases row, as it is.
+    #[cfg(unix)]
+    async fn alias_row(db: &SettingsDb) -> Option<Json> {
+        db.setting_get(BOARD_ALIASES_KEY)
+            .await
+            .expect("read")
+            .map(|e| e.value)
+    }
+
+    /// The refusal names the board sessions folder and why it is not trusted.
+    #[cfg(unix)]
+    fn refused_for_the_folder(changed: Result<(), SettingsError>, dir: &Path) {
+        match changed {
+            Err(SettingsError::BoardNameOwnershipUnknown { name, reason }) => {
+                let dir = dir.display().to_string();
+                assert!(name.contains(&dir), "{name}");
+                assert!(reason.contains(&dir), "{reason}");
+            }
+            other => panic!("expected BoardNameOwnershipUnknown, got {other:?}"),
+        }
+    }
+
+    /// A name with no lock file in the admitted folder is free, and the
+    /// change lands.
+    #[tokio::test]
+    async fn a_missing_lock_in_the_admitted_folder_is_free_and_the_change_lands() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("sessions");
+        drop(serve_holds(&dir, "c"));
+        assert!(!dir.join("a.lock").exists() && !dir.join("b.lock").exists());
+        assert_eq!(seen(&dir, "a"), LockSeen::Free);
+        let wanted = aliases(&[("a", "b")]);
+        db.board_aliases_set(&dir, &wanted).await.expect("lands");
+        assert_eq!(db.board_aliases().await.expect("read"), wanted);
+    }
+
+    /// An admission lock that cannot be taken for a reason other than a
+    /// symlink, here a folder where its file belongs, is a busy folder, to be
+    /// tried again; nothing is written.
+    #[tokio::test]
+    async fn an_admission_that_fails_on_io_is_busy() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("sessions");
+        std::fs::create_dir_all(dir.join("names-changing.gate")).expect("a folder in its place");
+        assert!(matches!(
+            db.board_aliases_set(&dir, &aliases(&[("a", "b")])).await,
+            Err(SettingsError::BoardNamesBusy { .. })
+        ));
+        assert_eq!(
+            db.board_aliases().await.expect("read"),
+            BoardAliases::default()
+        );
+    }
+
+    /// Moves the folder at `dir` to `moved`, and puts an empty folder in its
+    /// place when `replace` says so.
+    #[cfg(unix)]
+    fn swap(dir: &Path, moved: &Path, replace: bool) {
+        std::fs::rename(dir, moved).expect("move the folder away");
+        if replace {
+            std::fs::create_dir(dir).expect("another folder in its place");
+        }
+    }
+
+    /// A folder swapped for an empty one after the change was admitted, while
+    /// a serve holds its lock in the moved one, refuses the change, and the
+    /// row stays as it was; the serve still holds its name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_swapped_after_admission_refuses_the_change() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let (dir, moved) = (root.path().join("sessions"), root.path().join("moved"));
+        let declared = aliases(&[("x-old", "x-new")]);
+        db.board_aliases_set(&dir, &declared)
+            .await
+            .expect("declared");
+        let before = alias_row(&db).await;
+        let serve = serve_holds(&dir, "a");
+        let inside = {
+            let (dir, moved) = (dir.clone(), moved.clone());
+            move || async move { swap(&dir, &moved, true) }
+        };
+        let changed = db
+            .board_aliases_set_with(&dir, &aliases(&[("a", "b")]), inside)
+            .await;
+        refused_for_the_folder(changed, &dir);
+        assert_eq!(alias_row(&db).await, before);
+        assert_eq!(seen(&moved, "a"), LockSeen::Held);
+        drop(serve);
+    }
+
+    /// A folder removed after the change was admitted, and not replaced,
+    /// refuses the change: its lock files are gone with it, so none of them
+    /// says the name is free. The row stays as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_removed_after_admission_refuses_the_change() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("sessions");
+        let declared = aliases(&[("x-old", "x-new")]);
+        db.board_aliases_set(&dir, &declared)
+            .await
+            .expect("declared");
+        let before = alias_row(&db).await;
+        let serve = serve_holds(&dir, "a");
+        let inside = {
+            let dir = dir.clone();
+            move || async move { std::fs::remove_dir_all(&dir).expect("remove the folder") }
+        };
+        let changed = db
+            .board_aliases_set_with(&dir, &aliases(&[("a", "b")]), inside)
+            .await;
+        refused_for_the_folder(changed, &dir);
+        assert_eq!(alias_row(&db).await, before);
+        drop(serve);
+    }
+
+    /// A folder swapped after the lock reads, inside the write transaction,
+    /// refuses the change there, and the row stays as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_swapped_before_the_write_refuses_the_change() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let (dir, moved) = (root.path().join("sessions"), root.path().join("moved"));
+        std::fs::create_dir(&dir).expect("sessions");
+        let before = alias_row(&db).await;
+        let before_write = {
+            let (dir, moved) = (dir.clone(), moved.clone());
+            move || swap(&dir, &moved, true)
+        };
+        let changed = db
+            .board_aliases_set_hooked(&dir, &aliases(&[("a", "b")]), || async {}, before_write)
+            .await;
+        refused_for_the_folder(changed, &dir);
+        assert_eq!(alias_row(&db).await, before);
+    }
+
+    /// A corrupt row's repair lists the admitted folder's lock files: with the
+    /// folder swapped for an empty one after admission, while a serve holds a
+    /// name in the moved one, the repair is refused and the row stays.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_corrupt_rows_repair_with_a_swapped_folder_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let (dir, moved) = (root.path().join("sessions"), root.path().join("moved"));
+        let corrupt = serde_json::json!({"aliases": 42});
+        db.setting_set(BOARD_ALIASES_KEY, &corrupt)
+            .await
+            .expect("raw");
+        let serve = serve_holds(&dir, "x");
+        let inside = {
+            let (dir, moved) = (dir.clone(), moved.clone());
+            move || async move { swap(&dir, &moved, true) }
+        };
+        let changed = db
+            .board_aliases_set_with(&dir, &aliases(&[("a", "b")]), inside)
+            .await;
+        refused_for_the_folder(changed, &dir);
+        assert_eq!(alias_row(&db).await, Some(corrupt));
+        drop(serve);
+    }
+
+    /// A symlink in the folder's place is refused, whether it stood there
+    /// before the change or was put there after admission, even one leading
+    /// to the very folder that was opened. The row stays as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_in_the_folders_place_refuses_the_change() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let root = tempfile::tempdir().expect("root");
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).expect("real");
+        let link = root.path().join("linked");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let wanted = aliases(&[("a", "b")]);
+        refused_for_the_folder(db.board_aliases_set(&link, &wanted).await, &link);
+        assert_eq!(alias_row(&db).await, None);
+
+        let (dir, moved) = (root.path().join("sessions"), root.path().join("moved"));
+        std::fs::create_dir(&dir).expect("sessions");
+        let inside = {
+            let (dir, moved) = (dir.clone(), moved.clone());
+            move || async move {
+                swap(&dir, &moved, false);
+                std::os::unix::fs::symlink(&moved, &dir).expect("symlink to the opened folder");
+            }
+        };
+        refused_for_the_folder(db.board_aliases_set_with(&dir, &wanted, inside).await, &dir);
+        assert_eq!(alias_row(&db).await, None);
     }
 }

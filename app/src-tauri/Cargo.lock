@@ -4102,6 +4102,7 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-sqlite",
  "lagom-core",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
