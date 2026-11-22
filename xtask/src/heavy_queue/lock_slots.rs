@@ -299,9 +299,46 @@ impl Slots for LockSlots {
         self.own_slot(slot)?;
         self.holds_slot(slot, line)
     }
+
+    fn find_line(&self, owns: &dyn Fn(&str) -> bool) -> Result<Option<(PathBuf, String)>, String> {
+        self.find_in(&self.dirs(), owns)
+    }
 }
 
 impl LockSlots {
+    /// The slot of `dirs` whose lock carries a line `owns` accepts, with that line, as
+    /// [`Slots::find_line`] says.
+    pub(super) fn find_in(
+        &self,
+        dirs: &[PathBuf],
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(PathBuf, String)>, String> {
+        self.volume_ready().map_err(|doubt| doubt.named())?;
+        for slot in dirs {
+            let holder = slot.join(HOLDER_FILE);
+            match fs::read_to_string(&holder) {
+                Ok(found) if owns(&found) => return Ok(Some((slot.clone(), found))),
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => match fs::symlink_metadata(slot) {
+                    // A take cut off before its holder file may be the one sought.
+                    Ok(_) => {
+                        return Err(format!(
+                            "the lock folder {} stands with no holder file, so whose it is \
+                             cannot be told",
+                            slot.display()
+                        ));
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("cannot read {}: {e}", slot.display())),
+                },
+                Err(e) => return Err(format!("cannot read {}: {e}", holder.display())),
+            }
+        }
+        // A volume that went away during the reads also reads as no lock.
+        self.volume_ready().map_err(|doubt| doubt.named())?;
+        Ok(None)
+    }
+
     /// Whether the lock at `slot` still carries exactly `line`, for a slot its caller has checked
     /// is its own.
     pub(super) fn holds_slot(&self, slot: &Path, line: &str) -> Result<bool, String> {

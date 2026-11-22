@@ -165,6 +165,8 @@ pub(super) struct SlotState {
     pub(super) hold_at_take: Option<String>,
     /// The hold every hold check reads until a test clears it.
     pub(super) hold: Option<String>,
+    /// Takes write a whole holder line in heavy-run's form, as a restart's reconcile checks.
+    pub(super) whole_lines: bool,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -196,7 +198,11 @@ impl Slots for TwoSlots {
         let Some(i) = state.held.iter().position(Option::is_none) else {
             return Ok(None);
         };
-        let line = format!("{holder} pid=1");
+        let line = if state.whole_lines {
+            format!("{holder} pid=1 token=0000000000000001\n")
+        } else {
+            format!("{holder} pid=1")
+        };
         state.held[i] = Some(line.clone());
         state.takes.push((i, line.clone()));
         Ok(Some((slot_path(i), line)))
@@ -229,6 +235,44 @@ impl Slots for TwoSlots {
         let state = self.state.lock().unwrap();
         Ok((0..state.held.len())
             .any(|i| slot == slot_path(i) && state.held[i].as_deref() == Some(line)))
+    }
+
+    fn find_line(
+        &self,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> std::result::Result<Option<(PathBuf, String)>, String> {
+        let state = self.state.lock().unwrap();
+        let found = state.held.iter().enumerate().find_map(|(i, held)| {
+            let line = held.as_deref().filter(|line| owns(line))?;
+            Some((slot_path(i), line.to_string()))
+        });
+        Ok(found)
+    }
+}
+
+/// A process table that is only a map: every group not listed reads empty, every pid not listed
+/// is gone.
+#[derive(Default)]
+pub(super) struct FakeProcesses {
+    pub(super) state: Mutex<ProcState>,
+}
+
+#[derive(Default)]
+pub(super) struct ProcState {
+    /// Each listed group's members.
+    pub(super) groups: HashMap<i32, Vec<i32>>,
+    /// Each live pid's start time.
+    pub(super) starts: HashMap<i32, u64>,
+}
+
+impl Processes for FakeProcesses {
+    fn group_is_empty(&self, pgid: i32) -> Option<bool> {
+        let state = self.state.lock().unwrap();
+        Some(state.groups.get(&pgid).is_none_or(Vec::is_empty))
+    }
+
+    fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32> {
+        Ok(self.state.lock().unwrap().starts.get(&pid).copied())
     }
 }
 
@@ -372,6 +416,8 @@ pub(super) struct Harness {
     pub(super) config: Config,
     pub(super) runner: Arc<KeepRunner>,
     pub(super) slots: Arc<TwoSlots>,
+    /// The process table the console reads.
+    pub(super) processes: Arc<FakeProcesses>,
     /// The slots the service uses in place of [`TwoSlots`], when a test gives its own.
     other_slots: Option<Arc<dyn Slots>>,
     /// The facts reader the service uses in place of [`LaneFacts`], when a test gives its own.
@@ -523,6 +569,7 @@ impl Harness {
             config,
             runner: Arc::new(KeepRunner::default()),
             slots: Arc::new(TwoSlots::default()),
+            processes: Arc::new(FakeProcesses::default()),
             other_slots: None,
             other_facts: None,
             issuer,
@@ -569,7 +616,10 @@ impl Harness {
         // A stopped service's connection threads may hold its store for a moment after the stop.
         let deadline = Instant::now() + PATIENCE;
         loop {
-            match start(self.parts()) {
+            match start_reading(
+                self.parts(),
+                Arc::clone(&self.processes) as Arc<dyn Processes>,
+            ) {
                 Ok(service) => {
                     self.service = Some(service);
                     return;

@@ -246,7 +246,10 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
             return exit::ERROR;
         }
     };
-    for line in start_lines(&config, &made) {
+    for line in start_lines(&config, &made)
+        .iter()
+        .chain(service.leftover_lines())
+    {
         eprintln!("{line}");
     }
     if issuer.0.set(made).is_err() {

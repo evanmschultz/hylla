@@ -13,7 +13,7 @@ use super::*;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// A claim of another run in the second slot, so the next job can only take the reconciled one.
-const OTHER: &str = "other run=r99 pid=1";
+pub(super) const OTHER: &str = "other run=r99 pid=1";
 /// What the store's planted write failure says, the cause of a failed admission.
 const CAUSE: &str = "test write failure";
 
@@ -45,11 +45,11 @@ fn stopped_at(h: &Harness, lines: &str, terminal: bool) -> (u64, String) {
 }
 
 /// A reconcile of `id`, confirmed by typing the id again.
-fn reconcile(h: &Harness, id: RunId) -> String {
+pub(super) fn reconcile(h: &Harness, id: RunId) -> String {
     console(h, &format!("reconcile {id}\n{id}\n"))
 }
 
-fn events(h: &Harness, event: &str) -> Vec<Value> {
+pub(super) fn events(h: &Harness, event: &str) -> Vec<Value> {
     let text = fs::read_to_string(h.config.state_dir.join(AUDIT_FILE)).unwrap_or_default();
     text.lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -58,7 +58,7 @@ fn events(h: &Harness, event: &str) -> Vec<Value> {
 }
 
 /// The outcome of each reconcile of `id`, in order.
-fn outcomes(h: &Harness, id: RunId) -> Vec<String> {
+pub(super) fn outcomes(h: &Harness, id: RunId) -> Vec<String> {
     events(h, "reconcile-outcome")
         .into_iter()
         .filter(|line| line["id"] == id.to_string())
@@ -66,12 +66,12 @@ fn outcomes(h: &Harness, id: RunId) -> Vec<String> {
         .collect()
 }
 
-fn meta(h: &Harness, id: RunId) -> Meta {
+pub(super) fn meta(h: &Harness, id: RunId) -> Meta {
     let service = h.service.as_ref().unwrap();
     service.shared.lock().store.meta(id).unwrap().unwrap()
 }
 
-fn take_line(h: &Harness, n: usize) -> String {
+pub(super) fn take_line(h: &Harness, n: usize) -> String {
     h.slots.state.lock().unwrap().takes[n].1.clone()
 }
 

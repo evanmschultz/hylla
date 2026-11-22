@@ -528,6 +528,10 @@ impl Slots for MeasuredSlots {
         self.own_slot(slot)?;
         self.base.holds_slot(slot, line)
     }
+
+    fn find_line(&self, owns: &dyn Fn(&str) -> bool) -> Result<Option<(PathBuf, String)>, String> {
+        self.base.find_in(&self.known_dirs(), owns)
+    }
 }
 
 #[cfg(test)]

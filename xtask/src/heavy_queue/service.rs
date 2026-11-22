@@ -103,8 +103,8 @@
 //! reason. A beside job starts with ordinary runs live, and holds their admission, with another
 //! fixed reason, only while its marker stands. A second job is refused, never queued.
 //!
-//! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
-//! service with stand-ins and no real job starts.
+//! Slots, the facts a submit check reads, the runner and the process table the console reads are
+//! traits, so tests drive the whole service with stand-ins and no real job starts.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -320,10 +320,47 @@ pub trait Slots: Send + Sync {
     /// Whether the lock of `slot` still carries exactly `line`. False when the lock is free or
     /// carries another line; an error when the lock cannot be read.
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
+    /// The slot whose lock carries a line `owns` accepts, with that exact line, or `None` when no
+    /// lock does. An error when a lock cannot be read, or stands with no holder line, so a lock
+    /// that may be the one sought is never missed; slots that cannot be searched always err.
+    fn find_line(
+        &self,
+        _owns: &dyn Fn(&str) -> bool,
+    ) -> std::result::Result<Option<(PathBuf, String)>, String> {
+        Err("these slots cannot be searched for a lock line".to_string())
+    }
     /// What the slots measured when they admitted the run whose lock carries `lock_line`, for the
     /// `admitted` audit line; `None` from slots that measure nothing.
     fn admitted_readings(&self, _lock_line: &str) -> Option<String> {
         None
+    }
+}
+
+/// What the console reads of the process table to free the slot of a run a restart found live.
+/// It reads only and sends no signal.
+pub trait Processes: Send + Sync {
+    /// Whether one whole listing of process group `pgid` reads empty; `None` when none could be
+    /// read whole.
+    fn group_is_empty(&self, pgid: i32) -> Option<bool>;
+    /// The start time of process `pid` in microseconds since the epoch, as a spawn record takes
+    /// it; `Ok(None)` when no process has that pid, the errno of a read that failed otherwise.
+    fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32>;
+}
+
+/// The process table itself.
+pub struct ProcessTable;
+
+impl Processes for ProcessTable {
+    fn group_is_empty(&self, pgid: i32) -> Option<bool> {
+        super::command_runner::group_is_empty(pgid)
+    }
+
+    fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32> {
+        match super::fixture_runner::read_proc_info(pid) {
+            Ok(info) => Ok(Some(info.start)),
+            Err(libc::ESRCH) => Ok(None),
+            Err(errno) => Err(errno),
+        }
     }
 }
 
@@ -520,6 +557,12 @@ impl Service {
         &self.socket
     }
 
+    /// One line for each run this start found keeping a slot, naming the run, its slot and what
+    /// at the console frees it.
+    pub fn leftover_lines(&self) -> &[String] {
+        &self.shared.leftover_lines
+    }
+
     /// Stops accepting, ends every wait without an end line, joins the service's threads and
     /// removes the socket. Runs already handed to the runner are the runner's.
     pub fn stop(mut self) {
@@ -557,7 +600,7 @@ impl Drop for Service {
 /// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
 /// notices a crash may have left unrecorded, reports any notices file set apart, removes the run
 /// folders no open claim keeps, and makes the state a service runs on. It starts no thread.
-fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
+fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared>> {
     let Parts {
         config,
         runner,
@@ -613,6 +656,7 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
     }
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
+    let leftover_lines = leftover_lines(&config, &leftovers);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     store.sweep(now, &Limits::default())?;
     let runs = store.runs()?;
@@ -646,6 +690,8 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
         facts,
         issuer,
         grant_check,
+        processes,
+        leftover_lines,
         peer_uid: peer_uid.unwrap_or_else(effective_uid),
         status_every,
         starting: Mutex::new(None),
@@ -671,6 +717,55 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
         scheduler_stop: Mutex::new(None),
         audit,
     }))
+}
+
+/// The start's line for each ordinary run in `leftovers` that may keep a slot: one whose record
+/// names its slot, or one found admitting, whose lock may stand before its record names it. An
+/// operator job's run takes no slot, so it has none. Each line names, from the run's record, what
+/// at the console frees it.
+fn leftover_lines(config: &Config, leftovers: &[super::store::Leftover]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for left in leftovers {
+        if config.operators.contains_key(&left.holder) {
+            continue;
+        }
+        let (id, holder, was) = (left.id, &left.holder, left.interrupted);
+        let Some(slot) = &left.slot else {
+            if was == State::Admitting && config.holders.contains_key(holder) {
+                lines.push(format!(
+                    "heavy: {id} ({holder}) was found admitting by a restart, so it started \
+                     nothing, and may keep a slot its record does not name; reconcile {id} at \
+                     the console finds and frees it"
+                ));
+            }
+            continue;
+        };
+        let slot = slot.display();
+        let spawned = matches!(
+            (left.child_pid, left.pgid, left.child_start_time),
+            (Some(pid), Some(pgid), Some(_)) if pid > 1 && pgid > 1
+        );
+        lines.push(match was {
+            State::Admitting => format!(
+                "heavy: {id} ({holder}) was found admitting by a restart, so it started nothing, \
+                 and keeps slot {slot}; reconcile {id} at the console frees it"
+            ),
+            State::Spawning | State::Running if spawned => format!(
+                "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; \
+                 reconcile {id} at the console frees it once its group has ended"
+            ),
+            State::Spawning | State::Running => format!(
+                "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; no \
+                 spawn was recorded, so only reconcile {id} attest at the console frees it, on \
+                 your word"
+            ),
+            _ => format!(
+                "heavy: {id} ({holder}) ended {was} and keeps slot {slot}; held at the console \
+                 says why"
+            ),
+        });
+    }
+    lines
 }
 
 /// Starts the scheduler thread.
@@ -764,7 +859,13 @@ fn stop_scheduler(
 /// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
 /// owner-only, and starts the scheduler and the accept loop.
 pub fn start(parts: Parts) -> Result<Service> {
-    let shared = open_shared(parts)?;
+    start_reading(parts, Arc::new(ProcessTable))
+}
+
+/// Starts as [`start`] does, with `processes` as the process table the console reads, so a test
+/// can stand in for it.
+pub(crate) fn start_reading(parts: Parts, processes: Arc<dyn Processes>) -> Result<Service> {
+    let shared = open_shared(parts, processes)?;
     let socket = shared.config.state_dir.join(SOCKET_FILE);
     // This service holds serve.lock, so a socket file here is a dead service's.
     match fs::remove_file(&socket) {
@@ -818,7 +919,7 @@ pub struct PrivateService {
 /// Opens the state as [`start`] does, then starts the scheduler; nothing is bound and no listener
 /// runs.
 pub fn start_private(parts: Parts) -> Result<PrivateService> {
-    let shared = open_shared(parts)?;
+    let shared = open_shared(parts, Arc::new(ProcessTable))?;
     let scheduler = spawn_scheduler(&shared)?;
     shared.audit.write(
         "serving",
@@ -966,6 +1067,9 @@ struct Shared {
     facts: Arc<dyn FactsReader>,
     issuer: Arc<dyn Issuer>,
     grant_check: Arc<dyn GrantCheck>,
+    processes: Arc<dyn Processes>,
+    /// What [`Service::leftover_lines`] gives.
+    leftover_lines: Vec<String>,
     peer_uid: u32,
     status_every: Duration,
     /// The run the scheduler is admitting or handing to the runner, and what its completion saw
@@ -3392,6 +3496,10 @@ mod grant_tests;
 // Operator jobs started by name with real sh children, over the admission tests' harness.
 #[cfg(test)]
 mod operator_job_tests;
+
+// The console's reconcile of a run a restart found live, over the admission tests' harness.
+#[cfg(test)]
+mod restart_reconcile_tests;
 
 #[cfg(test)]
 mod tests {

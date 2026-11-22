@@ -9,10 +9,11 @@
 //! the config; every refused requester hears one text; and the job's environment is its
 //! config's alone. At the console: `stop-job`, typed twice, sends a running job one SIGTERM and the
 //! job ends failed whatever its code; a job past its `max_secs` gets the same; a recovered job
-//! gets no stop; `clear-job` refuses a live job, a standing marker and an unconfirmed retype, and
-//! lifts a hold no evidence can lift only in its attested form; and a start recorded during a stop
-//! still records the job's group. A job waits to start, holding new admission at once, while an
-//! ordinary run is live or an ended one keeps its slot claim, or while its floor does not hold; it
+//! gets no stop, and `reconcile` refuses its run in either form; `clear-job` refuses a live job, a
+//! standing marker and an unconfirmed retype, and lifts a hold no evidence can lift only in its
+//! attested form; and a start recorded during a stop still records the job's group. A job waits to
+//! start, holding new admission at once, while an ordinary run is live or an ended one keeps its
+//! slot claim, or while its floor does not hold; it
 //! shows queued with its fixed text in list and wait, refuses a second request, and is cancelled
 //! by `clear-job`, by the scheduler's stop and by a restart; nothing starts once a stop has begun.
 //! A beside job starts while an ordinary run is live and lets ordinary runs go on beside it; only
@@ -754,6 +755,28 @@ fn stop_job_refuses_a_job_a_restart_found() {
     assert!(!out.contains("kill -TERM"), "{out}");
     assert_eq!(outcomes(&h, "job-stop", job), ["refused"]);
     assert!(starts(&root(&h)) == 1 && job_holds(&h));
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+}
+
+#[test]
+fn reconcile_refuses_a_job_a_restart_found_in_either_form() {
+    let mut h = harness(gated, false);
+    let job = restarted_while_it_runs(&mut h);
+    assert!(meta(&h, job).interrupted.is_some());
+    for form in ["", " attest"] {
+        let out = console(&h, &format!("reconcile {job}{form}\n{job}\n"));
+        assert!(out.contains("refused, nothing changed"), "{out}");
+        assert!(
+            out.contains(&format!("clear-job {job} owns its hold")),
+            "{out}"
+        );
+    }
+    let service = h.service.as_ref().unwrap();
+    assert!(service.leftover_lines().is_empty(), "a job keeps no slot");
+    assert!(meta(&h, job).lock_released_at.is_none());
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    assert!(job_holds(&h));
     fs::write(root(&h).join("go"), "").unwrap();
     until("the hold's lift", || !job_holds(&h));
 }

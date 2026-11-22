@@ -2263,7 +2263,7 @@ impl Sys for RealSys {
 }
 
 /// What the process table says of `pid`, through `proc_pidinfo(PROC_PIDTBSDINFO)`. It reads only.
-fn read_proc_info(pid: i32) -> Result<ProcInfo, i32> {
+pub(crate) fn read_proc_info(pid: i32) -> Result<ProcInfo, i32> {
     let size =
         libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).map_err(|_| libc::EIO)?;
     // SAFETY: an all-zero proc_bsdinfo is a valid value of a C struct of integers and byte
