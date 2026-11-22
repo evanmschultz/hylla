@@ -21,25 +21,30 @@
 //! - A run that ended with its slot kept for its group (`group-live`, `cancelled`, a stop at the
 //!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A release
 //!   that failed is freed by a plain reconcile. Every other kept reason the runners and the
-//!   service write keeps its slot with no command here that frees it: its lock goes only by hand.
+//!   service write has no recorded proof: a plain reconcile refuses and names
+//!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
+//!   frees the run's exact lock line once both are gone, or at once when no spawn was recorded.
 //! - A release that worked but whose record failed leaves its record open on a free lock: no tick
 //!   frees it, and a plain reconcile records it free. An admission that failed after its take
 //!   keeps its slot with the proof that the runner was never called, and a plain reconcile frees
-//!   it on that proof. A take that panicked keeps a claim with no slot named, which nothing here
-//!   frees and no start line names; `held` names it. The walk's take took nothing, so both
-//!   slots admit.
+//!   it on that proof. A take that panicked keeps a claim with no slot named: the start line and
+//!   `held` name it, and `reconcile <run> attest` records it free once a search of the slot locks
+//!   finds no line of the run. The walk's take took nothing, so both slots admit.
 //! - Every such claim keeps one slot and is counted lost, so the other slot admits at once, and
 //!   when every slot is lost each submit is refused with [`ALL_SLOTS_LOST`] at once: nothing
 //!   waits without end.
 //! - On the production lock folders: a take cut off before its holder file was renamed into place
 //!   leaves a folder with only [`HOLDER_TEMP`], which no search can name, so the tick refuses the
 //!   admitting run's free and audits it once; the folder's removal by hand lets the tick free it. A
-//!   take whose cleanup failed keeps its folder and its claim, freed by nothing here.
+//!   take whose cleanup failed keeps its folder and its claim: `reconcile <run> attest` refuses
+//!   while the folder stands, naming it and its removal by hand, and frees the record once it is
+//!   gone; the folder's removal also lets its slot admit.
 //! - The gate's marker holds admission until [`Config::gate_marker_limit_secs`] from its modified
 //!   time, when the service starts with it standing too; a marker already past it admits at once
-//!   and is audited once. A marker whose modified time is in the future holds until that time and
-//!   then for the limit. A marker whose age cannot be read holds with no limit until it can be read
-//!   or goes.
+//!   and is audited once. A marker whose age cannot be read, or whose modified time is in the
+//!   future, holds until the limit from when this service first saw it so, then admits and is
+//!   audited once. That first sighting lives in the running service, so a restart counts again
+//!   from its own: each start bounds the hold by one limit.
 //! - An operator job found queued is cancelled by the restart and holds nothing. One found
 //!   admitting started nothing and is freed by the restart itself. A kept hold, of a job found
 //!   live or of one that ended with its hold kept, lifts ordinary admission at its
@@ -56,7 +61,7 @@
 //! - An operator job whose job left the config holds strictly whatever form it started in; its
 //!   beside walk asserts the strict hold.
 //! - An end the store could not record lives in memory only; a restart reads the record as it is,
-//!   which is one of the states above. `killed-at-stop` is a stored state no code here writes.
+//!   which is one of the states above.
 
 use std::any::Any;
 use std::sync::atomic::AtomicU64;
@@ -335,6 +340,27 @@ impl KeptFor {
             | Self::ReleaseFailed => false,
         }
     }
+
+    /// Whether only the attested form frees the kept slot: no recorded proof covers it.
+    const fn attest_frees(self) -> bool {
+        match self {
+            Self::NoEof
+            | Self::NotExited
+            | Self::NotOurChild
+            | Self::ChildUnlogged
+            | Self::WatchUncertain
+            | Self::SpawnUnrecorded
+            | Self::OwnerFailed
+            | Self::StartFailed
+            | Self::Dropped => true,
+            Self::GroupLive
+            | Self::Cancelled
+            | Self::CancelledGroupLive
+            | Self::OutputStopped
+            | Self::RunLimited
+            | Self::ReleaseFailed => false,
+        }
+    }
 }
 
 impl Job {
@@ -414,8 +440,8 @@ fn walk(state: Left) {
         Left::AdmissionLeftFolder => admission_left_folder(),
         Left::GateMarkerYoung => gate_marker(false),
         Left::GateMarkerPastLimit => gate_marker(true),
-        Left::GateMarkerUnreadable => gate_marker_unreadable(),
-        Left::GateMarkerInFuture => gate_marker_in_future(),
+        Left::GateMarkerUnreadable => gate_marker_untold(false),
+        Left::GateMarkerInFuture => gate_marker_untold(true),
         Left::Job(job, form) => job_walk(job, form),
     }
 }
@@ -780,6 +806,10 @@ fn end_kept(h: &Harness, why: KeptFor) -> RunId {
 
 fn ended_kept(why: KeptFor) {
     let mut h = ordinary();
+    if why.attest_frees() {
+        // The attested form frees only a lock line in the run's holder form, as a take writes it.
+        h.slots.state.lock().unwrap().whole_lines = true;
+    }
     // A process is left in the run's group; the child itself is gone.
     h.processes
         .state
@@ -809,15 +839,67 @@ fn ended_kept(why: KeptFor) {
             out.contains(&format!("{a}: released its lock and recorded it free")),
             "{out}"
         );
+    } else if why.attest_frees() {
+        attested_once_the_run_is_gone(&h, a, why);
     } else {
-        // No proof survives, so neither form of reconcile frees it; its lock goes only by hand.
-        for form in ["", " attest"] {
-            let out = console(&h, &format!("reconcile {a}{form}\n{a}\n"));
-            assert!(out.contains("refused, nothing changed"), "{form}: {out}");
-        }
-        assert!(meta(&h, a).lock_released_at.is_none());
+        panic!("{why:?}: no free is walked");
     }
     h.runner.finish(b);
+}
+
+/// Ended run `id`, kept for `why` with no recorded proof: a plain reconcile refuses and names the
+/// attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
+/// a member and while its child lives. Once both are gone, or at once when no spawn is recorded,
+/// it frees the run's exact lock line, and its slot admits.
+fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
+    let out = reconcile(h, id);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {id} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    let recorded = meta(h, id);
+    let spawned = recorded.child_pid.is_some();
+    assert_eq!(spawned, why != KeptFor::StartFailed, "{recorded:?}");
+    if spawned {
+        let out = attest(h, id);
+        assert!(
+            out.contains(&format!(
+                "{id}: refused, nothing changed: process group {PGID} still lists members"
+            )),
+            "{out}"
+        );
+        child_lives(h);
+        let out = attest(h, id);
+        assert!(
+            out.contains(&format!(
+                "{id}: refused, nothing changed: the run's child, pid {PID} with its recorded \
+                 start time, still runs"
+            )),
+            "{out}"
+        );
+        child_gone(h);
+    }
+    assert!(meta(h, id).lock_released_at.is_none());
+    let line = h.slots.state.lock().unwrap().held[0]
+        .clone()
+        .expect("the run's slot is held");
+    let out = attest(h, id);
+    assert!(
+        out.contains(&format!(
+            "{id}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(h, id).lock_released_at.is_some());
+    assert!(
+        h.slots.state.lock().unwrap().releases.contains(&line),
+        "the attested free released the run's own line"
+    );
+    let c = admitted_at_once(h, "cy", "k1");
+    h.runner.finish(c);
 }
 
 fn all_slots_lost() {
@@ -937,13 +1019,44 @@ fn take_panicked() {
         recorded.slot.is_none() && recorded.held.is_some() && recorded.lock_open(),
         "{recorded:?}"
     );
+    let held = recorded.held.clone().unwrap();
     restart_ticking(&mut h);
-    // No start line names this claim: a fault left to the parent, so not asserted here.
+    let started = start_line(&h, a);
+    assert!(
+        started.starts_with(&format!(
+            "heavy: {a} (ada) ended cancelled and keeps a claim whose slot is not known (slot \
+             unknown): "
+        )) && started.contains(&held)
+            && started.ends_with("; held at the console says why"),
+        "{started}"
+    );
     named_in_held(&h, a);
     // The take took nothing, so no slot reads lost and both admit at once.
     let b = admitted_at_once(&h, "bo", "k1");
     let c = admitted_at_once(&h, "cy", "k1");
     never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    // No slot lock carries a line of the run, so the attested form frees the record alone.
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let evidence = events(&h, "reconcile-evidence")
+        .into_iter()
+        .rfind(|line| line["id"] == a.to_string())
+        .unwrap_or_else(|| panic!("no reconcile-evidence line of {a}"));
+    assert_eq!(evidence["evidence"]["searched"], true, "{evidence}");
     h.runner.finish(b);
     h.runner.finish(c);
 }
@@ -988,18 +1101,40 @@ fn gate_modified(_: &Path) -> io::Result<SystemTime> {
 /// whose gate marker's age reads [`NOW`] and [`MODIFIED`], unreadable while
 /// [`MODIFIED_UNREADABLE`] is set; with its lock folders in take order.
 fn real_slots() -> (Harness, Vec<PathBuf>) {
-    let ops = LockOps {
+    let (h, locks) = start_with(&["ada", "bo", "cy"], walk_ops(), walk_clock());
+    let dirs = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
+    (h, dirs)
+}
+
+/// The lock operations of [`real_slots`].
+fn walk_ops() -> LockOps {
+    LockOps {
         write: write_or_fail,
         remove_dir: remove_dir_or_fail,
         ..LockOps::SYSTEM
-    };
-    let clock = GateClock {
+    }
+}
+
+/// The gate clock of [`real_slots`].
+fn walk_clock() -> GateClock {
+    GateClock {
         now: gate_now,
         modified: gate_modified,
-    };
-    let (h, locks) = start_with(&["ada", "bo", "cy"], ops, clock);
-    let dirs = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
-    (h, dirs)
+    }
+}
+
+/// Restarts the service on new production slots over the same `locks` root, as a new process
+/// builds them, so nothing the old slots kept in memory survives.
+fn restart_on_new_slots(h: &mut Harness, locks: &Path) {
+    let slots = LockSlots::new(&h.config, locks.to_path_buf())
+        .with_probe(Probe {
+            free_bytes: plenty,
+            device: mounted,
+        })
+        .with_lock_ops(walk_ops())
+        .with_gate_clock(walk_clock());
+    h.other_slots = Some(Arc::new(slots) as Arc<dyn Slots>);
+    h.restart();
 }
 
 fn admitting_tmp_only_folder() {
@@ -1079,8 +1214,28 @@ fn admission_left_folder() {
     never_by_the_tick(&h, a);
     let out = reconcile(&h, a);
     assert!(out.contains("refused, nothing changed"), "{out}");
-    // Nothing here frees it; once a person removes the folder, its slot admits again.
+    // While the folder stands, the attested form names it and its removal by hand.
+    let out = attest(&h, a);
+    let stands = format!(
+        "the lock folder {} stands with no holder file",
+        dirs[0].display()
+    );
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&stands)
+            && out.contains("remove that folder by hand"),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
     fs::remove_dir(&dirs[0]).unwrap();
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
     let c = admitted_at_once(&h, "cy", "k1");
     h.runner.finish(b);
     h.runner.finish(c);
@@ -1127,44 +1282,60 @@ fn hold_reads(h: &Harness, part: &str) {
     });
 }
 
-fn gate_marker_unreadable() {
-    let (mut h, _) = real_slots();
-    let marker = h.config.gate_marker.clone();
-    MODIFIED_UNREADABLE.store(true, Ordering::SeqCst);
-    fs::write(&marker, "").unwrap();
-    h.restart();
-    let a = h.submit("ada", "k1");
-    hold_reads(&h, "its age cannot be read");
-    assert!(h.runner.starts().is_empty());
-    // No clock lifts this hold: a fault left to the parent, so no limit is asserted. Its age read
-    // again lifts it.
-    MODIFIED_UNREADABLE.store(false, Ordering::SeqCst);
-    fs::remove_file(&marker).unwrap();
-    assert_eq!(h.wait_starts(1), vec![a], "lifted once the marker went");
-    h.runner.finish(a);
-}
-
-fn gate_marker_in_future() {
-    /// The marker's modified time, in unix seconds.
-    const MADE: u64 = 2_000_000;
-    let (mut h, _) = real_slots();
+/// The gate marker stands with an age that cannot be told: unreadable, or, when `future`, with a
+/// modified time far ahead. One service first sees it so and holds admission to one second before
+/// the limit from then. A restart on new slots counts from its own first sighting, so it still
+/// holds at the first count's limit; it holds to one second before the limit from the restart's
+/// sighting, lifts at it, and audits the lift once.
+fn gate_marker_untold(future: bool) {
+    /// When the first service first sees the marker, in unix seconds.
+    const SEEN: u64 = 3_000_000;
+    let (mut h, locks) = start_with(&["ada", "bo", "cy"], walk_ops(), walk_clock());
     let marker = h.config.gate_marker.clone();
     let limit = h.config.gate_marker_limit_secs();
-    MODIFIED.store(MADE, Ordering::SeqCst);
-    NOW.store(MADE - 1, Ordering::SeqCst);
+    let (part, clock) = if future {
+        MODIFIED.store(SEEN + 10 * limit, Ordering::SeqCst);
+        (
+            "modified time in the future",
+            "first-seen-modified-in-future",
+        )
+    } else {
+        MODIFIED_UNREADABLE.store(true, Ordering::SeqCst);
+        ("its age cannot be read", "first-seen-age-unreadable")
+    };
+    NOW.store(SEEN, Ordering::SeqCst);
     fs::write(&marker, "").unwrap();
-    h.restart();
+    hold_reads(&h, part);
+    NOW.store(SEEN + limit - 1, Ordering::SeqCst);
+    hold_reads(&h, part);
+    let seen = SEEN + limit - 1;
+    restart_on_new_slots(&mut h, &locks);
     let a = h.submit("ada", "k1");
-    hold_reads(&h, "modified time in the future");
-    // From its modified time the marker holds for its limit, so a time far ahead holds that long.
-    NOW.store(MADE, Ordering::SeqCst);
-    wait_for_hold(&h, GATE_ON);
-    NOW.store(MADE + limit - 1, Ordering::SeqCst);
-    wait_for_hold(&h, GATE_ON);
-    assert!(h.runner.starts().is_empty(), "one second before the limit");
-    NOW.store(MADE + limit, Ordering::SeqCst);
+    hold_reads(&h, part);
+    NOW.store(SEEN + limit, Ordering::SeqCst);
+    hold_reads(&h, part);
+    NOW.store(seen + limit - 1, Ordering::SeqCst);
+    hold_reads(&h, part);
+    assert!(
+        h.runner.starts().is_empty(),
+        "one second before the limit from the restart's first sighting"
+    );
+    NOW.store(seen + limit, Ordering::SeqCst);
     assert_eq!(h.wait_starts(1), vec![a], "lifted at the limit");
+    until("the list's note", || {
+        h.list().hold.as_deref() == Some(GATE_PAST_LIMIT)
+    });
+    until("the audit line", || {
+        !events(&h, GATE_PAST_LIMIT_EVENT).is_empty()
+    });
+    let past = events(&h, GATE_PAST_LIMIT_EVENT);
+    assert!(
+        past.len() == 1 && past[0]["clock"] == clock && past[0]["since"] == seen,
+        "{past:?}"
+    );
+    MODIFIED_UNREADABLE.store(false, Ordering::SeqCst);
     h.runner.finish(a);
+    assert!(marker.exists(), "the marker stays");
 }
 
 fn job_walk(job: Job, form: JobForm) {

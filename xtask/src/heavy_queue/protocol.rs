@@ -235,7 +235,8 @@ pub enum OperatorAction {
     CancelRun,
     /// Frees an ended run's kept slot on its recorded proof.
     Reconcile,
-    /// The attested form of `reconcile`, for a run a restart found live.
+    /// The attested form of `reconcile`: for a run a restart found live, or an ended run whose kept
+    /// slot no recorded proof covers.
     ReconcileAttest,
     /// Sends the running operator job's group the service's one SIGTERM, then one SIGKILL after
     /// its grace if the job's program is still the service's own unreaped child.

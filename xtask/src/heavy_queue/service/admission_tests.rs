@@ -530,7 +530,7 @@ pub(super) struct Harness {
     /// The process table the console reads.
     pub(super) processes: Arc<FakeProcesses>,
     /// The slots the service uses in place of [`TwoSlots`], when a test gives its own.
-    other_slots: Option<Arc<dyn Slots>>,
+    pub(super) other_slots: Option<Arc<dyn Slots>>,
     /// The facts reader the service uses in place of [`LaneFacts`], when a test gives its own.
     other_facts: Option<Arc<dyn FactsReader>>,
     issuer: Arc<TestIssuer>,
@@ -2737,7 +2737,10 @@ fn a_claim_whose_take_panicked_is_named_once_by_the_next_start() {
     );
     assert!(line.contains(&held), "{line}");
     assert!(
-        line.ends_with("; no command at the console frees it now; held at the console says why"),
+        line.ends_with(&format!(
+            "; reconcile {a} attest at the console frees its record once no lock of its own stands; \
+             held at the console says why"
+        )),
         "{line}"
     );
     let shown = super::reconcile_tests::console(&h, "held\n");

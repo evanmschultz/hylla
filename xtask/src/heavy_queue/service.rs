@@ -1042,12 +1042,12 @@ fn leftover_lines(
             } else if let Some(held) = unslotted.get(&id)
                 && config.holders.contains_key(holder)
             {
-                // No proof names its lock, so neither a reconcile nor the tick frees it.
+                // No proof names its lock, so only the attested reconcile frees its record.
                 let held = cut_to(held, AUDIT_DETAIL_MAX);
                 let line = format!(
                     "heavy: {id} ({holder}) ended {was} and keeps a claim whose slot is not \
-                     known (slot unknown): {held}; no command at the console frees it now; held \
-                     at the console says why"
+                     known (slot unknown): {held}; reconcile {id} attest at the console frees its \
+                     record once no lock of its own stands; held at the console says why"
                 );
                 lines.push(line + &past.named(id));
             }
