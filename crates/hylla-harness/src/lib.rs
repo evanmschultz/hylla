@@ -65,4 +65,6 @@ pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{
     ChildFate, LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest, TracedRun,
 };
-pub use workflow::{AgentRoute, WorkflowAgentSpawner, WorkflowSpawnError};
+pub use workflow::{
+    AgentRoute, AgentRunEnd, PreparedAgentRun, WorkflowAgentSpawner, WorkflowSpawnError,
+};

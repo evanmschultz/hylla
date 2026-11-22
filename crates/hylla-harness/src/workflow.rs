@@ -35,6 +35,10 @@
 //!    missing text = typed failure (DF-5). Non-success: the promoted child
 //!    `audit_run_id` rides [`AgentSpawnError::FailedAudited`].
 //!
+//! [`WorkflowAgentSpawner::prepare_route`] stops after step 4 and hands back a
+//! [`PreparedAgentRun`]; [`PreparedAgentRun::run`] does steps 5 and 6 and also says what
+//! became of the child ([`ChildFate`]).
+//!
 //! Startup crash recovery runs [`WorkflowAgentSpawner::recover`] once
 //! ([`recover_pending_promotions`]); every per-run recovery error is surfaced in
 //! the returned report, never silently dropped.
@@ -47,10 +51,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use xxhash_rust::xxh64::xxh64;
@@ -71,13 +76,13 @@ use crate::gate::{
 use crate::lagom_gate::GateProgram;
 use crate::outcome::{OutcomeStatus, RunOutcome};
 use crate::parse::parser_for_mode;
-use crate::profile::HarnessProfile;
+use crate::profile::{HarnessProfile, OutputMode};
 use crate::promote::{
     PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
 use crate::rundir::{ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir};
 use crate::seed::{SensitiveCopyError, SpawnCredentials};
-use crate::spawn::{SpawnEngine, SpawnError};
+use crate::spawn::{ChildFate, SpawnEngine, SpawnError, SpawnRequest, TracedRun};
 
 /// The lagom `.mcp.json` server key every seeded spawn uses (matches the isolated
 /// server name the adapters render into their generated config).
@@ -350,6 +355,17 @@ impl WorkflowAgentSpawner {
         spawn_one(self.host(), route, req, cancel)
     }
 
+    /// Make ONE run ready under a route the CALLER built, as [`Self::spawn_route`] does, and
+    /// stop before its process starts. It gives the errors `spawn_route` gives before then.
+    /// Drive the result with [`PreparedAgentRun::run`], or drop it to remove its tree.
+    pub fn prepare_route(
+        &self,
+        route: AgentRoute,
+        req: AgentSpawnRequest,
+    ) -> impl Future<Output = Result<PreparedAgentRun, AgentSpawnError>> + Send + 'static {
+        prepare_one(self.host(), route, req)
+    }
+
     fn host(&self) -> SpawnHost {
         SpawnHost {
             engine: self.engine.clone(),
@@ -458,16 +474,85 @@ impl AgentSpawner for WorkflowAgentSpawner {
     }
 }
 
-/// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future). See
-/// the module docs for the six-step lifecycle; every early return leaves the
-/// seeded rundir to its Drop-GC, and the only paths that KEEP the tree are a
-/// successful promote (which GCs it) or a promote failure (retained for recovery).
+/// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future): prepare it, run it,
+/// and hand back the result alone. See the module docs for the six-step lifecycle.
 async fn spawn_one(
     host: SpawnHost,
     route: AgentRoute,
     req: AgentSpawnRequest,
     cancel: CancelToken,
 ) -> Result<AgentOutcome, AgentSpawnError> {
+    let prepared = prepare_one(host, route, req).await?;
+    prepared.run(cancel, None).await.result
+}
+
+/// One agent run made ready and not yet started: its own seeded tree, its minted and verified
+/// authority, and its spawn plan with every seed on disk. Made by
+/// [`WorkflowAgentSpawner::prepare_route`] and driven by [`Self::run`].
+///
+/// It owns its seeded tree, so dropping it unrun removes the tree, as a refused spawn does, and
+/// no process ever starts. No `Debug`: it holds the audit handle, which has none.
+pub struct PreparedAgentRun {
+    engine: SpawnEngine,
+    request: SpawnRequest,
+    output_mode: OutputMode,
+    promotion: Promotion,
+}
+
+/// What the promote leg needs once the engine has returned. It holds the seeded tree, whose
+/// Drop removes the tree on every path that neither promotes nor keeps it.
+struct Promotion {
+    audit: AuditDb,
+    seeded: SeededRunDir,
+    child_run_id: String,
+    authority: SpawnAuthority,
+    route: AgentRoute,
+    req: AgentSpawnRequest,
+}
+
+/// How one prepared run ended: its result, and what became of its child.
+#[derive(Debug)]
+pub struct AgentRunEnd {
+    /// Exactly what [`WorkflowAgentSpawner::spawn_route`] returns for the same run.
+    pub result: Result<AgentOutcome, AgentSpawnError>,
+    /// What the engine says became of the child process. A transcript, promotion, audit or
+    /// parse error after the engine returned changes [`Self::result`], never this.
+    pub fate: ChildFate,
+}
+
+impl PreparedAgentRun {
+    /// The folder the child will start in: this run's own workspace inside its seeded tree,
+    /// never the spawner's base.
+    pub fn workspace(&self) -> &Utf8Path {
+        &self.request.cwd
+    }
+
+    /// The child run id, which is also the audit run id the run is promoted under.
+    pub fn run_id(&self) -> &str {
+        &self.promotion.child_run_id
+    }
+
+    /// Drive the run to its end, promote it, and say what became of its child.
+    ///
+    /// `spawned` is fired once, right after the program starts; when no process starts it is
+    /// dropped unfired, so only a received value means "did spawn". The future owns
+    /// everything it touches, so it is `Send` and `'static`.
+    pub fn run(
+        self,
+        cancel: CancelToken,
+        spawned: Option<oneshot::Sender<()>>,
+    ) -> impl Future<Output = AgentRunEnd> + Send + 'static {
+        run_prepared(self, cancel, spawned)
+    }
+}
+
+/// The first half of one spawn: everything before the engine is driven. It starts no process.
+/// Every early return leaves the seeded tree to its Drop-GC.
+async fn prepare_one(
+    host: SpawnHost,
+    route: AgentRoute,
+    req: AgentSpawnRequest,
+) -> Result<PreparedAgentRun, AgentSpawnError> {
     let SpawnHost {
         engine,
         audit,
@@ -585,7 +670,34 @@ async fn spawn_one(
     for c in &prepared.sensitive_copies {
         c.materialize().map_err(as_spawn)?;
     }
+    Ok(PreparedAgentRun {
+        engine,
+        request: prepared.request,
+        output_mode,
+        promotion: Promotion {
+            audit,
+            seeded,
+            child_run_id,
+            authority,
+            route,
+            req,
+        },
+    })
+}
 
+/// The second half of one spawn: drive the engine, then promote. The engine's fate is kept
+/// apart from the result, so a later error changes only the result.
+async fn run_prepared(
+    run: PreparedAgentRun,
+    cancel: CancelToken,
+    spawned: Option<oneshot::Sender<()>>,
+) -> AgentRunEnd {
+    let PreparedAgentRun {
+        engine,
+        request,
+        output_mode,
+        promotion,
+    } = run;
     // (5) Drive the real engine, bridging cancel WITHOUT a leaked relay task: the
     // engine's `CancelToken` and the harness `CancellationToken` are joined inside
     // ONE `select!` — when the workflow token fires we cancel the harness token
@@ -593,9 +705,10 @@ async fn spawn_one(
     let parser = parser_for_mode(output_mode);
     let harness_cancel = CancellationToken::new();
     let started_ms = now_ms();
-    let mut run_fut = std::pin::pin!(engine.run(prepared.request, parser, harness_cancel.clone()));
+    let drive = engine.run_traced(request, parser, harness_cancel.clone(), spawned);
+    let mut run_fut = std::pin::pin!(drive);
     let mut bridged = false;
-    let outcome = loop {
+    let traced = loop {
         tokio::select! {
             biased;
             res = &mut run_fut => break res,
@@ -606,6 +719,29 @@ async fn spawn_one(
         }
     };
     let ended_ms = now_ms();
+    let TracedRun { result, fate } = traced;
+    let result = finish(promotion, result, started_ms, ended_ms).await;
+    AgentRunEnd { result, fate }
+}
+
+/// Everything after the engine returned: retain or promote the tree, close the agent's killed
+/// server runs, and read the disposition. A teardown timeout, a transcript read failure or a
+/// promote that fails after its marker keeps the tree for recovery. A successful promote removes
+/// it; every other path leaves it to its Drop-GC.
+async fn finish(
+    promotion: Promotion,
+    outcome: Result<RunOutcome, SpawnError>,
+    started_ms: i64,
+    ended_ms: i64,
+) -> Result<AgentOutcome, AgentSpawnError> {
+    let Promotion {
+        audit,
+        seeded,
+        child_run_id,
+        authority,
+        route,
+        req,
+    } = promotion;
     // Engine outcome. A teardown TIMEOUT (drain/reap) struck AFTER the child produced
     // a transcript ⇒ RETAIN the tree so its audit trail is not lost (FINDING 2, NO
     // DATA LOSS). Pre-terminal engine errors (empty argv, zero timeout, exec failure)
