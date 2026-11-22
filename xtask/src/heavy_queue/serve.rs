@@ -164,17 +164,23 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
                  closed); a job still waiting to start after {}s is cancelled and its hold lifts, \
                  and while live ordinary runs drain that wait does not count; a job that has \
                  waited {}s in all on live runs to end is cancelled and its hold lifts, and those \
-                 runs go on",
-                job.max_wait_secs, job.max_drain_secs
+                 runs go on; a hold kept past its end, or a job still live past its max_secs, \
+                 holds ordinary admission for at most {}s more, and the job's next request stays \
+                 refused until its record is freed",
+                job.max_wait_secs, job.max_drain_secs, job.held_limit_secs
             ),
             Form::Beside(marker) => format!(
                 "heavy: operator job {name} (beside): requesters {requesters}; takes no slot and \
                  is not counted in the run limit, waits to start only for its marker to go and its \
                  floor, if it declares one, to hold, never for ordinary runs; ordinary runs go on \
                  beside it, each judged by the checks above, and new ones wait only while its \
-                 marker {} stands; a job still waiting to start after {}s is cancelled",
+                 marker {} stands; a job still waiting to start after {}s is cancelled; a hold \
+                 kept past its end, or a job still live past its max_secs, holds ordinary \
+                 admission for at most {}s more, and the job's next request stays refused until \
+                 its record is freed",
                 marker.display(),
-                job.max_wait_secs
+                job.max_wait_secs,
+                job.held_limit_secs
             ),
         });
     }

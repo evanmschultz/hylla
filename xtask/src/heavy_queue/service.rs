@@ -3126,9 +3126,11 @@ fn schedule(shared: &Arc<Shared>) {
         if !shared.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
-        // Each tick, so a job's marker that goes lifts its hold with no run queued, and a job
-        // that waits to start starts once nothing it waits on remains.
+        // Each tick, so a job's marker that goes lifts its hold with no run queued, a hold whose
+        // limit passes is lifted and audited at that moment, and a job that waits to start
+        // starts once nothing it waits on remains.
         shared.refresh_operator(&mut inner);
+        shared.expire_operator_hold_at(&mut inner, unix_now());
         // Before the job's look, so a leftover freed now lets a job that waits on it start.
         shared.free_leftovers(&mut inner);
         shared.start_pending_job(&mut inner);

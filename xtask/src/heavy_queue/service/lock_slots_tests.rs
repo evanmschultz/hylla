@@ -5,13 +5,22 @@
 //! until its line is back and a console reconcile frees it by that line. A lock root that cannot
 //! be written is a named hold, never "no free slot"; a take that made nothing holds its run with
 //! the audited reason and no claim, and ends no queued run; a take that may have left its folder
-//! keeps a claim on that slot, frees nothing and leaves the folder.
+//! keeps a claim on that slot, frees nothing and leaves the folder. Once an operator job's kept
+//! hold has passed its limit, its marker, when it is also the config's gate marker, still holds
+//! every new run through the slots, for a strict and a beside job alike.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use super::admission_tests::{Harness, audit_lines, held_ids};
+use super::operator_job_tests::{JOB, ORCH, job_holds, root, sh, start as start_job, until};
 use super::*;
+use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::lock_slots::{LockSlots, Probe};
+use crate::heavy_queue::operator_job::{
+    DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS, JOB_MARKER_HOLDS, JOB_RUNS, MARKER_STANDS,
+    OperatorJob,
+};
 use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps};
 
 /// A line another process wrote over a run's lock.
@@ -378,4 +387,77 @@ fn a_take_that_may_have_left_its_folder_keeps_a_claim_on_that_slot() {
     let out = reconcile(&h, a);
     assert!(meta(&h, a).lock_released_at.is_none(), "{out}");
     assert!(slot.is_dir(), "no reconcile frees it without proof: {out}");
+}
+
+/// What the production slots hold every run with while the gate's marker stands.
+const GATE_ON: &str = "the gate's end-to-end run is on";
+
+/// A service on the production slots whose one operator job, strict or `beside`, makes the
+/// config's gate marker and exits 0, leaving the marker, with a hold limit of 60 s.
+fn gate_marker_job(beside: bool) -> Harness {
+    let (mut h, _) = start(&["ada"]);
+    let root = root(&h);
+    let marker = h.config.gate_marker.clone();
+    h.config.run_env = RunEnv::Operator;
+    let assignment = Assignment {
+        session: format!("{ORCH}-session"),
+        card: format!("card-{ORCH}"),
+    };
+    h.config.operators.insert(ORCH.into(), assignment);
+    let job = OperatorJob {
+        cwd: root.join("main"),
+        argv: sh(&format!("touch '{}'; exit 0", marker.display())),
+        env: BTreeMap::new(),
+        marker: Some(marker),
+        marker_wait_secs: 1,
+        max_secs: None,
+        max_wait_secs: DEFAULT_MAX_WAIT_SECS,
+        max_drain_secs: DEFAULT_MAX_DRAIN_SECS,
+        held_limit_secs: 60,
+        floor_volume: None,
+        floor_gib: None,
+        requesters: vec![ORCH.into()],
+        beside,
+    };
+    h.config.operator_jobs.insert(JOB.into(), job);
+    h.config = h.config.clone().checked().unwrap();
+    h.restart();
+    let credential = h.issue(&format!("{ORCH}-session"), ORCH);
+    h.creds.insert(ORCH.into(), credential);
+    h
+}
+
+#[test]
+fn a_gate_marker_still_holds_through_the_real_slots_after_the_operator_limit() {
+    for beside in [false, true] {
+        let h = gate_marker_job(beside);
+        let marker = h.config.gate_marker.clone();
+        let (job, _) = start_job(&h, "k1");
+        match h.wait(ORCH, job) {
+            Reply::End {
+                reason: Some(reason),
+                ..
+            } => assert_eq!(reason, MARKER_STANDS, "beside {beside}"),
+            other => panic!("the job's end: {other:?}"),
+        }
+        let since = meta(&h, job).ended_at.unwrap();
+        {
+            let shared = &h.service.as_ref().unwrap().shared;
+            let mut inner = shared.lock();
+            let before = shared.operator_hold_at(&mut inner, since + 59);
+            let want = if beside { JOB_MARKER_HOLDS } else { JOB_RUNS };
+            assert_eq!(before.map(|hold| hold.reason).as_deref(), Some(want));
+            let after = shared.operator_hold_at(&mut inner, since + 60);
+            assert!(after.is_none(), "beside {beside}: {after:?}");
+        }
+        let run = h.submit("ada", "k1");
+        wait_for_hold(&h, GATE_ON);
+        assert!(h.runner.starts().is_empty(), "beside {beside}");
+        assert!(job_holds(&h));
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(h.wait_starts(1), vec![run]);
+        until("the record's release", || !job_holds(&h));
+        h.runner.finish(run);
+        assert_ok(&h, "ada", run);
+    }
 }

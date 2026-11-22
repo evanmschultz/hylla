@@ -26,7 +26,12 @@
 //! console act; while the child lives the tick cannot free it, and the job gives up at its
 //! `max_wait_secs` and ordinary admission reopens. A hold a restart keeps is written on its run's
 //! record, so no sweep removes it; once its operator and its job have left the config it stays
-//! strict and lifts only on the operator's word, whatever its group shows.
+//! strict and its record is freed only on the operator's word, whatever its group shows.
+//! A kept hold lifts its hold on ordinary admission at its `held_limit_secs`, never a second
+//! before, with one audit line, whether it waits on its output, its marker or an attested clear
+//! for a job that left the config; its record stays held, the next request is still refused, and
+//! a restart keeps its clock. A strict job still live past its `max_secs` lifts it at
+//! `max_secs` plus `held_limit_secs` from its start, with nothing signalled.
 //! A beside job starts while an ordinary run is live and lets ordinary runs go on beside it; only
 //! its standing marker holds them, while it runs, after its end and after a restart, and a hold it
 //! keeps for another reason still refuses its next request. When its marker is the gate's, sessions
@@ -41,10 +46,11 @@ use super::reconcile_tests::{OTHER as OTHER_CLAIM, console};
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::operator_job::{
-    DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS, ENDED_BY_EXIT_AND_MARKER, Form, JOB_BUSY,
-    JOB_CLEARED, JOB_DRAINED_TOO_LONG, JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS,
-    JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN,
-    OperatorJob, Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, Spawned, drain_hold,
+    DEFAULT_HELD_LIMIT_SECS, DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS,
+    ENDED_BY_EXIT_AND_MARKER, Form, Held, JOB_BUSY, JOB_CLEARED, JOB_DRAINED_TOO_LONG,
+    JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE,
+    MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase, STOPPED_AT_CONSOLE,
+    STOPPED_AT_MAX_SECS, Spawned, drain_hold,
 };
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -146,6 +152,7 @@ fn harness_job(
             max_secs: None,
             max_wait_secs: DEFAULT_MAX_WAIT_SECS,
             max_drain_secs: DEFAULT_MAX_DRAIN_SECS,
+            held_limit_secs: DEFAULT_HELD_LIMIT_SECS,
             floor_volume: None,
             floor_gib: None,
             requesters: vec![ORCH.into()],
@@ -560,7 +567,7 @@ fn attested_once_its_group_is_empty(h: &Harness, job: RunId) {
 }
 
 #[test]
-fn a_kept_hold_of_a_job_that_left_the_config_never_lifts_on_its_group_alone() {
+fn a_kept_hold_of_a_job_that_left_the_config_never_frees_its_record_on_its_group_alone() {
     let mut h = harness(leaves_its_marker, true);
     let (job, _) = start(&h, "k1");
     assert!(matches!(
@@ -1751,6 +1758,284 @@ fn a_kept_hold_whose_operator_left_the_config_stays_strict_after_a_restart() {
     fs::write(root(&h).join("go"), "").unwrap();
     attested_once_its_group_is_empty(&h, job);
     assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+/// The kept hold of the operator job the service keeps now.
+fn kept(h: &Harness) -> Held {
+    match active(h) {
+        Some(Active {
+            phase: Phase::Held(held),
+            ..
+        }) => held,
+        other => panic!("no kept hold: {other:?}"),
+    }
+}
+
+/// The unix second the limit of the live operator job counts from, once it is known.
+fn live_since(h: &Harness) -> Option<u64> {
+    match active(h) {
+        Some(Active {
+            phase: Phase::Live { since, .. },
+            ..
+        }) => since,
+        _ => None,
+    }
+}
+
+/// The hold the operator job puts on every session's admission at unix second `now`.
+fn hold_at(h: &Harness, now: u64) -> Option<String> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared
+        .operator_hold_at(&mut inner, now)
+        .map(|hold| hold.reason)
+}
+
+/// Every `operator-hold-expired` audit line.
+fn expired_lines(h: &Harness) -> Vec<Value> {
+    audit_lines(h, "operator-hold-expired")
+}
+
+/// A second operator job, so a request can be made while the first one's record stays held.
+const OTHER_JOB: &str = "other";
+
+#[test]
+fn a_kept_hold_whose_job_left_the_config_lifts_ordinary_admission_at_the_default_limit() {
+    let mut h = harness(leaves_its_marker, true);
+    let (job, _) = start(&h, "k1");
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(0), .. }
+    ));
+    thread_ended(&h);
+    // The job leaves the config; another job with its own argv takes its place, so a request
+    // can still be made.
+    let mut other = h.config.operator_jobs.remove(JOB).unwrap();
+    other.argv = exits_3(&root(&h));
+    other.marker = None;
+    h.config.operator_jobs.insert(OTHER_JOB.into(), other);
+    h.restart();
+    let held = kept(&h);
+    assert!(held.marker_unknown, "{held:?}");
+    assert_eq!(held.limit_secs, DEFAULT_HELD_LIMIT_SECS);
+    let since = meta(&h, job).ended_at.unwrap();
+    assert_eq!(held.since, since);
+    let run = h.submit("bo", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    let limit = since + DEFAULT_HELD_LIMIT_SECS;
+    assert_eq!(hold_at(&h, limit - 1).as_deref(), Some(JOB_RUNS));
+    assert!(expired_lines(&h).is_empty());
+    assert!(h.runner.starts().is_empty());
+    assert_eq!(hold_at(&h, limit), None);
+    let expired = expired_lines(&h);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["id"], job.to_string());
+    assert_eq!(expired[0]["held_limit_secs"], DEFAULT_HELD_LIMIT_SECS);
+    assert_eq!(expired[0]["since"], since);
+    assert_eq!(expired[0]["still_live"], false);
+    let unproven = expired[0]["unproven"].as_str().unwrap();
+    assert!(
+        unproven.contains("the operator's attested clear"),
+        "{unproven}"
+    );
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert_eq!(denial(ask(&h, ORCH, ORCH, OTHER_JOB, "k2")), JOB_BUSY);
+    assert!(job_holds(&h));
+    assert_eq!(meta(&h, job).lock_released_at, None);
+    assert_eq!(hold_at(&h, limit + 5), None);
+    assert_eq!(expired_lines(&h).len(), 1, "one line per lift");
+    fs::remove_file(root(&h).join("job-marker")).unwrap();
+    let out = console(&h, &format!("clear-job {job} attest\n{job}\n"));
+    assert!(out.contains("cleared on your word"), "{out}");
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_strict_jobs_kept_hold_with_its_output_open_lifts_at_held_limit_secs() {
+    // A bound past the moment `go` comes, so the output closes within it.
+    let h = harness_job(leaves_its_output_open, false, |_, job| {
+        job.marker_wait_secs = 10;
+        job.held_limit_secs = 60;
+    });
+    let (job, _) = start(&h, "k1");
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, OUTPUT_OPEN),
+        other => panic!("the job's end: {other:?}"),
+    }
+    let held = kept(&h);
+    assert!(held.output_open, "{held:?}");
+    let since = meta(&h, job).ended_at.unwrap();
+    assert_eq!((held.since, held.limit_secs), (since, 60));
+    let run = h.submit("ada", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    assert_eq!(hold_at(&h, since + 59).as_deref(), Some(JOB_RUNS));
+    assert!(expired_lines(&h).is_empty());
+    assert_eq!(hold_at(&h, since + 60), None);
+    let expired = expired_lines(&h);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["readings"]["output_open"], true);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
+    assert_eq!(meta(&h, job).lock_released_at, None);
+    // Its evidence still frees the record.
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the record's release", || !job_holds(&h));
+    assert_eq!(audit_lines(&h, "operator-hold-lifted").len(), 1);
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_kept_hold_with_its_marker_standing_lifts_at_its_limit_and_the_next_request_is_refused() {
+    let h = harness_job(leaves_its_marker, true, |_, job| job.held_limit_secs = 60);
+    let (job, _) = start(&h, "k1");
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, MARKER_STANDS),
+        other => panic!("the job's end: {other:?}"),
+    }
+    let since = meta(&h, job).ended_at.unwrap();
+    assert_eq!(kept(&h).since, since);
+    let run = h.submit("ada", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    assert_eq!(hold_at(&h, since + 59).as_deref(), Some(JOB_RUNS));
+    assert_eq!(hold_at(&h, since + 60), None);
+    let expired = expired_lines(&h);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["readings"]["marker_stands"], true);
+    assert_eq!(expired[0]["held_admission"], true);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(root(&h).join("job-marker").exists(), "no file is removed");
+    let busy = ask(&h, ORCH, ORCH, JOB, "k2");
+    assert_eq!(denial(busy), JOB_BUSY);
+    fs::remove_file(root(&h).join("job-marker")).unwrap();
+    until("the record's release", || !job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_restart_in_the_middle_of_a_kept_hold_keeps_its_clock() {
+    let mut h = harness_job(leaves_its_marker, true, |_, job| job.held_limit_secs = 60);
+    let (job, _) = start(&h, "k1");
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(0), .. }
+    ));
+    thread_ended(&h);
+    let ended = meta(&h, job).ended_at.unwrap();
+    assert_eq!(kept(&h).since, ended);
+    // The record's end moves back, so a restart that took its own clock would not match it.
+    let since = ended - 30;
+    let mut record = meta(&h, job);
+    record.ended_at = Some(since);
+    let service = h.service.as_ref().unwrap();
+    service.shared.lock().store.plant_meta(&record).unwrap();
+    h.restart();
+    assert_eq!(kept(&h).since, since, "the restart reads the record's end");
+    assert_eq!(hold_at(&h, since + 59).as_deref(), Some(JOB_RUNS));
+    h.restart();
+    assert_eq!(kept(&h).since, since, "a second restart does not move it");
+    assert_eq!(meta(&h, job).ended_at, Some(since));
+    assert_eq!(hold_at(&h, since + 59).as_deref(), Some(JOB_RUNS));
+    assert_eq!(hold_at(&h, since + 60), None);
+    assert_eq!(expired_lines(&h).len(), 1);
+    fs::remove_file(root(&h).join("job-marker")).unwrap();
+    until("the record's release", || !job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+}
+
+#[test]
+fn a_strict_job_live_past_its_max_secs_lifts_ordinary_admission_at_its_limit() {
+    const MAX_SECS: u64 = 600;
+    let h = harness_job(gated, false, |_, job| {
+        job.max_secs = Some(MAX_SECS);
+        job.held_limit_secs = 60;
+    });
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    until("the job's start record", || live_since(&h).is_some());
+    let started = meta(&h, job).started_at.unwrap();
+    let since = live_since(&h).unwrap();
+    assert_eq!(since, started + MAX_SECS);
+    let run = h.submit("bo", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    assert_eq!(hold_at(&h, since + 59).as_deref(), Some(JOB_RUNS));
+    assert!(expired_lines(&h).is_empty());
+    assert_eq!(hold_at(&h, since + 60), None);
+    let expired = expired_lines(&h);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["still_live"], true);
+    assert_eq!(expired[0]["readings"]["phase"], "live");
+    let unproven = expired[0]["unproven"].as_str().unwrap();
+    assert!(unproven.contains("still runs"), "{unproven}");
+    assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(
+        audit_lines(&h, "job-stop-intent").is_empty(),
+        "nothing is signalled"
+    );
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    until("the job's end", || !job_holds(&h));
+    assert_eq!(expired_lines(&h).len(), 1);
+    h.runner.finish(run);
+}
+
+/// A job that notes its start, makes its marker, waits for `go` for at most ten seconds, and
+/// exits 0, leaving the marker behind.
+fn leaves_its_marker_after_go(root: &Path) -> Vec<String> {
+    sh(&format!(
+        "echo start >> '{}'; touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do \
+         sleep 0.05; i=$((i+1)); done; exit 0",
+        root.join("starts").display(),
+        root.join("job-marker").display(),
+        root.join("go").display()
+    ))
+}
+
+#[test]
+fn a_live_hold_its_limit_lifted_stays_lifted_once_the_job_ends_with_its_marker_standing() {
+    const MAX_SECS: u64 = 600;
+    let h = harness_job(leaves_its_marker_after_go, true, |_, job| {
+        job.max_secs = Some(MAX_SECS);
+        job.held_limit_secs = 60;
+    });
+    let (job, _) = start(&h, "k1");
+    until("the job's start record", || {
+        live_since(&h).is_some() && meta(&h, job).started_at.is_some()
+    });
+    let since = live_since(&h).unwrap();
+    let run = h.submit("bo", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    assert_eq!(hold_at(&h, since + 60), None);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    fs::write(root(&h).join("go"), "").unwrap();
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, MARKER_STANDS),
+        other => panic!("the job's end: {other:?}"),
+    }
+    let held = kept(&h);
+    assert!(held.expired, "{held:?}");
+    assert_eq!(hold_at(&h, since + 60), None);
+    assert_eq!(expired_lines(&h).len(), 1, "one line per lift");
+    assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
+    fs::remove_file(root(&h).join("job-marker")).unwrap();
+    until("the record's release", || !job_holds(&h));
     assert!(meta(&h, job).lock_released_at.is_some());
     h.runner.finish(run);
 }

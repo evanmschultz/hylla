@@ -42,6 +42,9 @@
 //! - `max_drain_secs`: optional, [`DEFAULT_MAX_DRAIN_SECS`] unless set, 1 to
 //!   [`MAX_DRAIN_SECS_MAX`]: how long a strict job may wait in all on live ordinary runs to end
 //!   before the service gives up on it (below).
+//! - `held_limit_secs`: optional, [`DEFAULT_HELD_LIMIT_SECS`] unless set, 1 to
+//!   [`HELD_LIMIT_SECS_MAX`]: how long a kept hold, or a job still live past its `max_secs`,
+//!   may hold ordinary admission before that hold lifts by itself (below).
 //! - `floor_volume` and `floor_gib`: optional, both or neither. The job waits to start while
 //!   the volume that holds `floor_volume` has less than `floor_gib` GiB free, or its free space
 //!   cannot be read. With neither set, no free space is checked before the start.
@@ -116,9 +119,9 @@
 //! git and never changes the job's folder; it only starts the program there.
 //!
 //! While a strict job waits to start, runs, or its hold is kept past its end (below), every
-//! session's admission is held with [`JOB_RUNS`], or with [`drain_hold`] while the job waits on
-//! live runs to end; the audit's `held` line names the job. A
-//! request while the job's marker already stands is refused too, as [`JOB_BUSY`] says.
+//! session's admission is held, up to the limit of a hold (below), with [`JOB_RUNS`], or with
+//! [`drain_hold`] while the job waits on live runs to end; the audit's `held` line names the
+//! job. A request while the job's marker already stands is refused too, as [`JOB_BUSY`] says.
 //!
 //! # A beside job
 //!
@@ -132,7 +135,8 @@
 //! or keeps its hold, and a kept hold still needs its evidence or the console's clear before the
 //! job can be asked for again; only the marker of that kept hold holds new ordinary runs. When its
 //! marker is also the config's `gate_marker`, both would hold: the operator job's hold is asked
-//! first, so [`JOB_MARKER_HOLDS`] is the text every session sees.
+//! first, so [`JOB_MARKER_HOLDS`] is the text every session sees until the job's limit lifts its
+//! hold; then the slots' text is.
 //!
 //! A beside job's run records at its start that it was started beside. A restart holds a leftover
 //! beside only when that record says so and the configured job its folder and argv match is
@@ -150,7 +154,8 @@
 //! its audit line say [`ENDED_BY_EXIT_AND_MARKER`], and the hold lifts.
 //!
 //! Otherwise the run ends with its code, or with none, and the hold stays, recorded on the run,
-//! until the evidence [`Held`] names is in:
+//! until the evidence [`Held`] names is in, and holds ordinary admission at most until its limit
+//! (below):
 //!
 //! - A marker that still stands: [`MARKER_STANDS`]. The scheduler reads the marker again each
 //!   tick.
@@ -165,6 +170,34 @@
 //! An operator clears a stale marker by hand: first check that no process of the job remains
 //! (the `operator-job-started` audit line names its process group), then remove the marker file.
 //! Nothing else clears it.
+//!
+//! # The limit of a hold
+//!
+//! A kept hold can wait on evidence that never comes, and a program that ignores its one SIGTERM,
+//! or gets none, runs on past its `max_secs`. Each would hold every session, so each has a limit:
+//! the job's `held_limit_secs`, or [`DEFAULT_HELD_LIMIT_SECS`] for a kept hold whose job left
+//! the config. A kept hold's limit counts from its end on the run's record (`ended_at`), or from
+//! its recorded start plus its `max_secs` when that came first, so a job that overran its
+//! `max_secs` gets no fresh limit at its end. A live job's limit counts from its start plus its
+//! `max_secs`, from the moment the service starts it until its recorded start comes back; a live
+//! job with no `max_secs` has no such limit. When the end could not be written to the record, the
+//! limit counts from the moment the service saw the end.
+//!
+//! Once the limit passes, the scheduler's next tick, or the next look at the hold, lifts the hold
+//! on ordinary admission and writes one `operator-hold-expired` audit line with what the hold
+//! still waited on, whether the program was still live, and what the service reads now. Nothing
+//! is signalled and no file is removed. The service still keeps the job: its next request is
+//! refused with [`JOB_BUSY`] until its evidence or the console's clear lifts the record, and the
+//! console's `held` shows the hold as lifted at its limit. A hold the limit lifted while the
+//! program was live stays lifted after the program's end.
+//!
+//! The limit is measured in unix seconds on the record, so a restart keeps its clock. A run a
+//! restart found live has its end recorded at that restart, so its clock starts there at the
+//! latest. Whether a hold was lifted is kept in memory only: a restart past the limit lifts it
+//! again on the next tick and writes the audit line once more, once per start of the service.
+//!
+//! The limit lifts only the operator job's own hold. When the job's marker is also the config's
+//! `gate_marker`, the slots' own hold on that file still stands while the file does.
 //!
 //! # A stop
 //!
@@ -193,14 +226,15 @@
 //!
 //! A restart cannot see a job's exit or its output. A job's run that a restart finds live, or
 //! ended with its hold kept, keeps admission held until one whole listing of its recorded process
-//! group reads empty and its marker is gone. A run found spawning or running, or ended with its
-//! hold kept, keeps it even when its operator is no longer in the config, and holds strictly; with
-//! its job gone from the config too, no marker is known, so the hold waits on the group alone. The
-//! restart writes the hold on the run's record, so the store keeps that record until the hold
-//! lifts, and the start's lines name the hold and the console's way out. The listing reads the
-//! process table and sends no signal. The program leads that group, so an empty group shows at
-//! least that the program ended. A run found admitting started no program, so it is freed. Each
-//! run a restart frees is recorded free and never listed again.
+//! group reads empty and its marker is gone, or until its limit passes (above). A run found
+//! spawning or running, or ended with its hold kept, keeps it even when its operator is no longer
+//! in the config, and holds strictly; with its job gone from the config too, no marker is known,
+//! so the hold waits on the group alone. The restart writes the hold on the run's record, so the
+//! store keeps that record until the hold lifts, and the start's lines name the hold and the
+//! console's way out. The listing reads the process table and sends no signal. The program leads
+//! that group, so an empty group shows at least that the program ended. A run found admitting
+//! started no program, so it is freed. Each run a restart frees is recorded free and never listed
+//! again.
 //!
 //! A run with no recorded process group (its start record failed to write) has no evidence that
 //! can come, and a recorded group whose number the kernel gave to new processes never reads
@@ -293,6 +327,11 @@ pub const JOB_DRAINED_TOO_LONG: &str = "the operator job waited on live runs to 
 pub const DEFAULT_MAX_DRAIN_SECS: u64 = 1800;
 /// The longest `max_drain_secs` a job may set.
 pub const MAX_DRAIN_SECS_MAX: u64 = 86_400;
+/// How long a kept hold, or a job live past its `max_secs`, may hold ordinary admission, unless
+/// the job sets `held_limit_secs`.
+pub const DEFAULT_HELD_LIMIT_SECS: u64 = 3600;
+/// The longest `held_limit_secs` a job may set.
+pub const HELD_LIMIT_SECS_MAX: u64 = 86_400;
 /// The end reason of a job whose program exited and whose marker, if it declares one, is gone.
 pub const ENDED_BY_EXIT_AND_MARKER: &str =
     "ended by exit code and marker; not a process-group proof";
@@ -332,6 +371,8 @@ pub const STOPPED_AT_OUTPUT_BOUND: &str =
 /// What a hold whose job left the config waits on, as its marker is not known.
 const MARKER_UNKNOWN: &str =
     "the operator's attested clear, as the job left the config and its marker is not known";
+/// What the audit says a live job's hold waited on when its limit lifted it.
+const STILL_LIVE: &str = "its program's end, as it still runs past its max_secs";
 /// What a hold with no recorded process group waits on.
 const NO_GROUP: &str = "a process group, but none was recorded, so nothing can show the job ended";
 /// How the record of a kept hold begins; the job's name and [`HOLD_UNTIL`] follow.
@@ -361,6 +402,8 @@ pub struct OperatorJob {
     pub max_wait_secs: u64,
     #[serde(default = "default_max_drain_secs")]
     pub max_drain_secs: u64,
+    #[serde(default = "default_held_limit_secs")]
+    pub held_limit_secs: u64,
     #[serde(default)]
     pub floor_volume: Option<PathBuf>,
     #[serde(default)]
@@ -380,6 +423,10 @@ fn default_max_wait_secs() -> u64 {
 
 fn default_max_drain_secs() -> u64 {
     DEFAULT_MAX_DRAIN_SECS
+}
+
+fn default_held_limit_secs() -> u64 {
+    DEFAULT_HELD_LIMIT_SECS
 }
 
 /// What the service starts for one job: the program, its arguments, its folder and its whole
@@ -584,6 +631,12 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
                 job.max_drain_secs
             ));
         }
+        if !(1..=HELD_LIMIT_SECS_MAX).contains(&job.held_limit_secs) {
+            return Err(format!(
+                "has `{table}.held_limit_secs` {}; it must be 1 to {HELD_LIMIT_SECS_MAX}",
+                job.held_limit_secs
+            ));
+        }
         match (&job.floor_volume, job.floor_gib) {
             (None, None) => {}
             (Some(volume), Some(gib)) => {
@@ -718,7 +771,16 @@ pub enum Phase {
         paused: Duration,
     },
     /// The job is being started, or its program runs.
-    Live,
+    Live {
+        /// The unix second its limit counts from, when it declares a `max_secs`: its start plus
+        /// its `max_secs`, counted from the moment the service starts it until its recorded start
+        /// comes back.
+        since: Option<u64>,
+        /// Its `held_limit_secs`.
+        limit_secs: u64,
+        /// The limit has passed, so its hold on ordinary admission is lifted.
+        expired: bool,
+    },
     /// The program ended, or its end is not known, and the hold waits for the evidence named.
     Held(Held),
 }
@@ -735,6 +797,56 @@ pub struct Held {
     pub group: Group,
     /// A process of the job still holds its output open; end of file clears it.
     pub output_open: bool,
+    /// The unix second the hold's limit counts from.
+    pub since: u64,
+    /// How long the hold may hold ordinary admission: its job's `held_limit_secs`.
+    pub limit_secs: u64,
+    /// The limit has passed, so the hold on ordinary admission is lifted, while the record stays
+    /// held until its evidence or a clear lifts it.
+    pub expired: bool,
+}
+
+impl Phase {
+    /// The unix second this phase's limit counts from and the limit in seconds, while the limit
+    /// has not yet lifted its hold. A job that waits to start has limits of its own, and a live
+    /// job with no `max_secs` has none, so both give `None`.
+    pub fn limit(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Held(held) if !held.expired => Some((held.since, held.limit_secs)),
+            Self::Live {
+                since: Some(since),
+                limit_secs,
+                expired: false,
+            } => Some((*since, *limit_secs)),
+            _ => None,
+        }
+    }
+
+    /// Whether the limit has lifted this phase's hold on ordinary admission.
+    pub fn lifted_at_limit(&self) -> bool {
+        matches!(
+            self,
+            Self::Held(Held { expired: true, .. }) | Self::Live { expired: true, .. }
+        )
+    }
+
+    /// Marks this phase's hold on ordinary admission lifted at its limit.
+    pub fn lift_at_limit(&mut self) {
+        match self {
+            Self::Held(held) => held.expired = true,
+            Self::Live { expired, .. } => *expired = true,
+            Self::Pending { .. } => {}
+        }
+    }
+
+    /// What the hold waited on when its limit lifted it, in words.
+    pub fn unproven(&self) -> String {
+        match self {
+            Self::Held(held) => held.waits_on(),
+            Self::Live { .. } => STILL_LIVE.to_string(),
+            Self::Pending { .. } => "its start".to_string(),
+        }
+    }
 }
 
 /// What a kept hold needs of the job's process group.
@@ -820,7 +932,7 @@ impl Active {
             } => {
                 format!("operator job {job} (run {id}) waits to start: {waits}")
             }
-            Phase::Live => format!("operator job {job} (run {id}) runs"),
+            Phase::Live { .. } => format!("operator job {job} (run {id}) runs"),
             Phase::Held(held) => match &self.form {
                 Form::Strict => format!(
                     "operator job {job} (run {id}) holds admission until {}",
@@ -831,6 +943,20 @@ impl Active {
                     held.waits_on()
                 ),
             },
+        };
+        let detail = if self.phase.lifted_at_limit() {
+            format!(
+                "{detail}; its hold on ordinary admission lifted at its held_limit_secs, and its \
+                 next request stays refused until its evidence or a clear lifts its record"
+            )
+        } else if let Some((since, secs)) = self.phase.limit() {
+            format!(
+                "{detail}; its hold on ordinary admission lifts by itself at unix second {}, its \
+                 held_limit_secs of {secs}s after {since}",
+                since.saturating_add(secs)
+            )
+        } else {
+            detail
         };
         match &self.form {
             Form::Strict => detail,
@@ -1635,6 +1761,9 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             marker_unknown: false,
             group: Group::Empty(4242),
             output_open: false,
+            since: 0,
+            limit_secs: DEFAULT_HELD_LIMIT_SECS,
+            expired: false,
         };
         assert!(!held.lifts(|_| Some(true)), "the marker stands");
         fs::remove_file(&marker).unwrap();
@@ -1658,6 +1787,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 .contains("its marker is not known"),
             "{unknown:?}"
         );
+        // A hold its limit lifted still frees its record only on its evidence.
         for (group, lifts) in [
             (Group::Reaped, true),
             (Group::Unknown, false),
@@ -1668,6 +1798,9 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 marker_unknown: false,
                 group,
                 output_open: false,
+                since: 0,
+                limit_secs: DEFAULT_HELD_LIMIT_SECS,
+                expired: true,
             };
             assert_eq!(held.lifts(|_| Some(true)), lifts, "{group:?}");
         }
@@ -1746,6 +1879,30 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let line = format!("requesters = [\"orch\"]\nmax_drain_secs = {secs}");
             let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
             assert_eq!(config.operator_jobs["gate"].max_drain_secs, secs);
+        }
+    }
+
+    #[test]
+    fn held_limit_secs_defaults_to_3600_and_zero_or_over_the_bound_is_refused() {
+        let config = Config::parse(&operator_text()).unwrap();
+        assert_eq!(
+            config.operator_jobs["gate"].held_limit_secs,
+            DEFAULT_HELD_LIMIT_SECS
+        );
+        assert_eq!(DEFAULT_HELD_LIMIT_SECS, 3600);
+        for secs in [0, HELD_LIMIT_SECS_MAX + 1] {
+            let line = format!("requesters = [\"orch\"]\nheld_limit_secs = {secs}");
+            let text = with(r#"requesters = ["orch"]"#, &line);
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("operator_jobs.gate.held_limit_secs"),
+                "{secs}: {err}"
+            );
+        }
+        for secs in [1, HELD_LIMIT_SECS_MAX] {
+            let line = format!("requesters = [\"orch\"]\nheld_limit_secs = {secs}");
+            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            assert_eq!(config.operator_jobs["gate"].held_limit_secs, secs);
         }
     }
 
