@@ -381,8 +381,10 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
 async fn real_app_links_draft_survives_a_relaunch() {
     relaunch_between(
         "real_app_links_draft_survives_a_relaunch",
-        "tests/real-app/links-relaunch-before.test.ts",
-        "tests/real-app/links-relaunch-after.test.ts",
+        [
+            "tests/real-app/links-relaunch-before.test.ts",
+            "tests/real-app/links-relaunch-after.test.ts",
+        ],
         "HYLLA_REALAPP_LINKS_RELAUNCH",
         "HYLLA_REALAPP_LINKS_RELAUNCH_FILE",
         &[],
@@ -693,8 +695,10 @@ async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
 async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending) {
     relaunch_between(
         test,
-        "tests/real-app/quit-flush-before.test.ts",
-        "tests/real-app/quit-flush-after.test.ts",
+        [
+            "tests/real-app/quit-flush-before.test.ts",
+            "tests/real-app/quit-flush-after.test.ts",
+        ],
         "HYLLA_REALAPP_QUIT_FLUSH",
         "HYLLA_REALAPP_QUIT_FLUSH_FILE",
         &[
@@ -713,8 +717,10 @@ async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending
 async fn real_app_editor_recovery_survives_a_relaunch() {
     relaunch_between(
         "real_app_editor_recovery_survives_a_relaunch",
-        "tests/real-app/editor-recovery-before.test.ts",
-        "tests/real-app/editor-recovery-after.test.ts",
+        [
+            "tests/real-app/editor-recovery-before.test.ts",
+            "tests/real-app/editor-recovery-after.test.ts",
+        ],
         "HYLLA_REALAPP_EDITOR_RECOVERY",
         "HYLLA_REALAPP_EDITOR_RECOVERY_FILE",
         &[],
@@ -747,8 +753,7 @@ fn check_relaunch_phase(result: real_app::Ran, app: &mut real_app::Reaped, phase
 #[cfg(target_os = "macos")]
 async fn relaunch_between(
     test: &str,
-    before_spec: &str,
-    after_spec: &str,
+    [before_spec, after_spec]: [&str; 2],
     phase_env: &str,
     file_env: &str,
     extra: &[(&str, &Path)],
