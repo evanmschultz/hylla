@@ -293,6 +293,11 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.gate_marker_limit_secs()
         ),
         run_limit_line(config.max_run_secs),
+        format!(
+            "heavy: waiting_limit_secs {secs}: a slot whose run a restart left, or whose group \
+             still lists members, waits at most {secs}s before it counts as lost for admission",
+            secs = config.waiting_limit_secs
+        ),
         open_files.line(),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"

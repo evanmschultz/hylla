@@ -15,15 +15,24 @@
 //! fixed text; restart-left runs whose children and groups are gone while a process outside each
 //! group holds its output count lost and deny; and restart-left runs with no spawn recorded in
 //! every slot still deny.
+//!
+//! The waiting limit, with time passed as unix seconds to the `_at` reads and as ends planted in
+//! the records: restart-left runs waiting in every slot are waiting a second before the limit,
+//! so a submit queues, and at the limit the queued run ends with the fixed text, the next submit
+//! is denied and one episode line names each run as past the limit; once the tick frees a slot
+//! the next submit is admitted. Runs that ended with their slots kept for their groups wait
+//! within the limit and are lost past it. A run past the limit beside one within it queues a
+//! submit, and the hold counts it among the runs only an operator's act frees. A second restart
+//! keeps the end the first one wrote, so the limit's clock does not move.
 
 use super::admission_tests::Harness;
 use super::admission_tests::OutputProbe;
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives};
-use super::lost_slots::SLOTS_COME_BACK;
+use super::lost_slots::{AllLost, SLOTS_COME_BACK, SlotsWait};
 use super::operator_job_tests::until;
 use super::reconcile_tests::{events, meta, reconcile};
 use super::*;
-use crate::heavy_queue::fixture_runner::NO_EOF;
+use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// The harness with its two slots counted.
@@ -261,7 +270,15 @@ fn a_live_run_beside_one_lost_claim_denies_nothing() {
 /// The harness with its two slots counted, lock lines in the holder form a take writes, and the
 /// scheduler's own free on.
 fn counted_ticking() -> Harness {
+    ticking_with_limit(None)
+}
+
+/// [`counted_ticking`] with `waiting_limit_secs` set to `limit`, or left at its default.
+fn ticking_with_limit(limit: Option<u64>) -> Harness {
     let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    if let Some(limit) = limit {
+        h.config.waiting_limit_secs = limit;
+    }
     {
         let mut slots = h.slots.state.lock().unwrap();
         slots.counted = true;
@@ -473,5 +490,261 @@ fn restart_left_runs_whose_output_an_outside_process_holds_in_every_slot_deny() 
     assert_eq!(lost[0]["ids"], ids(&[a, b]));
     assert!(meta(&h, a).lock_released_at.is_none());
     assert!(meta(&h, b).lock_released_at.is_none());
+    assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+}
+
+/// The waiting limit the tests below set.
+const LIMIT: u64 = 600;
+
+/// The slots' wait read at unix second `now`.
+fn wait_at(h: &Harness, now: u64) -> Option<SlotsWait> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.slots_wait_at(&mut inner, now)
+}
+
+/// The episode read at unix second `now`.
+fn lost_at(h: &Harness, now: u64) -> Option<AllLost> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.all_slots_lost_at(&mut inner, now)
+}
+
+/// Plants run `id`'s record with the end it names moved to unix second `at`.
+fn end_at(h: &Harness, id: RunId, at: u64) {
+    let mut record = meta(h, id);
+    record.ended_at = Some(at);
+    let service = h.service.as_ref().unwrap();
+    service.shared.lock().store.plant_meta(&record).unwrap();
+}
+
+/// Runs `a` and `b`, each recorded as past the waiting limit, as the episode line names them.
+fn past_limit(a: RunId, b: RunId) -> Value {
+    json!([
+        { "id": a.to_string(), "lost": "past-waiting-limit" },
+        { "id": b.to_string(), "lost": "past-waiting-limit" },
+    ])
+}
+
+/// Ada's and bo's runs, each with its child recorded and alive, started in the two slots; then
+/// the whole service crashed and started again.
+fn two_left_building(h: &mut Harness) -> (RunId, RunId) {
+    child_lives(h);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(h);
+    h.restart_after_crash();
+    assert_eq!(meta(h, a).state, State::Lost);
+    assert_eq!(meta(h, b).state, State::Lost);
+    (a, b)
+}
+
+#[test]
+fn waiting_claims_in_every_slot_count_lost_at_the_waiting_limit_until_the_tick_frees_one() {
+    let mut h = ticking_with_limit(Some(LIMIT));
+    let (a, b) = two_left_building(&mut h);
+    let ended = meta(&h, a).ended_at.unwrap();
+    assert_eq!(
+        meta(&h, b).ended_at,
+        Some(ended),
+        "one restart writes one end"
+    );
+
+    let wait = wait_at(&h, ended + LIMIT - 1).expect("every slot waits a second before the limit");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(
+        wait.lost.is_empty() && wait.past_limit.is_empty(),
+        "{wait:?}"
+    );
+    assert_eq!(lost_at(&h, ended + LIMIT - 1), None);
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    let bounded = format!("past {LIMIT}s a waiting run counts as lost");
+    hold_naming(
+        &h,
+        "cy",
+        &[
+            "waiting for 2 restart-left or group-kept runs to end",
+            bounded.as_str(),
+        ],
+    );
+    assert!(episodes(&h).is_empty());
+
+    // Both ends move back by the limit, so the service's own clock is at it or past it.
+    let since = unix_now() - LIMIT;
+    end_at(&h, a, since);
+    end_at(&h, b, since);
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(ALL_SLOTS_LOST));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(denied(&h, "cy", "k2"), ALL_SLOTS_LOST);
+    let at_limit = lost_at(&h, since + LIMIT).expect("every slot is lost at the limit");
+    assert_eq!(at_limit.past_limit, vec![a, b]);
+    let lost = episodes(&h);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0]["ids"], ids(&[a, b]));
+    assert_eq!(lost[0]["runs"], past_limit(a, b));
+    assert_eq!(lost[0]["waiting_limit_secs"], LIMIT);
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    let named = held.iter().any(|line| {
+        line.contains("all 2 slots are lost")
+            && line.contains(&format!(
+                "runs {a}, {b} waited past the {LIMIT}s waiting limit"
+            ))
+    });
+    assert!(named, "{held:?}");
+    assert!(
+        meta(&h, a).lock_released_at.is_none(),
+        "the limit frees nothing"
+    );
+    assert!(
+        meta(&h, b).lock_released_at.is_none(),
+        "the limit frees nothing"
+    );
+    assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+
+    children_gone(&h);
+    until("the tick frees the slots", || {
+        meta(&h, a).lock_released_at.is_some() && meta(&h, b).lock_released_at.is_some()
+    });
+    let d = h.submit("cy", "k3");
+    assert_eq!(
+        h.wait_starts(3),
+        vec![a, b, d],
+        "the denial lifts by itself once the tick frees a slot"
+    );
+    assert_eq!(events(&h, "all-slots-lost-ended").len(), 1);
+    h.runner.finish(d);
+}
+
+#[test]
+fn runs_kept_for_their_groups_wait_within_the_waiting_limit_and_are_lost_past_it() {
+    let h = ticking_with_limit(Some(LIMIT));
+    // Each run's child is gone, and a process is left in its group.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish_held(id, GROUP_LIVE);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+        let recorded = meta(&h, id);
+        assert_eq!(recorded.held.as_deref(), Some(GROUP_LIVE), "{recorded:?}");
+        assert!(
+            recorded.interrupted.is_none(),
+            "not restart-left: {recorded:?}"
+        );
+    }
+    let first = meta(&h, a)
+        .ended_at
+        .unwrap()
+        .min(meta(&h, b).ended_at.unwrap());
+
+    let wait = wait_at(&h, first + LIMIT - 1).expect("both wait within the limit");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(wait.lost.is_empty(), "{wait:?}");
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    hold_naming(
+        &h,
+        "cy",
+        &["waiting for 2 restart-left or group-kept runs to end"],
+    );
+    assert!(episodes(&h).is_empty());
+
+    let since = unix_now() - LIMIT;
+    end_at(&h, a, since);
+    end_at(&h, b, since);
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(ALL_SLOTS_LOST));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(denied(&h, "cy", "k2"), ALL_SLOTS_LOST);
+    let at_limit = lost_at(&h, since + LIMIT).expect("both are lost at the limit");
+    assert_eq!(at_limit.past_limit, vec![a, b]);
+    let lost = episodes(&h);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0]["runs"], past_limit(a, b));
+    assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+}
+
+#[test]
+fn a_second_restart_keeps_the_end_the_waiting_limit_counts_from() {
+    let mut h = ticking_with_limit(Some(LIMIT));
+    let (a, b) = two_left_building(&mut h);
+    // The ends move back, so a restart that wrote its own clock would not match them.
+    let since = meta(&h, a).ended_at.unwrap() - 30;
+    end_at(&h, a, since);
+    end_at(&h, b, since);
+
+    h.restart();
+    assert_eq!(
+        meta(&h, a).ended_at,
+        Some(since),
+        "a second restart does not move it"
+    );
+    assert_eq!(
+        meta(&h, b).ended_at,
+        Some(since),
+        "a second restart does not move it"
+    );
+    let wait = wait_at(&h, since + LIMIT - 1).expect("both still wait within the limit");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(wait.lost.is_empty(), "{wait:?}");
+    assert_eq!(lost_at(&h, since + LIMIT - 1), None);
+    let at_limit = lost_at(&h, since + LIMIT).expect("both are lost at the limit");
+    assert_eq!(at_limit.ids, vec![a, b]);
+    assert_eq!(at_limit.past_limit, vec![a, b]);
+    assert!(
+        meta(&h, a).lock_released_at.is_none(),
+        "the limit frees nothing"
+    );
+}
+
+#[test]
+fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_counts_among_the_operators() {
+    let mut h = ticking_with_limit(Some(LIMIT));
+    let (a, b) = two_left_building(&mut h);
+    let ended_b = meta(&h, b).ended_at.unwrap();
+    end_at(&h, a, unix_now() - LIMIT);
+
+    let wait = wait_at(&h, ended_b + LIMIT - 1).expect("bo's run still waits within the limit");
+    assert_eq!(wait.waiting, vec![b]);
+    assert_eq!(wait.lost, vec![a]);
+    assert_eq!(wait.past_limit, vec![a]);
+    assert_eq!(lost_at(&h, ended_b + LIMIT - 1), None);
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    hold_naming(
+        &h,
+        "cy",
+        &[
+            "waiting for 1 restart-left or group-kept run to end",
+            "1 more is held by a run only an operator's act frees",
+        ],
+    );
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    let overdue = format!(
+        "runs {a} waited past the {LIMIT}s waiting limit and count as lost until the scheduler \
+         frees them"
+    );
+    let named = held.iter().any(|line| {
+        line.contains(&overdue) && !line.contains(&format!("runs {a} only an operator's act frees"))
+    });
+    assert!(named, "{held:?}");
+    assert!(
+        episodes(&h).is_empty(),
+        "one slot still waits within the limit"
+    );
     assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
 }

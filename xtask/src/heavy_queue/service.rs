@@ -231,13 +231,15 @@ const RETIRED_GRANT: &str = "this key names a run submitted under a retired gran
 const OVER_BOUND: &str = "an earlier run of this holder has output past the bound and still holds \
      its slot; this holder's runs are refused until that slot is freed";
 /// The denial of a submit, and the end reason of a queued run that reaches the head, while every
-/// slot is held by a claim only an operator's act frees; the `all-slots-lost` audit line names
-/// those runs. It lifts the moment one of them is freed. The plain reconcile frees such a claim on
-/// its proof; the attested one frees, on the operator's word, one whose proof never was recorded.
-const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven, and nothing \
-     frees them by itself; orch frees them with an operator act (`heavy operator reconcile \
-     <id> --holder <operator> --reason <text>`, or `reconcile-attest` in its place). Until \
-     then, the old locks (`cargo xtask heavy-run`) are the route";
+/// slot is held by a lost claim: one the tick does not free by itself, or one that waited past
+/// the config's `waiting_limit_secs`. The `all-slots-lost` audit line names those runs and which
+/// kind each is. It lifts the moment one of them is freed, by an operator act or by the tick once
+/// a run's processes end. The plain reconcile frees such a claim on its proof; the attested one
+/// frees, on the operator's word, one whose proof never was recorded.
+const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven within the \
+     service's limits; orch frees them with an operator act (`heavy operator reconcile \
+     <id> --holder <operator> --reason <text>`, or `reconcile-attest` in its place). Until one \
+     is freed, the old locks (`cargo xtask heavy-run`) are the route";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;

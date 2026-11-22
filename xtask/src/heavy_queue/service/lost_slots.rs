@@ -26,6 +26,14 @@
 //! console), and a restart-left admitting run whose lock no search of the slot locks names or reads
 //! whole.
 //!
+//! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
+//! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
+//! restart wrote, which a later restart keeps; for a run kept for its group, the end it took. A
+//! waiting claim at or past its limit counts as lost for admission only. The limit frees no slot,
+//! signals nothing and changes no record: the tick still frees the claim once its proof holds, and
+//! the denial then lifts at the next read. A claim kept waiting by a reading that keeps failing
+//! falls under the same limit.
+//!
 //! When the lost claims reach the number of slots the service may take ([`Slots::count`]),
 //! every ordinary run would wait without end, so each submit and each queued head is refused
 //! with [`ALL_SLOTS_LOST`] instead. When lost and waiting claims together take every slot and
@@ -36,7 +44,8 @@
 //! claim is freed, and a waiting claim that turns lost is counted lost at the next read.
 //!
 //! Each episode, from the moment every slot is lost to the moment one is not, gets one
-//! `all-slots-lost` audit line with the runs, one line on the serving console's output, and one
+//! `all-slots-lost` audit line with the runs and whether each is lost outright or past the
+//! waiting limit, one line on the serving console's output, and one
 //! `all-slots-lost-ended` audit line when it ends. Every session's list shows the same text as
 //! its hold, and `held` at the console names the runs.
 
@@ -46,31 +55,68 @@ use super::*;
 /// What every session's hold says of the claims the tick frees by itself.
 pub(super) const SLOTS_COME_BACK: &str = "their slots come back by themselves when they end";
 
-/// An episode in which every slot is lost: the runs that hold them and the number of slots.
+/// An episode in which every slot is lost: the runs that hold them, those of them that waited
+/// past the waiting limit, the number of slots and the limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AllLost {
     pub(super) ids: Vec<RunId>,
+    pub(super) past_limit: Vec<RunId>,
     pub(super) slots: usize,
+    pub(super) limit_secs: u64,
 }
 
 impl AllLost {
     /// The console's line for this episode.
     pub(super) fn line(&self) -> String {
+        let outright = outright(&self.ids, &self.past_limit);
+        let mut parts = Vec::new();
+        if !outright.is_empty() {
+            parts.push(format!(
+                "runs {} hold them and no end was proven",
+                join_ids(&outright)
+            ));
+        }
+        if !self.past_limit.is_empty() {
+            parts.push(format!(
+                "runs {} waited past the {}s waiting limit, and the scheduler still frees each \
+                 once its processes end",
+                join_ids(&self.past_limit),
+                self.limit_secs
+            ));
+        }
         format!(
-            "heavy: all {} slots are lost: runs {} hold them and no end was proven; every \
-             session's runs are denied until a reconcile frees one",
+            "heavy: all {} slots are lost: {}; every session's runs are denied until one is \
+             freed",
             self.slots,
-            join_ids(&self.ids)
+            parts.join("; ")
         )
+    }
+
+    /// Each run with whether it is lost outright or waited past the limit, for the audit.
+    fn kinds(&self) -> Vec<Value> {
+        self.ids
+            .iter()
+            .map(|id| {
+                let lost = if self.past_limit.contains(id) {
+                    "past-waiting-limit"
+                } else {
+                    "outright"
+                };
+                json!({ "id": id.to_string(), "lost": lost })
+            })
+            .collect()
     }
 }
 
 /// Every slot is claimed by ended runs, and the tick frees some of them by itself: the runs it
-/// waits for and the runs only an operator's act frees.
+/// waits for within the waiting limit, the lost runs, those of them that waited past the limit,
+/// and the limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SlotsWait {
     pub(super) waiting: Vec<RunId>,
     pub(super) lost: Vec<RunId>,
+    pub(super) past_limit: Vec<RunId>,
+    pub(super) limit_secs: u64,
 }
 
 impl SlotsWait {
@@ -79,7 +125,9 @@ impl SlotsWait {
         let (waiting, lost) = (self.waiting.len(), self.lost.len());
         let runs = if waiting == 1 { "run" } else { "runs" };
         let mut text = format!(
-            "waiting for {waiting} restart-left or group-kept {runs} to end; {SLOTS_COME_BACK}"
+            "waiting for {waiting} restart-left or group-kept {runs} to end; {SLOTS_COME_BACK}; \
+             past {}s a waiting run counts as lost",
+            self.limit_secs
         );
         if lost == 1 {
             text.push_str("; 1 more is held by a run only an operator's act frees");
@@ -95,28 +143,56 @@ impl SlotsWait {
     pub(super) fn line(&self) -> String {
         let mut text = format!(
             "heavy: every slot is claimed by an ended run: runs {} wait for their processes to \
-             end, and the scheduler frees each by itself then",
-            join_ids(&self.waiting)
+             end, and the scheduler frees each by itself then; each counts as lost for admission \
+             once it has waited {}s",
+            join_ids(&self.waiting),
+            self.limit_secs
         );
-        if !self.lost.is_empty() {
+        let outright = outright(&self.lost, &self.past_limit);
+        if !outright.is_empty() {
             text.push_str(&format!(
                 "; runs {} only an operator's act frees",
-                join_ids(&self.lost)
+                join_ids(&outright)
+            ));
+        }
+        if !self.past_limit.is_empty() {
+            text.push_str(&format!(
+                "; runs {} waited past the {}s waiting limit and count as lost until the \
+                 scheduler frees them",
+                join_ids(&self.past_limit),
+                self.limit_secs
             ));
         }
         text
     }
 }
 
-/// The counted claims, read now: the number of slots, the lost claims and the waiting ones.
+/// The counted claims, read at one moment: the number of slots, the lost claims, the waiting
+/// ones, and the lost ones that are lost only because they waited past the limit.
 struct Claims {
     count: usize,
     lost: Vec<RunId>,
     waiting: Vec<RunId>,
+    past_limit: Vec<RunId>,
 }
 
 /// A search of the slot locks: the slot and line found, none, or why not every lock was read.
 type Found = std::result::Result<Option<(PathBuf, String)>, String>;
+
+/// The runs of `ids` not in `past_limit`: those lost outright.
+fn outright(ids: &[RunId], past_limit: &[RunId]) -> Vec<RunId> {
+    ids.iter()
+        .filter(|id| !past_limit.contains(*id))
+        .copied()
+        .collect()
+}
+
+/// The unix second run `meta`'s waiting claim counts toward the waiting limit from: the end its
+/// record names, or its submit when no end is recorded. A restart that finds a run live writes
+/// that end once, and a later restart finds the run ended and keeps it.
+fn waiting_since(meta: &Meta) -> u64 {
+    meta.ended_at.unwrap_or(meta.submitted_at)
+}
 
 fn join_ids(ids: &[RunId]) -> String {
     ids.iter()
@@ -184,7 +260,8 @@ impl Shared {
 
     /// Whether a process outside run `meta`'s group holds its output now, while its recorded
     /// child is gone and its group lists empty. The tick refuses a restart-left run then, and only
-    /// the attested reconcile frees it. A reading that fails says no, so the claim waits.
+    /// the attested reconcile frees it. An output the probe cannot prove free (replaced, or with no
+    /// identity file) counts the same: the tick refuses it every time.
     fn output_held_outside(&self, inner: &Inner, meta: &Meta) -> bool {
         let (Some(pid), Some(pgid), Some(start)) =
             (meta.child_pid, meta.pgid, meta.child_start_time)
@@ -194,10 +271,10 @@ impl Shared {
         let leader_gone = matches!(self.processes.start_time(pid), Ok(now) if now != Some(start));
         leader_gone
             && self.processes.group_is_empty(pgid) == Some(true)
-            && matches!(
+            && !matches!(
                 self.processes
                     .output_free(&inner.store.output_path(meta.id)),
-                Ok(false)
+                Ok(true)
             )
     }
 
@@ -217,21 +294,26 @@ impl Shared {
         pid == pgid && pid_reused && self.processes.group_is_empty(pgid) == Some(false)
     }
 
-    /// The counted claims read now, or none when a record cannot be read or the slots do not say
-    /// their count.
-    fn claims(&self, inner: &Inner) -> Option<Claims> {
+    /// The counted claims read at unix second `now`, or none when a record cannot be read or the
+    /// slots do not say their count. A waiting claim at or past the waiting limit is lost.
+    fn claims(&self, inner: &Inner, now: u64) -> Option<Claims> {
         let count = panic::catch_unwind(AssertUnwindSafe(|| self.slots.count())).ok()??;
         let runs = inner.store.runs().ok()?;
+        let limit = self.config.waiting_limit_secs;
         let mut claims = Claims {
             count,
             lost: Vec::new(),
             waiting: Vec::new(),
+            past_limit: Vec::new(),
         };
         for meta in runs.iter().filter(|meta| self.counts_as_claim(inner, meta)) {
-            if self.tick_frees_by_itself(inner, meta) {
-                claims.waiting.push(meta.id);
-            } else {
+            if !self.tick_frees_by_itself(inner, meta) {
                 claims.lost.push(meta.id);
+            } else if now >= waiting_since(meta).saturating_add(limit) {
+                claims.lost.push(meta.id);
+                claims.past_limit.push(meta.id);
+            } else {
+                claims.waiting.push(meta.id);
             }
         }
         Some(claims)
@@ -241,7 +323,13 @@ impl Shared {
     /// console told once when an episode starts or ends. A record that cannot be read, or slots
     /// that do not say their count, give none and change nothing, so a doubt never refuses a run.
     pub(super) fn all_slots_lost(&self, inner: &mut Inner) -> Option<AllLost> {
-        let claims = self.claims(inner)?;
+        self.all_slots_lost_at(inner, unix_now())
+    }
+
+    /// [`Shared::all_slots_lost`] at unix second `now`, which the waiting limit is measured on,
+    /// so a test passes a moment at the limit and sleeps for none.
+    pub(super) fn all_slots_lost_at(&self, inner: &mut Inner, now: u64) -> Option<AllLost> {
+        let claims = self.claims(inner, now)?;
         self.episode(inner, &claims)
     }
 
@@ -251,14 +339,18 @@ impl Shared {
         if count > 0 && ids.len() >= count {
             let lost = AllLost {
                 ids: ids.clone(),
+                past_limit: claims.past_limit.clone(),
                 slots: count,
+                limit_secs: self.config.waiting_limit_secs,
             };
             if inner.all_lost.is_none() {
                 self.audit.write(
                     "all-slots-lost",
                     json!({
                         "ids": lost.ids.iter().map(RunId::to_string).collect::<Vec<_>>(),
+                        "runs": lost.kinds(),
                         "slots": count,
+                        "waiting_limit_secs": lost.limit_secs,
                     }),
                 );
                 eprintln!("{}", lost.line());
@@ -291,10 +383,15 @@ impl Shared {
     /// an episode as [`Shared::all_slots_lost`] does, so a waiting claim that turned lost is
     /// counted at once.
     pub(super) fn slots_wait(&self, inner: &mut Inner) -> Option<SlotsWait> {
+        self.slots_wait_at(inner, unix_now())
+    }
+
+    /// [`Shared::slots_wait`] at unix second `now`, which the waiting limit is measured on.
+    pub(super) fn slots_wait_at(&self, inner: &mut Inner, now: u64) -> Option<SlotsWait> {
         if !self.frees_leftovers || inner.leftovers.is_empty() {
             return None;
         }
-        let claims = self.claims(inner)?;
+        let claims = self.claims(inner, now)?;
         if self.episode(inner, &claims).is_some()
             || claims.waiting.is_empty()
             || claims.lost.len() + claims.waiting.len() < claims.count
@@ -304,6 +401,8 @@ impl Shared {
         Some(SlotsWait {
             waiting: claims.waiting,
             lost: claims.lost,
+            past_limit: claims.past_limit,
+            limit_secs: self.config.waiting_limit_secs,
         })
     }
 
