@@ -962,7 +962,9 @@ fn install_generation(
         if leftovers.contains(tmp) {
             remove_if_present(&root.join(tmp))?;
         }
-        write_file_through(&root.join(rel), &root.join(tmp), bytes)
+        // The old stamp, if any, is invalidated before the final stamp is published.
+        let expect_absent = rel == STAMP || matches!(seen[rel], Found::Absent);
+        write_file_through(&root.join(rel), &root.join(tmp), bytes, expect_absent)
     };
     // A cut-off install leaves no usable stamp, only this record of the bytes it owns, so the
     // next install may replace and remove exactly those.
@@ -1264,7 +1266,7 @@ fn verify_generation(
 /// Writes the bytes to a new file at `tmp`, then moves it onto `path`, so a reader never sees
 /// half a file. The copy is created exclusively: a file or link already at `tmp` stops the write
 /// and is left as it is. A failed write removes the copy this call made.
-fn write_file_through(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<()> {
+fn write_file_through(path: &Path, tmp: &Path, bytes: &[u8], expect_absent: bool) -> Result<()> {
     use std::io::Write;
 
     for dir in [path, tmp].map(|p| p.parent().context("a target has a parent")) {
@@ -1281,13 +1283,23 @@ fn write_file_through(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<()> {
     let placed = written
         .with_context(|| format!("writing {}", tmp.display()))
         .and_then(|()| {
-            fs::rename(tmp, path).with_context(|| format!("placing {}", path.display()))
+            if expect_absent {
+                // Linking publishes the complete file only if the name is still free.
+                fs::hard_link(tmp, path)
+                    .with_context(|| format!("publishing {} without replacement", path.display()))
+            } else {
+                fs::rename(tmp, path).with_context(|| format!("placing {}", path.display()))
+            }
         });
     if let Err(error) = placed {
         if let Err(cleanup) = fs::remove_file(tmp) {
             return Err(error.context(format!("and removing {} failed: {cleanup}", tmp.display())));
         }
         return Err(error);
+    }
+    if expect_absent {
+        fs::remove_file(tmp)
+            .with_context(|| format!("removing {} after publication", tmp.display()))?;
     }
     Ok(())
 }
@@ -1999,7 +2011,7 @@ mod tests {
         let path = dir.path().join("a.md");
         let tmp = dir.path().join("a.tmp-install");
         fs::write(&tmp, "someone's bytes").unwrap();
-        assert!(write_file_through(&path, &tmp, b"new").is_err());
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
         assert_eq!(fs::read(&tmp).unwrap(), b"someone's bytes");
         assert!(!path.exists());
     }
@@ -2013,13 +2025,13 @@ mod tests {
         let path = dir.path().join("a.md");
         let tmp = dir.path().join("a.tmp-install");
         std::os::unix::fs::symlink(&outside, &tmp).unwrap();
-        assert!(write_file_through(&path, &tmp, b"new").is_err());
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
         assert!(fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&outside).unwrap(), b"kept");
         assert!(!path.exists());
         // A link to nothing is refused too, and makes no file where it points.
         fs::remove_file(&outside).unwrap();
-        assert!(write_file_through(&path, &tmp, b"new").is_err());
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
         assert!(fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
         assert!(!outside.exists());
     }
@@ -2032,7 +2044,7 @@ mod tests {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("inside"), "x").unwrap();
         let tmp = dir.path().join("a.tmp-install");
-        assert!(write_file_through(&path, &tmp, b"new").is_err());
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
         assert!(fs::symlink_metadata(&tmp).is_err(), "the copy is gone");
         assert!(path.join("inside").is_file());
     }

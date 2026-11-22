@@ -424,6 +424,13 @@ fn mcp_fixture_process() {
                             .to_string(),
                         )
                         .unwrap();
+                        if wire["postwrite_control"] == "occupy_stamp" {
+                            fs::write(
+                                root.join(".claude/constitution/stamp.json"),
+                                b"other writer",
+                            )
+                            .unwrap();
+                        }
                         if wire["postwrite_control"] == "drift" {
                             wire["cards"]["selection"]["version"] = json!("postwrite-source-drift");
                         }
@@ -1021,6 +1028,32 @@ fn board_install_rechecks_target_and_ownership_after_preview_before_first_write(
             );
             assert!(stamp.is_file());
         }
+    }
+}
+
+#[test]
+fn board_install_preserves_a_stamp_created_after_the_target_recheck() {
+    for reinstall in [false, true] {
+        let (_d, root) = checkout();
+        let mut wire = board_wire();
+        let declaration = declaration(&root, &wire);
+        if reinstall {
+            accepted(&root, &declaration);
+        }
+        wire["postwrite_control"] = json!("occupy_stamp");
+        fs::write(
+            root.join("synthetic-board/board-wire.json"),
+            wire.to_string(),
+        )
+        .unwrap();
+        let out = install(&root, &declaration, "yes\n");
+        refused(&out, "without replacement");
+        assert_eq!(
+            fs::read(root.join(".claude/constitution/stamp.json")).unwrap(),
+            b"other writer"
+        );
+        assert!(!text(&out).contains("constitution install: wrote"));
+        assert!(!root.join(".claude/constitution/stamp.tmp-install").exists());
     }
 }
 
