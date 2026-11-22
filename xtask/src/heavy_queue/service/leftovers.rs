@@ -3,12 +3,12 @@
 //! own check ([`super::console`]) and its own free, under the lock the scheduler already holds.
 //!
 //! Three kinds qualify. A run a restart found spawning or running, with its pid, group and start
-//! time recorded, is freed once its group lists empty and no process has that pid with that start
-//! time. A run a restart found admitting started nothing, since only the spawning write comes
-//! before a start; its lock is found by a search of the slot locks when its record names none. A
-//! run that ended with its slot kept as `group-live`, `cancelled` or `cancelled; group-live`, with
-//! its pid, group and start time recorded, is freed on the same proof as the first kind, restart or
-//! not.
+//! time recorded, is freed once its group lists empty, no process has that pid with that start
+//! time, and no process holds its output file. A run a restart found admitting started nothing,
+//! since only the spawning write comes before a start; its lock is found by a search of the slot
+//! locks when its record names none. A run that ended with its slot kept as `group-live`,
+//! `cancelled` or `cancelled; group-live`, with its pid, group and start time recorded, is freed
+//! once its group lists empty and no process has that pid with that start time.
 //!
 //! Never here: a run held because its output stayed open after its group was empty (`no-eof`),
 //! held as not our child, as an uncertain watch or as a spawn not recorded; a release that failed;
@@ -20,9 +20,17 @@
 //! it is freed or its record shows another kind. A check that waits (a child that lives, a group
 //! with members) writes nothing. The audit gets one `leftover-freed` line for each free, with the
 //! run, its slot, the kind of proof and the readings, and one `leftover-check-failed` line the
-//! first time a check of a run fails. A lock whose line is gone is recorded free; a replacement
-//! lock on the slot is never touched, and nothing is ever signalled. The proof is weaker than a
-//! runner's: a process that left the run's group is not seen.
+//! first time a check of a run fails, a held output file among them. A lock whose line is gone is
+//! recorded free; a replacement lock on the slot is never touched, and nothing is ever signalled.
+//! For a run a restart left, a process that left the run's group is seen while it keeps the
+//! child's stdout, since that stdout carries the lock the service took on the output file; only
+//! `reconcile <run id> attest` at the console frees such a run then. For a run kept under a live
+//! service, a process that left its group is not seen.
+//!
+//! The tick also reads the output size of each run no owner reads
+//! ([`Shared::bound_unowned_outputs`]). The service is not that run's parent, so it signals nothing
+//! and removes nothing, and the file can still grow. Past the bound, the run is audited once and
+//! its holder's runs are refused until the run's claim is freed.
 
 use super::console::{FreeFailed, assess, group_kept};
 use super::*;
@@ -49,10 +57,7 @@ pub(super) fn proof_of(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Pr
     {
         return None;
     }
-    let spawned = matches!(
-        (meta.child_pid, meta.pgid, meta.child_start_time),
-        (Some(_), Some(_), Some(_))
-    );
+    let spawned = super::spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time);
     let exact = meta.slot.is_some() && meta.lock_line.is_some();
     let kept = group_kept(meta.held.as_deref());
     match meta.interrupted {
@@ -73,6 +78,78 @@ impl Shared {
         let ids: Vec<RunId> = inner.leftovers.iter().copied().collect();
         for id in ids {
             self.free_leftover(inner, id);
+        }
+    }
+
+    /// Reads the output size of each run no owner reads whose record still holds its claim. A run
+    /// whose output passes the service's bound enters `over_bound` once, with one
+    /// `output-bound-unowned` audit line, and nothing is signalled or removed: the service is not
+    /// its parent, and the file can still grow. A run whose claim is gone leaves, which lifts its
+    /// holder's refusal. The scheduler calls it under the service's lock on every tick, whether or
+    /// not it frees leftovers itself.
+    pub(super) fn bound_unowned_outputs(&self, inner: &mut Inner) {
+        if inner.unowned.is_empty() {
+            return;
+        }
+        let ids: Vec<RunId> = inner.unowned.iter().copied().collect();
+        for id in ids {
+            self.bound_unowned_output(inner, id);
+        }
+    }
+
+    /// One look at the output size of run `id`, which no owner reads.
+    fn bound_unowned_output(&self, inner: &mut Inner, id: RunId) {
+        let meta = match inner.store.meta(id) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => {
+                unbind(inner, id);
+                return;
+            }
+            Err(e) => {
+                self.bound_failed(inner, id, &format!("cannot read the run's record: {e:#}"));
+                return;
+            }
+        };
+        if meta.lock_released_at.is_some() || !(meta.lock_open() || meta.slot.is_some()) {
+            unbind(inner, id);
+            return;
+        }
+        if inner.over_bound.contains_key(&id) {
+            return;
+        }
+        let output = inner.store.output_path(id);
+        let size = match crate::heavy_queue::command_runner::output_size_at(&output) {
+            Ok(Some(size)) => size,
+            Ok(None) => return,
+            Err(why) => {
+                self.bound_failed(inner, id, &why);
+                return;
+            }
+        };
+        if size <= self.output_max {
+            return;
+        }
+        let stopped = super::stopped_at_bound(&meta);
+        audit_over_bound(
+            &self.audit,
+            id,
+            &meta.holder,
+            size,
+            self.output_max,
+            stopped,
+        );
+        let over = OverBound {
+            holder: meta.holder,
+            size,
+        };
+        inner.over_bound.insert(id, over);
+    }
+
+    /// Audits that the output size of run `id` cannot be read, the first time only; the run stays
+    /// read, so a cause that passes lets a later tick read it.
+    fn bound_failed(&self, inner: &mut Inner, id: RunId, why: &str) {
+        if inner.bound_erred.insert(id) {
+            audit_bound_failed(&self.audit, id, why);
         }
     }
 
@@ -171,6 +248,13 @@ impl Shared {
             );
         }
     }
+}
+
+/// Takes run `id` out of the runs whose output the tick reads, which lifts its holder's refusal.
+pub(super) fn unbind(inner: &mut Inner, id: RunId) {
+    inner.unowned.remove(&id);
+    inner.over_bound.remove(&id);
+    inner.bound_erred.remove(&id);
 }
 
 /// Takes run `id` out of the tick's candidates.

@@ -57,7 +57,11 @@
 //! operator. No other requester can free, cancel or stop another's work. The scheduler frees a
 //! leftover claim on its own, on each tick, only on the console's plain proof that the run's child
 //! is gone or that it started nothing (`leftovers`); every other held claim waits for the console
-//! or an operator's act.
+//! or an operator's act. The tick also reads the output size of each run no owner reads; once it
+//! passes the bound, that run's holder is refused at submit and at the queue's head until the run's
+//! claim is freed. Nothing is signalled, so the file can still grow until an operator ends what
+//! writes it. When claims no end freed hold every slot, every submit and every queued head is
+//! refused with one fixed text until one is freed (`lost_slots`), so no run waits without end.
 //!
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
@@ -114,7 +118,7 @@
 //! Slots, the facts a submit check reads, the runner and the process table the console reads are
 //! traits, so tests drive the whole service with stand-ins and no real job starts.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -133,6 +137,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
+use super::lock_slots::{self, GatePastLimit};
 use super::operator_job::{Active, JobControl};
 use super::outbox::{
     ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
@@ -150,6 +155,7 @@ use super::store::{
 mod console;
 pub use console::input_is_terminal;
 mod leftovers;
+mod lost_slots;
 mod operator;
 mod operator_act;
 mod requester_text;
@@ -218,6 +224,19 @@ const GRANT_NOT_HELD: &str = "the session's grant for this run no longer holds";
 /// The denial of a submit whose key names a run its own session submitted under another grant;
 /// the `denied` audit line keeps both grants.
 const RETIRED_GRANT: &str = "this key names a run submitted under a retired grant; use another key";
+/// The denial of a submit, and the end reason of a queued run that reaches the head, whose holder
+/// has a run no owner reads with output past the bound; the `output-bound-unowned` audit line names
+/// that run. The refusal lifts when that run's slot is freed, by the tick or by a reconcile.
+const OVER_BOUND: &str = "an earlier run of this holder has output past the bound and still holds \
+     its slot; this holder's runs are refused until that slot is freed";
+/// The denial of a submit, and the end reason of a queued run that reaches the head, while every
+/// slot is held by a claim no end freed; the `all-slots-lost` audit line names those runs. It
+/// lifts the moment one of them is freed. The plain reconcile frees such a claim on its proof; the
+/// attested one frees, on the operator's word, one whose proof never was recorded.
+const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven, and no clock \
+     frees them; orch frees them with an operator act (`heavy operator reconcile <id> --holder \
+     <operator> --reason <text>`, or `reconcile-attest` in its place). Until then, the old locks \
+     (`cargo xtask heavy-run`) are the route";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;
@@ -335,8 +354,9 @@ pub trait Slots: Send + Sync {
     /// carries another line; an error when the lock cannot be read.
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
     /// The slot whose lock carries a line `owns` accepts, with that exact line, or `None` when no
-    /// lock does. An error when a lock cannot be read, or stands with no holder line, so a lock
-    /// that may be the one sought is never missed; slots that cannot be searched always err.
+    /// lock does and every lock was read. An error when no lock carries the line and some lock
+    /// cannot be read or stands with no holder line, so a lock that may be the one sought is never
+    /// taken as gone; slots that cannot be searched always err.
     fn find_line(
         &self,
         _owns: &dyn Fn(&str) -> bool,
@@ -348,10 +368,25 @@ pub trait Slots: Send + Sync {
     fn admitted_readings(&self, _lock_line: &str) -> Option<String> {
         None
     }
+    /// The gate marker, when it stands past the slots' time limit and so no longer holds; `None`
+    /// from slots that read no gate marker.
+    fn gate_past_limit(&self) -> Option<GatePastLimit> {
+        None
+    }
+    /// As [`Slots::gate_past_limit`], but given only once per marker file instance, for its one
+    /// audit line.
+    fn gate_past_limit_news(&self) -> Option<GatePastLimit> {
+        None
+    }
+    /// How many slots a run may take, so the service can tell when every one is held by a claim
+    /// no end freed; `None` from slots that do not say, which then never refuse a run on it.
+    fn count(&self) -> Option<usize> {
+        None
+    }
 }
 
-/// What the console reads of the process table to free the slot of a run a restart found live.
-/// It reads only and sends no signal.
+/// What the console reads of the process table, and of a run's output file, to free the slot of a
+/// run a restart found live. It reads only and sends no signal.
 pub trait Processes: Send + Sync {
     /// Whether one whole listing of process group `pgid` reads empty; `None` when none could be
     /// read whole.
@@ -359,6 +394,9 @@ pub trait Processes: Send + Sync {
     /// The start time of process `pid` in microseconds since the epoch, as a spawn record takes
     /// it; `Ok(None)` when no process has that pid, the errno of a read that failed otherwise.
     fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32>;
+    /// Whether no process holds a lock on the run output file at `path`, as
+    /// `command_runner::output_free_at` reads it.
+    fn output_free(&self, path: &Path) -> std::result::Result<bool, String>;
 }
 
 /// The process table itself.
@@ -375,6 +413,10 @@ impl Processes for ProcessTable {
             Err(libc::ESRCH) => Ok(None),
             Err(errno) => Err(errno),
         }
+    }
+
+    fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        super::command_runner::output_free_at(path)
     }
 }
 
@@ -531,11 +573,86 @@ impl Completion {
 
     /// The runner stopped the run because its output passed the bound
     /// ([`super::command_runner::OUTPUT_MAX`]): it ends cancelled, as an accepted cancel does,
-    /// with [`super::command_runner::OUTPUT_STOPPED`] as its reason, and its slot stays held with
-    /// `reason`.
-    pub fn output_stopped_held(self, code: Option<i32>, reason: impl Into<String>) {
-        let outcome = Outcome::Cancelled(code, super::command_runner::OUTPUT_STOPPED);
+    /// with [`super::command_runner::OUTPUT_STOPPED_KILLED`] as its reason when the run outlived
+    /// that SIGTERM and got its SIGKILL, [`super::command_runner::OUTPUT_STOPPED`] otherwise, and
+    /// its slot stays held with `reason`.
+    pub fn output_stopped_held(self, code: Option<i32>, killed: bool, reason: impl Into<String>) {
+        let reason_shown = super::command_runner::output_stopped_reason(killed);
+        let outcome = Outcome::Cancelled(code, reason_shown);
         self.report(outcome, SlotEnd::Held(reason.into()));
+    }
+
+    /// The runner stopped the run at its `max_run_secs`
+    /// ([`super::command_runner::CommandRunner::with_run_limit`]): it ends cancelled, as an
+    /// accepted cancel does, with [`super::command_runner::RUN_LIMIT_KILLED`] as its reason when
+    /// the run outlived its SIGTERM and got its SIGKILL, [`super::command_runner::RUN_LIMITED`]
+    /// otherwise, and its slot stays held with `reason`.
+    pub fn run_limited_held(self, code: Option<i32>, killed: bool, reason: impl Into<String>) {
+        let outcome = Outcome::Cancelled(code, super::command_runner::run_limited_reason(killed));
+        self.report(outcome, SlotEnd::Held(reason.into()));
+    }
+
+    /// The run reached its `limit`. `signalled` says whether the runner sent the run's one
+    /// SIGTERM for it, `earlier` that the run already had that SIGTERM from another cause, and
+    /// `errno` names a `killpg` that failed. Only the audit hears it.
+    pub fn run_limit_passed(
+        &self,
+        limit: Duration,
+        signalled: bool,
+        earlier: bool,
+        errno: Option<i32>,
+    ) {
+        self.shared.audit.write(
+            "run-limit",
+            json!({
+                "id": self.id.to_string(),
+                "max_run_secs": limit.as_secs(),
+                "signalled": signalled,
+                "earlier_sigterm": earlier,
+                "errno": errno,
+            }),
+        );
+    }
+
+    /// The runner's one SIGKILL to the run's own group, for `cause`: `tried` is the proof it
+    /// stood on when it was sent, or why it was not sent. One audit line names who asked: the
+    /// limit, or the operator whose `stop-run` the runner's cancel serves, with that act's own
+    /// intent fields.
+    pub fn killed(
+        &self,
+        cause: super::command_runner::KillCause,
+        tried: &std::result::Result<super::command_runner::KillProof, String>,
+    ) {
+        use super::command_runner::KillCause;
+        let who = match cause {
+            KillCause::RunLimit => json!({ "by": "max_run_secs" }),
+            KillCause::StopRun => {
+                let asked = self.shared.lock().run_stops.get(&self.id).cloned();
+                asked.unwrap_or_else(|| json!({ "by": "a cancel no stop-run recorded" }))
+            }
+        };
+        let fields = match tried {
+            Ok(proof) => json!({
+                "id": self.id.to_string(),
+                "cause": cause.word(),
+                "signal": "SIGKILL",
+                "sent": true,
+                "pid": proof.pid,
+                "pgid": proof.pgid,
+                "recorded_start": proof.recorded_start,
+                "start_now": proof.start_now,
+                "ppid": proof.ppid,
+                "reaped": false,
+            }),
+            Err(why) => json!({
+                "id": self.id.to_string(),
+                "cause": cause.word(),
+                "signal": "SIGKILL",
+                "sent": false,
+                "why": why,
+            }),
+        };
+        self.shared.audit.write("run-kill", with(&fields, who));
     }
 
     /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
@@ -640,16 +757,36 @@ impl Drop for Service {
     }
 }
 
+/// What the scheduler's tick does beside admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tick {
+    /// The scheduler frees a leftover claim on its own once its plain proof holds.
+    pub(crate) frees_leftovers: bool,
+    /// The most bytes the output file of a run no owner reads may hold before its holder is
+    /// refused.
+    pub(crate) output_max: u64,
+}
+
+impl Tick {
+    /// The tick a served service runs: it frees leftovers on their proof, and bounds an unowned
+    /// output at [`command_runner::OUTPUT_MAX`](super::command_runner::OUTPUT_MAX).
+    pub(crate) const SERVED: Self = Self {
+        frees_leftovers: true,
+        output_max: super::command_runner::OUTPUT_MAX,
+    };
+}
+
 /// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
 /// notices a crash may have left unrecorded, reports any notices file set apart, removes the run
 /// folders no open claim keeps, and makes the state a service runs on. It starts no thread.
-/// `frees_leftovers` says whether the scheduler frees a leftover claim on its own once its plain
-/// proof holds.
-fn open_shared(
-    parts: Parts,
-    processes: Arc<dyn Processes>,
-    frees_leftovers: bool,
-) -> Result<Arc<Shared>> {
+/// `tick` says whether the scheduler frees a leftover claim on its own once its plain proof holds,
+/// and the bound of an output no owner reads; a leftover already past that bound is audited and
+/// named in its start line here.
+fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Result<Arc<Shared>> {
+    let Tick {
+        frees_leftovers,
+        output_max,
+    } = tick;
     let Parts {
         config,
         runner,
@@ -705,12 +842,52 @@ fn open_shared(
     }
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
-    let mut leftover_lines = leftover_lines(&config, &leftovers, frees_leftovers);
     let leftover_ids: BTreeSet<RunId> = leftovers
         .iter()
         .filter(|left| !config.operators.contains_key(&left.holder))
         .map(|left| left.id)
         .collect();
+    // Every ordinary leftover with a recorded spawn, whatever state it was left in: no owner of
+    // this service reads its output.
+    let unowned: BTreeSet<RunId> = leftovers
+        .iter()
+        .filter(|left| {
+            leftover_ids.contains(&left.id)
+                && spawn_recorded(left.child_pid, left.pgid, left.child_start_time)
+        })
+        .map(|left| left.id)
+        .collect();
+    let mut over_bound = BTreeMap::new();
+    let mut bound_erred = HashSet::new();
+    for left in leftovers.iter().filter(|left| unowned.contains(&left.id)) {
+        match super::command_runner::output_size_at(&store.output_path(left.id)) {
+            Ok(Some(size)) if size > output_max => {
+                let stopped = store
+                    .meta(left.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| stopped_at_bound(&m));
+                audit_over_bound(&audit, left.id, &left.holder, size, output_max, stopped);
+                let over = OverBound {
+                    holder: left.holder.clone(),
+                    size,
+                };
+                over_bound.insert(left.id, over);
+            }
+            Ok(_) => {}
+            Err(why) => {
+                audit_bound_failed(&audit, left.id, &why);
+                bound_erred.insert(left.id);
+            }
+        }
+    }
+    let past = Past {
+        runs: &over_bound,
+        bound: output_max,
+    };
+    let unslotted = held_without_slot(&store, &leftovers);
+    let mut leftover_lines =
+        leftover_lines(&config, &leftovers, &unslotted, frees_leftovers, &past);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     store.sweep(now, &Limits::default())?;
@@ -748,6 +925,7 @@ fn open_shared(
         processes,
         leftover_lines,
         frees_leftovers,
+        output_max,
         peer_uid: peer_uid.unwrap_or_else(effective_uid),
         status_every,
         starting: Mutex::new(None),
@@ -768,7 +946,11 @@ fn open_shared(
             job_control: None,
             leftovers: leftover_ids,
             leftover_erred: HashSet::new(),
-            run_stops: HashSet::new(),
+            unowned,
+            over_bound,
+            bound_erred,
+            run_stops: HashMap::new(),
+            all_lost: None,
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -778,15 +960,66 @@ fn open_shared(
     }))
 }
 
+/// The leftovers whose output a start found past the bound, and that bound.
+struct Past<'a> {
+    runs: &'a BTreeMap<RunId, OverBound>,
+    bound: u64,
+}
+
+impl Past<'_> {
+    /// What run `id`'s start line adds when its output is past the bound, or nothing.
+    fn named(&self, id: RunId) -> String {
+        let Some(OverBound { holder, size }) = self.runs.get(&id) else {
+            return String::new();
+        };
+        format!(
+            "; its output is past the bound ({size} bytes, bound {}); nothing stops it and it can \
+             still grow; holder {holder}'s runs are refused until it is freed",
+            self.bound
+        )
+    }
+}
+
+/// The held reason of each leftover in `leftovers` whose record names no slot but keeps its claim
+/// with a reason, such as an admission whose take panicked or came back uncertain. A record that
+/// cannot be read again keeps its line, with the read's error as its reason.
+fn held_without_slot(
+    store: &Store,
+    leftovers: &[super::store::Leftover],
+) -> BTreeMap<RunId, String> {
+    leftovers
+        .iter()
+        .filter(|left| left.slot.is_none())
+        .filter_map(|left| {
+            let meta = match store.meta(left.id) {
+                Ok(meta) => meta?,
+                Err(err) => {
+                    return Some((
+                        left.id,
+                        format!("its record could not be read again: {err}"),
+                    ));
+                }
+            };
+            if !meta.lock_open() {
+                return None;
+            }
+            Some((left.id, meta.held?))
+        })
+        .collect()
+}
+
 /// The start's line for each ordinary run in `leftovers` that may keep a slot: one whose record
-/// names its slot, or one found admitting, whose lock may stand before its record names it. An
+/// names its slot, one found admitting, whose lock may stand before its record names it, or one
+/// in `unslotted`, which keeps a claim with that reason though its record names no slot. An
 /// operator job's run takes no slot, so it has none. Each line names, from the run's record, what
 /// at the console frees it, and, when `frees`, that the scheduler frees it on its own on the same
-/// proof.
+/// proof; a run in `past` adds that its output is past the bound.
 fn leftover_lines(
     config: &Config,
     leftovers: &[super::store::Leftover],
+    unslotted: &BTreeMap<RunId, String>,
     frees: bool,
+    past: &Past<'_>,
 ) -> Vec<String> {
     let by_itself = if frees {
         "; the scheduler also frees it on its own on that proof"
@@ -806,6 +1039,17 @@ fn leftover_lines(
                      nothing, and may keep a slot its record does not name; reconcile {id} at \
                      the console finds and frees it{by_itself}"
                 ));
+            } else if let Some(held) = unslotted.get(&id)
+                && config.holders.contains_key(holder)
+            {
+                // No proof names its lock, so only the attested reconcile frees its record.
+                let held = cut_to(held, AUDIT_DETAIL_MAX);
+                let line = format!(
+                    "heavy: {id} ({holder}) ended {was} and keeps a claim whose slot is not \
+                     known (slot unknown): {held}; reconcile {id} attest at the console frees its \
+                     record once no lock of its own stands; held at the console says why"
+                );
+                lines.push(line + &past.named(id));
             }
             continue;
         };
@@ -814,7 +1058,7 @@ fn leftover_lines(
             (left.child_pid, left.pgid, left.child_start_time),
             (Some(pid), Some(pgid), Some(_)) if pid > 1 && pgid > 1
         );
-        lines.push(match was {
+        let line = match was {
             State::Admitting => format!(
                 "heavy: {id} ({holder}) was found admitting by a restart, so it started nothing, \
                  and keeps slot {slot}; reconcile {id} at the console frees it{by_itself}"
@@ -840,9 +1084,59 @@ fn leftover_lines(
                 "heavy: {id} ({holder}) ended {was} and keeps slot {slot}; held at the console \
                  says why"
             ),
-        });
+        };
+        lines.push(line + &past.named(id));
     }
     lines
+}
+
+/// Whether a run's record names its child's pid, `pgid` group and `start` time.
+fn spawn_recorded(pid: Option<i32>, pgid: Option<i32>, start: Option<u64>) -> bool {
+    matches!((pid, pgid, start), (Some(_), Some(_), Some(_)))
+}
+
+/// Whether run `meta`'s owner stopped it because its output passed the bound.
+fn stopped_at_bound(meta: &Meta) -> bool {
+    let stopped = [
+        super::command_runner::OUTPUT_STOPPED,
+        super::command_runner::OUTPUT_STOPPED_KILLED,
+    ];
+    meta.reason
+        .as_deref()
+        .is_some_and(|reason| stopped.contains(&reason))
+}
+
+/// Audits once that run `id`'s output, which no owner reads, holds `size` bytes, past `bound`.
+/// `stopped` says its owner signalled its group at the bound before its end kept the slot.
+fn audit_over_bound(audit: &Audit, id: RunId, holder: &str, size: u64, bound: u64, stopped: bool) {
+    let why = if stopped {
+        "its owner signalled the run's group at the bound, and its slot stayed held at its end"
+    } else {
+        "the service is not the run's parent, so no signal can rest on proof"
+    };
+    audit.write(
+        "output-bound-unowned",
+        json!({
+            "id": id.to_string(),
+            "holder": holder,
+            "size": size,
+            "bound": bound,
+            "signalled": stopped,
+            "why": why,
+        }),
+    );
+}
+
+/// Audits that the size of run `id`'s output, which no owner reads, cannot be read, with `why`.
+fn audit_bound_failed(audit: &Audit, id: RunId, why: &str) {
+    audit.write(
+        "leftover-check-failed",
+        json!({
+            "id": id.to_string(),
+            "step": "output-size",
+            "error": cut_to(why, AUDIT_DETAIL_MAX),
+        }),
+    );
 }
 
 /// Starts the scheduler thread.
@@ -936,18 +1230,19 @@ fn stop_scheduler(
 /// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
 /// owner-only, and starts the scheduler and the accept loop.
 pub fn start(parts: Parts) -> Result<Service> {
-    start_reading(parts, Arc::new(ProcessTable), true)
+    start_reading(parts, Arc::new(ProcessTable), Tick::SERVED)
 }
 
 /// Starts as [`start`] does, with `processes` as the process table the console and the
-/// scheduler read, so a test can stand in for it. `frees_leftovers` says whether the scheduler
-/// frees a leftover claim on its own; a test of the console's own reconcile turns it off.
+/// scheduler read, so a test can stand in for it. `tick` says whether the scheduler frees a
+/// leftover claim on its own, which a test of the console's own reconcile turns off, and the bound
+/// of an output no owner reads, which a test makes small.
 pub(crate) fn start_reading(
     parts: Parts,
     processes: Arc<dyn Processes>,
-    frees_leftovers: bool,
+    tick: Tick,
 ) -> Result<Service> {
-    let shared = open_shared(parts, processes, frees_leftovers)?;
+    let shared = open_shared(parts, processes, tick)?;
     let socket = shared.config.state_dir.join(SOCKET_FILE);
     // This service holds serve.lock, so a socket file here is a dead service's.
     match fs::remove_file(&socket) {
@@ -1001,7 +1296,7 @@ pub struct PrivateService {
 /// Opens the state as [`start`] does, then starts the scheduler; nothing is bound and no listener
 /// runs.
 pub fn start_private(parts: Parts) -> Result<PrivateService> {
-    let shared = open_shared(parts, Arc::new(ProcessTable), true)?;
+    let shared = open_shared(parts, Arc::new(ProcessTable), Tick::SERVED)?;
     let scheduler = spawn_scheduler(&shared)?;
     shared.audit.write(
         "serving",
@@ -1154,6 +1449,8 @@ struct Shared {
     leftover_lines: Vec<String>,
     /// The scheduler frees a leftover claim on its own once its plain proof holds.
     frees_leftovers: bool,
+    /// The most bytes the output of a run no owner reads may hold before its holder is refused.
+    output_max: u64,
     peer_uid: u32,
     status_every: Duration,
     /// The run the scheduler is admitting or handing to the runner, and what its completion saw
@@ -1211,9 +1508,33 @@ struct Inner {
     /// The candidates whose check has already failed once, so the audit names a failure once per
     /// run, never once per tick.
     leftover_erred: HashSet<RunId>,
-    /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, so the
-    /// same act again asks nothing more.
-    run_stops: HashSet<RunId>,
+    /// The ordinary runs with a recorded spawn whose record still holds a slot claim and whose
+    /// output no owner of this service reads: a restart's leftovers, whatever state they were left
+    /// in, and each run whose end kept its slot. Each tick reads the size of their output files.
+    /// It is rebuilt from the records and the files at each start, so the store keeps nothing of
+    /// it.
+    unowned: BTreeSet<RunId>,
+    /// The runs of `unowned` whose output passed the bound: their holders' runs are refused until
+    /// the run's claim is freed.
+    over_bound: BTreeMap<RunId, OverBound>,
+    /// The runs of `unowned` whose output size could not be read once, so the audit names a
+    /// failure once per run.
+    bound_erred: HashSet<RunId>,
+    /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, each
+    /// with who asked as its intent line names them, so the same act again asks nothing more and
+    /// the runner's SIGKILL for that cancel is audited as that operator's act.
+    run_stops: HashMap<RunId, Value>,
+    /// The episode in which every slot is lost, while it stands, so its audit line and console
+    /// line come once.
+    all_lost: Option<lost_slots::AllLost>,
+}
+
+/// A run no owner reads whose output passed the bound: its holder, and the size first read past
+/// the bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OverBound {
+    holder: String,
+    size: u64,
 }
 
 /// An end its client hears though the store could not record it.
@@ -1256,6 +1577,11 @@ fn unrecorded_held(meta: &Meta) -> Option<String> {
 }
 
 impl Inner {
+    /// Whether a run of `holder` no owner reads has output past the bound.
+    fn over_bound_holds(&self, holder: &str) -> bool {
+        self.over_bound.values().any(|over| over.holder == holder)
+    }
+
     /// Queues run `id` at the tail with what its submit admitted.
     fn enqueue(&mut self, id: RunId, queued: Queued) {
         self.admitted.insert(id, queued);
@@ -1597,6 +1923,12 @@ impl Shared {
                 ),
             ));
         }
+        if inner.over_bound_holds(&request.holder) {
+            return Ok(self.deny(&fields, OVER_BOUND.into()));
+        }
+        if self.all_slots_lost(&mut inner).is_some() {
+            return Ok(self.deny(&fields, ALL_SLOTS_LOST.into()));
+        }
         let now = unix_now();
         let spec = RunSpec::from_request(
             request,
@@ -1815,6 +2147,33 @@ impl Shared {
             inner.hold = None;
             return Head::Idle;
         };
+        // Before any hold, so a run queued before its holder's earlier output passed the bound
+        // ends at once: it neither waits behind a hold nor starts. Only the scheduler's own tick
+        // sets the bound, so nothing changes it before this head's admission.
+        let over = inner
+            .admitted
+            .get(&id)
+            .is_some_and(|queued| inner.over_bound_holds(&queued.request.holder));
+        if over {
+            inner.pop_head();
+            self.audit.write(
+                "dispatch-refused",
+                json!({ "id": id.to_string(), "reason": OVER_BOUND }),
+            );
+            self.cancel_queued(inner, id, OVER_BOUND, None);
+            return Head::Next;
+        }
+        // Before any hold too: no hold lifts while every slot is lost, so the run ends now rather
+        // than wait without end.
+        if self.still_all_lost(inner).is_some() {
+            inner.pop_head();
+            self.audit.write(
+                "dispatch-refused",
+                json!({ "id": id.to_string(), "reason": ALL_SLOTS_LOST }),
+            );
+            self.cancel_queued(inner, id, ALL_SLOTS_LOST, None);
+            return Head::Next;
+        }
         if self.head_held(inner, id) {
             return Head::Idle;
         }
@@ -2185,6 +2544,8 @@ impl Shared {
                         reason: Some(format!("{reason}; {END_UNRECORDED}")),
                     },
                 );
+                // Its record keeps any claim it had, so it may be the end that leaves no slot free.
+                self.all_slots_lost(inner);
             }
         }
         self.changed.notify_all();
@@ -2249,6 +2610,8 @@ impl Shared {
                 reason,
             },
         );
+        // Its record keeps any claim it had, so it may be the end that leaves no slot free.
+        self.all_slots_lost(inner);
     }
 
     /// Puts the head `id`, whose take left no lock, back in the queue and holds it with `reason`,
@@ -2291,6 +2654,24 @@ impl Shared {
             );
             inner.hold = Some(reason);
         }
+    }
+
+    /// Audits a gate marker that stands past the slots' limit, once per marker file instance. A
+    /// check that panics writes nothing; the slots' hold check reports that panic.
+    fn audit_gate_past_limit(&self) {
+        let news = panic::catch_unwind(AssertUnwindSafe(|| self.slots.gate_past_limit_news()));
+        if let Ok(Some(past)) = news {
+            self.audit
+                .write(lock_slots::GATE_PAST_LIMIT_EVENT, past.fields());
+        }
+    }
+
+    /// The gate marker that stands past the slots' limit, if one does; a check that panics gives
+    /// none.
+    fn gate_past_limit(&self) -> Option<GatePastLimit> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.gate_past_limit()))
+            .ok()
+            .flatten()
     }
 
     /// Removes run `meta`'s owned folders, once its claim is recorded free. A failure, or folders
@@ -2563,6 +2944,11 @@ impl Shared {
         }
         if meta.lock_open() {
             inner.leftovers.insert(id);
+            // The owner is gone once its end is reported, so nothing else reads this output.
+            let spawned = spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time);
+            if spawned && !self.operator_run(inner, &meta) {
+                inner.unowned.insert(id);
+            }
         }
         self.record_end(inner, &meta, now);
     }
@@ -2600,6 +2986,10 @@ impl Shared {
             );
         }
         self.sweep(inner, now);
+        // An end that keeps its claim may be the one that leaves no slot free.
+        if meta.lock_open() {
+            self.all_slots_lost(inner);
+        }
     }
 
     fn sweep(&self, inner: &mut Inner, now: u64) {
@@ -2915,6 +3305,8 @@ impl Shared {
         let scheduler = self.scheduler_down();
         let hold = if scheduler.is_some() {
             scheduler.clone()
+        } else if self.still_all_lost(&mut inner).is_some() {
+            Some(ALL_SLOTS_LOST.to_string())
         } else if inner.queue.is_empty() {
             operator_hold.or_else(|| {
                 self.slots_hold()
@@ -2923,6 +3315,16 @@ impl Shared {
             })
         } else {
             inner.hold.clone()
+        };
+        // A gate marker past its limit holds nothing, but every session is told it stands. A gate
+        // hold read before the marker passed its limit is stale, so the note takes its place.
+        let hold = match (hold, self.gate_past_limit()) {
+            (Some(hold), Some(past)) if hold == lock_slots::GATE_ON => {
+                Some(past.shown().to_string())
+            }
+            (Some(hold), Some(past)) => Some(format!("{hold}; {}", past.shown())),
+            (None, Some(past)) => Some(past.shown().to_string()),
+            (hold, None) => hold,
         };
         // A folder that cannot be listed counts as one broken file; the audit log says why.
         let broken_notices = inner.outbox.broken().map_or(1, |broken| broken.len());
@@ -3111,6 +3513,8 @@ fn schedule(shared: &Arc<Shared>) {
     // Declared before the lock guard, so it drops after it.
     let _exit = SchedulerExit(shared);
     let mut inner = shared.lock();
+    // Once at the start, so claims a restart left that hold every slot are told before any submit.
+    shared.all_slots_lost(&mut inner);
     loop {
         if shared.stopping.load(Ordering::SeqCst) {
             return;
@@ -3118,11 +3522,18 @@ fn schedule(shared: &Arc<Shared>) {
         if !shared.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
-        // Each tick, so a job's marker that goes lifts its hold with no run queued, and a job
-        // that waits to start starts once nothing it waits on remains.
+        // Each tick, so a job's marker that goes lifts its hold with no run queued, a hold whose
+        // limit passes is lifted and audited at that moment, and a job that waits to start
+        // starts once nothing it waits on remains.
         shared.refresh_operator(&mut inner);
+        shared.expire_operator_hold_at(&mut inner, unix_now());
+        // Each tick, so a gate marker that passes the slots' limit is audited with no run queued.
+        shared.audit_gate_past_limit();
         // Before the job's look, so a leftover freed now lets a job that waits on it start.
         shared.free_leftovers(&mut inner);
+        // After the free, so a run freed now is not read; before the head's look, so a holder
+        // past the bound is refused this tick.
+        shared.bound_unowned_outputs(&mut inner);
         shared.start_pending_job(&mut inner);
         let (guard, admitted) = shared.admit_head(inner);
         inner = guard;
@@ -3734,6 +4145,14 @@ mod leftover_tick_tests;
 // tests' setups.
 #[cfg(test)]
 mod operator_act_tests;
+
+// Every slot lost to claims no end freed, over the admission tests' harness.
+#[cfg(test)]
+mod lost_slots_tests;
+
+// One table of every state this service's code can leave at a restart, each walked and bounded.
+#[cfg(test)]
+mod restart_state_tests;
 
 #[cfg(test)]
 mod tests {
