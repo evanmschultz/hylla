@@ -468,7 +468,21 @@ pub fn signal_token(token: &Token, sig: Signal) -> std::io::Result<bool> {
 
 #[cfg(target_os = "macos")]
 pub fn instance_present(token: &Token) -> std::io::Result<bool> {
-    probe_or_signal(token, 0)
+    let pid = i32::try_from(token.pid()).ok().filter(|&p| p > 1)
+        .ok_or_else(|| std::io::Error::other("invalid launch pid"))?;
+    if let Some(now) = token_of(token.pid()) {
+        // Credentials can change within one lifetime. The kernel's pidversion
+        // distinguishes two lifetimes at this pid without signalling either.
+        return Ok(now.0[7] == token.0[7]);
+    }
+    // A denied task-name read does not prove exit. Signal zero via kill only
+    // queries the pid; ESRCH here proves the original instance cannot remain.
+    if unsafe { libc::kill(pid, 0) } == -1 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) { return Ok(false); }
+        return Err(err);
+    }
+    Err(std::io::Error::other("pid exists but its instance identity is unreadable"))
 }
 
 #[cfg(target_os = "macos")]
