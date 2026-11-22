@@ -65,6 +65,10 @@ pub(crate) struct AgentStart<L, C> {
     pub(crate) started_at: SystemTime,
     /// How the agent's end is recorded.
     pub(crate) end: EndTerms<L, C>,
+    /// The caller's cancel token. Cancelling it asks the engine to end the agent's process
+    /// group, as a stop through the handle does. Everything that shares the token stops with
+    /// it, so a caller that wants to stop this agent alone passes a token of its own.
+    pub(crate) cancel: CancelToken,
 }
 
 /// Why no agent was started. Each refusal comes before any process starts.
@@ -127,8 +131,8 @@ pub(crate) struct AgentRunReport {
 #[error("the agent's supervisor stopped before it sent its report")]
 pub(crate) struct SupervisorLost;
 
-/// A started agent: its short id and name, the token that stops it, and the receiver of its
-/// report. Dropping the handle drops the receiver only; the run still goes on to its fate.
+/// A started agent: its short id and name, the caller's token that stops it, and the receiver of
+/// its report. Dropping the handle drops the receiver only; the run still goes on to its fate.
 pub(crate) struct AgentHandle {
     short_id: ShortId,
     name: String,
@@ -156,8 +160,9 @@ impl AgentHandle {
         &self.name
     }
 
-    /// Asks the run to stop through its cancel token. The engine ends the agent's process
-    /// group, and the run still reaches its fate and its report.
+    /// Asks the run to stop through the caller's cancel token, the same as the caller cancelling
+    /// it. The engine ends the agent's process group, and the run still reaches its fate and its
+    /// report. Everything else that shares the token stops too.
     pub(crate) fn stop(&self) {
         self.cancel.cancel();
     }
@@ -203,6 +208,7 @@ where
         type_id,
         started_at,
         end,
+        cancel,
     } = start;
     let prepared = spawner
         .prepare_route(route, request)
@@ -246,9 +252,13 @@ where
         work,
         end,
     };
-    Ok(launch(book, short_id, name, move |cancel, spawned| {
-        prepared.run(cancel, spawned)
-    }))
+    Ok(launch(
+        book,
+        short_id,
+        name,
+        cancel,
+        move |token, spawned| prepared.run(token, spawned),
+    ))
 }
 
 /// The record writes and the end step the supervisor makes. It is private so a test can stand
@@ -319,15 +329,21 @@ where
 
 /// Starts the one supervisor task that owns `run`, and returns the handle at once.
 ///
-/// `run` gets the cancel token and the spawn notice. It must fire or drop the notice by the time
-/// its future ends, as [`hylla_harness::PreparedAgentRun::run`] does.
-fn launch<B, R, F>(book: B, short_id: ShortId, name: String, run: R) -> AgentHandle
+/// `run` gets `cancel`, the caller's token that the handle also holds, and the spawn notice. It
+/// must fire or drop the notice by the time its future ends, as
+/// [`hylla_harness::PreparedAgentRun::run`] does.
+fn launch<B, R, F>(
+    book: B,
+    short_id: ShortId,
+    name: String,
+    cancel: CancelToken,
+    run: R,
+) -> AgentHandle
 where
     B: AgentBook + 'static,
     R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F + Send + 'static,
     F: Future<Output = AgentRunEnd> + Send + 'static,
 {
-    let cancel = CancelToken::new();
     let (report_tx, report_rx) = oneshot::channel();
     let run_cancel = cancel.clone();
     let run_id = short_id.clone();
@@ -729,12 +745,24 @@ mod tests {
         }
     }
 
-    /// Starts `route` as an agent of `type_id`, its end written as `queue` under `lock`.
+    /// Starts `route` as an agent of `type_id`, its end written as `queue` under `lock`, under a
+    /// cancel token of its own.
     async fn start(
         stores: &Stores,
         route: AgentRoute,
         type_id: &str,
         lock: Lock,
+    ) -> Result<AgentHandle, AgentStartError> {
+        start_under(stores, route, type_id, lock, CancelToken::new()).await
+    }
+
+    /// Starts `route` as [`start`] does, under the caller's `cancel`.
+    async fn start_under(
+        stores: &Stores,
+        route: AgentRoute,
+        type_id: &str,
+        lock: Lock,
+        cancel: CancelToken,
     ) -> Result<AgentHandle, AgentStartError> {
         let end: EndTerms<Lock, Clock> = EndTerms {
             lock,
@@ -752,6 +780,7 @@ mod tests {
                 type_id: type_id.to_owned(),
                 started_at: started_at(),
                 end,
+                cancel,
             },
         )
         .await
@@ -961,6 +990,38 @@ mod tests {
         );
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         assert!(report.result.is_err(), "a stopped run is no success");
+        report.ended.expect("the end ran").expect("ended");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+        assert_quiet(&beat).await;
+    }
+
+    /// Cancelling the caller's token, not the handle, ends the agent within seconds, well before
+    /// the script's own 15 s end, and the record is ended. Fails when the start runs the agent
+    /// under a token of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_callers_cancel_ends_the_agent() {
+        let stores = stores().await;
+        let beat = stores.path("heartbeat");
+        let program = script(&stores, "agent.sh", &heartbeat(&beat));
+        let cancel = CancelToken::new();
+        let handle = start_under(
+            &stores,
+            route(&program, 30_000),
+            &stores.type_id,
+            all_free,
+            cancel.clone(),
+        )
+        .await
+        .expect("started");
+        let id = handle.short_id().clone();
+        until_beating(&beat).await;
+        cancel.cancel();
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the caller's cancel did not end the run")
+            .expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.result.is_err(), "a cancelled run is no success");
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
         assert_quiet(&beat).await;
@@ -1212,13 +1273,23 @@ mod tests {
         ShortId::parse("abcdef").expect("a short id")
     }
 
-    /// Launches `run` under `book`, as the supervisor of the agent `builder-1`.
+    /// Launches `run` under `book`, as the supervisor of the agent `builder-1`, under a cancel
+    /// token of its own.
     fn launch_fake<R, F>(book: &FakeBook, run: R) -> AgentHandle
     where
         R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F + Send + 'static,
         F: Future<Output = AgentRunEnd> + Send + 'static,
     {
-        launch(book.clone(), fake_id(), "builder-1".to_owned(), run)
+        launch_fake_under(book, CancelToken::new(), run)
+    }
+
+    /// Launches `run` as [`launch_fake`] does, under the caller's `cancel`.
+    fn launch_fake_under<R, F>(book: &FakeBook, cancel: CancelToken, run: R) -> AgentHandle
+    where
+        R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F + Send + 'static,
+        F: Future<Output = AgentRunEnd> + Send + 'static,
+    {
+        launch(book.clone(), fake_id(), "builder-1".to_owned(), cancel, run)
     }
 
     /// The next call the book is told of, waited for at most 5 s so a supervisor that never
@@ -1448,6 +1519,36 @@ mod tests {
         assert_eq!(book.calls(), [Call::Living], "the stop wrote by itself");
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+    }
+
+    /// Cancelling the caller's token, not the handle, reaches the run's token, and the report
+    /// comes. Fails when the run gets a token the caller does not hold.
+    #[tokio::test]
+    async fn the_callers_cancel_reaches_the_runs_token() {
+        let (book, mut told) = FakeBook::new(false);
+        let cancel = CancelToken::new();
+        let handle = launch_fake_under(&book, cancel.clone(), |token, notice| async move {
+            notice
+                .expect("a notice")
+                .send(())
+                .expect("the notice is heard");
+            tokio::time::timeout(Duration::from_secs(20), token.cancelled())
+                .await
+                .expect("the caller's cancel never reached the run");
+            run_end(ChildFate::LeaderReaped)
+        });
+        assert_eq!(next_call(&mut told).await, Some(Call::Living));
+        assert_eq!(book.calls(), [Call::Living], "control");
+
+        cancel.cancel();
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the caller's cancel did not end the run")
+            .expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        report.ended.expect("the end ran").expect("ended");
         assert_eq!(book.calls(), [Call::Living, Call::Ended]);
     }
 
