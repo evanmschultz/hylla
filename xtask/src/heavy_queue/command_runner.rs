@@ -69,7 +69,8 @@
 //! still keeps the slot held. A path that is gone, or that names another file, counts as held.
 //! The output file's device and inode are written beside it before the spawn
 //! ([`store::output_id_path`]), so a service that did not start the run can tell the child's
-//! file from one put at the path later ([`output_free_at`]).
+//! file from one put at the path later ([`output_free_at`]). That probe compares the inode alone:
+//! the device number may change when the volume is mounted again.
 //!
 //! The checks that make nothing outside the runner's own memory run first: the program is an
 //! absolute path to an executable regular file, the working directory is a folder, the kqueue can
@@ -843,7 +844,8 @@ fn hold_in_child(cmd: &mut Command, write: BorrowedFd<'_>) {
 
 /// The output's lock: a shared `flock` on the open description of a run's output file, taken
 /// before the spawn; see the module doc. It names the file it locked, so a probe of another file
-/// at that path says held.
+/// at that path says held. It compares the device as well as the inode: it lives in one process,
+/// which keeps the file open, so its volume cannot be mounted again under it.
 #[derive(Debug)]
 pub(super) struct HeldOutput {
     path: PathBuf,
@@ -954,20 +956,24 @@ const OUTPUT_ID_MAX: u64 = 64;
 /// Whether no process holds a lock on the output file at `path`: an exclusive lock on a new
 /// open of it is granted at once. A run's child keeps the shared lock its service took on its
 /// stdout for as long as any process holds a descriptor of that open, so the lock outlives a
-/// restart of the service. The lock is asked for only once the file at the path has the device
-/// and inode its identity file records ([`store::output_id_path`]): a file put at the path later
-/// says nothing of the one the child got. `Ok(false)` when a lock is held; `Err` when the path is
-/// gone, is a symlink or names no regular file, when the identity file is missing, unreadable or
-/// names another file, or when the lock cannot be asked for. A gone file is not free: an unlinked
-/// file can still be held. The probe's own lock goes with its descriptor on return.
+/// restart of the service. The lock is asked for only once the file at the path has the inode its
+/// identity file records ([`store::output_id_path`]): a file put at the path later says nothing of
+/// the one the child got. Only the inode is compared. macOS gives a volume its device number when
+/// it mounts it, so the number may differ after a reboot or a remount. The run's folder is on one
+/// volume, and an inode in use is never given to another file there, so a file with the recorded
+/// inode is the child's file, and a reused inode means that file is gone. `Ok(false)` when a lock
+/// is held; `Err` when the path is gone, is a symlink or names no regular file, when the identity
+/// file is missing, unreadable or names another inode, or when the lock cannot be asked for. A
+/// gone file is not free: an unlinked file can still be held. The probe's own lock goes with its
+/// descriptor on return.
 pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     let file = open_regular(path, File::options().read(true))
         .map_err(|e| format!("cannot open the run's output file: {e}"))?;
-    let (dev, ino) = read_output_id(path)?;
+    let ino = read_output_ino(path)?;
     let meta = file
         .metadata()
         .map_err(|e| format!("cannot read the run's output file: {e}"))?;
-    if meta.dev() != dev || meta.ino() != ino {
+    if meta.ino() != ino {
         return Err(OUTPUT_REPLACED.to_string());
     }
     // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
@@ -999,9 +1005,10 @@ pub(super) fn output_size_at(path: &Path) -> Result<Option<u64>, String> {
         .map_err(|e| format!("cannot read the size of the run's output file: {e}"))
 }
 
-/// The device and inode the identity file beside `output` records, read through an open that
-/// follows no symlink and never waits, only from a regular file.
-fn read_output_id(output: &Path) -> Result<(u64, u64), String> {
+/// The inode the identity file beside `output` records, read through an open that follows no
+/// symlink and never waits, only from a regular file. The file must hold both numbers, the device
+/// and the inode. Only the inode is returned; [`output_free_at`] says why.
+fn read_output_ino(output: &Path) -> Result<u64, String> {
     let path = store::output_id_path(output);
     let file = match open_regular(&path, File::options().read(true)) {
         Ok(file) => file,
@@ -1015,7 +1022,10 @@ fn read_output_id(output: &Path) -> Result<(u64, u64), String> {
     let parsed = text
         .strip_suffix('\n')
         .and_then(|line| line.split_once(' '))
-        .and_then(|(dev, ino)| Some((dev.parse().ok()?, ino.parse().ok()?)));
+        .and_then(|(dev, ino)| {
+            dev.parse::<u64>().ok()?;
+            ino.parse().ok()
+        });
     parsed.ok_or_else(|| {
         "the run's output identity file does not hold a device and an inode".to_string()
     })
@@ -1045,9 +1055,11 @@ fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
     }
 }
 
-/// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.
-/// A file or a symlink that already stands there is refused: it is not this run's. Its identity
-/// file is written and synced before it returns, so before any child can get the file.
+/// Makes the run's output file at `output` new and opens it to append, with mode 0600 less the
+/// umask, after making its folder when it is missing. Anything that already stands at the path, a
+/// symlink too, is refused. `Ok` only once the identity file is made new beside it, written and
+/// synced, and their folder synced, so the identity stands before any child can get the file. An
+/// error after the output file is made leaves that file, and maybe the identity file, behind.
 pub(super) fn open_output(output: &Path) -> Result<File, String> {
     if let Some(dir) = output.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -1191,6 +1203,9 @@ struct Seen {
     /// Set once an operator's `stop-run` was accepted ([`Runner::cancel`]), so an owner that
     /// polls tells it from a decision the output bound or the run limit made itself.
     stop_run: Arc<AtomicBool>,
+    /// [`prove_leader`] read a cancel's event while it drained the kqueue, so the owner's wait
+    /// loop takes it next, as if it had read the event itself.
+    cancel_heard: bool,
 }
 
 /// What an owner came to.
@@ -1401,7 +1416,12 @@ fn own(
     }
     let mut due = Due::new(limits, Instant::now());
     while !seen.exit && !uncertain {
-        match sys.next_event(due.wait(&seen)) {
+        let event = if std::mem::take(&mut seen.cancel_heard) {
+            Ok(Some(Event::Cancel))
+        } else {
+            sys.next_event(due.wait(&seen))
+        };
+        match event {
             Ok(Some(Event::Exit)) => seen.exit = true,
             // Signalled only for a cancel the decision accepted, never for the event alone.
             Ok(Some(Event::Cancel)) => {
@@ -1812,7 +1832,8 @@ impl Signal {
 /// so its pid, and with it the group id, cannot have been reused; its pid is above 1
 /// and not ours; its group is its own pid and not ours; and the process table still names us its
 /// parent, with the recorded start time and group. Only the run's owner, which alone reaps the
-/// child and has not yet, calls it. `Err` says why nothing may be sent.
+/// child and has not yet, calls it. A cancel's event read in its drain is kept in
+/// [`Seen::cancel_heard`]. `Err` says why nothing may be sent.
 fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillProof, Signal> {
     if seen.exit {
         return Err(Signal::Exited);
@@ -1829,7 +1850,10 @@ fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillPro
                 seen.exit = true;
                 return Err(Signal::Exited);
             }
-            Ok(Some(Event::Cancel | Event::Eof)) => {}
+            // A cancel is kept for the owner's wait loop: a SIGTERM refused here leaves it the
+            // cancel's own try.
+            Ok(Some(Event::Cancel)) => seen.cancel_heard = true,
+            Ok(Some(Event::Eof)) => {}
             // A kqueue that cannot say leaves the reap as the proof: only this owner reaps, and it
             // has not yet, so the pid is still the run's.
             Ok(None) | Err(_) => break,
@@ -2949,16 +2973,20 @@ mod tests {
     const NO_PID: i32 = 0x3fff_fff0;
 
     /// A stand-in kernel for one owner: its events come in order, and it counts its timed waits.
-    /// Its process table gives `table` for every pid (none by default), its child runs for
-    /// `running` reaps that do not wait, and it never signals: the owner's SIGTERM goes to
-    /// `killpg`, which here could reach only [`NO_PID`], and its SIGKILL to the stand-in the test
-    /// gives it.
+    /// Its process table gives `first_table` at its first read when set, then `table` for every
+    /// pid (none by default), its child runs for `running` reaps that do not wait, and it never
+    /// signals: the owner's SIGTERM goes to `killpg`, which reaches only the group the test names
+    /// ([`NO_PID`] unless the test owns a real child), and its SIGKILL to the stand-in the test
+    /// gives it. With `operator` set, a cancel's event is read only after an operator's stop-run
+    /// was accepted on the decision, as [`accept_cancel`] posts it.
     struct Kernel {
         events: Vec<Option<Event>>,
         decision: Decision,
         timed_waits: usize,
+        first_table: Option<Result<ProcInfo, i32>>,
         table: Result<ProcInfo, i32>,
         running: usize,
+        operator: bool,
     }
 
     impl Kernel {
@@ -2967,8 +2995,10 @@ mod tests {
                 events: events.iter().rev().copied().collect(),
                 decision: Decision::default(),
                 timed_waits: 0,
+                first_table: None,
                 table: Err(libc::ESRCH),
                 running: 0,
+                operator: false,
             }
         }
     }
@@ -2991,7 +3021,11 @@ mod tests {
                 self.timed_waits += 1;
             }
             // A script that ran out fails the wait, so no test blocks.
-            self.events.pop().ok_or(libc::EIO)
+            let event = self.events.pop().ok_or(libc::EIO)?;
+            if self.operator && event == Some(Event::Cancel) {
+                self.decision.cancel(|| Ok(())).unwrap();
+            }
+            Ok(event)
         }
 
         fn reap(&mut self, _pid: i32) -> Result<Wait, i32> {
@@ -3007,7 +3041,7 @@ mod tests {
         }
 
         fn proc_info(&mut self, _pid: i32) -> Result<ProcInfo, i32> {
-            self.table
+            self.first_table.take().unwrap_or(self.table)
         }
 
         fn group_pids(&mut self, _pgid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
@@ -3546,6 +3580,128 @@ mod tests {
         assert_eq!(seen.kills, 1);
     }
 
+    /// A real child of its own session that a SIGTERM may reach; killed and reaped when dropped,
+    /// also on a failed assertion, unless the test reaped it first.
+    struct Sleeper(Child);
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Owns a proven run over the output bound, or past its run limit when `by_limit`, whose one
+    /// SIGTERM the process table refuses at its first read. A cancel's event is in the kqueue when
+    /// that SIGTERM's checks drain it, and `operator` says whether an operator's stop-run was
+    /// accepted with it. The run is a real `sleep` in a session of its own, so a SIGTERM that is
+    /// sent reaches it; its SIGKILL goes to the counting stand-in after no grace. What the owner
+    /// came to, what `note` heard of the SIGKILL, and the signal that ended the child.
+    fn own_with_a_cancel_in_the_drain(
+        by_limit: bool,
+        operator: bool,
+    ) -> (Ended, HeardKills, Option<i32>) {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, output_end) = held_file(&dir, 100);
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        own_session(&mut cmd);
+        let mut child = {
+            // No held pipe of another test's run is inherited.
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            Sleeper(cmd.spawn().unwrap())
+        };
+        let pid = i32::try_from(child.0.id()).unwrap();
+        let info = ProcInfo { pgid: pid, ..INFO };
+        let w = Watch {
+            pid,
+            identity: Identity::Proven(info),
+            recorded: true,
+            watch: Ok(()),
+        };
+        let mut sys = Kernel::new(&[
+            None,
+            Some(Event::Cancel),
+            None,
+            None,
+            None,
+            Some(Event::Exit),
+        ]);
+        sys.operator = operator;
+        sys.first_table = Some(Err(libc::ESRCH));
+        sys.table = Ok(info);
+        let limits = Limits {
+            output: OutputBound {
+                max: if by_limit { u64::MAX } else { 10 },
+                poll: Duration::ZERO,
+            },
+            run: by_limit.then_some(Duration::ZERO),
+            grace: Duration::ZERO,
+            ..KILL_ONLY
+        };
+        let mut heard = Vec::new();
+        let mut hear = |note: Note| {
+            if let Note::Kill(cause, tried) = note {
+                heard.push((cause, tried));
+            }
+        };
+        let stop_run = Arc::new(AtomicBool::new(operator));
+        let ended = own(
+            &mut sys,
+            &w,
+            &output_end,
+            &output,
+            limits,
+            &stop_run,
+            &mut hear,
+        );
+        if ended.signals == 0 {
+            let _ = child.0.kill();
+        }
+        let status = child.0.wait().unwrap();
+        (ended, heard, status.signal())
+    }
+
+    #[test]
+    fn an_operators_stop_read_while_a_refused_sigterm_drains_the_kqueue_gets_its_sigkill_once() {
+        for by_limit in [false, true] {
+            let (ended, heard, signal) = own_with_a_cancel_in_the_drain(by_limit, true);
+            assert_eq!(ended.end, Final::Cancelled(Some(0)), "by_limit {by_limit}");
+            assert_eq!(ended.signals, 1, "the cancel's own SIGTERM: {ended:?}");
+            assert_eq!(signal, Some(libc::SIGTERM), "it reached the child");
+            assert!(!ended.bounded && !ended.limited, "{ended:?}");
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            let (cause, tried) = &heard[0];
+            assert_eq!(*cause, KillCause::StopRun, "the operator's SIGKILL");
+            assert!(tried.is_ok(), "{heard:?}");
+            assert_eq!(ended.kills, 1);
+        }
+        let pids = counted_kills::sent();
+        assert_eq!(pids.len(), 2, "one SIGKILL per run: {pids:?}");
+    }
+
+    #[test]
+    fn a_cancels_event_read_in_the_drain_with_no_operators_stop_arms_nothing() {
+        for by_limit in [false, true] {
+            let (ended, heard, signal) = own_with_a_cancel_in_the_drain(by_limit, false);
+            assert_eq!(ended.end, Final::Released(0), "by_limit {by_limit}");
+            assert_eq!(ended.signals, 0, "{ended:?}");
+            assert_eq!(
+                signal,
+                Some(libc::SIGKILL),
+                "only the test's own kill reached it"
+            );
+            assert!(heard.is_empty(), "{heard:?}");
+            assert_eq!(ended.kills, 0);
+        }
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
     #[test]
     fn a_poll_arms_an_operators_sigkill_after_the_bounds_sigterm_only_for_after_its_grace() {
         let asked = Instant::now();
@@ -3804,6 +3960,28 @@ mod tests {
         assert!(
             output_free_at(&output).is_err_and(|e| e.contains("does not hold a device")),
             "a damaged identity is not free"
+        );
+    }
+
+    #[test]
+    fn the_output_probe_compares_the_recorded_inode_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        let meta = fs::metadata(&output).unwrap();
+        let id_path = store::output_id_path(&output);
+        // The volume was mounted again under another device number; the file is the child's.
+        fs::write(&id_path, format!("{} {}\n", meta.dev() ^ 1, meta.ino())).unwrap();
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "another device, the same inode"
+        );
+        fs::write(&id_path, format!("{} {}\n", meta.dev(), meta.ino() ^ 1)).unwrap();
+        assert_eq!(
+            output_free_at(&output),
+            Err(OUTPUT_REPLACED.to_string()),
+            "another inode is another file"
         );
     }
 
