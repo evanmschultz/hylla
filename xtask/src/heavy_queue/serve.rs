@@ -144,7 +144,8 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
 
 /// Serves from the main checkout at `main` until the operator's console ends, with the config at
 /// `config`, or the checkout's own [`CONFIG_FILE`] when none is named. Returns the exit code: 0
-/// after a stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else.
+/// after a clean stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else,
+/// a console or input that failed included.
 pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
     let path = config.map_or_else(|| main.join(CONFIG_FILE), Path::to_path_buf);
     let text = match std::fs::read_to_string(&path) {
@@ -211,15 +212,17 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         eprintln!("heavy: serve: the issuer was set twice");
         return exit::ERROR;
     }
-    if let Err(e) = service.until_stopped_on_stdin() {
-        eprintln!("heavy: serve: reading the input failed: {e}");
+    // Nothing reads stdin after this: the console owns the input until it ends.
+    let stopped = service.until_stopped_on_stdin();
+    if let Err(e) = &stopped {
+        eprintln!("heavy: serve: the console or the input failed: {e}");
     }
     eprintln!(
         "heavy: stopping; a run still going keeps its slot and is reported at the next start"
     );
     drop(service);
     eprintln!("heavy: stopped");
-    0
+    if stopped.is_err() { exit::ERROR } else { 0 }
 }
 
 #[cfg(test)]
