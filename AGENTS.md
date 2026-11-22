@@ -146,6 +146,7 @@ if old.
   and changes no other git state. Every other agent uses read-only git.
 - Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
 - A change to docs or rules only needs no gate round: it lands at once, by its own pull request.
+  While a gate round runs it waits for that round to end, because a moved main voids the round.
   In the same turn orch merges main into every worktree and tells every session, with the new
   words.
 - Land through a pull request: the local gate passes on the exact commit
