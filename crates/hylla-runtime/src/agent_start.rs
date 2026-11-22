@@ -18,6 +18,7 @@
     )
 )]
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
@@ -95,6 +96,15 @@ pub(crate) enum AgentStartError {
     /// The record could not be saved. The prepared run was dropped, and its tree with it.
     #[error("the agent's record could not be saved")]
     Save(#[source] SettingsError),
+    /// Each save found the drawn name or short id taken by a start that saved first, as many
+    /// times as a start may save. The prepared run was dropped, and its tree with it.
+    #[error("no free name or short id for agent type {type_id:?} after {tries} saves")]
+    SavesUsedUp {
+        /// The id of the agent type.
+        type_id: String,
+        /// How many saves were refused.
+        tries: u32,
+    },
 }
 
 /// A record write that failed after the start. The supervisor keeps it and still drives the run
@@ -181,9 +191,9 @@ impl AgentHandle {
 ///
 /// The run is prepared first; a failure there leaves no record and draws no short id. Then the
 /// stored type gives the name, a short id is drawn against every id given, and the record is
-/// saved as starting. Its start folder is the prepared run's own workspace, which Hylla made for
-/// this run. The run's end removes or keeps that tree, so the stored path may name a folder that
-/// is gone.
+/// saved as starting, as [`draw_and_save`] says. Its start folder is the prepared run's own
+/// workspace, which Hylla made for this run. The run's end removes or keeps that tree, so the
+/// stored path may name a folder that is gone.
 ///
 /// One supervisor task then owns the run. It marks the record living once the program spawned,
 /// and once the process is gone it records the agent's end through [`agent_has_ended`]. A start
@@ -221,32 +231,26 @@ where
     else {
         return Err(AgentStartError::UnknownAgentType { type_id });
     };
-    let given = settings
-        .agent_short_ids_given()
-        .await
-        .map_err(AgentStartError::Read)?;
-    let held = settings
-        .agent_held_names()
-        .await
-        .map_err(AgentStartError::Read)?;
-    let mut draw = || Uuid::new_v4().as_fields().0;
-    let short_id = draw_short_id(&given, &mut draw)?;
-    let declared = &agent_type.declaration;
-    let name = readable_name_from_stored(&declared.naming_rule, &declared.name, &held)?;
-    let record = NewAgentRecord {
+    let start_folder = prepared.workspace().to_path_buf();
+    let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
         short_id: short_id.clone(),
-        name: name.clone(),
-        type_id,
+        name: name.to_owned(),
+        type_id: type_id.clone(),
         terminal: None,
-        start_folder: prepared.workspace().to_path_buf(),
+        start_folder: start_folder.clone(),
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: started_at.into(),
     };
-    settings
-        .agent_record_save(&record)
-        .await
-        .map_err(AgentStartError::Save)?;
+    let declared = &agent_type.declaration;
+    let naming = Naming {
+        type_id: &type_id,
+        rule: &declared.naming_rule,
+        type_name: &declared.name,
+    };
+    let mut draw = || Uuid::new_v4().as_fields().0;
+    let NewAgentRecord { short_id, name, .. } =
+        draw_and_save(&settings, &naming, fill, &mut draw).await?;
     let book = StoredBook {
         settings,
         work,
@@ -259,6 +263,96 @@ where
         cancel,
         move |token, spawned| prepared.run(token, spawned),
     ))
+}
+
+/// How many saves one start makes at most. A save refused because a start that saved first
+/// took the drawn name or short id is drawn and saved again, up to this count.
+const SAVE_TRIES: u32 = 5;
+
+/// What a draw must not give, read at one moment.
+#[derive(Debug, Clone, Default)]
+struct Taken {
+    /// Every short id ever given.
+    given: BTreeSet<ShortId>,
+    /// The names starting and living agents hold.
+    held: BTreeSet<String>,
+}
+
+/// The reads and the save of a start's draw. It is private so a test can stand in for the
+/// store; [`SettingsDb`] is the one real implementation.
+trait RecordStore {
+    /// What a draw must not give.
+    async fn taken(&self) -> Result<Taken, SettingsError>;
+
+    /// Saves the record as starting.
+    async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError>;
+}
+
+impl RecordStore for SettingsDb {
+    async fn taken(&self) -> Result<Taken, SettingsError> {
+        let given = self.agent_short_ids_given().await?;
+        let held = self.agent_held_names().await?;
+        Ok(Taken { given, held })
+    }
+
+    async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
+        self.agent_record_save(record).await.map(|_saved| ())
+    }
+}
+
+/// The stored type's facts a draw needs.
+struct Naming<'a> {
+    /// The id of the stored type, which a refusal names.
+    type_id: &'a str,
+    /// The type's naming rule, as stored.
+    rule: &'a str,
+    /// The type's name, which fills the rule's `{type}` slot.
+    type_name: &'a str,
+}
+
+/// Draws a short id and a name, and saves the record `fill` makes of them. Returns the saved
+/// record.
+///
+/// Each try reads what is taken again first. A save refused because the drawn name or short id
+/// was taken by a start that saved first is tried again, at most [`SAVE_TRIES`] saves in all.
+/// Any other refusal returns at once. The caller starts nothing before this returns a saved
+/// record.
+///
+/// A rule with no counter gives one name. Once a rival saved it, the next read finds it held,
+/// and the draw refuses with [`AgentStartError::Name`] before a second save.
+///
+/// # Errors
+/// [`AgentStartError::Read`], [`AgentStartError::ShortId`] or [`AgentStartError::Name`] when a
+/// read or a draw fails; [`AgentStartError::Save`] for a save refused for any other reason than a
+/// taken name or short id; [`AgentStartError::SavesUsedUp`] once every save was refused so.
+async fn draw_and_save<S, F>(
+    store: &S,
+    naming: &Naming<'_>,
+    fill: F,
+    draw: &mut impl FnMut() -> u32,
+) -> Result<NewAgentRecord, AgentStartError>
+where
+    S: RecordStore,
+    F: Fn(&ShortId, &str) -> NewAgentRecord,
+{
+    for _ in 0..SAVE_TRIES {
+        let taken = store.taken().await.map_err(AgentStartError::Read)?;
+        let short_id = draw_short_id(&taken.given, draw)?;
+        let name = readable_name_from_stored(naming.rule, naming.type_name, &taken.held)?;
+        let record = fill(&short_id, &name);
+        match store.save(&record).await {
+            Ok(()) => return Ok(record),
+            Err(SettingsError::AgentRecordTaken {
+                field: "name" | "short_id",
+                ..
+            }) => {}
+            Err(err) => return Err(AgentStartError::Save(err)),
+        }
+    }
+    Err(AgentStartError::SavesUsedUp {
+        type_id: naming.type_id.to_owned(),
+        tries: SAVE_TRIES,
+    })
 }
 
 /// The record writes and the end step the supervisor makes. It is private so a test can stand
@@ -472,7 +566,7 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::path::Path;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     use hylla_config::{
@@ -1151,6 +1245,36 @@ mod tests {
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
+    /// Four starts of one type begun together all start, with four names and four short ids,
+    /// and all four records end. Each script waits for one release file, so every name is held
+    /// while the others are drawn. It fails without the redraw only when two starts read before
+    /// either saves, which the timing does not force; the seam tests below hold the sure red.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn four_starts_of_one_type_begun_together_all_start() {
+        let stores = stores().await;
+        let release = stores.path("release");
+        let body = format!("{}{}", wait_for(&release), answer());
+        let program = script(&stores, "agent.sh", &body);
+        let begin = || start(&stores, route(&program, 30_000), &stores.type_id, all_free);
+        let (a, b, c, d) = tokio::join!(begin(), begin(), begin(), begin());
+        let handles = [a, b, c, d].map(|started| started.expect("started"));
+        let names: BTreeSet<String> = handles.iter().map(|h| h.name().to_owned()).collect();
+        let ids: BTreeSet<ShortId> = handles.iter().map(|h| h.short_id().clone()).collect();
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert_eq!(ids.len(), 4, "{ids:?}");
+
+        std::fs::write(&release, "go").expect("release the children");
+        for handle in handles {
+            let id = handle.short_id().clone();
+            let report = tokio::time::timeout(Duration::from_secs(20), handle.finished())
+                .await
+                .expect("the run never ended")
+                .expect("a report");
+            report.ended.expect("the end ran").expect("ended");
+            assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+        }
+    }
+
     /// What the stand-in book was asked.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Call {
@@ -1550,6 +1674,236 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+    }
+
+    /// A stand-in store for the draw. It answers the reads from its own sets, answers each save
+    /// as `answer` says for that save's number, and keeps every record it was asked to save. A
+    /// refused name or short id is added to its sets, as a rival's save would add it.
+    struct FakeStore<A> {
+        taken: Mutex<Taken>,
+        answer: A,
+        saves: Mutex<Vec<NewAgentRecord>>,
+        reads: AtomicUsize,
+    }
+
+    impl<A> FakeStore<A>
+    where
+        A: Fn(usize, &NewAgentRecord) -> Option<SettingsError>,
+    {
+        fn new(answer: A) -> Self {
+            Self {
+                taken: Mutex::new(Taken::default()),
+                answer,
+                saves: Mutex::new(Vec::new()),
+                reads: AtomicUsize::new(0),
+            }
+        }
+
+        fn saves(&self) -> Vec<NewAgentRecord> {
+            self.saves.lock().expect("saves").clone()
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    impl<A> RecordStore for FakeStore<A>
+    where
+        A: Fn(usize, &NewAgentRecord) -> Option<SettingsError>,
+    {
+        async fn taken(&self) -> Result<Taken, SettingsError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.taken.lock().expect("taken").clone())
+        }
+
+        async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
+            let refusal = {
+                let mut saves = self.saves.lock().expect("saves");
+                let refusal = (self.answer)(saves.len(), record);
+                saves.push(record.clone());
+                refusal
+            };
+            let Some(err) = refusal else {
+                return Ok(());
+            };
+            if let SettingsError::AgentRecordTaken { field, .. } = &err {
+                let mut taken = self.taken.lock().expect("taken");
+                match *field {
+                    "name" => {
+                        taken.held.insert(record.name.clone());
+                    }
+                    "short_id" => {
+                        taken.given.insert(record.short_id.clone());
+                    }
+                    _ => {}
+                }
+            }
+            Err(err)
+        }
+    }
+
+    /// The store's refusal of a taken `field` with `value`.
+    fn taken_field(field: &'static str, value: &str) -> SettingsError {
+        SettingsError::AgentRecordTaken {
+            field,
+            value: value.to_owned(),
+        }
+    }
+
+    /// The record a stand-in draw saves.
+    fn fill_fake(short_id: &ShortId, name: &str) -> NewAgentRecord {
+        NewAgentRecord {
+            short_id: short_id.clone(),
+            name: name.to_owned(),
+            type_id: "type".to_owned(),
+            terminal: None,
+            start_folder: "/runs/run/workspace".into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    /// Draws and saves under `store` as a type named `builder` whose rule has a counter, with
+    /// draws that never repeat.
+    async fn draw_fake<A>(store: &FakeStore<A>) -> Result<NewAgentRecord, AgentStartError>
+    where
+        A: Fn(usize, &NewAgentRecord) -> Option<SettingsError>,
+    {
+        let naming = Naming {
+            type_id: "type",
+            rule: "{type}-{n}",
+            type_name: "builder",
+        };
+        let mut n = 0_u32;
+        let mut draw = || {
+            n += 1;
+            n
+        };
+        draw_and_save(store, &naming, fill_fake, &mut draw).await
+    }
+
+    /// The save answers that the name is taken twice, then saves: three saves, each after a new
+    /// read, with three names, and the third record comes back. Fails when a taken name is not
+    /// drawn again.
+    #[tokio::test]
+    async fn a_taken_name_is_drawn_and_saved_again() {
+        let store = FakeStore::new(|at, record: &NewAgentRecord| {
+            (at < 2).then(|| taken_field("name", &record.name))
+        });
+        let saved = draw_fake(&store).await.expect("the third save");
+        let names: Vec<String> = store.saves().into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["builder-1", "builder-2", "builder-3"]);
+        assert_eq!(store.reads(), 3);
+        assert_eq!(saved.name, "builder-3");
+    }
+
+    /// The save always answers that the name is taken: exactly five saves, then the typed
+    /// refusal naming the type and the tries. Fails when the redraw is unbounded or refuses
+    /// with another error.
+    #[tokio::test]
+    async fn a_name_taken_at_every_save_refuses_after_five_saves() {
+        let store =
+            FakeStore::new(|_, record: &NewAgentRecord| Some(taken_field("name", &record.name)));
+        let refused = draw_fake(&store).await.expect_err("every save is refused");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::SavesUsedUp { type_id, tries: 5 } if type_id == "type"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.saves().len(), 5);
+    }
+
+    /// A save refused for another reason, a taken terminal too, is tried once and its error
+    /// comes back. Fails when any other refusal is drawn again.
+    #[tokio::test]
+    async fn another_refusal_of_the_save_is_not_tried_again() {
+        let invalid = FakeStore::new(|_, _: &NewAgentRecord| {
+            Some(SettingsError::InvalidAgentRecord {
+                field: "type_id",
+                reason: "names no stored agent type",
+            })
+        });
+        let refused = draw_fake(&invalid).await.expect_err("the save is refused");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Save(SettingsError::InvalidAgentRecord {
+                    field: "type_id",
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(invalid.saves().len(), 1);
+
+        let terminal = FakeStore::new(|_, _: &NewAgentRecord| Some(taken_field("terminal", "t")));
+        let refused = draw_fake(&terminal).await.expect_err("the save is refused");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Save(SettingsError::AgentRecordTaken {
+                    field: "terminal",
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(terminal.saves().len(), 1);
+    }
+
+    /// The save answers that the short id is taken twice, then saves: three saves, each after a
+    /// new read, with three short ids and the one free name. Fails when a taken short id is not
+    /// drawn again.
+    #[tokio::test]
+    async fn a_taken_short_id_is_drawn_and_saved_again() {
+        let store = FakeStore::new(|at, record: &NewAgentRecord| {
+            (at < 2).then(|| taken_field("short_id", record.short_id.as_str()))
+        });
+        let saved = draw_fake(&store).await.expect("the third save");
+        let saves = store.saves();
+        let ids: BTreeSet<ShortId> = saves.iter().map(|r| r.short_id.clone()).collect();
+        assert_eq!(saves.len(), 3);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(saves.iter().all(|r| r.name == "builder-1"), "{saves:?}");
+        assert_eq!(store.reads(), 3);
+        assert_eq!(saved.short_id, saves[2].short_id);
+    }
+
+    /// A rule with no counter gives one name. After a rival saved it, the next read finds it
+    /// held and the draw refuses as the naming rule does, after exactly one save. Fails when
+    /// such a rule loops or saves again.
+    #[tokio::test]
+    async fn a_rule_with_one_name_refuses_after_one_taken_save() {
+        let store =
+            FakeStore::new(|_, record: &NewAgentRecord| Some(taken_field("name", &record.name)));
+        let naming = Naming {
+            type_id: "type",
+            rule: "{type}",
+            type_name: "builder",
+        };
+        let mut n = 0_u32;
+        let mut draw = || {
+            n += 1;
+            n
+        };
+        let refused = draw_and_save(&store, &naming, fill_fake, &mut draw)
+            .await
+            .expect_err("the one name is taken");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Name(StoredNameError::Name(hylla_settings::NameError::InUse {
+                    name
+                })) if name == "builder"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.saves().len(), 1);
+        assert_eq!(store.reads(), 2);
     }
 
     /// The decision table: only a start never spawned and never living is removed, only a
