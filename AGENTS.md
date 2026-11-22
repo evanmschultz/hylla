@@ -124,8 +124,11 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   words once a day and after every long answer of his: each answer traced to where it lives now.
 - Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
   it against git and the board, then archive it.
-- The board queue holds who owns what. Read it before you start, ask or create anything. A card
-  in Ready or Running has a queue row with its owner; orch writes the rows, and a session reports
+- The board queue holds who owns what. A session reads it before starting, asking or creating.
+  Immediately before dispatching a code-only helper, the parent checks its own assignment and gives
+  the helper the assignment, version and scope in its brief. The helper uses that check and makes
+  no board calls. The parent checks the assignment again before accepting the result.
+  A card in Ready or Running has a queue row with its owner; orch writes the rows, and a session reports
   the state of its own row. The state `failed` is a verifier's finding: only orch sets and clears
   it.
 
