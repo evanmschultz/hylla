@@ -235,12 +235,15 @@ pub enum OperatorAction {
     CancelRun,
     /// Frees an ended run's kept slot on its recorded proof.
     Reconcile,
-    /// The attested form of `reconcile`, for a run a restart found live.
+    /// The attested form of `reconcile`: for a run a restart found live, or an ended run whose kept
+    /// slot no recorded proof covers.
     ReconcileAttest,
-    /// Sends the running operator job's group the service's one SIGTERM.
+    /// Sends the running operator job's group the service's one SIGTERM, then one SIGKILL after
+    /// its grace if the job's program is still the service's own unreaped child.
     StopJob,
     /// Asks the runner to end a running ordinary run; the runner sends its group one SIGTERM
-    /// under its own identity checks.
+    /// under its own identity checks, then one SIGKILL after its grace if the run is still the
+    /// service's own unreaped child.
     StopRun,
 }
 
@@ -278,7 +281,9 @@ impl OperatorAction {
 /// The queue as one session sees it: its own runs as rows, every other session's as counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListView {
-    /// Why the queue's head has not started, or why no capacity is free now.
+    /// Why the queue's head has not started, or why no capacity is free now. It may also carry the
+    /// fixed note [`super::lock_slots::GATE_PAST_LIMIT`], alone or after a hold, which holds
+    /// nothing: a reader compares against it before treating the field as held.
     pub hold: Option<String>,
     /// Clients blocked in a wait.
     pub waiters: usize,

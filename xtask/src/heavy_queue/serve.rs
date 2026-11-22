@@ -23,8 +23,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use super::command_runner::CommandRunner;
+use super::command_runner::{CommandRunner, RUN_KILL_GRACE};
 use super::config::{CONFIG_FILE, Config, RunEnv};
 use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
@@ -101,13 +102,16 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
         format!(
             "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
              load is under {}, memory pressure is not critical, {} has {} GiB free and {} is \
-             absent",
+             absent or at least {}s old by its modified time; past that limit it no longer holds \
+             and stays in place",
             config.max_runs,
             config.max_load_1m,
             config.disk.display(),
             config.floor_gib,
-            config.gate_marker.display()
+            config.gate_marker.display(),
+            config.gate_marker_limit_secs()
         ),
+        run_limit_line(config.max_run_secs),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"
             .into(),
@@ -161,17 +165,26 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
                  is not counted in the run limit, waits to start until no ordinary run is live \
                  and its floor, if it declares one, holds, and holds every session's admission \
                  from its request until its hold lifts (its end, its marker gone and its output \
-                 closed); a job still waiting to start after {}s is cancelled and its hold lifts",
-                job.max_wait_secs
+                 closed); a job still waiting to start after {}s is cancelled and its hold lifts, \
+                 and while live ordinary runs drain that wait does not count; a job that has \
+                 waited {}s in all on live runs to end is cancelled and its hold lifts, and those \
+                 runs go on; a hold kept past its end, or a job still live past its max_secs, \
+                 holds ordinary admission for at most {}s more, and the job's next request stays \
+                 refused until its record is freed",
+                job.max_wait_secs, job.max_drain_secs, job.held_limit_secs
             ),
             Form::Beside(marker) => format!(
                 "heavy: operator job {name} (beside): requesters {requesters}; takes no slot and \
                  is not counted in the run limit, waits to start only for its marker to go and its \
                  floor, if it declares one, to hold, never for ordinary runs; ordinary runs go on \
                  beside it, each judged by the checks above, and new ones wait only while its \
-                 marker {} stands; a job still waiting to start after {}s is cancelled",
+                 marker {} stands; a job still waiting to start after {}s is cancelled; a hold \
+                 kept past its end, or a job still live past its max_secs, holds ordinary \
+                 admission for at most {}s more, and the job's next request stays refused until \
+                 its record is freed",
                 marker.display(),
-                job.max_wait_secs
+                job.max_wait_secs,
+                job.held_limit_secs
             ),
         });
     }
@@ -192,6 +205,23 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
         );
     }
     lines
+}
+
+/// The start line that names the run limit, or says it is off, and when a run gets its SIGKILL.
+fn run_limit_line(max_run_secs: Option<u64>) -> String {
+    let grace = RUN_KILL_GRACE.as_secs();
+    match max_run_secs {
+        Some(secs) => format!(
+            "heavy: max_run_secs {secs}: an ordinary run still going after {secs}s gets one \
+             SIGTERM to its own group, and one SIGKILL {grace}s later if it is still this \
+             service's unreaped child; an operator's stop-run does the same at once"
+        ),
+        None => format!(
+            "heavy: max_run_secs off: an ordinary run has no time limit; an operator's stop-run \
+             sends its own group one SIGTERM, and one SIGKILL {grace}s later if it is still this \
+             service's unreaped child"
+        ),
+    }
 }
 
 /// Serves from the main checkout at `main` until the operator's console ends, with the config at
@@ -233,7 +263,8 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         config: config.clone(),
         runner: Arc::new(CargoOnly {
             cargo: config.cargo.clone(),
-            inner: CommandRunner::new(),
+            inner: CommandRunner::new()
+                .with_run_limit(config.max_run_secs.map(Duration::from_secs)),
         }),
         slots: Arc::new(slots) as Arc<dyn Slots>,
         facts: Arc::new(GitFactsReader::new(main)),
@@ -283,6 +314,17 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_line_names_the_run_limit_or_off_and_the_one_sigkill() {
+        let off = run_limit_line(None);
+        assert!(off.contains("max_run_secs off"), "{off}");
+        assert!(off.contains("one SIGKILL 30s later"), "{off}");
+        let set = run_limit_line(Some(3600));
+        assert!(set.contains("max_run_secs 3600"), "{set}");
+        assert!(set.contains("after 3600s"), "{set}");
+        assert!(set.contains("one SIGKILL 30s later"), "{set}");
+    }
 
     #[test]
     fn a_credential_is_refused_until_the_issuer_is_made() {

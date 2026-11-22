@@ -2,8 +2,11 @@
 //! tests' setups. Every requester that is not an operator hears one fixed text for every action and
 //! changes nothing, and a bad reason is refused before any run is read. `cancel-run` ends any
 //! holder's queued run and refuses a running one; `stop-run` asks the runner once and refuses a
-//! queued run; `reconcile` frees a run a restart left only where the console would, refusing with
-//! the console's own text, and `reconcile-attest` frees one whose spawn was never recorded;
+//! queued run; its SIGKILL is audited in one `run-kill` line with the operator's name and reason,
+//! and a run a restart left gets nothing from it; `reconcile` frees a run a restart left only
+//! where the console would, refusing with the console's own text, and `reconcile-attest` frees
+//! one whose spawn was never recorded, or one that ended kept with no recorded proof, and refuses
+//! a holder that is not an operator;
 //! `clear-job` cancels a job that waits to start, and `clear-job-attest` lifts a hold no evidence
 //! can lift; `stop-job` sends a running job its one SIGTERM. Each act that changed something
 //! writes its intent line with the whole reason, the operator, the session and the peer, and is
@@ -18,6 +21,7 @@ use super::operator_job_tests::{
 };
 use super::reconcile_tests::{OTHER, console, reconcile, take_line};
 use super::*;
+use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::operator_job::{JOB_CLEARED_BY_OPERATOR, STOPPED_BY_OPERATOR};
 use crate::heavy_queue::protocol::OperatorAction;
 
@@ -311,6 +315,72 @@ fn stop_run_asks_the_runner_once_and_the_run_ends_as_the_runner_decides() {
 }
 
 #[test]
+fn stop_run_of_a_run_that_ignores_sigterm_is_killed_and_audited_as_the_operators() {
+    use crate::heavy_queue::command_runner::{KillCause, KillProof};
+    let h = harness(gated, false);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the run's start record", || {
+        meta(&h, a).state == State::Running
+    });
+    *h.runner.cancellable.lock().unwrap() = true;
+    let text = acted(act(&h, OperatorAction::StopRun, a));
+    assert!(text.contains("one SIGKILL"), "{text}");
+    // The runner's owner found the run still its unreaped child at the grace's end.
+    let proof = KillProof {
+        pid: PID,
+        pgid: PGID,
+        recorded_start: START,
+        start_now: START,
+        ppid: 1234,
+    };
+    h.runner.killed(a, KillCause::StopRun, &Ok(proof));
+    h.runner.finish_cancelled(a, Some(128 + libc::SIGKILL));
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    let kills = audit_lines(&h, "run-kill");
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    let line = &kills[0];
+    assert_eq!(line["id"], a.to_string(), "{line}");
+    assert_eq!(line["cause"], "stop-run", "{line}");
+    assert_eq!(line["signal"], "SIGKILL", "{line}");
+    assert_eq!(line["sent"], true, "{line}");
+    assert_eq!(line["reaped"], false, "{line}");
+    assert_eq!(
+        (&line["pid"], &line["pgid"], &line["ppid"]),
+        (&json!(PID), &json!(PGID), &json!(1234)),
+        "{line}"
+    );
+    assert_eq!(line["recorded_start"], START, "{line}");
+    assert_eq!(line["start_now"], START, "{line}");
+    assert_eq!(line["by"], format!("operator:{ORCH}"), "{line}");
+    assert_eq!(line["reason"], WHY, "{line}");
+    assert_eq!(line["session"], format!("{ORCH}-session"), "{line}");
+}
+
+#[test]
+fn stop_run_of_a_run_a_restart_left_sends_nothing_and_says_why() {
+    let mut h = harness(gated, false);
+    let (a, _) = lost_run(&mut h, Some((PID, PGID, START)));
+    *h.runner.cancellable.lock().unwrap() = true;
+    let why = refused(act(&h, OperatorAction::StopRun, a));
+    assert!(why.contains("refused, nothing sent"), "{why}");
+    assert!(why.contains("has ended lost"), "{why}");
+    assert!(
+        h.runner.cancels.lock().unwrap().is_empty(),
+        "the runner was not asked"
+    );
+    assert!(audit_lines(&h, "run-kill").is_empty());
+    assert_eq!(outcomes_of(&h, "run-stop", a), ["refused"]);
+}
+
+#[test]
 fn reconcile_frees_a_run_a_restart_left_only_where_the_console_would_with_its_text() {
     let mut h = harness(gated, false);
     {
@@ -387,6 +457,49 @@ fn reconcile_attest_frees_a_run_whose_spawn_was_never_recorded_only_in_its_own_f
     assert_eq!(releases(&h), vec![a_line]);
     let attested = audit_lines(&h, "reconcile-intent");
     assert_eq!(attested.last().unwrap()["attest"], true);
+    operator_intents(&h, "reconcile", a, 2);
+    noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
+}
+
+#[test]
+fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder() {
+    let h = harness(gated, false);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let a_line = take_line(&h, 0);
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    h.runner.finish_held(a, fixture::NO_EOF);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+
+    // A holder that is not an operator hears the one fixed text, and nothing is read.
+    assert_eq!(
+        refused(act_as(&h, "ada", OperatorAction::ReconcileAttest, a, WHY)),
+        OPERATOR_ONLY
+    );
+    assert!(audit_lines(&h, "reconcile-intent").is_empty());
+    let why = refused(act(&h, OperatorAction::Reconcile, a));
+    assert!(why.contains("no proof is recorded"), "{why}");
+    assert!(why.contains(&format!("reconcile {a} attest")), "{why}");
+    assert!(releases(&h).is_empty());
+
+    let text = acted(act(&h, OperatorAction::ReconcileAttest, a));
+    assert_eq!(
+        text,
+        format!("{a}: released its lock and recorded it free on your word")
+    );
+    assert_eq!(releases(&h), vec![a_line]);
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let outcome = audit_lines(&h, "reconcile-outcome").pop().unwrap();
+    assert_eq!(outcome["attested"], true, "{outcome}");
+    let evidence = audit_lines(&h, "reconcile-evidence").pop().unwrap();
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert_eq!(
+        evidence["evidence"]["overrode"],
+        fixture::NO_EOF,
+        "{evidence}"
+    );
     operator_intents(&h, "reconcile", a, 2);
     noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
 }

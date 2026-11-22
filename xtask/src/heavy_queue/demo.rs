@@ -723,6 +723,7 @@ fn prepare(
         git_common_dir: None,
         max_runs: DEFAULT_MAX_RUNS,
         max_load_1m: DEFAULT_MAX_LOAD_1M,
+        max_run_secs: None,
         run_env: RunEnv::Sealed,
         operators: BTreeMap::new(),
         operator_jobs: BTreeMap::new(),
