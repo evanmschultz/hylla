@@ -115,16 +115,15 @@ fn leaves_its_marker(root: &Path) -> Vec<String> {
 /// A service whose one operator job runs `argv`, with a marker when `marker` says so, and with
 /// credentials for the job's requester and for an operator the job does not list.
 pub(super) fn harness(argv: impl FnOnce(&Path) -> Vec<String>, marker: bool) -> Harness {
-    harness_with(argv, marker, None)
+    harness_with(argv, marker, HARNESS_MAX_SECS)
 }
 
+/// The harness job's `max_secs`, which every job needs: long past any test's wait.
+const HARNESS_MAX_SECS: u64 = 600;
+
 /// As [`harness`], with the job's `max_secs`.
-fn harness_with(
-    argv: impl FnOnce(&Path) -> Vec<String>,
-    marker: bool,
-    max_secs: Option<u64>,
-) -> Harness {
-    harness_job(argv, marker, |_, job| job.max_secs = max_secs)
+fn harness_with(argv: impl FnOnce(&Path) -> Vec<String>, marker: bool, max_secs: u64) -> Harness {
+    harness_job(argv, marker, |_, job| job.max_secs = Some(max_secs))
 }
 
 /// As [`harness`], with the job as `edit` changes it, given the harness's own folder.
@@ -149,7 +148,7 @@ fn harness_job(
             env: BTreeMap::from([(FIXED_KEY.to_string(), FIXED_VALUE.to_string())]),
             marker: marker.then(|| root.join("job-marker")),
             marker_wait_secs: 1,
-            max_secs: None,
+            max_secs: Some(HARNESS_MAX_SECS),
             max_wait_secs: DEFAULT_MAX_WAIT_SECS,
             max_drain_secs: DEFAULT_MAX_DRAIN_SECS,
             held_limit_secs: DEFAULT_HELD_LIMIT_SECS,
@@ -804,7 +803,7 @@ fn a_stopped_job_that_exits_0_ends_failed() {
 
 #[test]
 fn max_secs_stops_a_hung_job_and_audits_it() {
-    let h = harness_with(|_| sh("sleep 30"), false, Some(1));
+    let h = harness_with(|_| sh("sleep 30"), false, 1);
     let (job, _) = start(&h, "k1");
     match h.wait(ORCH, job) {
         Reply::End {

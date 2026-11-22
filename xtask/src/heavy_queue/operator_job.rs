@@ -19,6 +19,7 @@
 //! argv = ["cargo", "xtask", "ci-job", "changed", "--base", "origin/main"]
 //! requesters = ["orch"]
 //! marker = "/Volumes/HyllaGate/gate-e2e-running"
+//! max_secs = 10800
 //! [operator_jobs.gate.env]
 //! CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
 //! CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
@@ -34,8 +35,10 @@
 //! - `marker_wait_secs`: optional, [`DEFAULT_MARKER_WAIT_SECS`] unless set, at most
 //!   [`MARKER_WAIT_MAX_SECS`]: how long the service waits for the marker to go once the program
 //!   has exited, and how long it waits for output a process of the job holds open to close.
-//! - `max_secs`: optional, 1 to [`MAX_SECS_MAX`]: how long the program may run before the
-//!   service sends its group the one SIGTERM a stop allows (below).
+//! - `max_secs`: required, 1 to [`MAX_SECS_MAX`]: how long the program may run before the
+//!   service sends its group the one SIGTERM a stop allows (below). Every job holds ordinary
+//!   admission while it is live, a strict job always and a beside job while its marker stands,
+//!   and the limit of that hold counts from its `max_secs`, so the config refuses a job with none.
 //! - `max_wait_secs`: optional, [`DEFAULT_MAX_WAIT_SECS`] unless set, 1 to
 //!   [`MAX_WAIT_SECS_MAX`]: how long the job may wait to start before the service gives up on it
 //!   (below).
@@ -179,9 +182,12 @@
 //! the config. A kept hold's limit counts from its end on the run's record (`ended_at`), or from
 //! its recorded start plus its `max_secs` when that came first, so a job that overran its
 //! `max_secs` gets no fresh limit at its end. A live job's limit counts from its start plus its
-//! `max_secs`, from the moment the service starts it until its recorded start comes back; a live
-//! job with no `max_secs` has no such limit. When the end could not be written to the record, the
-//! limit counts from the moment the service saw the end.
+//! `max_secs`, from the moment the service starts it until its recorded start comes back. When the
+//! end could not be written to the record, the limit counts from the moment the service saw the
+//! end. Since every job declares a `max_secs`, no hold of an operator job is without a limit: a
+//! live job's hold is bounded by its start, its `max_secs` and its `held_limit_secs`, and a kept
+//! hold's by its end, or its start plus its `max_secs` when that came first, and its
+//! `held_limit_secs`.
 //!
 //! Once the limit passes, the scheduler's next tick, or the next look at the hold, lifts the hold
 //! on ordinary admission and writes one `operator-hold-expired` audit line with what the hold
@@ -197,7 +203,8 @@
 //! again on the next tick and writes the audit line once more, once per start of the service.
 //!
 //! The limit lifts only the operator job's own hold. When the job's marker is also the config's
-//! `gate_marker`, the slots' own hold on that file still stands while the file does.
+//! `gate_marker`, the slots' own hold on that file still stands while the file does, up to the
+//! slots' own limit ([`Config::gate_marker_limit_secs`]).
 //!
 //! # A stop
 //!
@@ -619,6 +626,14 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
                  the job at once"
             ));
         }
+        if job.max_secs.is_none() {
+            return Err(format!(
+                "has no `{table}.max_secs`: every operator job holds ordinary admission while it \
+                 is live, a strict job always and a beside job while its marker stands, and the \
+                 limit of that hold counts from its `max_secs`, so with none the hold has no \
+                 limit; set `{table}.max_secs` to 1 to {MAX_SECS_MAX}"
+            ));
+        }
         if !(1..=MAX_WAIT_SECS_MAX).contains(&job.max_wait_secs) {
             return Err(format!(
                 "has `{table}.max_wait_secs` {}; it must be 1 to {MAX_WAIT_SECS_MAX}",
@@ -772,9 +787,9 @@ pub enum Phase {
     },
     /// The job is being started, or its program runs.
     Live {
-        /// The unix second its limit counts from, when it declares a `max_secs`: its start plus
-        /// its `max_secs`, counted from the moment the service starts it until its recorded start
-        /// comes back.
+        /// The unix second its limit counts from: its start plus its `max_secs`. Until the recorded
+        /// start comes back, the start is the moment the service started it. Every checked job
+        /// declares a `max_secs`, so `None` is only a job the config refuses.
         since: Option<u64>,
         /// Its `held_limit_secs`.
         limit_secs: u64,
@@ -808,8 +823,8 @@ pub struct Held {
 
 impl Phase {
     /// The unix second this phase's limit counts from and the limit in seconds, while the limit
-    /// has not yet lifted its hold. A job that waits to start has limits of its own, and a live
-    /// job with no `max_secs` has none, so both give `None`.
+    /// has not yet lifted its hold. A job that waits to start has limits of its own, so it gives
+    /// `None`; so does a live job with no `max_secs`, which the config refuses.
     pub fn limit(&self) -> Option<(u64, u64)> {
         match self {
             Self::Held(held) if !held.expired => Some((held.since, held.limit_secs)),
@@ -1558,10 +1573,14 @@ cwd = "/Users/u/repo/lanes/wt-batch3"
 argv = ["cargo", "xtask", "ci-job", "changed", "--base", "origin/main"]
 requesters = ["orch"]
 marker = "/Volumes/HyllaGate/gate-e2e-running"
+max_secs = 7200
 [operator_jobs.gate.env]
 CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
 CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
 "#;
+
+    /// The example's own `max_secs` line.
+    const EXAMPLE_MAX_SECS: &str = "max_secs = 7200";
 
     /// The test config under `run_env = "operator"` with the example's tables.
     fn operator_text() -> String {
@@ -1593,6 +1612,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             Some(Path::new("/Volumes/HyllaGate/gate-e2e-running"))
         );
         assert_eq!(gate.marker_wait_secs, DEFAULT_MARKER_WAIT_SECS);
+        assert_eq!(gate.max_secs, Some(7200));
         assert_eq!(gate.env["CASCADE_SCRATCH_ROOT"], "/Volumes/HyllaGate");
         assert_eq!(config.assignment("orch"), Some(&config.operators["orch"]));
         assert_eq!(config.assignment("ada"), Some(&config.notices["ada"]));
@@ -1612,6 +1632,32 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         let text = with(job_marker, "\nbeside = false");
         let config = Config::parse(&text);
         assert!(config.is_ok(), "a strict job needs no marker: {config:?}");
+    }
+
+    #[test]
+    fn a_job_with_no_max_secs_is_refused_whether_strict_or_beside() {
+        let no_max = |text: String| {
+            assert!(
+                text.contains(EXAMPLE_MAX_SECS),
+                "the example lacks its max_secs"
+            );
+            text.replacen(&format!("\n{EXAMPLE_MAX_SECS}"), "", 1)
+        };
+        let names_it = |err: &str| {
+            err.contains("no `operator_jobs.gate.max_secs`") && err.contains("no limit")
+        };
+        let err = Config::parse(&no_max(operator_text())).unwrap_err();
+        assert!(names_it(&err), "a strict job: {err}");
+        let line = "requesters = [\"orch\"]\nbeside = false";
+        let err = Config::parse(&no_max(with(r#"requesters = ["orch"]"#, line))).unwrap_err();
+        assert!(names_it(&err), "beside = false: {err}");
+        let line = "requesters = [\"orch\"]\nbeside = true";
+        let err = Config::parse(&no_max(with(r#"requesters = ["orch"]"#, line))).unwrap_err();
+        assert!(names_it(&err), "a beside job with its marker: {err}");
+        // A beside job with no marker is refused for its marker first.
+        let job_marker = "\nmarker = \"/Volumes/HyllaGate/gate-e2e-running\"";
+        let err = Config::parse(&no_max(with(job_marker, "\nbeside = true"))).unwrap_err();
+        assert!(err.contains("operator_jobs.gate.beside"), "{err}");
     }
 
     #[test]
@@ -1823,14 +1869,13 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
     #[test]
     fn max_secs_zero_or_over_the_bound_is_refused() {
         for secs in [0, MAX_SECS_MAX + 1] {
-            let line = format!("requesters = [\"orch\"]\nmax_secs = {secs}");
-            let text = with(r#"requesters = ["orch"]"#, &line);
+            let text = with(EXAMPLE_MAX_SECS, &format!("max_secs = {secs}"));
             let err = Config::parse(&text).unwrap_err();
             assert!(err.contains("operator_jobs.gate.max_secs"), "{secs}: {err}");
         }
         for secs in [1, MAX_SECS_MAX] {
-            let line = format!("requesters = [\"orch\"]\nmax_secs = {secs}");
-            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            let text = with(EXAMPLE_MAX_SECS, &format!("max_secs = {secs}"));
+            let config = Config::parse(&text).unwrap();
             assert_eq!(config.operator_jobs["gate"].max_secs, Some(secs));
         }
     }
