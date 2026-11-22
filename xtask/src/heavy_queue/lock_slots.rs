@@ -21,9 +21,10 @@
 //! the config's floor, and while every slot is taken. A take checks the marker, the mount, the
 //! root and the floor again just before its first folder creation, since each can change between
 //! a hold check and the take, so the floor holds at the take itself: exactly the floor admits. A
-//! check that cannot answer (a missing or unreadable volume, lock root, marker or lock folder, or a
-//! failed device or free-space read) holds admission too: doubt never admits a run. There is no
-//! load or CPU check.
+//! check that cannot answer (a missing or unreadable volume, lock root or lock folder, or a failed
+//! device or free-space read) holds admission too: doubt never admits a run. The one bound on
+//! that is the gate's marker, which holds for its time limit only (below), even when it cannot be
+//! read. There is no load or CPU check.
 //! A hold reason is shown to every session, so it is fixed words naming the check, never a path,
 //! holder, line, measured value or system error; the operator's audit keeps those as the hold's
 //! detail.
@@ -34,8 +35,15 @@
 //! removes it and nothing is signalled. [`LockSlots::gate_note`] says so for the list and the
 //! console, and [`LockSlots::gate_news`] gives it once per marker file instance for the audit. That
 //! memory lives in the service process only, so after a restart of the service a marker already
-//! past its limit is told once more. A modified time in the future, or one that cannot be read,
-//! never lifts the hold.
+//! past its limit is told once more.
+//!
+//! A marker whose own age cannot be told, because it or its modified time cannot be read or that
+//! time lies in the future, holds for the same limit counted from the moment this service first
+//! saw it so. A future time is never trusted as a fresh clock: a later future time, or a switch
+//! between those cases, does not start the count again. A marker that goes, or whose age becomes
+//! readable, starts again by the normal rule. The first sighting lives in the service process
+//! only, so a restart of the service counts the limit once more from its own first look: one limit
+//! per start, never a hold without end. The audit line names which clock was used.
 //!
 //! A take's result comes from its own folder creation and writes, never from a listing of the
 //! folders, which another tool may change at any moment. A folder that exists is busy and means
@@ -109,18 +117,46 @@ pub const GATE_PAST_LIMIT: &str =
     "the gate's marker stands past its time limit, so it no longer holds admission";
 /// The audit event of a gate marker found past its limit, once per marker file instance.
 pub const GATE_PAST_LIMIT_EVENT: &str = "gate-marker-past-limit";
+const GATE_UNREADABLE: &str = "the gate's marker cannot be read, so nothing is admitted";
 const GATE_AGE_UNREADABLE: &str =
     "the gate's marker stands and its age cannot be read, so nothing is admitted";
 const GATE_IN_FUTURE: &str = "the gate's marker stands with a modified time in the future, so its \
                               age cannot be told and nothing is admitted";
+
+/// The clock a gate marker's age is counted on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateAgeClock {
+    /// The marker file's own modified time.
+    Modified,
+    /// The moment this service first saw the marker, or its modified time, unreadable.
+    FirstSeenUnreadable,
+    /// The moment this service first saw the marker with a modified time in the future.
+    FirstSeenInFuture,
+}
+
+impl GateAgeClock {
+    /// The word the audit line keeps.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::FirstSeenUnreadable => "first-seen-age-unreadable",
+            Self::FirstSeenInFuture => "first-seen-modified-in-future",
+        }
+    }
+}
 
 /// A gate marker that stands past the slots' time limit, so it no longer holds admission. The
 /// marker stays where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatePastLimit {
     pub path: PathBuf,
-    /// Its modified time, in whole seconds since the epoch.
-    pub modified: u64,
+    /// Its modified time, in whole seconds since the epoch, when it could be read.
+    pub modified: Option<u64>,
+    /// The clock its age is counted on.
+    pub clock: GateAgeClock,
+    /// The unix second the count starts from: its modified time, or when this service first saw
+    /// it with an age that could not be told.
+    pub since: u64,
     pub age_secs: u64,
     pub limit_secs: u64,
 }
@@ -131,13 +167,24 @@ impl GatePastLimit {
         GATE_PAST_LIMIT
     }
 
-    /// The console's line, naming the marker, its age and the limit.
+    /// The console's line, naming the marker, its age, the clock it is counted on and the limit.
     pub fn named(&self) -> String {
+        let from = match (self.clock, self.modified) {
+            (GateAgeClock::Modified, _) => format!("modified at unix {}", self.since),
+            (GateAgeClock::FirstSeenUnreadable, _) => format!(
+                "its age cannot be read, first seen so at unix {}",
+                self.since
+            ),
+            (GateAgeClock::FirstSeenInFuture, modified) => format!(
+                "modified at unix {} in the future, first seen so at unix {}",
+                modified.unwrap_or_default(),
+                self.since
+            ),
+        };
         format!(
-            "gate marker {} stands past its limit and no longer holds admission: modified at unix \
-             {}, {}s old, limit {}s; it stays until someone removes it",
+            "gate marker {} stands past its limit and no longer holds admission: {from}, {}s \
+             counted, limit {}s; it stays until someone removes it",
             self.path.display(),
-            self.modified,
             self.age_secs,
             self.limit_secs
         )
@@ -148,18 +195,31 @@ impl GatePastLimit {
         json!({
             "marker": self.path.display().to_string(),
             "modified": self.modified,
+            "clock": self.clock.as_str(),
+            "since": self.since,
             "age_secs": self.age_secs,
             "limit_secs": self.limit_secs,
         })
     }
 }
 
+/// What names one marker instance for the audit: the clock its age is counted on and the time
+/// the count starts from.
+type GateInstance = (GateAgeClock, SystemTime);
+
 /// What the gate's marker says now.
 enum Gate {
     Absent,
     Holds(Hold),
-    /// Past its limit, with the modified time that names this marker file instance.
-    PastLimit(GatePastLimit, SystemTime),
+    /// Past its limit, with what names this marker instance.
+    PastLimit(GatePastLimit, GateInstance),
+}
+
+/// A marker whose own age cannot be told: the clock of its first sighting, and when that was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Untold {
+    clock: GateAgeClock,
+    first_seen: SystemTime,
 }
 
 /// The slots under one lock root, with the admission checks the queue config names.
@@ -171,8 +231,10 @@ pub struct LockSlots {
     gate_marker: PathBuf,
     gate_limit: Duration,
     gate_clock: GateClock,
-    /// The modified time of the marker instance last given to the audit, shared by clones.
-    gate_reported: Arc<Mutex<Option<SystemTime>>>,
+    /// The marker instance last given to the audit, shared by clones.
+    gate_reported: Arc<Mutex<Option<GateInstance>>>,
+    /// The marker whose age cannot be told now, with its first sighting, shared by clones.
+    gate_untold: Arc<Mutex<Option<Untold>>>,
     probe: Probe,
     ops: LockOps,
 }
@@ -231,6 +293,7 @@ impl LockSlots {
             gate_limit: Duration::from_secs(config.gate_marker_limit_secs()),
             gate_clock: GateClock::SYSTEM,
             gate_reported: Arc::new(Mutex::new(None)),
+            gate_untold: Arc::new(Mutex::new(None)),
             probe: Probe::SYSTEM,
             ops: LockOps::SYSTEM,
         }
@@ -279,31 +342,39 @@ impl LockSlots {
     }
 
     /// What the gate's marker says now: absent, holding, or past its limit. A marker that cannot
-    /// be read, or whose age cannot be told, holds.
+    /// be read, or whose age cannot be told, holds for the limit from its first sighting.
     fn gate(&self) -> Gate {
         match fs::symlink_metadata(&self.gate_marker) {
             Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => return Gate::Absent,
-            Err(e) => return Gate::Holds(failed_check("the gate's marker", UNREADABLE, &e)),
+            Err(e) if e.kind() == ErrorKind::NotFound => return self.gate_absent(),
+            Err(e) => {
+                let now = (self.gate_clock.now)();
+                let detail = format!("marker {}: {e}", self.gate_marker.display());
+                let words = (GATE_UNREADABLE, detail);
+                return self.gate_untold(GateAgeClock::FirstSeenUnreadable, now, None, words);
+            }
         }
         let path = self.gate_marker.display();
+        let now = (self.gate_clock.now)();
         let modified = match (self.gate_clock.modified)(&self.gate_marker) {
             Ok(modified) => modified,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Gate::Absent,
+            Err(e) if e.kind() == ErrorKind::NotFound => return self.gate_absent(),
             Err(e) => {
                 let detail = format!("marker {path}: {e}");
-                return Gate::Holds(Hold::with_detail(GATE_AGE_UNREADABLE, detail));
+                let words = (GATE_AGE_UNREADABLE, detail);
+                return self.gate_untold(GateAgeClock::FirstSeenUnreadable, now, None, words);
             }
         };
-        let now = (self.gate_clock.now)();
         let Ok(age) = now.duration_since(modified) else {
             let detail = format!(
                 "marker {path} modified at unix {}, the clock reads unix {}",
                 unix_secs(modified),
                 unix_secs(now)
             );
-            return Gate::Holds(Hold::with_detail(GATE_IN_FUTURE, detail));
+            let words = (GATE_IN_FUTURE, detail);
+            return self.gate_untold(GateAgeClock::FirstSeenInFuture, now, Some(modified), words);
         };
+        self.forget_untold();
         let limit_secs = self.gate_limit.as_secs();
         if age < self.gate_limit {
             let detail = format!(
@@ -314,15 +385,73 @@ impl LockSlots {
         }
         let past = GatePastLimit {
             path: self.gate_marker.clone(),
-            modified: unix_secs(modified),
+            modified: Some(unix_secs(modified)),
+            clock: GateAgeClock::Modified,
+            since: unix_secs(modified),
             age_secs: age.as_secs(),
             limit_secs,
         };
-        Gate::PastLimit(past, modified)
+        Gate::PastLimit(past, (GateAgeClock::Modified, modified))
+    }
+
+    /// The marker is gone, so a marker that comes back starts its count again.
+    fn gate_absent(&self) -> Gate {
+        self.forget_untold();
+        Gate::Absent
+    }
+
+    fn forget_untold(&self) {
+        *self.gate_untold.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// A marker whose age cannot be told on `clock`: it holds with `words` and their detail until
+    /// it has stood the limit since this service first saw its age untold, on any clock. A wall
+    /// clock now before the first sighting starts the count at `now`. The audit names the
+    /// instance by the first sighting, so a switch of clock is not told again.
+    fn gate_untold(
+        &self,
+        clock: GateAgeClock,
+        now: SystemTime,
+        modified: Option<SystemTime>,
+        (words, detail): (&'static str, String),
+    ) -> Gate {
+        let seen = {
+            let mut untold = self.gate_untold.lock().unwrap_or_else(|e| e.into_inner());
+            match *untold {
+                Some(seen) if seen.first_seen <= now => seen,
+                _ => {
+                    let seen = Untold {
+                        clock,
+                        first_seen: now,
+                    };
+                    *untold = Some(seen);
+                    seen
+                }
+            }
+        };
+        let first_seen = seen.first_seen;
+        let stood = now.duration_since(first_seen).unwrap_or_default();
+        let limit_secs = self.gate_limit.as_secs();
+        if stood < self.gate_limit {
+            let detail = format!(
+                "{detail}; first seen so at unix {}, it holds until {limit_secs}s from then",
+                unix_secs(first_seen)
+            );
+            return Gate::Holds(Hold::with_detail(words, detail));
+        }
+        let past = GatePastLimit {
+            path: self.gate_marker.clone(),
+            modified: modified.map(unix_secs),
+            clock,
+            since: unix_secs(first_seen),
+            age_secs: stood.as_secs(),
+            limit_secs,
+        };
+        Gate::PastLimit(past, (seen.clock, first_seen))
     }
 
     /// Why the gate's marker holds admission, if it does: it exists and is younger than its
-    /// limit, or it or its age cannot be read.
+    /// limit, or it or its age cannot be read or told and it was first seen so within the limit.
     fn gate_hold(&self) -> Option<Hold> {
         match self.gate() {
             Gate::Holds(hold) => Some(hold),
@@ -339,8 +468,9 @@ impl LockSlots {
         }
     }
 
-    /// As [`LockSlots::gate_note`], but only the first time for each marker file instance, told
-    /// by its modified time, so its audit line is written once and a new marker may write its own.
+    /// As [`LockSlots::gate_note`], but only the first time for each marker instance, told by its
+    /// clock and the time its count starts from, so its audit line is written once and a new
+    /// marker may write its own.
     pub(super) fn gate_news(&self) -> Option<GatePastLimit> {
         let Gate::PastLimit(past, instance) = self.gate() else {
             return None;
@@ -1067,7 +1197,9 @@ mod tests {
         assert_eq!(hold_of(&p, &s), None, "lifted at the limit");
         let past = GatePastLimit {
             path: p.marker.clone(),
-            modified: first,
+            modified: Some(first),
+            clock: GateAgeClock::Modified,
+            since: first,
             age_secs: limit,
             limit_secs: limit,
         };
@@ -1085,6 +1217,8 @@ mod tests {
         let fields = past.fields();
         assert_eq!(fields["marker"], p.marker.display().to_string());
         assert_eq!(fields["modified"], first);
+        assert_eq!(fields["clock"], "modified");
+        assert_eq!(fields["since"], first);
         assert_eq!(fields["age_secs"], limit);
         assert_eq!(fields["limit_secs"], limit);
         let named = past.named();
@@ -1105,18 +1239,18 @@ mod tests {
         let news = s.gate_news().unwrap();
         assert_eq!(
             (news.modified, news.age_secs),
-            (fresh, limit),
+            (Some(fresh), limit),
             "its own clock"
         );
         assert_eq!(s.gate_news(), None);
     }
 
     #[test]
-    fn a_gate_marker_whose_age_cannot_be_read_or_lies_in_the_future_holds() {
+    fn a_gate_marker_whose_age_cannot_be_read_holds_for_the_limit_from_its_first_sighting() {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         static NOW: AtomicU64 = AtomicU64::new(0);
-        static FAIL: AtomicBool = AtomicBool::new(false);
-        const MODIFIED: u64 = 1_000_000;
+        static MODIFIED: AtomicU64 = AtomicU64::new(0);
+        static FAIL: AtomicBool = AtomicBool::new(true);
         fn now() -> SystemTime {
             at(NOW.load(Ordering::SeqCst))
         }
@@ -1124,35 +1258,154 @@ mod tests {
             if FAIL.load(Ordering::SeqCst) {
                 return Err(io::Error::other("made-up mtime failure"));
             }
-            Ok(at(MODIFIED))
+            Ok(at(MODIFIED.load(Ordering::SeqCst)))
         }
         let p = place();
         let s = slots(&p).with_gate_clock(GateClock { now, modified });
+        let limit = p.config.gate_marker_limit_secs();
         fs::write(&p.marker, "").unwrap();
-        NOW.store(MODIFIED - 1, Ordering::SeqCst);
-        let reason = hold_of(&p, &s).unwrap();
-        assert!(reason.contains("modified time in the future"), "{reason}");
-        let detail = s.hold().unwrap().detail.unwrap();
-        assert!(detail.contains(&MODIFIED.to_string()), "{detail}");
-        assert_eq!(s.take("ada run=r1"), Ok(None));
-        assert_eq!((s.gate_note(), s.gate_news()), (None, None));
-
-        NOW.store(
-            MODIFIED + 10 * p.config.gate_marker_limit_secs(),
-            Ordering::SeqCst,
-        );
-        FAIL.store(true, Ordering::SeqCst);
+        let first = 1_000_000;
+        NOW.store(first, Ordering::SeqCst);
         let reason = hold_of(&p, &s).unwrap();
         assert!(reason.contains("age cannot be read"), "{reason}");
         let detail = s.hold().unwrap().detail.unwrap();
         assert!(detail.contains("made-up mtime failure"), "{detail}");
+        assert!(detail.contains(&first.to_string()), "{detail}");
         assert_eq!(s.take("ada run=r1"), Ok(None));
         assert_eq!((s.gate_note(), s.gate_news()), (None, None));
+
+        NOW.store(first + limit - 1, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some(), "one second before the limit");
+        assert_eq!((s.gate_note(), s.gate_news()), (None, None));
+
+        NOW.store(first + limit, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s), None, "lifted at the limit from first seen");
+        let past = GatePastLimit {
+            path: p.marker.clone(),
+            modified: None,
+            clock: GateAgeClock::FirstSeenUnreadable,
+            since: first,
+            age_secs: limit,
+            limit_secs: limit,
+        };
+        assert_eq!(s.gate_note(), Some(past.clone()));
+        assert_eq!(s.gate_news(), Some(past.clone()), "the first look is news");
+        assert_eq!(s.gate_news(), None, "once per marker instance");
+        assert_eq!(s.clone().gate_news(), None, "a clone shares what was told");
+        let fields = past.fields();
+        assert_eq!(fields["clock"], "first-seen-age-unreadable");
+        assert_eq!(fields["since"], first);
+        assert_eq!(fields["modified"], Value::Null);
+        let named = past.named();
+        assert!(named.contains("cannot be read"), "{named}");
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        s.release(&slot, &line).unwrap();
+
+        // Its age read again, and young, it holds by its own modified time.
+        let readable = first + limit + 10;
+        NOW.store(readable, Ordering::SeqCst);
+        MODIFIED.store(readable - 1, Ordering::SeqCst);
+        FAIL.store(false, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s).as_deref(), Some(GATE_ON), "the normal rule");
+        assert_eq!(s.gate_news(), None);
+
+        // Unreadable once more, its count starts again from this sighting.
+        FAIL.store(true, Ordering::SeqCst);
+        let again = readable + 1;
+        NOW.store(again, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some(), "a new count");
+        NOW.store(again + limit - 1, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some(), "one second before its own limit");
+        NOW.store(again + limit, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s), None);
+        let news = s.gate_news().unwrap();
+        assert_eq!((news.since, news.age_secs), (again, limit), "its own count");
+        assert_eq!(s.gate_news(), None);
+
+        // A marker that goes and comes back starts its count again too.
+        fs::remove_file(&p.marker).unwrap();
+        assert_eq!(hold_of(&p, &s), None);
+        fs::write(&p.marker, "").unwrap();
+        let back = again + limit + 5;
+        NOW.store(back, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some(), "a marker back holds again");
+        NOW.store(back + limit - 1, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some());
+        NOW.store(back + limit, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s), None);
+        assert_eq!(s.gate_news().map(|past| past.since), Some(back));
+        assert_eq!(s.gate_news(), None);
+    }
+
+    #[test]
+    fn a_gate_marker_modified_in_the_future_holds_for_the_limit_from_its_first_sighting() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NOW: AtomicU64 = AtomicU64::new(0);
+        static MODIFIED: AtomicU64 = AtomicU64::new(0);
+        fn now() -> SystemTime {
+            at(NOW.load(Ordering::SeqCst))
+        }
+        fn modified(_: &Path) -> io::Result<SystemTime> {
+            Ok(at(MODIFIED.load(Ordering::SeqCst)))
+        }
+        let p = place();
+        let s = slots(&p).with_gate_clock(GateClock { now, modified });
+        let limit = p.config.gate_marker_limit_secs();
+        fs::write(&p.marker, "").unwrap();
+        let first = 1_000_000;
+        let far = first + 100 * limit;
+        MODIFIED.store(far, Ordering::SeqCst);
+        NOW.store(first, Ordering::SeqCst);
+        let reason = hold_of(&p, &s).unwrap();
+        assert!(reason.contains("modified time in the future"), "{reason}");
+        let detail = s.hold().unwrap().detail.unwrap();
+        assert!(detail.contains(&far.to_string()), "{detail}");
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert_eq!((s.gate_note(), s.gate_news()), (None, None));
+
+        // A later time still in the future is not a fresh clock: the count goes on.
+        NOW.store(first + 1, Ordering::SeqCst);
+        MODIFIED.store(far + 1, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some());
+        NOW.store(first + limit - 1, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some(), "one second before the limit");
+        assert_eq!((s.gate_note(), s.gate_news()), (None, None));
+
+        NOW.store(first + limit, Ordering::SeqCst);
         assert_eq!(
-            fs::read_dir(&p.locks).unwrap().count(),
-            0,
-            "nothing was made"
+            hold_of(&p, &s),
+            None,
+            "lifted at first seen + limit, not at modified + limit"
         );
+        let past = GatePastLimit {
+            path: p.marker.clone(),
+            modified: Some(far + 1),
+            clock: GateAgeClock::FirstSeenInFuture,
+            since: first,
+            age_secs: limit,
+            limit_secs: limit,
+        };
+        assert_eq!(s.gate_note(), Some(past.clone()));
+        assert_eq!(s.gate_news(), Some(past.clone()), "the first look is news");
+        assert_eq!(s.gate_news(), None, "once per marker instance");
+        assert_eq!(past.fields()["clock"], "first-seen-modified-in-future");
+        assert_eq!(past.fields()["modified"], far + 1);
+        let named = past.named();
+        assert!(named.contains("in the future"), "{named}");
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        s.release(&slot, &line).unwrap();
+
+        // Once its modified time comes, its age is readable and it holds by the normal rule.
+        NOW.store(far + 1, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s).as_deref(), Some(GATE_ON), "the normal rule");
+        NOW.store(far + limit, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s).as_deref(), Some(GATE_ON));
+        assert_eq!(s.gate_news(), None);
+        NOW.store(far + 1 + limit, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s), None);
+        let news = s.gate_news().unwrap();
+        assert_eq!((news.clock, news.since), (GateAgeClock::Modified, far + 1));
+        assert_eq!(s.gate_news(), None);
     }
 
     #[test]
@@ -1166,7 +1419,7 @@ mod tests {
         file.set_modified(old).unwrap();
         assert_eq!(hold_of(&p, &s), None, "an old marker no longer holds");
         assert_eq!(
-            s.gate_note().map(|past| past.modified),
+            s.gate_note().and_then(|past| past.modified),
             Some(unix_secs(old))
         );
         file.set_modified(SystemTime::now()).unwrap();
@@ -1183,18 +1436,97 @@ mod tests {
 
     #[test]
     fn an_unreadable_gate_marker_holds_admission_and_takes_nothing() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NOW: AtomicU64 = AtomicU64::new(0);
+        fn now() -> SystemTime {
+            at(NOW.load(Ordering::SeqCst))
+        }
         let p = place();
         let s = slots(&p);
         let gate = p.root.join("gate");
         fs::create_dir(&gate).unwrap();
         let mut config = p.config.clone();
         config.gate_marker = gate.join("gate-e2e-running");
-        let s2 = LockSlots::new(&config, p.locks.clone()).with_probe(probe(plenty));
+        let s2 = LockSlots::new(&config, p.locks.clone())
+            .with_probe(probe(plenty))
+            .with_gate_clock(GateClock {
+                now,
+                modified: modified_of,
+            });
+        let limit = p.config.gate_marker_limit_secs();
+        let first = 1_000_000;
+        NOW.store(first, Ordering::SeqCst);
         let _guard = Unreadable::new(&gate);
         let reason = hold_of(&p, &s2).unwrap();
         assert!(reason.contains("gate's marker cannot be read"), "{reason}");
         assert_eq!(s2.take("ada run=r1"), Ok(None));
         assert_eq!(hold_of(&p, &s), None, "the other marker's place admits");
+
+        // It still cannot be read, and it holds for the limit from its first sighting only.
+        NOW.store(first + limit - 1, Ordering::SeqCst);
+        assert!(hold_of(&p, &s2).is_some(), "one second before the limit");
+        assert_eq!(s2.gate_news(), None);
+        NOW.store(first + limit, Ordering::SeqCst);
+        assert_eq!(
+            hold_of(&p, &s2),
+            None,
+            "lifted at the limit from first seen"
+        );
+        let news = s2.gate_news().unwrap();
+        assert_eq!(
+            (news.clock, news.since, news.modified),
+            (GateAgeClock::FirstSeenUnreadable, first, None)
+        );
+        assert_eq!(s2.gate_news(), None, "once per marker instance");
+    }
+
+    #[test]
+    fn a_gate_marker_between_unreadable_and_future_keeps_its_first_sighting() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        static NOW: AtomicU64 = AtomicU64::new(0);
+        static MODIFIED: AtomicU64 = AtomicU64::new(0);
+        static FAIL: AtomicBool = AtomicBool::new(false);
+        fn now() -> SystemTime {
+            at(NOW.load(Ordering::SeqCst))
+        }
+        fn modified(_: &Path) -> io::Result<SystemTime> {
+            if FAIL.load(Ordering::SeqCst) {
+                return Err(io::Error::other("made-up mtime failure"));
+            }
+            Ok(at(MODIFIED.load(Ordering::SeqCst)))
+        }
+        let p = place();
+        let s = slots(&p).with_gate_clock(GateClock { now, modified });
+        let limit = p.config.gate_marker_limit_secs();
+        fs::write(&p.marker, "").unwrap();
+        let first = 1_000_000;
+        MODIFIED.store(first + 100 * limit, Ordering::SeqCst);
+        NOW.store(first, Ordering::SeqCst);
+        assert!(hold_of(&p, &s).is_some(), "in the future");
+        for (step, fail) in [(1, true), (2, false), (limit - 1, true)] {
+            FAIL.store(fail, Ordering::SeqCst);
+            NOW.store(first + step, Ordering::SeqCst);
+            assert!(
+                hold_of(&p, &s).is_some(),
+                "a switch at +{step}s keeps the count"
+            );
+        }
+        assert_eq!(s.gate_news(), None);
+
+        NOW.store(first + limit, Ordering::SeqCst);
+        assert_eq!(
+            hold_of(&p, &s),
+            None,
+            "lifted at the limit from the first sighting"
+        );
+        let news = s.gate_news().unwrap();
+        assert_eq!(
+            (news.clock, news.since),
+            (GateAgeClock::FirstSeenUnreadable, first)
+        );
+        FAIL.store(false, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s), None);
+        assert_eq!(s.gate_news(), None, "a switch of clock is not told again");
     }
 
     #[test]

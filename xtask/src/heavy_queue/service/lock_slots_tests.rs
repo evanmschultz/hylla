@@ -9,7 +9,9 @@
 //! hold has passed its limit, its marker, when it is also the config's gate marker, still holds
 //! every new run through the slots while it is younger than the slots' own limit, for a strict and
 //! a beside job alike. Past the slots' limit the marker holds no more: a run starts, the marker
-//! stays, the list says so, and the audit tells it once per marker file instance.
+//! stays, the list says so, and the audit tells it once per marker file instance. A marker whose
+//! age cannot be read lifts at the same limit from the service's first sighting, and its audit
+//! line names that clock.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -556,4 +558,51 @@ fn a_gate_marker_past_the_slots_limit_lifts_its_hold_and_is_audited_once_per_mar
     assert_ok(&h, "bo", b);
     h.runner.finish(c);
     assert_ok(&h, "cy", c);
+}
+
+#[test]
+fn a_gate_marker_whose_age_cannot_be_read_lifts_at_the_limit_from_first_seen_and_says_so() {
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    fn now() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(NOW.load(Ordering::SeqCst))
+    }
+    fn modified(_: &Path) -> io::Result<SystemTime> {
+        Err(io::Error::other("made-up stat failure"))
+    }
+    let first = 1_000_000;
+    NOW.store(first, Ordering::SeqCst);
+    let (h, _) = start_with(&["ada"], LockOps::SYSTEM, GateClock { now, modified });
+    let marker = h.config.gate_marker.clone();
+    let limit = h.config.gate_marker_limit_secs();
+    fs::write(&marker, "").unwrap();
+    // With the queue empty the list reads the slots' hold itself, at the clock's value now.
+    let reads_unreadable = || {
+        h.list()
+            .hold
+            .as_deref()
+            .is_some_and(|hold| hold.contains("its age cannot be read"))
+    };
+    until("the unreadable age's hold", reads_unreadable);
+    NOW.store(first + limit - 1, Ordering::SeqCst);
+    assert!(reads_unreadable(), "one second before the limit");
+    assert!(audit_lines(&h, GATE_PAST_LIMIT_EVENT).is_empty());
+
+    NOW.store(first + limit, Ordering::SeqCst);
+    let a = h.submit("ada", "k1");
+    assert_eq!(
+        h.wait_starts(1),
+        vec![a],
+        "lifted at the limit from first seen"
+    );
+    until("the audit line", || {
+        audit_lines(&h, GATE_PAST_LIMIT_EVENT).len() == 1
+    });
+    let told = audit_lines(&h, GATE_PAST_LIMIT_EVENT);
+    assert_eq!(told[0]["clock"], "first-seen-age-unreadable");
+    assert_eq!(told[0]["since"], first);
+    assert_eq!(told[0]["modified"], Value::Null);
+    assert_eq!(told[0]["age_secs"], limit);
+    assert!(marker.exists(), "the marker stays");
+    h.runner.finish(a);
+    assert_ok(&h, "ada", a);
 }
