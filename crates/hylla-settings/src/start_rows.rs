@@ -434,6 +434,35 @@ fn row_to_profile(row: &Row) -> Result<StartProfile, SettingsError> {
     })
 }
 
+/// The component row as stored, read in the caller's transaction, so a write
+/// answers with the row it wrote whatever a later writer does.
+fn component_row(tx: &Transaction, name: &ProfileName) -> Result<StartComponent, StartRowsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {COMPONENT_COLUMNS} FROM start_components WHERE name = ?1"),
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => Ok(row_to_component(&row)?),
+        None => Err(StartRowsError::ComponentNotFound { name: name.clone() }),
+    }
+}
+
+/// The profile row as stored, read in the caller's transaction.
+fn profile_row(tx: &Transaction, name: &ProfileName) -> Result<StartProfile, StartRowsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {PROFILE_COLUMNS} FROM start_profiles WHERE name = ?1"),
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => Ok(row_to_profile(&row)?),
+        None => Err(StartRowsError::ProfileNotFound { name: name.clone() }),
+    }
+}
+
 /// A component's stored words, read in the caller's transaction.
 fn stored_words(
     tx: &Transaction,
@@ -562,25 +591,29 @@ fn profile_fault(
             })
         })
         .collect::<Result<Vec<_>, SettingsError>>()?;
-    let parts: Vec<Vec<Vec<Part<'_>>>> = resolved
+    // Borrowed once per distinct component: a component standing in many
+    // places costs one set of parts, and each place keeps its own mark.
+    let parts: BTreeMap<&ProfileName, Vec<Vec<Part<'_>>>> = words
         .iter()
-        .map(|r| {
-            r.words
+        .map(|(name, words)| {
+            let parts = words
                 .iter()
                 .map(|w| w.iter().map(StartPart::borrowed).collect())
-                .collect()
+                .collect();
+            (name, parts)
         })
         .collect();
-    let arguments: Vec<Vec<Argument<'_>>> = parts
+    let arguments: BTreeMap<&ProfileName, Vec<Argument<'_>>> = parts
         .iter()
-        .map(|c| c.iter().map(Vec::as_slice).collect())
+        .map(|(name, c)| (*name, c.iter().map(Vec::as_slice).collect()))
         .collect();
     let components: Vec<Component<'_>> = resolved
         .iter()
-        .zip(&arguments)
-        .map(|(r, words)| Component {
-            optional: r.optional,
-            words,
+        .filter_map(|r| {
+            arguments.get(r.component).map(|words| Component {
+                optional: r.optional,
+                words,
+            })
         })
         .collect();
     let template = Template {
@@ -719,10 +752,11 @@ impl SettingsDb {
                     ],
                 )
                 .seal()?;
-                Ok(commit_with_lock_retry(tx)?)
+                let row = component_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
             })
-            .await?;
-        self.start_component_get(name).await
+            .await
     }
 
     /// Fetches one start component.
@@ -808,10 +842,11 @@ impl SettingsDb {
                     ],
                 )
                 .seal()?;
-                Ok(commit_with_lock_retry(tx)?)
+                let row = component_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
             })
-            .await?;
-        self.start_component_get(name).await
+            .await
     }
 
     /// Deletes a start component, or refuses when a profile names it.
@@ -881,10 +916,11 @@ impl SettingsDb {
                     ],
                 )
                 .seal()?;
-                Ok(commit_with_lock_retry(tx)?)
+                let row = profile_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
             })
-            .await?;
-        self.start_profile_get(name).await
+            .await
     }
 
     /// Fetches one start profile.
@@ -961,10 +997,11 @@ impl SettingsDb {
                     ],
                 )
                 .seal()?;
-                Ok(commit_with_lock_retry(tx)?)
+                let row = profile_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
             })
-            .await?;
-        self.start_profile_get(name).await
+            .await
     }
 
     /// Deletes a start profile; `Ok(false)` when none was stored. The
