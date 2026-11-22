@@ -400,6 +400,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_old_row_with_a_key_in_response_format_lists_with_a_fault_and_no_key() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut old = openrouter();
+        old.response_format = Some(format!(
+            r#"{{"type":"json_object","api_key":"{OLD_PASTE}"}}"#
+        ));
+        assert!(
+            old.validate("openrouter").is_err(),
+            "control: a write would refuse this row"
+        );
+        plant_old_row(&db, "openrouter", &old).await;
+
+        let listed = db.provider_list().await.expect("list");
+        assert_eq!(listed.len(), 1, "got {listed:?}");
+        let entry = &listed[0];
+        assert_eq!(entry.setting.response_format, None);
+        let fault = entry.fault.as_ref().expect("a fault");
+        assert_eq!(fault.withheld, vec!["response_format".to_owned()]);
+        assert!(
+            fault.reason.contains("openrouter") && fault.reason.contains("response_format"),
+            "the fault names the provider and the field: {}",
+            fault.reason
+        );
+        let mut clean = old;
+        clean.response_format = None;
+        assert_eq!(entry.setting, clean, "the other fields are kept");
+        assert_no_paste(&listed);
+    }
+
     /// Fails when any listed form carries the planted key.
     fn assert_no_paste(listed: &[ProviderEntry]) {
         let mut forms = vec![("debug".to_owned(), format!("{listed:?}"))];
