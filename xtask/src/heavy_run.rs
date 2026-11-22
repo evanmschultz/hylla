@@ -33,7 +33,11 @@
 //! gone. A reused group id has a member, so the slot stays held: the safe side. Anything not proven
 //! stays held: a line in an older format or another tool's, a line whose program was not yet
 //! recorded, a start time not read, a process table error, and every system but macOS. No signal
-//! is ever sent.
+//! is ever sent. A link or a file where a lock folder would be is never followed, and a free
+//! touches only the folder that was read.
+//!
+//! The program's own end does not end the hold while a process it left in its group still runs:
+//! the wrapper keeps the slot then, and a later run frees it once the group is empty.
 //!
 //! The proof sees only the program's process group. Work that leaves it is not seen: a process
 //! that makes a group or session of its own, such as a test runner's test processes or a daemon,
@@ -133,7 +137,9 @@ and not the program. If this wrapper is stopped (Ctrl-C, a kill, a closed termin
 program goes on and its slot stays held until it ends; --status shows it.
 
 The slot this run took is released when the program ends, fails or cannot start, and only
-while its holder still reads the line this run wrote. Otherwise nothing is removed and a
+while its holder still reads the line this run wrote. When the program ends but a process it
+left in its group still runs, the slot stays held, and a later run frees it once the group is
+empty. Otherwise nothing is removed and a
 warning names what holder reads. If the program started but its end could not be observed,
 the lock is kept and the error names the process id.
 
@@ -144,7 +150,8 @@ frees the slot, only while holder still reads the line it checked, and takes it.
 process group id has a member, so that slot stays held. Anything not proven stays held: a
 line in an older format or another tool's, a line whose program was not yet recorded, a
 process table that cannot be read, and every system but macOS. No signal is ever sent.
---status shows the same verdict for each slot and frees nothing.
+--status shows the same verdict for each slot and frees nothing. A link or a file where a lock
+folder would be is never followed: that slot reads as held, and a person must check it.
 
 The check sees only the program's process group. Work that leaves it is not seen: a process
 that makes a group of its own (a test runner's tests, a daemon), and anything launchd starts
@@ -351,6 +358,9 @@ pub enum Release {
     NoHolder,
     /// A read or a removal failed; the text names it.
     Failed(String),
+    /// The program ended but these processes of its group still run: nothing was removed, and a
+    /// later run frees the slot once the group is empty.
+    StillRunning(Vec<u32>),
 }
 
 impl Release {
@@ -370,6 +380,10 @@ impl Release {
             )),
             Release::Failed(why) => Some(format!(
                 "heavy-run: warning: could not release {dir}: {why}"
+            )),
+            Release::StillRunning(pids) => Some(format!(
+                "heavy-run: {dir} stays held: the program ended, but processes {pids:?} of its group \
+                 still run; a later run frees it once they end"
             )),
         }
     }
@@ -625,6 +639,11 @@ fn old_format_pid(text: &str) -> Option<u32> {
 }
 
 /// Why a lock folder with no holder file stays held, and what a person does about it.
+/// What a slot reads as when a link or a file stands where its lock folder would. Nothing in
+/// it or behind it is read or changed.
+const NOT_A_FOLDER: &str =
+    "it is not a folder of its own (a link or a file stands there); a person must check it";
+
 const NO_HOLDER: &str =
     "it has no holder file; a person must check that its work ended, then remove the folder";
 
@@ -695,6 +714,12 @@ pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
             line.wrapper
         ));
     };
+    if program.pgid != program.pid {
+        return Verdict::Unsure(format!(
+            "its line names process group {}, which is not the group of its program, process {}",
+            program.pgid, program.pid
+        ));
+    }
     match table.group_members(program.pgid) {
         Ok(members) if members.is_empty() => {}
         Ok(_) => return Verdict::Live,
@@ -728,16 +753,41 @@ struct Seen {
     text: Option<String>,
     /// The holder file's modified time.
     since: Option<SystemTime>,
+    /// Which folder was read, so a free touches only that one.
+    folder: Option<FolderId>,
     verdict: Verdict,
+}
+
+/// A folder's device and file number: the same folder for as long as it stands.
+type FolderId = (u64, u64);
+
+/// The identity of the lock folder at `dir`, or `None` when `dir` is not a folder of its own (a
+/// link or a file stands there), cannot be read, or the system gives no identity.
+fn folder_id(dir: &Path) -> Option<FolderId> {
+    let meta = fs::symlink_metadata(dir)
+        .ok()
+        .filter(fs::Metadata::is_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
 }
 
 /// Reads the slot at `dir` and judges its hold. It reads only.
 fn see(dir: &Path, table: &dyn ProcTable) -> Slot {
     match fs::symlink_metadata(dir) {
-        Ok(_) => {}
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Slot::Unknown(NOT_A_FOLDER.to_owned()),
         Err(e) if e.kind() == ErrorKind::NotFound => return Slot::Free,
         Err(e) => return Slot::Unknown(e.to_string()),
     }
+    let folder = folder_id(dir);
     let path = dir.join(HOLDER_FILE);
     let since = fs::metadata(&path).and_then(|m| m.modified()).ok();
     let (holder, text, verdict) = match fs::read_to_string(&path) {
@@ -765,6 +815,7 @@ fn see(dir: &Path, table: &dyn ProcTable) -> Slot {
         holder,
         text,
         since,
+        folder,
         verdict,
     })
 }
@@ -803,7 +854,8 @@ enum Freed {
     Failed(String),
 }
 
-/// Frees the slot at `dir` only while its holder file reads exactly `expected`.
+/// Frees the slot at `dir` only while it is still the folder `folder` that was read, a folder of
+/// its own and no link, and its holder file reads exactly `expected`.
 ///
 /// A holder file that already reads something else is left alone. Otherwise it is renamed
 /// aside, which only one process can do, and its bytes are compared again, so no run can replace
@@ -811,7 +863,10 @@ enum Freed {
 /// so no run can take the slot. A file that reads anything else goes back, never over a holder
 /// file written meanwhile, and the folder stays. A folder that holds anything more keeps its
 /// holder file and stays, so its evidence is never lost.
-fn free(dir: &Path, expected: &str) -> Freed {
+fn free(dir: &Path, expected: &str, folder: FolderId) -> Freed {
+    if folder_id(dir) != Some(folder) {
+        return Freed::Changed;
+    }
     let holder = dir.join(HOLDER_FILE);
     match fs::read(&holder) {
         Ok(found) if found == expected.as_bytes() => {}
@@ -833,6 +888,12 @@ fn free(dir: &Path, expected: &str) -> Freed {
         Freed::Changed => Freed::Failed(why),
         failed => failed,
     };
+    if folder_id(dir) != Some(folder) {
+        return kept(format!(
+            "{} is no longer the folder that was read",
+            dir.display()
+        ));
+    }
     match others(dir, &aside) {
         Ok(others) if others.is_empty() => {}
         Ok(others) => {
@@ -1014,8 +1075,8 @@ fn inspect(
             }
             Slot::Held(seen) => seen,
         };
-        match (&seen.verdict, &seen.text) {
-            (Verdict::Ended, Some(text)) => match free(dir, text) {
+        match (&seen.verdict, &seen.text, seen.folder) {
+            (Verdict::Ended, Some(text), Some(folder)) => match free(dir, text, folder) {
                 Freed::Removed => {
                     let why = "freed: its wrapper is gone and its program's process group is empty";
                     record_idle(dir, &held_idle(dir, &seen, why));
@@ -1031,7 +1092,7 @@ fn inspect(
                     continue;
                 }
             },
-            (Verdict::Idle(why), _) if recorded.insert((dir.clone(), seen.holder.clone())) => {
+            (Verdict::Idle(why), _, _) if recorded.insert((dir.clone(), seen.holder.clone())) => {
                 let why = format!(
                     "held: {why}; a person must free it: remove {}, then the folder",
                     dir.join(HOLDER_FILE).display()
@@ -1161,7 +1222,22 @@ pub fn heavy_run(
         Ok(status) => status,
         Err(e) => return Err(end_unobserved(lock, program, pid, e)),
     };
-    let release = lock.release();
+    // The program's own end does not show that the work it started ended: a process it left in
+    // its group keeps the slot. A table that cannot be read leaves only the observed end to go by.
+    let release = match table.group_members(pid) {
+        Ok(left) if !left.is_empty() => {
+            lock.keep();
+            Release::StillRunning(left)
+        }
+        Ok(_) => lock.release(),
+        Err(e) => {
+            eprintln!(
+                "heavy-run: warning: the program's process group could not be read ({e}); the \
+                 slot is released on the program's own end"
+            );
+            lock.release()
+        }
+    };
     if let Some(w) = release.warning(dir) {
         eprintln!("{w}");
     }
@@ -1673,11 +1749,13 @@ printf 'someone else\n' > "$1/holder""#;
         assert!(parse_args(&args(&["--status", "--", "cargo"])).is_err());
     }
     /// A process table the test writes. A pid absent from `starts` is gone, a group absent from
-    /// `groups` is empty, and `broken` makes every read fail.
+    /// `groups` has the members in `lingering`, and `broken` makes every read fail.
     #[derive(Default)]
     struct Fake {
         starts: HashMap<u32, u64>,
         groups: HashMap<u32, Vec<u32>>,
+        /// Members every group absent from `groups` reads as having.
+        lingering: Vec<u32>,
         broken: bool,
     }
 
@@ -1704,7 +1782,11 @@ printf 'someone else\n' > "$1/holder""#;
             if self.broken {
                 return Err("made-up table error".to_owned());
             }
-            Ok(self.groups.get(&pgid).cloned().unwrap_or_default())
+            Ok(self
+                .groups
+                .get(&pgid)
+                .cloned()
+                .unwrap_or_else(|| self.lingering.clone()))
         }
     }
 
@@ -1955,11 +2037,97 @@ printf 'someone else\n' > "$1/holder""#;
     }
 
     #[test]
+    fn a_line_whose_group_is_not_its_programs_stays_held() {
+        let line = hold(true).replace(&format!("pgid={PROGRAM}"), "pgid=4000003");
+        assert!(HolderLine::parse(&line).is_some(), "{line}");
+        let lines = [line.as_str(), "other pid=1 token=x\n"];
+        let (d, dirs) = held_slots(lines);
+        let table = Fake::alive();
+        assert_refused(&d, &dirs, lines, &table);
+        assert!(records(&d).is_empty());
+        let shown = status(&dirs[0], &table);
+        assert!(shown.contains(" (unsure: "), "{shown}");
+        assert!(shown.contains("not the group of its program"), "{shown}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_slot_would_be_is_held_and_nothing_behind_it_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let behind = d.path().join("elsewhere");
+        fs::create_dir(&behind).unwrap();
+        let line = hold(true);
+        fs::write(behind.join(HOLDER_FILE), &line).unwrap();
+        let dirs = vec![d.path().join(LOCK_DIRS[0])];
+        std::os::unix::fs::symlink(&behind, &dirs[0]).unwrap();
+        let table = Fake::alive();
+        assert_eq!(
+            judge(&line, &table),
+            Verdict::Ended,
+            "the line alone is ended"
+        );
+        let marker = d.path().join("ran");
+        let outcome =
+            heavy_run(&dirs, "me", None, &sh(r#"touch "$1""#, &[&marker]), &table).unwrap();
+        assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
+        assert!(!marker.exists(), "nothing ran");
+        assert_eq!(fs::read_to_string(behind.join(HOLDER_FILE)).unwrap(), line);
+        assert_eq!(fs::read_dir(&behind).unwrap().count(), 1);
+        assert!(records(&d).is_empty());
+        let shown = status(&dirs[0], &table);
+        assert!(shown.contains("not a folder of its own"), "{shown}");
+    }
+
+    #[test]
+    fn a_free_of_another_folder_than_the_one_read_removes_nothing() {
+        let (_d, dirs) = volume();
+        let line = hold(true);
+        held_by(&dirs[0], &line);
+        held_by(&dirs[1], &line);
+        let other = folder_id(&dirs[1]).unwrap();
+        assert_eq!(free(&dirs[0], &line, other), Freed::Changed);
+        assert_eq!(fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(), line);
+        assert_eq!(fs::read_dir(&dirs[0]).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_program_that_ends_with_its_group_still_live_keeps_its_slot() {
+        let (_d, dirs) = volume();
+        let table = Fake {
+            lingering: vec![4_000_009],
+            ..Fake::alive()
+        };
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::StillRunning(vec![4_000_009])
+            }
+        );
+        let kept = fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
+        let line = HolderLine::parse(&kept).expect("the kept line is in this tool's format");
+        assert!(line.program.is_some(), "{kept}");
+        let warning = outcome_warning(&dirs[0], &[4_000_009]);
+        assert!(warning.contains("stays held"), "{warning}");
+    }
+
+    /// The warning a run prints for a slot kept because `pids` of its group still run.
+    fn outcome_warning(dir: &Path, pids: &[u32]) -> String {
+        Release::StillRunning(pids.to_vec())
+            .warning(dir)
+            .unwrap_or_default()
+    }
+
+    #[test]
     fn a_hold_that_changed_after_the_read_is_not_removed() {
         let (_d, dirs) = volume();
         let dir = &dirs[0];
         held_by(dir, "new holder\n");
-        assert_eq!(free(dir, &hold(true)), Freed::Changed);
+        assert_eq!(
+            free(dir, &hold(true), folder_id(dir).unwrap()),
+            Freed::Changed
+        );
         assert_eq!(
             fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
             "new holder\n"
@@ -1970,10 +2138,15 @@ printf 'someone else\n' > "$1/holder""#;
             "only the holder file"
         );
         fs::remove_file(dir.join(HOLDER_FILE)).unwrap();
-        assert_eq!(free(dir, "new holder\n"), Freed::Changed, "no holder file");
+        let folder = folder_id(dir).unwrap();
+        assert_eq!(
+            free(dir, "new holder\n", folder),
+            Freed::Changed,
+            "no holder file"
+        );
         assert!(dir.exists(), "a folder with no holder file is not freed");
         fs::write(dir.join(HOLDER_FILE), "new holder\n").unwrap();
-        assert_eq!(free(dir, "new holder\n"), Freed::Removed);
+        assert_eq!(free(dir, "new holder\n", folder), Freed::Removed);
         assert!(!dir.exists());
     }
 
@@ -1984,7 +2157,8 @@ printf 'someone else\n' > "$1/holder""#;
         let line = hold(true);
         held_by(dir, &line);
         fs::write(dir.join("holder.tmp-1"), "left by a killed run\n").unwrap();
-        let Freed::Failed(why) = free(dir, &line) else {
+        let folder = folder_id(dir).unwrap();
+        let Freed::Failed(why) = free(dir, &line, folder) else {
             panic!("a folder that holds more is not freed");
         };
         assert!(why.contains("holder.tmp-1"), "{why}");
@@ -1995,7 +2169,7 @@ printf 'someone else\n' > "$1/holder""#;
             "nothing else was added"
         );
         fs::remove_file(dir.join("holder.tmp-1")).unwrap();
-        assert_eq!(free(dir, &line), Freed::Removed);
+        assert_eq!(free(dir, &line, folder), Freed::Removed);
         assert!(!dir.exists());
     }
 
@@ -2006,6 +2180,7 @@ printf 'someone else\n' > "$1/holder""#;
             holder: "é".repeat(QUOTED),
             text: None,
             since: None,
+            folder: None,
             verdict: Verdict::Unsure(String::new()),
         };
         let line = held_idle(&dirs[0], &seen, "why");
