@@ -955,6 +955,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             run_stops: HashMap::new(),
             all_lost: None,
             claims_unread: None,
+            claims_seen: BTreeMap::new(),
             live: BTreeSet::new(),
         }),
         changed: Condvar::new(),
@@ -1537,6 +1538,10 @@ struct Inner {
     /// The stretch in which the slot claims cannot be read, while it stands, so its limit is
     /// counted from its first failed read and its lines come once.
     claims_unread: Option<lost_slots::Unread>,
+    /// The unix second this service first counted each slot claim, so a claim whose record names
+    /// an end in the future, or a clock stepped back, still reaches the waiting limit. It lives in
+    /// memory only, so a restart counts again from its own first look.
+    claims_seen: BTreeMap<RunId, u64>,
     /// The ordinary runs handed to the runner whose end this service has not yet taken: a slot one
     /// of them holds frees by itself when it ends.
     live: BTreeSet<RunId>,

@@ -28,11 +28,16 @@
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
-//! restart wrote, which a later restart keeps; for a run kept for its group, the end it took. A
-//! waiting claim at or past its limit counts as lost for admission only. The limit frees no slot,
-//! signals nothing and changes no record: the tick still frees the claim once its proof holds, and
-//! the denial then lifts at the next read. A claim kept waiting by a reading that keeps failing
-//! falls under the same limit.
+//! restart wrote, which a later restart keeps; for a run kept for its group, the end it took.
+//! When that end is later than the first second this service counted the claim (an end in the
+//! future, or a clock stepped back), the count starts at that first sighting instead
+//! ([`waiting_start`]), so every waiting claim reaches the limit. A sighting later than the clock
+//! now counts as now. The first sighting lives in memory only: a restart counts it again from its
+//! own first look, one limit per start. A sighting is kept while the run's record keeps its claim,
+//! even through a read that leaves the claim uncounted. A waiting claim at or past its limit counts
+//! as lost for admission only. The limit frees no slot, signals nothing and changes no record: the
+//! tick still frees the claim once its proof holds, and the denial then lifts at the next read. A
+//! claim kept waiting by a reading that keeps failing falls under the same limit.
 //!
 //! Claims that cannot be read (a record that does not parse, or a count that panics) have a time
 //! limit too, the same `waiting_limit_secs`, counted from the first failed read since the service
@@ -93,6 +98,24 @@ impl Unread {
              queued stay queued, and a new submit may fail until the claims read again; once \
              they are unread for {limit_secs}s while every slot is busy and no run of this \
              service is live, runs are refused",
+            self.since
+        )
+    }
+
+    /// The console's `held` line for this stretch at unix second `now`: since when, the limit,
+    /// and the refusal it brings.
+    fn line(&self, now: u64, limit_secs: u64) -> String {
+        let ago = now.saturating_sub(self.since);
+        let standing = if self.refused {
+            "; that refusal stands now"
+        } else {
+            ""
+        };
+        format!(
+            "heavy: the slot claims are unread since unix second {}, {ago}s ago; once they are \
+             unread for the {limit_secs}s waiting limit while every slot is busy and no run of \
+             this service is live, every submit and every queued head is denied until they read \
+             again{standing}",
             self.since
         )
     }
@@ -169,21 +192,33 @@ pub(super) struct SlotsWait {
 }
 
 impl SlotsWait {
-    /// What every session's hold adds: counts only, so it names no other session's run.
+    /// What every session's hold adds: counts only, so it names no other session's run. A run
+    /// past the waiting limit is named apart from the outright-lost ones, since the scheduler
+    /// still frees it once its processes end.
     pub(super) fn shown(&self) -> String {
-        let (waiting, lost) = (self.waiting.len(), self.lost.len());
+        let waiting = self.waiting.len();
         let runs = if waiting == 1 { "run" } else { "runs" };
         let mut text = format!(
             "waiting for {waiting} restart-left or group-kept {runs} to end; {SLOTS_COME_BACK}; \
              past {}s a waiting run counts as lost",
             self.limit_secs
         );
-        if lost == 1 {
-            text.push_str("; 1 more is held by a run only an operator's act frees");
-        } else if lost > 1 {
-            text.push_str(&format!(
+        match outright(&self.lost, &self.past_limit).len() {
+            0 => {}
+            1 => text.push_str("; 1 more is held by a run only an operator's act frees"),
+            lost => text.push_str(&format!(
                 "; {lost} more are held by runs only an operator's act frees"
-            ));
+            )),
+        }
+        match self.past_limit.len() {
+            0 => {}
+            1 => text.push_str(
+                "; 1 more waited past the limit and counts as lost until the scheduler frees it",
+            ),
+            past => text.push_str(&format!(
+                "; {past} more waited past the limit and count as lost until the scheduler frees \
+                 them"
+            )),
         }
         text
     }
@@ -217,12 +252,14 @@ impl SlotsWait {
 }
 
 /// The counted claims, read at one moment: the number of slots, the lost claims, the waiting
-/// ones, and the lost ones that are lost only because they waited past the limit.
+/// ones, the lost ones that are lost only because they waited past the limit, and every run
+/// whose record keeps a claim, counted or not.
 struct Claims {
     count: usize,
     lost: Vec<RunId>,
     waiting: Vec<RunId>,
     past_limit: Vec<RunId>,
+    kept: BTreeSet<RunId>,
 }
 
 /// A search of the slot locks: the slot and line found, none, or why not every lock was read.
@@ -241,6 +278,26 @@ fn outright(ids: &[RunId], past_limit: &[RunId]) -> Vec<RunId> {
 /// that end once, and a later restart finds the run ended and keeps it.
 fn waiting_since(meta: &Meta) -> u64 {
     meta.ended_at.unwrap_or(meta.submitted_at)
+}
+
+/// The unix second run `meta`'s waiting claim counts from, read at unix second `now`: the
+/// earlier of [`waiting_since`] and `seen`, the first second this service counted the claim. A
+/// sighting later than `now`, or none yet, counts as `now`, so an end in the future reaches the
+/// limit one limit after the first sighting.
+fn waiting_start(meta: &Meta, seen: Option<u64>, now: u64) -> u64 {
+    let seen = seen.map_or(now, |seen| seen.min(now));
+    waiting_since(meta).min(seen)
+}
+
+/// Keeps on `inner` the first unix second each claim `claims` counts was seen, a sighting later
+/// than `now` moved to `now`. A sighting goes only once the run's record keeps no claim, so a
+/// lock read as free for one read does not start the count again.
+fn note_seen(inner: &mut Inner, claims: &Claims, now: u64) {
+    inner.claims_seen.retain(|id, _| claims.kept.contains(id));
+    for &id in claims.lost.iter().chain(&claims.waiting) {
+        let seen = inner.claims_seen.entry(id).or_insert(now);
+        *seen = (*seen).min(now);
+    }
 }
 
 fn join_ids(ids: &[RunId]) -> String {
@@ -359,11 +416,19 @@ impl Shared {
             lost: Vec::new(),
             waiting: Vec::new(),
             past_limit: Vec::new(),
+            kept: runs
+                .iter()
+                .filter(|meta| meta.lock_open())
+                .map(|meta| meta.id)
+                .collect(),
         };
         for meta in runs.iter().filter(|meta| self.counts_as_claim(inner, meta)) {
             if !self.tick_frees_by_itself(inner, meta) {
                 claims.lost.push(meta.id);
-            } else if now >= waiting_since(meta).saturating_add(limit) {
+            } else if now
+                >= waiting_start(meta, inner.claims_seen.get(&meta.id).copied(), now)
+                    .saturating_add(limit)
+            {
                 claims.lost.push(meta.id);
                 claims.past_limit.push(meta.id);
             } else {
@@ -379,6 +444,9 @@ impl Shared {
     fn read_claims(&self, inner: &mut Inner, now: u64) -> Option<Claims> {
         match self.claims(inner, now) {
             Ok(claims) => {
+                if let Some(claims) = &claims {
+                    note_seen(inner, claims, now);
+                }
                 if let Some(was) = inner.claims_unread.take() {
                     self.audit.write(
                         "slot-claims-read",
@@ -415,6 +483,15 @@ impl Shared {
                 None
             }
         }
+    }
+
+    /// The console's `held` line while the slot claims cannot be read, as the last read left them,
+    /// with whether their refusal stands judged now.
+    pub(super) fn unread_line(&self, inner: &mut Inner) -> Option<String> {
+        let now = unix_now();
+        self.unread_refusal(inner, now);
+        let unread = inner.claims_unread.as_ref()?;
+        Some(unread.line(now, self.config.waiting_limit_secs))
     }
 
     /// The fixed reason every submit and every queued head is refused with now:

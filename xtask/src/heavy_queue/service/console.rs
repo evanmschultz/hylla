@@ -378,7 +378,8 @@ impl Service {
 }
 
 impl Shared {
-    /// The scheduler's health, whether every slot is lost, then each ended run whose slot lock is
+    /// The scheduler's health, whether every slot is lost or waits, whether the slot claims cannot
+    /// be read, the gate and operator lines, then each ended run whose slot lock is
     /// still held, every session's, with why, its proof and whether a reconcile may free it, and
     /// its output's size when no owner reads it and it passed the bound.
     pub(super) fn held_lines(&self) -> Vec<String> {
@@ -389,6 +390,7 @@ impl Shared {
         }];
         lines.extend(self.all_slots_lost(&mut inner).map(|lost| lost.line()));
         lines.extend(self.slots_wait(&mut inner).map(|wait| wait.line()));
+        lines.extend(self.unread_line(&mut inner));
         lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
         let runs = match inner.store.runs() {

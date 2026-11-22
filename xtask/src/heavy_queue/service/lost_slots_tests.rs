@@ -21,13 +21,18 @@
 //! so a submit queues, and at the limit the queued run ends with the fixed text, the next submit
 //! is denied and one episode line names each run as past the limit; once the tick frees a slot
 //! the next submit is admitted. Runs that ended with their slots kept for their groups wait
-//! within the limit and are lost past it. A run past the limit beside one within it queues a
-//! submit, and the hold counts it among the runs only an operator's act frees. A second restart
-//! keeps the end the first one wrote, so the limit's clock does not move.
+//! within the limit and are lost past it. A minute short of the limit on the service's own clock,
+//! the queued head stays queued and a submit queues. A run past the limit beside one within it
+//! queues a submit, and the hold names it as counted lost until the scheduler frees it, apart from
+//! the runs only an operator's act frees. A second restart keeps the end the first one wrote, so
+//! the limit's clock does not move. An end planted in the future is lost one limit after the
+//! service first counted it, even after a read that found its lock free, and a restart counts
+//! that limit again from its own first look.
 //!
 //! Claims that cannot be read, through a record planted that does not parse while outside holders
 //! keep both slots busy: within the waiting limit the queued run stays queued, its hold says since
-//! when, and the stretch is audited once with its error. At the limit, with no run of this service
+//! when, `held` gives one line with since when and the limit, and the stretch is audited once with
+//! its error. At the limit, with no run of this service
 //! live, the queued run ends with the fixed text and a submit is denied with it; the first good
 //! read lifts the denial and the next submit is admitted. While a run of this service is live, a
 //! stretch past the limit refuses nothing. A run leaves the live runs at its end, and a stop-run's
@@ -504,6 +509,10 @@ fn restart_left_runs_whose_output_an_outside_process_holds_in_every_slot_deny() 
 /// The waiting limit the tests below set.
 const LIMIT: u64 = 600;
 
+/// How far short of the limit a planted end leaves the service's own clock. The steps from the
+/// plant to the reads it serves take far less than this minute.
+const MARGIN: u64 = 60;
+
 /// The slots' wait read at unix second `now`.
 fn wait_at(h: &Harness, now: u64) -> Option<SlotsWait> {
     let shared = &h.service.as_ref().unwrap().shared;
@@ -577,11 +586,40 @@ fn waiting_claims_in_every_slot_count_lost_at_the_waiting_limit_until_the_tick_f
     );
     assert!(episodes(&h).is_empty());
 
+    // Both ends move back to a minute short of the limit on the service's own clock, so the real
+    // admission path reads the claims within the limit.
+    let near = unix_now() - LIMIT + MARGIN;
+    end_at(&h, a, near);
+    end_at(&h, b, near);
+    // The head's hold is cleared, so the hold seen below comes from a head look after the plant.
+    h.service.as_ref().unwrap().shared.lock().hold = None;
+    let e = h.submit("bo", "k9");
+    assert_eq!(
+        meta(&h, e).state,
+        State::Queued,
+        "a submit short of the limit queues, not denied"
+    );
+    head_hold_with(&h, "waiting for 2 restart-left or group-kept runs to end");
+    assert_eq!(
+        meta(&h, c).state,
+        State::Queued,
+        "the queued head is still queued"
+    );
+    assert!(events(&h, "dispatch-refused").is_empty());
+    assert!(episodes(&h).is_empty());
+
     // Both ends move back by the limit, so the service's own clock is at it or past it.
     let since = unix_now() - LIMIT;
     end_at(&h, a, since);
     end_at(&h, b, since);
     match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(ALL_SLOTS_LOST));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    match h.wait("bo", e) {
         Reply::End { state, reason, .. } => {
             assert_eq!(state, State::Cancelled);
             assert_eq!(reason.as_deref(), Some(ALL_SLOTS_LOST));
@@ -720,7 +758,7 @@ fn a_second_restart_keeps_the_end_the_waiting_limit_counts_from() {
 }
 
 #[test]
-fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_counts_among_the_operators() {
+fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_the_scheduler_still_frees_it() {
     let mut h = ticking_with_limit(Some(LIMIT));
     let (a, b) = two_left_building(&mut h);
     let ended_b = meta(&h, b).ended_at.unwrap();
@@ -733,13 +771,17 @@ fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_counts_among_the
     assert_eq!(lost_at(&h, ended_b + LIMIT - 1), None);
     let c = h.submit("cy", "k1");
     assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
-    hold_naming(
+    let hold = hold_naming(
         &h,
         "cy",
         &[
             "waiting for 1 restart-left or group-kept run to end",
-            "1 more is held by a run only an operator's act frees",
+            "1 more waited past the limit and counts as lost until the scheduler frees it",
         ],
+    );
+    assert!(
+        !hold.contains("operator"),
+        "the scheduler still frees it: {hold}"
     );
     let held = h.service.as_ref().unwrap().shared.held_lines();
     let overdue = format!(
@@ -755,6 +797,73 @@ fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_counts_among_the
         "one slot still waits within the limit"
     );
     assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+}
+
+#[test]
+fn a_waiting_claim_whose_end_lies_in_the_future_is_lost_one_limit_after_it_was_first_seen() {
+    let mut h = ticking_with_limit(Some(LIMIT));
+    let (a, b) = two_left_building(&mut h);
+    // The restart wrote the end, so the service first counted each claim at it or later.
+    let ended = meta(&h, a).ended_at.unwrap();
+    let far = unix_now() + 100 * LIMIT;
+    end_at(&h, a, far);
+    end_at(&h, b, far);
+
+    // A read on the real clock, so each first sighting is at `seen` or earlier.
+    let seen = unix_now();
+    let wait = wait_at(&h, seen).expect("both wait");
+    assert_eq!(wait.waiting, vec![a, b]);
+    // One read finds both locks free, so it counts neither; the records still keep the claims,
+    // so the first sightings stay.
+    {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        let held = std::mem::take(&mut h.slots.state.lock().unwrap().held);
+        assert_eq!(
+            shared.slots_wait_at(&mut inner, seen),
+            None,
+            "neither is counted"
+        );
+        h.slots.state.lock().unwrap().held = held;
+        for id in [a, b] {
+            assert!(
+                inner
+                    .claims_seen
+                    .get(&id)
+                    .is_some_and(|&first| first <= seen)
+            );
+        }
+    }
+    let wait = wait_at(&h, ended + LIMIT - 1).expect("both wait within a limit of being seen");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(wait.past_limit.is_empty(), "{wait:?}");
+    let at_limit = lost_at(&h, seen + LIMIT).expect("an end in the future still reaches the limit");
+    assert_eq!(at_limit.ids, vec![a, b]);
+    assert_eq!(at_limit.past_limit, vec![a, b]);
+    assert_eq!(
+        meta(&h, a).ended_at,
+        Some(far),
+        "the limit changes no record"
+    );
+
+    // The sightings move back by the limit, so the claims count lost on the real clock now.
+    {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        for id in [a, b] {
+            inner.claims_seen.insert(id, seen - LIMIT);
+        }
+    }
+    assert!(
+        lost_at(&h, unix_now()).is_some(),
+        "lost on the moved sightings"
+    );
+    h.restart();
+    assert_eq!(meta(&h, a).ended_at, Some(far), "a restart keeps the end");
+    assert_eq!(meta(&h, b).ended_at, Some(far), "a restart keeps the end");
+    let wait = wait_at(&h, unix_now()).expect("a restart counts again from its own first look");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(wait.past_limit.is_empty(), "{wait:?}");
 }
 
 /// Both slots busy for outside holders, as the old locks' own holders keep them: the slots say so
@@ -859,6 +968,15 @@ fn claims_that_cannot_be_read_within_the_waiting_limit_queue_a_run_and_its_hold_
         1,
         "one line per stretch, not per read"
     );
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    let told = held.iter().any(|line| {
+        line.contains(&format!("unread since unix second {since}, "))
+            && line.contains("s ago")
+            && line.contains(&format!("for the {limit}s waiting limit"))
+            && line.contains("every submit and every queued head is denied")
+            && !line.contains("that refusal stands now")
+    });
+    assert!(told, "{held:?}");
     assert_eq!(
         meta(&h, c).state,
         State::Queued,
@@ -896,6 +1014,12 @@ fn claims_unread_for_the_waiting_limit_with_every_slot_busy_refuse_runs_until_on
     assert_eq!(refused[0]["reason"], CLAIMS_UNREAD);
     assert_eq!(denied(&h, "cy", "k2"), CLAIMS_UNREAD);
     assert_eq!(refusal_at(&h, since + limit), Some(CLAIMS_UNREAD));
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    let told = held.iter().any(|line| {
+        line.contains(&format!("unread since unix second {since}, "))
+            && line.contains("that refusal stands now")
+    });
+    assert!(told, "{held:?}");
     assert!(
         !CLAIMS_UNREAD.contains("lost"),
         "the service cannot tell, so it calls no slot lost"
