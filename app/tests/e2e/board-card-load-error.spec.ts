@@ -85,6 +85,8 @@ test.describe("board read fails with a card open (live devserver)", () => {
 
       // The thread keeps the room it had, and the card, reply box and all,
       // stays inside the screen.
+      await expect(page.getByTestId("kanban-stale")).toHaveCount(1);
+      await expect(body.getByTestId("kanban-stale")).toBeVisible();
       expect(
         await body.evaluate((el) => el.clientHeight),
         `the thread kept its room (was ${threadBefore}px)`,

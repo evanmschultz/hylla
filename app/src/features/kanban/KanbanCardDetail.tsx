@@ -3512,6 +3512,7 @@ export function KanbanCardDetail({
   reads = 0,
   misses = 0,
   boardError = null,
+  savedStatus,
   loadFailed = null,
   feedFailed = null,
   threadFailed = null,
@@ -3572,6 +3573,7 @@ export function KanbanCardDetail({
   reads?: number;
   misses?: Misses;
   boardError?: string | null;
+  savedStatus?: ReactNode;
   loadFailed?: string | null;
   feedFailed?: string | null;
   /** Why the card's thread could not be read; null while it can. */
@@ -4802,6 +4804,7 @@ export function KanbanCardDetail({
             )}
             {/* In the part that scrolls, so it never takes the thread's or the
               reply box's room: the card shown is the last one read. */}
+            {savedStatus}
             <LoadError
               testId="kanban-card-load-error"
               title={BOARD_DOWN}
