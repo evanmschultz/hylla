@@ -54,6 +54,36 @@ fn ask<'a>(declared: &'a DeclaredRunRow, folder: &'a str, asker: &'a str) -> Com
     }
 }
 
+#[test]
+fn request_key_recovers_the_current_record_without_repeating_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = file_owner(dir.path());
+    let row = declared(&["cargo", "test"]);
+    let request = ask(&row, "/work/a", "builder-a");
+    let key = Uuid::new_v4();
+    let first = owner.ask_with_key(key, &request, at(1)).unwrap();
+    assert_eq!(first.request_key, Some(key));
+    assert_eq!(owner.ask_with_key(key, &request, at(2)).unwrap(), first);
+    let running = owner.started(first.run_id, at(3)).unwrap();
+    assert_eq!(owner.ask_with_key(key, &request, at(4)).unwrap(), running);
+    drop(owner);
+    let owner = file_owner(dir.path());
+    let lost = owner
+        .mark_lost_at_start(at(5))
+        .unwrap()
+        .marked_lost
+        .pop()
+        .unwrap();
+    assert_eq!(lost.state, CommandRunState::Lost);
+    let changed = declared(&["cargo", "check"]);
+    assert!(matches!(
+        owner.ask_with_key(key, &ask(&changed, "/work/a", "builder-a"), at(6)),
+        Err(CommandRunError::RequestKeyConflict)
+    ));
+    assert_eq!(owner.ask_with_key(key, &request, at(7)).unwrap(), lost);
+    assert_eq!(owner.store().list().unwrap().records.len(), 1);
+}
+
 const OUTPUT: CommandRunOutput = CommandRunOutput {
     bytes: 4_096,
     bytes_cut: 12,
@@ -97,6 +127,7 @@ fn assert_the_pass_ran(call: &HostCall) {
 fn stored(state: CommandRunState, folder: &str) -> CommandRunRecord {
     CommandRunRecord {
         schema_version: COMMAND_RUN_SCHEMA_VERSION,
+        request_key: None,
         run_id: Uuid::new_v4(),
         declared_run_id: "decl-1".to_owned(),
         declared_run_name: "workspace tests".to_owned(),

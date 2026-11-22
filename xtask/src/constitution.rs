@@ -1,45 +1,64 @@
 //! `cargo xtask constitution <check|seal|install|hook> [--root <dir>]`: the contributor
-//! constitutions and skills (DL-729 item 3, DL-731 item 1) from one tracked document,
-//! `constitutions/hylla.json`, into the files Claude Code loads.
+//! constitutions and skills from one tracked document, `constitutions/hylla.json`, into the files
+//! Claude Code loads.
 //!
 //! - `check` refuses a document that does not parse exactly, whose digest is not its content's,
 //!   whose names are not plain slugs, whose requirements name nothing, or whose role would start
-//!   over its declared budget.
+//!   over its declared budget. It also refuses an AGENTS.md whose marked lines are not the
+//!   document's shared rules.
 //! - `seal` writes the content's digest into the document.
 //! - `install` shows every file it would write or remove, and writes them only when the person
-//!   answers `yes`: the shared constitution (imported by CLAUDE.md), one file per role that has a
-//!   role constitution, one SKILL.md per skill, a copy of this binary for the hook, and a stamp of
-//!   every digest.
+//!   answers `yes`: the shared rules into AGENTS.md between its two marker lines, one file per
+//!   role that has a role constitution, one SKILL.md per skill, a copy of this binary for the
+//!   hook, and a stamp of every digest. While it writes, a pending record names the digest of
+//!   every file it owns and every temporary copy it writes through, so a cut-off install can be
+//!   run again and finished. It replaces or removes a file only when an install wrote its bytes,
+//!   or when the last finished install wrote that path and the list names the change before the
+//!   question. It follows no link.
 //! - `hook` is the SessionStart hook: it gives the session the role file `XTASK_ROLE` names, or
 //!   says loudly why it cannot. It never picks a role.
 //!
 //! WHY THE HOOK IS A COPY OF THIS BINARY: a hook running `cargo` would compile at every session
-//! start. WHY CLAUDE.md CARRIES THE SHARED FILE: a hook's `additionalContext` is capped (the
-//! budget's `hook_char_cap`), an `@import` is not; the hook proves the imported file is the
-//! installed one, because a missing import drops out silently.
+//! start. WHY AGENTS.md CARRIES THE SHARED RULES: a hook's `additionalContext` is capped (the
+//! budget's `hook_char_cap`), a file Claude Code loads is not. The hook proves the marked lines
+//! are the current rendering, because a stale section would load without a word.
 
+mod agents_section;
 mod board_export;
 mod board_folder;
 pub mod board_pipeline;
 pub mod board_source;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use hylla_agent_launch::constitution::{
     Budget, Constitution, DOCUMENT, Document, Rule, Skill, content_digest, document_defects,
-    is_slug, role_md, sha256, shared_md, skill_md,
+    is_slug, role_md, sha256, skill_md,
 };
-const SHARED_FILE: &str = ".claude/constitution/shared.md";
+use hylla_agent_launch::shared_md_light;
+/// The file Claude Code loads at every start; the install writes the shared rules into it between
+/// its marker lines. Git tracks it on purpose, so it is the one target the ignore rule spares.
+const AGENTS_FILE: &str = "AGENTS.md";
+/// The shared file an older install wrote. A stamp that names it is still trusted, so the next
+/// install removes that checkout's copy.
+const LEGACY_SHARED_FILE: &str = ".claude/constitution/shared.md";
+/// Where the install writes AGENTS.md's new text before it moves it into place.
+const AGENTS_TMP: &str = ".claude/constitution/AGENTS.tmp-install";
 const ROLES_DIR: &str = ".claude/constitution/roles";
 const SKILLS_DIR: &str = ".claude/skills";
 const STAMP: &str = ".claude/constitution/stamp.json";
+/// The record of an install in progress. A cut-off install leaves it in place of a usable stamp,
+/// so the next install knows which bytes it may replace or remove.
+const PENDING: &str = ".claude/constitution/install-pending.json";
 const HOOK_BIN: &str = ".claude/constitution/bin/constitution-hook";
 /// The variable naming the session's role, set in the launch line. Never under the product's
 /// prefix: every process the session starts inherits it, and the product reads that prefix as
@@ -59,6 +78,20 @@ struct Stamp {
     hook_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     board: Option<BoardStamp>,
+}
+
+/// What an install in progress owns. It is written before the old stamp goes and removed after
+/// the new stamp is written.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    /// For each checkout-relative path, the SHA-256 of every byte string this chain of installs
+    /// put or meant to put there: the digest the stamp before it named, every digest an earlier
+    /// record held, and the digest of what it writes.
+    files: BTreeMap<String, BTreeSet<String>>,
+    /// Every checkout-relative temporary copy this chain of installs writes through. Only a copy
+    /// named here may be replaced by the next install.
+    copies: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -169,13 +202,14 @@ fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
     }
 }
 
-/// What each role costs at cold start: the shared file, its hook context, and the skill listing.
+/// What each role costs at cold start: the shared rules in AGENTS.md, its hook context, and the
+/// skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
     costs_with_notice(doc, None)
 }
 
 fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
-    let shared = shared_md(doc).chars().count();
+    let shared = shared_md_light(doc).chars().count();
     let listing: usize = doc
         .skills
         .iter()
@@ -275,7 +309,51 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         b.compact_window / 100 * 4,
         b.compact_window
     );
-    within_budget(root).map(|_| ())
+    within_budget(root)?;
+    agents_current(root, &doc, PLAIN_INSTALL)
+}
+
+/// Where a document came from and the install that writes it, for the words of a refusal.
+#[derive(Clone, Copy)]
+struct Origin {
+    from: &'static str,
+    install: &'static str,
+}
+
+const PLAIN_INSTALL: Origin = Origin {
+    from: DOCUMENT,
+    install: "cargo xtask constitution install",
+};
+
+const BOARD_INSTALL: Origin = Origin {
+    from: "the approved board generation",
+    install: "cargo xtask constitution board-install",
+};
+
+/// The text AGENTS.md must hold between its markers for `doc`.
+fn shared_section(doc: &Document) -> Result<String> {
+    agents_section::section(&shared_md_light(doc))
+        .with_context(|| format!("{AGENTS_FILE} cannot hold the shared rules"))
+}
+
+/// Proves AGENTS.md holds the shared rules of `doc` between its marker lines.
+fn agents_current(root: &Path, doc: &Document, origin: Origin) -> Result<()> {
+    let Origin { from, install } = origin;
+    let path = root.join(AGENTS_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("{AGENTS_FILE} is missing, so the shared rules are not loaded: run `{install}`")
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let found = agents_section::between(&text).with_context(|| {
+        format!("{AGENTS_FILE}'s marker lines are refused: mend them, then run `{install}`")
+    })?;
+    if found != shared_section(doc)? {
+        bail!("{AGENTS_FILE}: its marked lines differ from {from}: run `{install}`");
+    }
+    Ok(())
 }
 
 fn seal(root: &Path) -> Result<()> {
@@ -288,10 +366,10 @@ fn seal(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every file the install writes, checkout-relative, with its bytes.
+/// Every file the install writes whole, checkout-relative, with its bytes. AGENTS.md is not one:
+/// the install writes only its marked lines.
 fn plan(doc: &Document) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
-    files.insert(SHARED_FILE.to_owned(), shared_md(doc).into_bytes());
     for role in &doc.roles {
         if let Some(md) = role_md(doc, role) {
             files.insert(format!("{ROLES_DIR}/{role}.md"), md.into_bytes());
@@ -306,10 +384,14 @@ fn plan(doc: &Document) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
-/// Whether `rel` is a path an install writes: the shared file, a role file, or a skill's SKILL.md,
-/// each with plain-slug names. A stamp naming anything else is not trusted to say what to remove.
+/// Whether `rel` is a path an install writes: a role file or a skill's SKILL.md, each with
+/// plain-slug names, or the legacy shared file. A stamp or a pending record naming anything else
+/// is not trusted to say what to remove; AGENTS.md is never removed, so it is never trusted from
+/// either.
 fn installable(rel: &str) -> bool {
-    if rel == SHARED_FILE {
+    // An older install's stamp names the legacy shared file. Trusting it lets this install remove
+    // that copy.
+    if rel == LEGACY_SHARED_FILE {
         return true;
     }
     if let Some(role) = rel
@@ -324,14 +406,88 @@ fn installable(rel: &str) -> bool {
 }
 
 fn read_stamp(root: &Path) -> Result<Option<Stamp>> {
-    let path = root.join(STAMP);
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(Some(
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?,
+    read_record(root, STAMP)
+}
+
+/// The stamp or pending record at `rel`, or None when there is none. It is never read through a
+/// link: the install makes none.
+fn read_record<T: DeserializeOwned>(root: &Path, rel: &str) -> Result<Option<T>> {
+    let path = root.join(rel);
+    match found(root, rel)? {
+        Found::Absent => Ok(None),
+        Found::File(bytes) => Ok(Some(
+            serde_json::from_slice(&bytes)
+                .with_context(|| format!("parsing {}", path.display()))?,
         )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        Found::Link(link) => bail!(
+            "{} is a link, which no install makes; it is left as it is",
+            link.display()
+        ),
+        Found::Other => bail!("reading {}: it is not a plain file", path.display()),
     }
+}
+
+/// Refuses a stamp or pending record that names a path `admits` refuses: it is not trusted to say
+/// what to replace or remove.
+fn trusted<'a>(
+    record: &str,
+    mut paths: impl Iterator<Item = &'a String>,
+    admits: impl Fn(&str) -> bool,
+) -> Result<()> {
+    if let Some(odd) = paths.find(|p| !admits(p)) {
+        bail!(
+            "{record} names {odd:?}, which no install writes; nothing written. Remove it by hand only after checking it"
+        );
+    }
+    Ok(())
+}
+
+/// The record a cut-off install left, or None when no install was cut off. A record that cannot
+/// be read is an error, never "no pending".
+fn read_pending(root: &Path) -> Result<Option<Pending>> {
+    read_record(root, PENDING)
+}
+
+/// Removes the file at `path`. A file already gone counts as removed: a stamp or a pending
+/// record can name a file the person or a cut-off install already removed.
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+/// Consent for the final path and for its leftover copy is independent.
+fn remove_obsolete(path: &Path, accepted: &Found, approved_copy: Option<PathBuf>) -> Result<()> {
+    if matches!(accepted, Found::File(_)) {
+        remove_if_present(path)?;
+    }
+    if let Some(copy) = approved_copy {
+        remove_if_present(&copy)?;
+    }
+    Ok(())
+}
+
+/// The checkout-relative temporary copy the install writes beside `rel` before it moves it into
+/// place.
+fn tmp_beside(rel: &str) -> String {
+    Path::new(rel)
+        .with_extension("tmp-install")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether `rel` is a temporary copy an install writes through: AGENTS.md's, the one beside the
+/// stamp, the record or the hook binary, or the one beside a path an install writes.
+fn copy_path(rel: &str) -> bool {
+    rel == AGENTS_TMP
+        || [STAMP, PENDING, HOOK_BIN]
+            .iter()
+            .any(|own| tmp_beside(own) == rel)
+        || rel
+            .strip_suffix(".tmp-install")
+            .is_some_and(|stem| installable(&format!("{stem}.md")))
 }
 
 /// Whether git ignores `rel` in `root`. A tracked or unignored target would put generated rules in
@@ -542,37 +698,203 @@ fn install_generation(
             serde_json::to_string(&cost_report_with_notice(doc, notice))?
         );
     }
+    let origin = if board.is_some() {
+        BOARD_INSTALL
+    } else {
+        PLAIN_INSTALL
+    };
     let old = read_stamp(root)?;
-    let owned: BTreeSet<&str> = old
-        .as_ref()
-        .map(|s| s.files.keys().map(String::as_str).collect())
-        .unwrap_or_default();
-    let removals: Vec<&str> = owned
-        .iter()
-        .copied()
-        .filter(|p| !files.contains_key(*p))
-        .collect();
-    if let Some(odd) = owned.iter().find(|p| !installable(p)) {
-        bail!(
-            "{STAMP} names {odd:?}, which no install writes; nothing written. Remove the stamp by hand only after checking it"
-        );
+    let pending = read_pending(root)?;
+    trusted(STAMP, old.iter().flat_map(|s| s.files.keys()), installable)?;
+    trusted(PENDING, pending.iter().flat_map(|p| p.files.keys()), |p| {
+        p == HOOK_BIN || installable(p)
+    })?;
+    trusted(
+        PENDING,
+        pending.iter().flat_map(|p| p.copies.iter()),
+        copy_path,
+    )?;
+    // The digests this chain of installs put or meant to put at each path: the old stamp's, a
+    // cut-off install's record's, and this plan's.
+    let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (rel, digest) in old.iter().flat_map(|s| &s.files) {
+        known.entry(rel.clone()).or_default().insert(digest.clone());
     }
+    for (rel, digests) in pending.iter().flat_map(|p| &p.files) {
+        known
+            .entry(rel.clone())
+            .or_default()
+            .extend(digests.iter().cloned());
+    }
+    for (rel, bytes) in files {
+        known.entry(rel.clone()).or_default().insert(sha256(bytes));
+    }
+    // Every copy this install writes through. The copies a cut-off install's record named stay
+    // named, so a later install may still replace one this install is cut off before removing.
+    let mut through: BTreeSet<String> = pending
+        .iter()
+        .flat_map(|p| p.copies.iter().cloned())
+        .collect();
+    through.extend(files.keys().map(|rel| tmp_beside(rel)));
+    through.extend([
+        tmp_beside(STAMP),
+        tmp_beside(PENDING),
+        tmp_beside(HOOK_BIN),
+        AGENTS_TMP.to_owned(),
+    ]);
     let exe = std::env::current_exe().context("finding this binary")?;
     let exe_bytes = fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
+    let mut hook_digests = known.remove(HOOK_BIN).unwrap_or_default();
+    hook_digests.extend(old.iter().map(|s| s.hook_digest.clone()));
+    hook_digests.insert(sha256(&exe_bytes));
+    let removals: Vec<String> = known
+        .keys()
+        .filter(|p| !files.contains_key(*p))
+        .cloned()
+        .collect();
+    // Every temporary path this install may write or remove. A removal writes nothing through
+    // its copy.
+    let copy_paths: BTreeSet<String> = files
+        .keys()
+        .chain(&removals)
+        .map(|rel| tmp_beside(rel))
+        .chain([tmp_beside(STAMP), tmp_beside(PENDING), tmp_beside(HOOK_BIN)])
+        .collect();
+    let targets: BTreeSet<&str> = files
+        .keys()
+        .chain(&copy_paths)
+        .chain(&removals)
+        .map(String::as_str)
+        .chain([STAMP, PENDING, HOOK_BIN, AGENTS_FILE, AGENTS_TMP])
+        .collect();
+    // One read of every path: each is judged on the bytes the acceptance check compares.
+    let seen: BTreeMap<&str, Found> = targets
+        .iter()
+        .map(|rel| Ok((*rel, found(root, rel)?)))
+        .collect::<Result<_>>()?;
 
+    // AGENTS.md is not in this list: git tracks it on purpose, and the install writes only its
+    // marked lines.
     let mut refusals = Vec::new();
-    for rel in files.keys().map(String::as_str).chain([STAMP, HOOK_BIN]) {
-        let target = root.join(rel);
+    for rel in files
+        .keys()
+        .chain(&copy_paths)
+        .map(String::as_str)
+        .chain([STAMP, PENDING, HOOK_BIN, AGENTS_TMP])
+    {
         if !ignored(root, rel)? {
             refusals.push(format!(
                 "{rel} is not ignored by git: generated rules never enter the tree"
             ));
         }
-        let ours = owned.contains(rel) || rel == STAMP || rel == HOOK_BIN;
-        if target.exists() && !ours {
-            refusals.push(format!(
-                "{rel} exists and the last install did not write it"
-            ));
+    }
+    let stamped = |rel: &str| old.as_ref().is_some_and(|s| s.files.contains_key(rel));
+    let recorded = |rel: &str| pending.as_ref().is_some_and(|p| p.files.contains_key(rel));
+    // Paths the last finished install wrote and a person changed since: the list names each
+    // before the question, and the yes covers them.
+    let mut changed = Vec::new();
+    for rel in files.keys().chain(&removals).map(String::as_str) {
+        match target_at(rel, &seen[rel], &known[rel], stamped(rel), recorded(rel)) {
+            TargetAt::Free => {}
+            TargetAt::Changed => changed.push(rel),
+            TargetAt::Refused(why) => refusals.push(why.to_string()),
+        }
+    }
+    match target_at(
+        HOOK_BIN,
+        &seen[HOOK_BIN],
+        &hook_digests,
+        old.is_some(),
+        recorded(HOOK_BIN),
+    ) {
+        TargetAt::Free => {}
+        TargetAt::Changed => changed.push(HOOK_BIN),
+        TargetAt::Refused(why) => refusals.push(why.to_string()),
+    }
+    known.insert(HOOK_BIN.to_owned(), hook_digests);
+    // The record holds the digest of each change the yes covers, so an install cut off before it
+    // replaced that file still finishes once the stamp is gone.
+    for rel in &changed {
+        if let Found::File(bytes) = &seen[*rel] {
+            known
+                .entry((*rel).to_owned())
+                .or_default()
+                .insert(sha256(bytes));
+        }
+    }
+    let record = Pending {
+        files: known,
+        copies: through,
+    };
+    // Both are serialized now, so a cut-off copy of either can be judged before the question.
+    let record_bytes = (serde_json::to_string_pretty(&record)? + "\n").into_bytes();
+    let stamp = Stamp {
+        document_digest: doc.digest.clone(),
+        files: files
+            .iter()
+            .map(|(rel, bytes)| (rel.clone(), sha256(bytes)))
+            .collect(),
+        hook_digest: sha256(&exe_bytes),
+        board,
+    };
+    let stamp_bytes = (serde_json::to_string_pretty(&stamp)? + "\n").into_bytes();
+    // Every temporary copy but AGENTS.md's, with the bytes this install writes through it.
+    let mut copies: BTreeMap<String, &[u8]> = BTreeMap::new();
+    for (rel, bytes) in files {
+        copies.insert(tmp_beside(rel), bytes.as_slice());
+    }
+    for rel in &removals {
+        copies.insert(tmp_beside(rel), &[]);
+    }
+    copies.insert(tmp_beside(STAMP), stamp_bytes.as_slice());
+    copies.insert(tmp_beside(PENDING), record_bytes.as_slice());
+    copies.insert(tmp_beside(HOOK_BIN), exe_bytes.as_slice());
+    // The bookkeeping files have already been parsed and trusted.
+    for rel in [STAMP, PENDING] {
+        refusals.extend(not_a_file(rel, &seen[rel]).map(|u| u.to_string()));
+    }
+    // AGENTS.md's new text comes from its current bytes. When they cannot be used, the reason is
+    // given after the refusals.
+    let agents = match &seen[AGENTS_FILE] {
+        Found::File(bytes) => String::from_utf8(bytes.clone()).map_err(|_| {
+            anyhow::anyhow!(
+                "constitution install refused; nothing written:\n  {AGENTS_FILE} is not UTF-8 text"
+            )
+        }),
+        _ => Err(anyhow::anyhow!(
+            "constitution install refused; nothing written:\n  {AGENTS_FILE} is missing: the shared \
+             rules go between its marker lines"
+        )),
+    }
+    .and_then(|old| {
+        let new = agents_section::splice(&old, &shared_md_light(doc)).map_err(|why| {
+            anyhow::anyhow!(
+                "constitution install refused; nothing written:\n  {AGENTS_FILE}: {why}"
+            )
+        })?;
+        Ok((old, new))
+    });
+    // The record is the proof that an install was cut off and wrote through a copy; the prefix
+    // rule only shows that replacing that copy loses nothing. AGENTS.md's copy is judged against
+    // its new text; when AGENTS.md is kept nothing is written there, so only an empty copy goes.
+    // A replaceable copy is removed just before its exclusive create.
+    let named = |rel: &str| pending.as_ref().map(|p| p.copies.contains(rel));
+    let agents_planned = agents
+        .as_ref()
+        .ok()
+        .map(|(old, new)| if old == new { &b""[..] } else { new.as_bytes() });
+    let judged = copies
+        .iter()
+        .map(|(rel, planned)| (rel.as_str(), Some(*planned)))
+        .chain([(AGENTS_TMP, agents_planned)]);
+    let mut leftovers = BTreeSet::new();
+    for (rel, planned) in judged {
+        match copy_at(rel, &seen[rel], named(rel), planned) {
+            CopyAt::Nothing => {}
+            CopyAt::Replaceable => {
+                leftovers.insert(rel.to_owned());
+            }
+            CopyAt::Refused(why) => refusals.push(why.to_string()),
         }
     }
     if !refusals.is_empty() {
@@ -582,14 +904,24 @@ fn install_generation(
         );
     }
 
-    let targets: BTreeSet<&str> = files
-        .keys()
-        .map(String::as_str)
-        .chain(removals.iter().copied())
-        .chain([STAMP, HOOK_BIN])
-        .collect();
-    let before = target_state(root, &targets)?;
+    let before = state_of(root, &seen)?;
+    let (agents_old, agents_new) = agents?;
+    let agents_changed = agents_new != agents_old;
     println!("constitution install will write, in {}:", root.display());
+    if let Some(p) = &pending {
+        println!(
+            "  finish the install that was cut off ({} files it owned)",
+            p.files.len()
+        );
+    }
+    for rel in &changed {
+        let fate = if *rel == HOOK_BIN || files.contains_key(*rel) {
+            "replaced"
+        } else {
+            "removed"
+        };
+        println!("  changed since the last install: will be {fate}: {rel}");
+    }
     for (rel, bytes) in files {
         println!(
             "  write {rel} ({} bytes, ~{} tokens)",
@@ -597,8 +929,17 @@ fn install_generation(
             tokens_estimate(String::from_utf8_lossy(bytes).chars().count())
         );
     }
+    if agents_changed {
+        let chars = shared_section(doc)?.chars().count();
+        println!(
+            "  write {AGENTS_FILE} between its marker lines ({chars} chars, ~{} tokens)",
+            tokens_estimate(chars)
+        );
+    } else {
+        println!("  keep  {AGENTS_FILE} (its marked lines already match)");
+    }
     for rel in &removals {
-        println!("  remove {rel} (written by the last install, no longer in {DOCUMENT})");
+        println!("  remove {rel} (an earlier install wrote it; this install does not)");
     }
     println!(
         "  copy  {} -> {HOOK_BIN} ({} bytes)",
@@ -606,6 +947,9 @@ fn install_generation(
         exe_bytes.len()
     );
     println!("  write {STAMP}");
+    println!(
+        "Run this install once in every checkout: a hook from an older install does not read AGENTS.md."
+    );
     println!("Type yes to write them:");
     let mut line = String::new();
     answer.read_line(&mut line).context("reading the answer")?;
@@ -614,31 +958,54 @@ fn install_generation(
     }
 
     revalidate()?;
-    if read_stamp(root)? != old || target_state(root, &targets)? != before {
+    if read_stamp(root)? != old
+        || read_pending(root)? != pending
+        || target_state(root, &targets)? != before
+    {
         bail!("install ownership or targets changed during acceptance; nothing written");
     }
-    for rel in &targets {
+    for rel in targets.iter().filter(|rel| **rel != AGENTS_FILE) {
         if !ignored(root, rel)? {
             bail!("{rel} is not ignored; nothing written");
         }
     }
-    // An interrupted generation must not inherit a previous generation's usable stamp.
+    let put = |rel: &str, tmp: &str, bytes: &[u8]| -> Result<()> {
+        if leftovers.contains(tmp) {
+            remove_if_present(&root.join(tmp))?;
+        }
+        // The old stamp, if any, is invalidated before the final stamp is published.
+        let expect_absent = rel == STAMP || matches!(seen[rel], Found::Absent);
+        write_file_through(&root.join(rel), &root.join(tmp), bytes, expect_absent)
+    };
+    // A cut-off install leaves no usable stamp, only this record of the bytes it owns, so the
+    // next install may replace and remove exactly those.
+    put(
+        PENDING,
+        tmp_beside(PENDING).as_str(),
+        record_bytes.as_slice(),
+    )?;
     if old.is_some() {
         fs::remove_file(root.join(STAMP)).context("invalidating prior stamp")?;
     }
-    let mut stamp = Stamp {
-        document_digest: doc.digest.clone(),
-        files: BTreeMap::new(),
-        hook_digest: sha256(&exe_bytes),
-        board,
-    };
     for (rel, bytes) in files {
-        write_file(&root.join(rel), bytes)?;
-        stamp.files.insert(rel.clone(), sha256(bytes));
+        put(rel.as_str(), tmp_beside(rel).as_str(), bytes.as_slice())?;
+    }
+    // The stamp names what a later install may remove; AGENTS.md is never removed.
+    if agents_changed {
+        // The half-written copy lies in the ignored install folder: beside AGENTS.md it would be
+        // an untracked file in the tree if the install were cut off.
+        put(AGENTS_FILE, AGENTS_TMP, agents_new.as_bytes())?;
+    } else if leftovers.contains(AGENTS_TMP) {
+        remove_if_present(&root.join(AGENTS_TMP))?;
     }
     for rel in &removals {
         let path = root.join(rel);
-        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        let tmp = tmp_beside(rel);
+        remove_obsolete(
+            &path,
+            &seen[rel.as_str()],
+            leftovers.contains(&tmp).then(|| root.join(tmp)),
+        )?;
         if let Some(dir) = path
             .parent()
             .filter(|d| d.starts_with(root.join(SKILLS_DIR)))
@@ -647,46 +1014,235 @@ fn install_generation(
             let _ = fs::remove_dir(dir);
         }
     }
-    write_file(&root.join(HOOK_BIN), &exe_bytes)?;
+    put(
+        HOOK_BIN,
+        tmp_beside(HOOK_BIN).as_str(),
+        exe_bytes.as_slice(),
+    )?;
     set_executable(&root.join(HOOK_BIN))?;
     verify_generation(root, files, &stamp.hook_digest)?;
+    agents_current(root, doc, origin)?;
     revalidate()?;
     verify_generation(root, files, &stamp.hook_digest)?;
-    write_file(
-        &root.join(STAMP),
-        (serde_json::to_string_pretty(&stamp)? + "\n").as_bytes(),
-    )?;
+    agents_current(root, doc, origin)?;
+    put(STAMP, tmp_beside(STAMP).as_str(), stamp_bytes.as_slice())?;
+    remove_if_present(&root.join(PENDING))?;
     println!(
-        "constitution install: wrote {} files, removed {}, stamped {STAMP}",
+        "constitution install: wrote {} files, removed {}, {} {AGENTS_FILE}'s marked lines, \
+         stamped {STAMP}",
         files.len() + 1,
-        removals.len()
+        removals.len(),
+        if agents_changed { "wrote" } else { "kept" }
     );
     Ok(())
+}
+
+/// What lies at a checkout-relative path, found without following a link at it or above it.
+#[derive(Debug, PartialEq)]
+enum Found {
+    Absent,
+    File(Vec<u8>),
+    /// The link, at the path or at the folder above it nearest to it.
+    Link(PathBuf),
+    /// Something other than a plain file, such as a folder.
+    Other,
+}
+
+fn found(root: &Path, rel: &str) -> Result<Found> {
+    let path = root.join(rel);
+    let mut leaf = None;
+    let mut current = path.as_path();
+    while current != root {
+        match fs::symlink_metadata(current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Ok(Found::Link(current.to_owned()));
+            }
+            Ok(meta) => {
+                if current == path.as_path() {
+                    leaf = Some(meta);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context("inspecting install target"),
+        }
+        current = current.parent().context("target outside root")?;
+    }
+    match leaf {
+        None => Ok(Found::Absent),
+        Some(meta) if meta.is_file() => fs::read(&path)
+            .map(Found::File)
+            .with_context(|| format!("reading {}", path.display())),
+        Some(_) => Ok(Found::Other),
+    }
+}
+
+/// Why the install leaves a path as it is and refuses before it asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Refusal {
+    /// A link at the path or above it: the install makes none and follows none.
+    Link(String),
+    /// Something other than a plain file, such as a folder.
+    NotAFile(String),
+    /// A file at a planned path that neither the stamp nor a cut-off install's record names.
+    NotWritten(String),
+    /// A file at a path only a cut-off install's record names, whose digest neither that record
+    /// nor the plan holds. No finished install vouches for the path.
+    Unknown(String),
+    /// What lies at a temporary path, when the install may not replace it.
+    Copy(String, CopyFault),
+}
+
+/// Why a temporary copy is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyFault {
+    /// There is no record, so nothing names the copy.
+    NoRecord,
+    /// The cut-off install's record does not name the copy.
+    NotNamed,
+    /// The record names it, but it is not the start of what this install writes there.
+    NotPrefix,
+    Link,
+    NotAFile,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Link(rel) => write!(
+                f,
+                "{rel} is a link or lies under one; the install follows no link, so it is left as it is"
+            ),
+            Refusal::NotAFile(rel) => write!(f, "{rel} is not a plain file; it is left as it is"),
+            Refusal::NotWritten(rel) => write!(
+                f,
+                "{rel} exists and the last install did not write it; it is left as it is"
+            ),
+            Refusal::Unknown(rel) => {
+                write!(f, "{rel} holds bytes no install wrote; it is left as it is")
+            }
+            Refusal::Copy(rel, fault) => {
+                let why = match fault {
+                    CopyFault::NoRecord => "is a temporary copy, and no install record names it",
+                    CopyFault::NotNamed => {
+                        "is a temporary copy the cut-off install's record does not name"
+                    }
+                    CopyFault::NotPrefix => "holds bytes this install would not write there",
+                    CopyFault::Link => "is a link or lies under one; the install follows no link",
+                    CopyFault::NotAFile => "is not a plain file",
+                };
+                write!(
+                    f,
+                    "{rel} {why}, so it is left as it is.\n  A person may remove it and run the install again."
+                )
+            }
+        }
+    }
+}
+
+/// What the install may do with what lies at a path it writes or removes.
+#[derive(Debug, PartialEq)]
+enum TargetAt {
+    /// Nothing is there, or a file whose digest is one this chain of installs put or meant to put
+    /// there.
+    Free,
+    /// A file the last finished install wrote and a person changed since. The list names it
+    /// before the question.
+    Changed,
+    Refused(Refusal),
+}
+
+/// `known` holds the digests this chain of installs put or meant to put at `rel`; `stamped` and
+/// `recorded` say whether the stamp and a cut-off install's record name it.
+fn target_at(
+    rel: &str,
+    at: &Found,
+    known: &BTreeSet<String>,
+    stamped: bool,
+    recorded: bool,
+) -> TargetAt {
+    match at {
+        Found::Absent => TargetAt::Free,
+        Found::Link(_) => TargetAt::Refused(Refusal::Link(rel.to_owned())),
+        Found::Other => TargetAt::Refused(Refusal::NotAFile(rel.to_owned())),
+        Found::File(_) if !stamped && !recorded => {
+            TargetAt::Refused(Refusal::NotWritten(rel.to_owned()))
+        }
+        Found::File(bytes) if known.contains(&sha256(bytes)) => TargetAt::Free,
+        Found::File(_) if stamped => TargetAt::Changed,
+        Found::File(_) => TargetAt::Refused(Refusal::Unknown(rel.to_owned())),
+    }
+}
+
+/// Why the install may not write at `rel` whatever a file there holds: a link or a non-file.
+fn not_a_file(rel: &str, at: &Found) -> Option<Refusal> {
+    match at {
+        Found::Absent | Found::File(_) => None,
+        Found::Link(_) => Some(Refusal::Link(rel.to_owned())),
+        Found::Other => Some(Refusal::NotAFile(rel.to_owned())),
+    }
+}
+
+/// What lies at a temporary path the install writes through.
+#[derive(Debug, PartialEq)]
+enum CopyAt {
+    Nothing,
+    /// A copy the cut-off install's record names, holding the start of what this install writes
+    /// there: replacing it loses nothing.
+    Replaceable,
+    Refused(Refusal),
+}
+
+/// `named` is None when there is no record, else whether the record names `rel`. `planned` is
+/// None when this install's bytes there are unknown: it then refuses for another reason, so the
+/// copy is judged no further.
+fn copy_at(rel: &str, at: &Found, named: Option<bool>, planned: Option<&[u8]>) -> CopyAt {
+    let refused = |fault| CopyAt::Refused(Refusal::Copy(rel.to_owned(), fault));
+    match (at, named) {
+        (Found::Absent, _) => CopyAt::Nothing,
+        (Found::Link(_), _) => refused(CopyFault::Link),
+        (Found::Other, _) => refused(CopyFault::NotAFile),
+        (Found::File(_), None) => refused(CopyFault::NoRecord),
+        (Found::File(_), Some(false)) => refused(CopyFault::NotNamed),
+        (Found::File(bytes), Some(true)) => match planned {
+            Some(planned) if is_start_of(bytes, planned) => CopyAt::Replaceable,
+            Some(_) => refused(CopyFault::NotPrefix),
+            None => CopyAt::Nothing,
+        },
+    }
+}
+
+/// Whether `found` is the start of `planned`, or all of it. A copy cut off while it was written
+/// holds such bytes, so replacing it loses nothing.
+fn is_start_of(found: &[u8], planned: &[u8]) -> bool {
+    planned.starts_with(found)
 }
 
 fn target_state(
     root: &Path,
     targets: &BTreeSet<&str>,
 ) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
+    let seen: BTreeMap<&str, Found> = targets
+        .iter()
+        .map(|rel| Ok((*rel, found(root, rel)?)))
+        .collect::<Result<_>>()?;
+    state_of(root, &seen)
+}
+
+/// The bytes at each path, or an error at the first link or non-file.
+fn state_of(
+    root: &Path,
+    seen: &BTreeMap<&str, Found>,
+) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
     let mut state = BTreeMap::new();
-    for rel in targets {
-        let path = root.join(rel);
-        let mut current = path.as_path();
-        while current != root {
-            match fs::symlink_metadata(current) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    bail!("symlink target refused: {}", current.display())
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e).context("inspecting install target"),
-            }
-            current = current.parent().context("target outside root")?;
-        }
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    for (rel, at) in seen {
+        let bytes = match at {
+            Found::Absent => None,
+            Found::File(bytes) => Some(bytes.clone()),
+            Found::Link(link) => bail!("symlink target refused: {}", link.display()),
+            Found::Other => bail!(
+                "reading {}: it is not a plain file",
+                root.join(rel).display()
+            ),
         };
         state.insert((*rel).to_owned(), bytes);
     }
@@ -717,12 +1273,45 @@ fn verify_generation(
     Ok(())
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().context("a target has a parent")?;
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = path.with_extension("tmp-install");
-    fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| format!("placing {}", path.display()))
+/// Writes the bytes to a new file at `tmp`, then moves it onto `path`, so a reader never sees
+/// half a file. The copy is created exclusively: a file or link already at `tmp` stops the write
+/// and is left as it is. A failed write removes the copy this call made.
+fn write_file_through(path: &Path, tmp: &Path, bytes: &[u8], expect_absent: bool) -> Result<()> {
+    use std::io::Write;
+
+    for dir in [path, tmp].map(|p| p.parent().context("a target has a parent")) {
+        let dir = dir?;
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let placed = written
+        .with_context(|| format!("writing {}", tmp.display()))
+        .and_then(|()| {
+            if expect_absent {
+                // Linking publishes the complete file only if the name is still free.
+                fs::hard_link(tmp, path)
+                    .with_context(|| format!("publishing {} without replacement", path.display()))
+            } else {
+                fs::rename(tmp, path).with_context(|| format!("placing {}", path.display()))
+            }
+        });
+    if let Err(error) = placed {
+        if let Err(cleanup) = fs::remove_file(tmp) {
+            return Err(error.context(format!("and removing {} failed: {cleanup}", tmp.display())));
+        }
+        return Err(error);
+    }
+    if expect_absent {
+        fs::remove_file(tmp)
+            .with_context(|| format!("removing {} after publication", tmp.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -808,6 +1397,7 @@ fn hook_context() -> Result<String> {
             );
         }
     }
+    agents_current(&root, &doc, PLAIN_INSTALL)?;
     let rel = format!("{ROLES_DIR}/{role}.md");
     if !stamp.files.contains_key(&rel) {
         return Ok(role_context(&role, None));
@@ -857,6 +1447,7 @@ fn board_hook_context(
         anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
     })?;
     verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    agents_current(root, &prepared.document, BOARD_INSTALL)?;
     let notice = board.transport.notice.as_deref();
     let over = over_budget_with_notice(&prepared.document, notice);
     if !over.is_empty() {
@@ -885,10 +1476,10 @@ fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<
 fn role_context(role: &str, role_file: Option<&str>) -> String {
     match role_file {
         None => format!(
-            "Role {role}: the shared constitution ({SHARED_FILE}) is this role's whole constitution."
+            "Role {role}: the shared rules in {AGENTS_FILE} are this role's whole constitution."
         ),
         Some(text) => format!(
-            "Role {role}: its constitution follows; the shared one is loaded from {SHARED_FILE}.\n\n{text}"
+            "Role {role}: its constitution follows; the shared rules are in {AGENTS_FILE}.\n\n{text}"
         ),
     }
 }
@@ -1147,7 +1738,7 @@ mod tests {
     fn a_role_costs_exactly_its_shared_role_and_listing_characters() {
         let d = doc();
         let listing = "build".len() + "Use it.".len() + 4;
-        let shared = shared_md(&d).chars().count();
+        let shared = shared_md_light(&d).chars().count();
         let file = role_md(&d, "orch").unwrap();
         let orch = role_context("orch", Some(&file)).chars().count();
         let builder = role_context("builder", None).chars().count();
@@ -1168,52 +1759,49 @@ mod tests {
         let mut d = doc();
         d.budget.hook_char_cap = 200;
         // These literal totals keep the oracle independent of the cost arithmetic:
-        // shared 49, listing 16, orch context 153, builder context 109.
+        // shared 24, listing 16, orch context 126, builder context 83.
         // The notice has two characters, plus two separator newlines.
-        assert_eq!(
-            shared_md(&d),
-            "# S\n\nI\n\n## T s-a (rule s-a)\n\nB s-a\n\nSource: DL-1\n"
-        );
+        assert_eq!(shared_md_light(&d), "# S\n\nI\n\n## T s-a\n\nB s-a\n");
         assert_eq!(
             costs_with_notice(&d, Some("鷺é")),
             vec![
                 RoleCost {
                     role: "orch".into(),
                     role_chars: 49,
-                    context_chars: 153,
-                    hook_char_margin: 47,
-                    tokens: 55,
+                    context_chars: 126,
+                    hook_char_margin: 74,
+                    tokens: 42,
                 },
                 RoleCost {
                     role: "builder".into(),
                     role_chars: 0,
-                    context_chars: 109,
-                    hook_char_margin: 91,
-                    tokens: 44,
+                    context_chars: 83,
+                    hook_char_margin: 117,
+                    tokens: 31,
                 },
             ]
         );
         // Removing the 16-character listing removes exactly four estimated tokens.
         d.skills.clear();
         let without_listing = costs_with_notice(&d, Some("鷺é"));
-        assert_eq!(without_listing[0].tokens, 51);
-        assert_eq!(without_listing[1].tokens, 40);
-        d.budget.hook_char_cap = 152;
+        assert_eq!(without_listing[0].tokens, 38);
+        assert_eq!(without_listing[1].tokens, 27);
+        d.budget.hook_char_cap = 125;
         let margins = costs_with_notice(&d, Some("鷺é"));
         assert_eq!(margins[0].hook_char_margin, -1);
-        assert_eq!(margins[1].hook_char_margin, 43);
+        assert_eq!(margins[1].hook_char_margin, 42);
     }
 
     #[test]
     fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
         let mut d = doc();
-        d.budget.max_tokens = 55;
+        d.budget.max_tokens = 42;
         assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
-        d.budget.max_tokens = 54;
+        d.budget.max_tokens = 41;
         assert_eq!(
             over_budget_with_notice(&d, Some("鷺é")),
             vec![
-                "role \"orch\" starts at ~55 tokens, over its budget of 54 (the lower of 54 and 0.15 of 200000)"
+                "role \"orch\" starts at ~42 tokens, over its budget of 41 (the lower of 41 and 0.15 of 200000)"
             ]
         );
     }
@@ -1296,6 +1884,196 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_of_a_missing_file_is_done_and_other_failures_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.md");
+        remove_if_present(&gone).unwrap();
+        fs::write(&gone, "x").unwrap();
+        remove_if_present(&gone).unwrap();
+        assert!(!gone.exists());
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        assert!(
+            remove_if_present(&folder).is_err(),
+            "a removal that fails for another reason is not done"
+        );
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_pending_record_that_cannot_be_read_is_an_error_never_no_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_pending(dir.path()).unwrap().is_none());
+        fs::create_dir_all(dir.path().join(PENDING).parent().unwrap()).unwrap();
+        // The second is a set of paths with no digests, a shape no release wrote. The third has
+        // no copies: the older shape, which cannot say which copies it wrote.
+        for record in [
+            r#"{"files":{},"copies":[],"extra":1}"#,
+            r#"{"files":[".claude/skills/build/SKILL.md"],"copies":[]}"#,
+            r#"{"files":{".claude/skills/build/SKILL.md":[]}}"#,
+        ] {
+            fs::write(dir.path().join(PENDING), record).unwrap();
+            let error = format!("{:#}", read_pending(dir.path()).unwrap_err());
+            assert!(error.contains(PENDING), "{record}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_leftover_copy_loses_nothing_only_when_it_starts_what_is_written() {
+        assert!(is_start_of(b"", b""), "empty, nothing written");
+        assert!(is_start_of(b"", b"abc"), "empty");
+        assert!(is_start_of(b"ab", b"abc"), "cut off");
+        assert!(is_start_of(b"abc", b"abc"), "equal");
+        assert!(!is_start_of(b"abcd", b"abc"), "longer");
+        assert!(!is_start_of(b"abd", b"abc"), "differs at the last byte");
+        assert!(!is_start_of(b"x", b""), "bytes where nothing is written");
+    }
+
+    /// The record is the ownership; the prefix only shows nothing unknown is lost.
+    #[test]
+    fn a_copy_is_replaceable_only_when_the_record_names_it_and_it_starts_the_plan() {
+        let file = |b: &[u8]| Found::File(b.to_vec());
+        let fault = |f| CopyAt::Refused(Refusal::Copy("c".into(), f));
+        let planned = Some(&b"abc"[..]);
+        assert_eq!(copy_at("c", &Found::Absent, None, planned), CopyAt::Nothing);
+        assert_eq!(
+            copy_at("c", &file(b""), None, planned),
+            fault(CopyFault::NoRecord)
+        );
+        assert_eq!(
+            copy_at("c", &file(b"ab"), Some(false), planned),
+            fault(CopyFault::NotNamed)
+        );
+        assert_eq!(
+            copy_at("c", &file(b"ab"), Some(true), planned),
+            CopyAt::Replaceable
+        );
+        assert_eq!(
+            copy_at("c", &file(b"x"), Some(true), planned),
+            fault(CopyFault::NotPrefix)
+        );
+        for named in [None, Some(true)] {
+            assert_eq!(
+                copy_at("c", &Found::Link(PathBuf::from("c")), named, planned),
+                fault(CopyFault::Link)
+            );
+        }
+        let refusal = Refusal::Copy("c".into(), CopyFault::NoRecord).to_string();
+        assert!(
+            refusal.ends_with("\n  A person may remove it and run the install again."),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_stamped_path_with_unknown_bytes_is_changed_and_a_recorded_only_one_is_refused() {
+        let known = BTreeSet::from([sha256(b"a")]);
+        let file = |b: &[u8]| Found::File(b.to_vec());
+        assert_eq!(
+            target_at("p", &file(b"a"), &known, true, false),
+            TargetAt::Free
+        );
+        assert_eq!(
+            target_at("p", &file(b"x"), &known, true, true),
+            TargetAt::Changed
+        );
+        assert_eq!(
+            target_at("p", &file(b"x"), &known, false, true),
+            TargetAt::Refused(Refusal::Unknown("p".into()))
+        );
+        assert_eq!(
+            target_at("p", &file(b"a"), &known, false, false),
+            TargetAt::Refused(Refusal::NotWritten("p".into()))
+        );
+        assert_eq!(
+            target_at("p", &Found::Link(PathBuf::from("p")), &known, true, false),
+            TargetAt::Refused(Refusal::Link("p".into()))
+        );
+    }
+
+    #[test]
+    fn only_copies_an_install_writes_through_are_trusted_from_a_record() {
+        for good in [
+            AGENTS_TMP,
+            ".claude/constitution/stamp.tmp-install",
+            ".claude/constitution/install-pending.tmp-install",
+            ".claude/constitution/bin/constitution-hook.tmp-install",
+            ".claude/constitution/roles/orch.tmp-install",
+            ".claude/skills/build/SKILL.tmp-install",
+            ".claude/constitution/shared.tmp-install",
+        ] {
+            assert!(copy_path(good), "{good}");
+        }
+        for bad in [
+            AGENTS_FILE,
+            ".claude/constitution/roles/orch.md",
+            "../x.tmp-install",
+            ".claude/skills/build/other.tmp-install",
+            ".claude/settings.tmp-install",
+        ] {
+            assert!(!copy_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn obsolete_file_created_after_acceptance_survives_copy_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("obsolete.md");
+        let copy = path.with_extension("tmp-install");
+        fs::write(&copy, b"").unwrap();
+        let accepted = found(dir.path(), "obsolete.md").unwrap();
+        assert_eq!(accepted, Found::Absent);
+        fs::write(&path, b"late arrival").unwrap();
+        remove_obsolete(&path, &accepted, Some(copy.clone())).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"late arrival");
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_write_refuses_a_file_already_at_its_copy_and_leaves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        let tmp = dir.path().join("a.tmp-install");
+        fs::write(&tmp, "someone's bytes").unwrap();
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
+        assert_eq!(fs::read(&tmp).unwrap(), b"someone's bytes");
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_refuses_a_link_at_its_copy_and_follows_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, "kept").unwrap();
+        let path = dir.path().join("a.md");
+        let tmp = dir.path().join("a.tmp-install");
+        std::os::unix::fs::symlink(&outside, &tmp).unwrap();
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
+        assert!(fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"kept");
+        assert!(!path.exists());
+        // A link to nothing is refused too, and makes no file where it points.
+        fs::remove_file(&outside).unwrap();
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
+        assert!(fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn a_failed_write_removes_the_copy_it_made() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder that holds a file cannot be replaced by a file, so the move fails.
+        let path = dir.path().join("a.md");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("inside"), "x").unwrap();
+        let tmp = dir.path().join("a.tmp-install");
+        assert!(write_file_through(&path, &tmp, b"new", false).is_err());
+        assert!(fs::symlink_metadata(&tmp).is_err(), "the copy is gone");
+        assert!(path.join("inside").is_file());
+    }
+
+    #[test]
     fn slugs_admit_only_lowercase_digits_and_inner_dashes() {
         for good in ["a", "build", "orch-git", "x1"] {
             assert!(is_slug(good), "{good}");
@@ -1311,7 +2089,15 @@ mod tests {
         let orch = role_md(&d, "orch").unwrap();
         assert!(orch.contains("o-a") && !orch.contains("s-a"));
         assert_eq!(role_md(&d, "builder"), None);
-        assert!(shared_md(&d).contains("s-a") && !shared_md(&d).contains("o-a"));
+        let shared = shared_md_light(&d);
+        assert!(
+            shared.contains("T s-a") && !shared.contains("o-a"),
+            "{shared}"
+        );
+        assert!(
+            !shared.contains("(rule ") && !shared.contains("Source:"),
+            "{shared}"
+        );
     }
 
     #[test]
@@ -1343,7 +2129,7 @@ mod tests {
     #[test]
     fn only_paths_an_install_writes_are_trusted_from_a_stamp() {
         for good in [
-            SHARED_FILE,
+            LEGACY_SHARED_FILE,
             ".claude/constitution/roles/orch.md",
             ".claude/skills/build/SKILL.md",
         ] {
@@ -1356,7 +2142,10 @@ mod tests {
             ".claude/skills/build/other.md",
             ".claude/settings.json",
             STAMP,
+            PENDING,
             HOOK_BIN,
+            AGENTS_FILE,
+            AGENTS_TMP,
         ] {
             assert!(!installable(bad), "{bad}");
         }
