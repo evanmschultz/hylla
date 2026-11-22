@@ -115,7 +115,8 @@
 //! rebuilds `agent_routes` with a nullable `profile_name` and a `max_turns`
 //! column, a route's own turn limit, then [`PHONE_LINK_REPAINT_WAIT_STEP`] a
 //! `tuning.repaint_wait_limit_ms` no shorter than the row's own hold into a
-//! `phone_link` row that predates it. Each future change
+//! `phone_link` row that predates it, then [`START_ROWS_STEP`] `start_components`
+//! and `start_profiles`, the stored parts of a start line. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -132,7 +133,43 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = PHONE_LINK_REPAINT_WAIT_STEP;
+pub const SCHEMA_VERSION: i64 = START_ROWS_STEP;
+
+/// Start components and start profiles, the stored parts of a start line,
+/// need tables of their own.
+pub(crate) const START_ROWS_STEP: i64 = PHONE_LINK_REPAINT_WAIT_STEP + 1;
+
+/// The [`START_ROWS_STEP`] tables. `start_components.words` is a JSON array of
+/// words, each word an array of parts, each part `{"text": ...}` or
+/// `{"slot": ...}`. `start_profiles.before_text` runs before the command, and
+/// `start_profiles.components` is a JSON array of
+/// `{"component": name, "optional": bool}` in launch order, where one
+/// component may stand more than once. The names carry no foreign key: the
+/// store checks them in the write, so its refusal can name the profile.
+/// Additive `CREATE TABLE IF NOT EXISTS`, so it is self-idempotent. FROZEN
+/// once shipped.
+fn start_rows_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE IF NOT EXISTS start_components (
+    name       TEXT PRIMARY KEY NOT NULL,
+    words      TEXT NOT NULL CHECK (json_valid(words) AND json_type(words) = 'array'),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    uuid       TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+CREATE TABLE IF NOT EXISTS start_profiles (
+    name        TEXT PRIMARY KEY NOT NULL,
+    before_text TEXT NOT NULL,
+    components  TEXT NOT NULL
+                CHECK (json_valid(components) AND json_type(components) = 'array'),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uuid        TEXT NOT NULL UNIQUE DEFAULT {uuid}
+);
+"
+    )
+}
 
 /// Existing phone links need a declared bound on how long a repaint waits for
 /// a program to answer the taller size.
@@ -3350,6 +3387,10 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 .seal()?;
             }
         }
+        from if from == START_ROWS_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(&start_rows_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3985,6 +4026,58 @@ mod tests {
         let row = rows.next().expect("the stored type stays");
         assert_eq!(row.get::<String>(0).expect("when_cut_off"), "offer");
         assert_eq!(row.get::<String>(1).expect("fresh_or_kept"), "kept");
+    }
+
+    /// A file the previous build left has neither start table; the step adds
+    /// both, empty, and a replay keeps a stored row and makes no table twice.
+    #[tokio::test]
+    async fn start_rows_step_adds_both_tables_empty() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..START_ROWS_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            PHONE_LINK_REPAINT_WAIT_STEP
+        );
+        let tables = ["start_components", "start_profiles"];
+        for table in tables {
+            assert!(
+                !table_present(&conn, table).await,
+                "the previous build's file must lack {table}, or this test proves nothing"
+            );
+        }
+        advance(&conn, START_ROWS_STEP - 1).await.expect("the step");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        async fn count(conn: &Connection, table: &str) -> i64 {
+            let mut rows = conn
+                .query(&format!("SELECT count(*) FROM {table}"), ())
+                .await
+                .expect("count");
+            rows.next().expect("row").get::<i64>(0).expect("count")
+        }
+        for table in tables {
+            assert!(table_present(&conn, table).await, "{table} missing");
+            assert_eq!(count(&conn, table).await, 0, "{table} is not empty");
+        }
+
+        conn.execute(
+            "INSERT INTO start_components (name, words, created_at, updated_at)
+             VALUES ('tool', '[[{\"text\":\"tool\"}]]', 'then', 'then')",
+            (),
+        )
+        .await
+        .expect("stored component");
+        run_step(&conn, START_ROWS_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        assert_eq!(
+            count(&conn, "start_components").await,
+            1,
+            "the replay lost the row"
+        );
+        assert_eq!(count(&conn, "start_profiles").await, 0);
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -7751,10 +7844,11 @@ mod tests {
                 AGENT_RECORDS_STEP,
                 ROUTE_MAX_TURNS_STEP,
                 PHONE_LINK_REPAINT_WAIT_STEP,
+                START_ROWS_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7998,7 +8092,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, PHONE_LINK_REPAINT_WAIT_STEP);
+        assert_eq!(SCHEMA_VERSION, START_ROWS_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
