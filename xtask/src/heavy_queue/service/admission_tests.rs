@@ -161,6 +161,23 @@ impl KeepRunner {
         self.take(id).cancelled_held(Some(0), reason);
     }
 
+    /// Ends a live run as the output bound's stop whose program died of the SIGTERM, as the
+    /// command runner reports it.
+    pub(super) fn finish_output_stopped(&self, id: RunId) {
+        let held = crate::heavy_queue::fixture_runner::cancelled_reason(None);
+        self.take(id)
+            .output_stopped_held(Some(128 + libc::SIGTERM), held);
+    }
+
+    /// Has a live run's completion hear that its output passed `bound` at `size` bytes.
+    pub(super) fn output_passed(&self, id: RunId, size: u64, bound: u64, signalled: bool) {
+        let live = self.live.lock().unwrap();
+        let done = live
+            .get(&id)
+            .unwrap_or_else(|| panic!("run {id} is not live"));
+        done.output_passed(size, bound, signalled, None);
+    }
+
     /// Records a child for a live run after its start returned.
     pub(super) fn spawned_late(&self, id: RunId) -> std::result::Result<(), String> {
         let live = self.live.lock().unwrap();

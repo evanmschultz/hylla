@@ -4,16 +4,18 @@
 //!
 //! The service admits a run only on a mounted build volume that holds its lock root and the lane's
 //! own build folder, so the test attaches a small disk image of its own inside its temporary
-//! folder, with no Finder window, and detaches it before that folder goes. The lane is a linked
-//! worktree of a main checkout, written as git and the worktree hook leave them. Its `cargo` is
-//! a stand-in script that prints its pid and then a line every 200 ms. The config runs it under
-//! `run_env = "operator"`, with a home and a Cargo home inside the temporary folder. Nothing
-//! touches the build volume, the home folder or the board.
+//! folder, with no Finder window. It detaches the image by the device its attach named, and only
+//! that device, before that folder goes; a detach that fails fails the test and names the device.
+//! The lane is a linked worktree of a main checkout, written as git and the worktree hook leave
+//! them. Its `cargo` is a stand-in script that prints its pid and then a line every 200 ms. The
+//! config runs it under `run_env = "operator"`, with a home and a Cargo home inside the temporary
+//! folder. Nothing touches the build volume, the home folder or the board.
 //!
 //! Admission still reads the machine's real 1-minute load and memory pressure. The load limit is
 //! set far above any load, but a critical memory pressure holds the run, and the test then fails
 //! at its patience. A mount and a result that hangs on the machine's state keep it out of a
-//! default run: it is ignored, and runs only by name, with `--ignored`.
+//! default run and a gate round: its target sets `test = false` in `xtask/Cargo.toml`, so it
+//! runs only by name, with `cargo test --locked -p xtask --test heavy_queue_restart`.
 #![cfg(target_os = "macos")]
 
 use std::collections::BTreeMap;
@@ -30,7 +32,7 @@ use hylla_test_support::warm_up::{self, ADMISSION_BOUND};
 use serde_json::Value;
 use xtask::heavy_queue::file_issuer::read_credential_file;
 use xtask::heavy_queue::identity::Credential;
-use xtask::heavy_queue::protocol::{CAPACITY_HELD, Client, Op, Reply};
+use xtask::heavy_queue::protocol::{Client, Op, Reply};
 use xtask::heavy_queue::service::{AUDIT_FILE, SOCKET_FILE};
 use xtask::heavy_queue::store::{self, RunId, State};
 
@@ -73,12 +75,13 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Runs `command` to its end within the OS's own bound, with no input; its error output on a
-/// failure.
-fn run_tool(command: &mut Command, shown: &str) -> Result<(), String> {
+/// Runs `command` to its end within the OS's own bound, with no input: its output on success,
+/// its error output on a failure. Both are read only at the end, so it serves only tools whose
+/// output fits a pipe's buffer, as `hdiutil`'s few lines do.
+fn run_tool(command: &mut Command, shown: &str) -> Result<String, String> {
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {shown}: {e}"))?;
@@ -103,7 +106,7 @@ fn run_tool(command: &mut Command, shown: &str) -> Result<(), String> {
         .wait_with_output()
         .map_err(|e| format!("{shown} cannot be read: {e}"))?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     Err(format!(
         "{shown} exited {}: {}",
@@ -113,9 +116,60 @@ fn run_tool(command: &mut Command, shown: &str) -> Result<(), String> {
 }
 
 /// A disk image of the test's own, attached at `mount` with no Finder window, so the service
-/// reads a mounted build volume. Drop detaches it, by force when a plain detach is refused.
+/// reads a mounted build volume. [`Volume::detach`] ends it at the test's end and fails the test
+/// if it cannot; Drop detaches it only after an earlier panic. Both name only `device`.
 struct Volume {
     mount: PathBuf,
+    /// The whole disk `hdiutil attach` named for this image, such as `/dev/disk9`; `None` once
+    /// it is detached.
+    device: Option<String>,
+}
+
+/// The whole disk `hdiutil attach`'s plain output names, and whether a line names `mount` in
+/// one of `spellings`. Each line reads `<device>\t<content hint>\t<mount point>`, each field
+/// padded with spaces, and every line names a part of this one image: a partition such as
+/// `/dev/disk9s1` gives its whole disk, `/dev/disk9`, so the detach ends every part. `None` when
+/// no line names a `/dev/disk` device, or two lines name different whole disks.
+fn attached_device(output: &str, spellings: &[&Path]) -> Option<(String, bool)> {
+    let mut whole: Option<String> = None;
+    let mut mounted = false;
+    for line in output.lines() {
+        let mut fields = line.split('\t').map(str::trim);
+        let Some(number) = fields.next().and_then(|d| d.strip_prefix("/dev/disk")) else {
+            continue;
+        };
+        let digits: String = number.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
+            continue;
+        }
+        let disk = format!("/dev/disk{digits}");
+        if whole.as_ref().is_some_and(|seen| *seen != disk) {
+            return None;
+        }
+        let point = fields.nth(1).map(Path::new);
+        mounted |= point.is_some_and(|point| spellings.contains(&point));
+        whole = Some(disk);
+    }
+    whole.map(|disk| (disk, mounted))
+}
+
+/// Detaches `device` alone: a plain detach, then one forced detach if that fails.
+fn detach_device(device: &str) -> Result<(), String> {
+    let detach = |force: bool| {
+        let mut command = Command::new("/usr/bin/hdiutil");
+        command.args(["detach", "-quiet"]);
+        if force {
+            command.arg("-force");
+        }
+        run_tool(command.arg(device), "hdiutil detach").map(drop)
+    };
+    let Err(first) = detach(false) else {
+        return Ok(());
+    };
+    let Err(forced) = detach(true) else {
+        return Ok(());
+    };
+    Err(format!("{first}; forced: {forced}"))
 }
 
 impl Volume {
@@ -123,6 +177,8 @@ impl Volume {
         let image = base.join("volume.dmg");
         let mount = base.join("volume");
         fs::create_dir(&mount).unwrap();
+        // hdiutil may print the mount point with its links resolved (`/private/var/...`).
+        let canonical = fs::canonicalize(&mount).unwrap();
         run_tool(
             Command::new("/usr/bin/hdiutil")
                 .args(["create", "-quiet", "-size", "16m", "-fs", "HFS+"])
@@ -131,37 +187,69 @@ impl Volume {
             "hdiutil create",
         )
         .unwrap();
-        run_tool(
+        // No `-quiet`: the attach's own output names the device the detach must name.
+        let attached = run_tool(
             Command::new("/usr/bin/hdiutil")
-                .args(["attach", "-quiet", "-nobrowse"])
-                .args(["-noautoopen", "-noverify", "-mountpoint"])
+                .args(["attach", "-nobrowse", "-noautoopen", "-noverify"])
+                .arg("-mountpoint")
                 .arg(&mount)
                 .arg(&image),
             "hdiutil attach",
         )
-        .unwrap();
-        let volume = Self { mount };
+        .unwrap_or_else(|e| {
+            panic!(
+                "{e}; the image {} may still be attached at {}: card it and detach it by hand",
+                image.display(),
+                mount.display()
+            )
+        });
+        let spellings = [mount.as_path(), canonical.as_path()];
+        let Some((device, mounted)) = attached_device(&attached, &spellings) else {
+            panic!(
+                "hdiutil attach named no single /dev/disk device for {}, so the test cannot \
+                 detach it; card it and detach it by hand: {attached:?}",
+                mount.display()
+            );
+        };
+        if !mounted {
+            let detached = detach_device(&device);
+            panic!(
+                "hdiutil attach did not name {} as the mount of {device}; its detach: \
+                 {detached:?}; the attach said: {attached:?}",
+                mount.display()
+            );
+        }
+        let volume = Self {
+            mount,
+            device: Some(device),
+        };
         // Spotlight leaves the volume alone, so nothing of its holds the volume at the detach.
         fs::write(volume.mount.join(".metadata_never_index"), "").unwrap();
         volume
+    }
+
+    /// Detaches the image at the test's end, and fails the test, naming the device, if neither a
+    /// plain nor a forced detach succeeds.
+    fn detach(mut self) {
+        let Some(device) = self.device.take() else {
+            return;
+        };
+        if let Err(e) = detach_device(&device) {
+            panic!(
+                "cannot detach {device}, the test's image at {}: {e}",
+                self.mount.display()
+            );
+        }
     }
 }
 
 impl Drop for Volume {
     fn drop(&mut self) {
-        let detach = |force: bool| {
-            let mut command = Command::new("/usr/bin/hdiutil");
-            command.args(["detach", "-quiet"]);
-            if force {
-                command.arg("-force");
-            }
-            run_tool(command.arg(&self.mount), "hdiutil detach")
-        };
-        if let Err(first) = detach(false)
-            && let Err(forced) = detach(true)
+        if let Some(device) = self.device.take()
+            && let Err(e) = detach_device(&device)
         {
             eprintln!(
-                "cannot detach {}: {first}; forced: {forced}",
+                "cannot detach {device}, the test's image at {}: {e}",
                 self.mount.display()
             );
         }
@@ -446,6 +534,18 @@ fn result_of(socket: &Path, credential: &Credential) -> Reply {
     call(socket, &op)
 }
 
+/// Whether the list's rows of runs a restart found live, whose slot is not yet free, name the
+/// test's run.
+fn listed_lost(socket: &Path, credential: &Credential) -> bool {
+    let list = Op::List {
+        credential: credential.clone(),
+    };
+    match call(socket, &list) {
+        Reply::List { view } => view.lost.iter().any(|row| row.id == RUN),
+        other => panic!("no list: {other:?}"),
+    }
+}
+
 /// The pid the stand-in printed first, once it has.
 fn child_pid(output: &Path) -> Option<i32> {
     let text = fs::read_to_string(output).ok()?;
@@ -476,13 +576,12 @@ fn audit_lines(state: &Path, event: &str) -> Vec<Value> {
 }
 
 #[test]
-#[ignore = "attaches a disk image and reads the machine's memory pressure; run it by name with \
-            --ignored"]
 fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     // Dropped in reverse order: each service, then the run's group, then the volume, then the
-    // folder, so every process the test started is gone before its folder goes.
+    // folder, so every process the test started is gone before its folder goes. On success the
+    // volume is detached by its own step instead, which fails the test if it cannot.
     let volume = Volume::attach(&base);
     let place = Place::make(&base, &volume.mount);
     warm_up::admit(
@@ -555,10 +654,16 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     match result_of(&socket, &credential) {
         Reply::RunResult { run } => {
             assert_eq!(run.state, State::Lost, "{run:?}");
-            assert_eq!(run.held.as_deref(), Some(CAPACITY_HELD), "{run:?}");
+            // The held text names a claim that waits for an operator check. The scheduler frees
+            // this one by itself, so the list shows it with the lost runs instead.
+            assert_eq!(run.held, None, "{run:?}");
         }
         other => panic!("no result of the leftover: {other:?}"),
     }
+    assert!(
+        listed_lost(&socket, &credential),
+        "the leftover is not listed as lost"
+    );
     let leftovers = audit_lines(&place.state, "leftover");
     assert_eq!(leftovers.len(), 1, "{leftovers:?}");
     assert_eq!(leftovers[0]["id"], RUN.to_string());
@@ -571,11 +676,14 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     eventually("the next service freed the leftover's slot", || {
         !place.slot.exists()
     });
+    eventually("the list no longer shows the leftover as lost", || {
+        !listed_lost(&socket, &credential)
+    });
     match result_of(&socket, &credential) {
         Reply::RunResult { run } => assert_eq!(run.held, None, "{run:?}"),
         other => panic!("no result of the freed run: {other:?}"),
     }
     assert_eq!(second.stop(), Some(0), "{}", second.stderr());
     drop(group);
-    drop(volume);
+    volume.detach();
 }

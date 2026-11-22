@@ -12,7 +12,8 @@
 //! `stop-run` asks the runner to cancel a running ordinary run ([`Runner::cancel`]); the runner
 //! sends the run's own group one SIGTERM under its own identity checks, and the run then ends
 //! cancelled or held as the runner decides, its slot freed only on the runner's proof, as for any
-//! run. The service itself never signals an ordinary run, and no SIGKILL exists.
+//! run. Besides a cancel, the runner sends that one SIGTERM on its own only when the run's output
+//! passes [`OUTPUT_MAX`](crate::heavy_queue::command_runner::OUTPUT_MAX); no SIGKILL exists.
 //!
 //! The console's "type it again" has no meaning over a socket: the credential and a required
 //! reason stand in for it. A reason is 1 to [`ACT_REASON_MAX`] bytes, not blank, with no control

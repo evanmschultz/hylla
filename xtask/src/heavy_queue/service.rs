@@ -408,8 +408,9 @@ pub struct Parts {
 enum Outcome {
     Exit(i32),
     Failed(String),
-    /// An accepted cancel, whatever the exit: the exit code, when there was one, is kept apart.
-    Cancelled(Option<i32>),
+    /// An accepted cancel, whatever the exit: the exit code, when there was one, is kept apart,
+    /// with the fixed reason the run's record gets.
+    Cancelled(Option<i32>, &'static str),
 }
 
 /// What becomes of a run's slot at its end. The outcome never decides it: only affirmative
@@ -522,7 +523,35 @@ impl Completion {
     /// then exited 0, with the observed exit `code` kept apart. A cancel never affirms that no
     /// work remains, so the slot stays held with `reason`.
     pub fn cancelled_held(self, code: Option<i32>, reason: impl Into<String>) {
-        self.report(Outcome::Cancelled(code), SlotEnd::Held(reason.into()));
+        self.report(
+            Outcome::Cancelled(code, CANCELLED),
+            SlotEnd::Held(reason.into()),
+        );
+    }
+
+    /// The runner stopped the run because its output passed the bound
+    /// ([`super::command_runner::OUTPUT_MAX`]): it ends cancelled, as an accepted cancel does,
+    /// with [`super::command_runner::OUTPUT_STOPPED`] as its reason, and its slot stays held with
+    /// `reason`.
+    pub fn output_stopped_held(self, code: Option<i32>, reason: impl Into<String>) {
+        let outcome = Outcome::Cancelled(code, super::command_runner::OUTPUT_STOPPED);
+        self.report(outcome, SlotEnd::Held(reason.into()));
+    }
+
+    /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
+    /// sent the run's one SIGTERM for it; `errno` names a `killpg` that failed. Only the audit
+    /// hears it: a run not signalled goes on, and the end comes as for any run.
+    pub fn output_passed(&self, size: u64, bound: u64, signalled: bool, errno: Option<i32>) {
+        self.shared.audit.write(
+            "output-bound",
+            json!({
+                "id": self.id.to_string(),
+                "size": size,
+                "bound": bound,
+                "signalled": signalled,
+                "errno": errno,
+            }),
+        );
     }
 
     fn report(self, outcome: Outcome, slot: SlotEnd) {
@@ -2430,7 +2459,7 @@ impl Shared {
             Outcome::Exit(0) => (State::Ok, Some(0), None),
             Outcome::Exit(code) => (State::Failed, Some(code), None),
             Outcome::Failed(reason) => (State::Failed, None, Some(reason)),
-            Outcome::Cancelled(code) => (State::Cancelled, code, Some(CANCELLED.to_string())),
+            Outcome::Cancelled(code, why) => (State::Cancelled, code, Some(why.to_string())),
         };
         let held = match &slot_end {
             SlotEnd::Released | SlotEnd::SpawnNotAttempted(_) => None,

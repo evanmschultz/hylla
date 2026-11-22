@@ -1582,6 +1582,17 @@ impl Decision {
         }
     }
 
+    /// Decides the run cancelled with nothing to post, for an owner that stopped the run itself:
+    /// true only when this call moved the decision from open, so no cancel or completion had won.
+    pub(crate) fn cancel_if_open(&self) -> bool {
+        let mut state = self.lock();
+        let open = *state == Decided::Open;
+        if open {
+            *state = Decided::Cancelled;
+        }
+        open
+    }
+
     /// Whether a cancel was accepted; once true it stays true.
     pub(crate) fn cancelled(&self) -> bool {
         *self.lock() == Decided::Cancelled
@@ -1614,6 +1625,12 @@ pub(crate) trait Sys {
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>, i32>;
     /// A blocking `waitpid(pid, 0)`, retried on EINTR.
     fn reap(&mut self, pid: i32) -> Result<Wait, i32>;
+    /// A `waitpid(pid, WNOHANG)`, retried on EINTR: the status once the child has exited, `None`
+    /// while it runs. This default waits as [`Sys::reap`] does; a kernel that can poll overrides
+    /// it.
+    fn try_reap(&mut self, pid: i32) -> Result<Option<Wait>, i32> {
+        self.reap(pid).map(Some)
+    }
     fn proc_info(&mut self, pid: i32) -> Result<ProcInfo, i32>;
     /// `proc_listpgrppids` into a buffer of `capacity` pids: the pids it wrote, a count, never
     /// bytes. As many as `capacity` may mean the buffer cut the list short.
@@ -2100,6 +2117,37 @@ impl RealSys {
     }
 }
 
+/// `waitpid(pid, flags)`, retried on EINTR: the child's status, or `None` when `WNOHANG` found
+/// it still running.
+fn wait_child(pid: i32, flags: libc::c_int) -> Result<Option<Wait>, i32> {
+    loop {
+        let mut status: libc::c_int = 0;
+        // SAFETY: a live status slot; pid names one child, never a group.
+        let got = unsafe { libc::waitpid(pid, &mut status, flags) };
+        if got == pid {
+            return Ok(Some(if libc::WIFEXITED(status) {
+                Wait::Exited(libc::WEXITSTATUS(status))
+            } else {
+                Wait::NotExited {
+                    signal: libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status)),
+                    raw: status,
+                }
+            }));
+        }
+        if got == 0 && (flags & libc::WNOHANG) != 0 {
+            return Ok(None);
+        }
+        if got == -1 {
+            let e = errno();
+            if e == libc::EINTR {
+                continue;
+            }
+            return Err(e);
+        }
+        return Err(libc::ECHILD);
+    }
+}
+
 impl Sys for RealSys {
     fn own_pid(&self) -> i32 {
         self.own
@@ -2184,29 +2232,11 @@ impl Sys for RealSys {
     }
 
     fn reap(&mut self, pid: i32) -> Result<Wait, i32> {
-        loop {
-            let mut status: libc::c_int = 0;
-            // SAFETY: a live status slot; pid names one child, never a group.
-            let got = unsafe { libc::waitpid(pid, &mut status, 0) };
-            if got == pid {
-                return Ok(if libc::WIFEXITED(status) {
-                    Wait::Exited(libc::WEXITSTATUS(status))
-                } else {
-                    Wait::NotExited {
-                        signal: libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status)),
-                        raw: status,
-                    }
-                });
-            }
-            if got == -1 {
-                let e = errno();
-                if e == libc::EINTR {
-                    continue;
-                }
-                return Err(e);
-            }
-            return Err(libc::ECHILD);
-        }
+        wait_child(pid, 0)?.ok_or(libc::ECHILD)
+    }
+
+    fn try_reap(&mut self, pid: i32) -> Result<Option<Wait>, i32> {
+        wait_child(pid, libc::WNOHANG)
     }
 
     fn proc_info(&mut self, pid: i32) -> Result<ProcInfo, i32> {

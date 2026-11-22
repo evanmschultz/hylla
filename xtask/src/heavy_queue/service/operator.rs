@@ -847,6 +847,7 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
         let (end, open) = operator_job::run_to_end(
             prepared,
             output,
+            command_runner::OutputBound::RUN,
             |spawned| {
                 pgid.set(Some(spawned.pid));
                 let shared = held.borrow_mut().take();
@@ -854,9 +855,9 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
                     shared.job_spawned(id, &spawned);
                 }
             },
-            |stop| {
+            |by, stop| {
                 if let Some(shared) = weak.upgrade() {
-                    let intent = json!({ "by": StopBy::MaxSecs.word(), "confirmed": null });
+                    let intent = json!({ "by": by.word(), "confirmed": null });
                     shared.audit_stop(id, intent, stop, None);
                 }
             },
@@ -1672,4 +1673,25 @@ pub(super) fn recovered_line(active: &Active) -> String {
         "heavy: a restart kept an operator job's hold: {}. `held` at the console shows it; {way}",
         active.detail()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_the_output_bound_stopped_ends_failed_with_its_reason() {
+        let end = JobEnd::Exited {
+            code: 143,
+            pgid: Some(4321),
+            marker_stands: false,
+            output: Output::Closed,
+            stopped: Some(StopBy::OutputBound),
+        };
+        let ending = ending(&end, None);
+        assert_eq!(ending.reason, operator_job::STOPPED_AT_OUTPUT_BOUND);
+        assert_eq!(ending.code, Some(143));
+        assert!(ending.held.is_none(), "a closed output keeps no hold");
+        assert_eq!(job_state(ending.code, ending.stopped), State::Failed);
+    }
 }

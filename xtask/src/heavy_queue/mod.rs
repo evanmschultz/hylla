@@ -35,6 +35,12 @@
 //!    folder on that volume named by the line's digest, under the real admission checks, and only
 //!    reads the reservation, which stays held for orch. That target sets `test = false` too; every
 //!    case in it is required: its result must read 0 failed and 0 ignored.
+//! 5. `cargo clippy --locked -p xtask --test heavy_queue_restart -- -D warnings`, then
+//!    `cargo test --locked -p xtask --test heavy_queue_restart -- --nocapture`, by name, on macOS,
+//!    with the gate's `gate-e2e-running` marker absent. It attaches a 16 MB disk image of its own
+//!    with `hdiutil`, stops and restarts a real `heavy serve` on one state folder, and detaches
+//!    the image by the device its attach named. That target sets `test = false` too; its one case
+//!    is required: its result must read 0 failed and 0 ignored.
 //!
 //! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
 //! driver library, same-user immutability or Ghostty timing. `heavy serve-fixture` (`demo`)

@@ -15,6 +15,7 @@ use super::{
     ADMISSION_FAILED, CANCELLED, CANCELLED_BY_OPERATOR, CANCELLED_QUEUED, DISPATCH_REFUSED,
     DROPPED, END_UNRECORDED, LOST_START, SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
 };
+use crate::heavy_queue::command_runner;
 use crate::heavy_queue::config::Config;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::identity::Principal;
@@ -27,7 +28,7 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 31] = [
+const FIXED: [&str; 33] = [
     ADMISSION_FAILED,
     CANCELLED,
     CANCELLED_BY_OPERATOR,
@@ -49,6 +50,7 @@ const FIXED: [&str; 31] = [
     fixture::SPAWN_UNRECORDED,
     fixture::CANCELLED,
     fixture::OWNER_FAILED,
+    command_runner::OUTPUT_STOPPED,
     operator_job::ENDED_BY_EXIT_AND_MARKER,
     operator_job::MARKER_STANDS,
     operator_job::OUTPUT_OPEN,
@@ -57,6 +59,7 @@ const FIXED: [&str; 31] = [
     operator_job::STOPPED_AT_CONSOLE,
     operator_job::STOPPED_AT_MAX_SECS,
     operator_job::STOPPED_BY_OPERATOR,
+    operator_job::STOPPED_AT_OUTPUT_BOUND,
     operator_job::JOB_CLEARED,
     operator_job::JOB_CLEARED_BY_OPERATOR,
 ];

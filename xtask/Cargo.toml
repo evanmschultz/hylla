@@ -25,6 +25,12 @@ name = "heavy_serve_fixture"
 path = "tests/heavy_serve_fixture.rs"
 test = false
 
+# The two-service restart test mounts its own disk image, so it runs only by name ("Verification").
+[[test]]
+name = "heavy_queue_restart"
+path = "tests/heavy_queue_restart.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 # The constitution document's typed, exact parse (`deny_unknown_fields`); already in the workspace graph.

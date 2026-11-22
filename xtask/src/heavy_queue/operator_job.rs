@@ -93,8 +93,10 @@
 //! own process group and has no controlling terminal, with stdin null and the run's output file
 //! itself as its stdout and stderr, and the held pipe the command runner gives a run beside it. The
 //! service opens the file before the spawn and never reads it, so a stopped service cannot break
-//! the job's writes; no cap applies while the job lives. The file is made new with mode 0600: that
-//! keeps other users out, not other sessions, which all run as this one user. The
+//! the job's writes. The file's size is bounded as a run's is (see the module doc of
+//! [`super::command_runner`]): once it passes the bound, the job is stopped (below). The file is
+//! made new with mode 0600: that keeps other users out, not other sessions, which all run as this
+//! one user. The
 //! environment is the operator's own, as `run_env = "operator"` builds it ([`JobEnv::new`]): the
 //! [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the config, then the job's
 //! fixed values. The job never goes through the queue's runner, the
@@ -157,18 +159,24 @@
 //!
 //! A job's program gets at most one signal: one SIGTERM to the group it leads, from the console's
 //! `stop-job`, typed twice, from an operator's `stop-job` act over the socket, or by itself once
-//! the job's `max_secs` pass. No SIGKILL is offered.
+//! the job's `max_secs` pass or its output file passes the bound
+//! ([`super::command_runner::OUTPUT_MAX`]). No SIGKILL is offered.
 //! The SIGTERM is sent only while the program is unreaped and the process table still shows it as
 //! this service's child, leading its own group, with the start time read at the spawn. The job's
 //! thread watches the exit through kqueue and reaps the child only under the same lock a stop
 //! takes, so a stop never signals a pid the kernel may have given to another process. When the
 //! kqueue watch cannot be set up or fails, the thread polls for the exit under that lock instead,
 //! so the stop and `max_secs` still apply. A program whose identity the process table did not
-//! show at the spawn gets no stop: its `max_secs` is audited as a refused stop. A stopped
-//! job ends failed, whatever its code, with [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`] or
-//! [`STOPPED_AT_MAX_SECS`], and its marker and output holds apply as for any end. The SIGTERM
-//! reaches only the processes still in the group. No requester can stop a job; only the console
-//! and an operator's act can.
+//! show at the spawn gets no stop: its `max_secs` and its output bound are each audited once as
+//! a refused stop, and it runs on. A stopped job ends failed, whatever its code, with
+//! [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`], [`STOPPED_AT_MAX_SECS`] or
+//! [`STOPPED_AT_OUTPUT_BOUND`], and its marker and output holds apply as for any end. Once the
+//! bound's SIGTERM is sent, the service appends one last line to the output file,
+//! `[heavy queue: output passed <N> bytes; the run was stopped]`; the job's processes may still
+//! write a little after it. The job's thread reads the file's size every
+//! [`super::command_runner::OUTPUT_POLL`], so the file can pass the bound by what the job writes
+//! between two reads and after the signal. The SIGTERM reaches only the processes still in the
+//! group. No requester can stop a job; only the console and an operator's act can.
 //!
 //! # A restart
 //!
@@ -298,6 +306,9 @@ pub const STOPPED_AT_MAX_SECS: &str =
 /// The end reason of a job stopped by an operator's `stop-job` act over the socket.
 pub const STOPPED_BY_OPERATOR: &str =
     "stopped by one SIGTERM from an operator's act; not a process-group proof";
+/// The end reason of a job stopped once its output file passed the bound.
+pub const STOPPED_AT_OUTPUT_BOUND: &str =
+    "stopped by one SIGTERM because its output passed the bound; not a process-group proof";
 /// What a hold whose job left the config waits on, as its marker is not known.
 const MARKER_UNKNOWN: &str =
     "the operator's attested clear, as the job left the config and its marker is not known";
@@ -898,6 +909,8 @@ pub enum StopBy {
     MaxSecs,
     /// An operator's `stop-job` act over the socket.
     Operator,
+    /// The job's output file passed the bound.
+    OutputBound,
 }
 
 impl StopBy {
@@ -907,6 +920,7 @@ impl StopBy {
             Self::Console => "console",
             Self::MaxSecs => "max-secs",
             Self::Operator => "operator",
+            Self::OutputBound => "output-bound",
         }
     }
 
@@ -916,6 +930,7 @@ impl StopBy {
             Self::Console => STOPPED_AT_CONSOLE,
             Self::MaxSecs => STOPPED_AT_MAX_SECS,
             Self::Operator => STOPPED_BY_OPERATOR,
+            Self::OutputBound => STOPPED_AT_OUTPUT_BOUND,
         }
     }
 }
@@ -1098,8 +1113,9 @@ pub struct Spawned {
 
 /// Starts `job`'s program with its output on `output` and owns it to its end on the calling
 /// thread. `spawned` hears the program right after the spawn. Then this watches for its exit,
-/// sends its one SIGTERM once the job's `max_secs` pass, telling `on_stop` what that stop did,
-/// and reaps it. With no exit watch it polls for the exit instead, with the same stop and reap.
+/// sends its one SIGTERM once the job's `max_secs` pass or its output passes `bound`, telling
+/// `on_stop` which stop it was and what it did, and reaps it. With no exit watch it polls for the
+/// exit instead, with the same stops and reap.
 /// It waits up to two seconds for its held pipe's end of file and its output's lock free and,
 /// when the job declares a marker, reads it every [`MARKER_POLL`] for at most the job's bound.
 /// Output still held open comes back with the end, for the caller to wait on.
@@ -1107,8 +1123,9 @@ pub struct Spawned {
 pub fn run_to_end(
     job: &Prepared,
     output: &Path,
+    bound: command_runner::OutputBound,
     spawned: impl FnOnce(Spawned),
-    on_stop: impl FnOnce(&Stop),
+    mut on_stop: impl FnMut(StopBy, &Stop),
 ) -> (JobEnd, Option<OutputOpen>) {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
@@ -1156,17 +1173,20 @@ pub fn run_to_end(
             control: control.clone(),
         });
     }
-    let mut on_stop = Some(on_stop);
-    let mut deadline = job
-        .max_secs
-        .and_then(|bound| std::time::Instant::now().checked_add(bound));
-    let control_ref = control.as_deref();
-    let exited = watched && watch_until_exit(&mut sys, control_ref, &mut deadline, &mut on_stop);
-    let waited = match (control_ref, exited) {
+    let mut stops = Stops {
+        control: control.as_deref(),
+        deadline: job
+            .max_secs
+            .and_then(|limit| std::time::Instant::now().checked_add(limit)),
+        output: OutputWatch::new(&held_output, bound),
+        on_stop: &mut on_stop,
+    };
+    let exited = watched && watch_until_exit(&mut sys, &mut stops);
+    let waited = match (stops.control, exited) {
         (Some(control), true) => control.reap(&mut child),
         (None, true) => child.wait(),
         // The watch is not set up or failed, so the exit is polled for.
-        (_, false) => poll_until_exit(&mut child, control_ref, &mut deadline, &mut on_stop),
+        (_, false) => poll_until_exit(&mut child, &mut stops),
     };
     let status = match waited {
         Ok(status) => status,
@@ -1225,65 +1245,126 @@ pub fn run_to_end(
 #[cfg(target_os = "macos")]
 const EXIT_POLL: Duration = Duration::from_millis(100);
 
-/// Waits on `sys`'s exit watch until the program exits: true then, false when the watch fails.
-/// Once `deadline` passes it stops the program once ([`stop_at_max_secs`]) and waits on with no
-/// bound.
+/// What may stop a job's program while its thread waits for the exit: its `max_secs`, until
+/// `deadline` has acted, and its output bound, each once, through `control`.
 #[cfg(target_os = "macos")]
-fn watch_until_exit<F: FnOnce(&Stop)>(
-    sys: &mut RealSys,
-    control: Option<&JobControl>,
-    deadline: &mut Option<std::time::Instant>,
-    on_stop: &mut Option<F>,
-) -> bool {
-    loop {
-        let left = deadline.map(|at| at.saturating_duration_since(std::time::Instant::now()));
-        match sys.next_event(left) {
-            Ok(Some(Event::Exit)) => return true,
-            Ok(Some(Event::Cancel | Event::Eof)) => {}
-            Ok(None) => {
-                *deadline = None;
-                stop_at_max_secs(control, on_stop);
+struct Stops<'a, F: FnMut(StopBy, &Stop)> {
+    control: Option<&'a JobControl>,
+    deadline: Option<std::time::Instant>,
+    output: OutputWatch<'a>,
+    on_stop: &'a mut F,
+}
+
+#[cfg(target_os = "macos")]
+impl<F: FnMut(StopBy, &Stop)> Stops<'_, F> {
+    /// How long the wait may last before a stop is due; `None` once both have acted.
+    fn left(&self) -> Option<Duration> {
+        let now = std::time::Instant::now();
+        let max_secs = self.deadline.map(|at| at.saturating_duration_since(now));
+        let output = self.output.left(now);
+        [max_secs, output].into_iter().flatten().min()
+    }
+
+    /// Takes each stop that is due: the one SIGTERM `max_secs` allows once `deadline` passes,
+    /// and the output bound's once the file passes it.
+    fn act(&mut self) {
+        let now = std::time::Instant::now();
+        if self.deadline.is_some_and(|at| now >= at) {
+            self.deadline = None;
+            self.stop(StopBy::MaxSecs);
+        }
+        if self.output.passed(now) {
+            // A program that one SIGTERM already reached gets no second.
+            if self.control.is_some_and(|c| c.signalled().is_some()) {
+                return;
             }
+            if self.stop(StopBy::OutputBound) {
+                let line = command_runner::bound_line(self.output.bound.max);
+                // The job is stopped either way; a line that cannot be written leaves the file.
+                let _ = self.output.held.append(&line);
+            }
+        }
+    }
+
+    /// The one SIGTERM through `control` for `by`, or a refused stop when the program's identity
+    /// was not proven; `on_stop` hears it. True when the SIGTERM was sent.
+    fn stop(&mut self, by: StopBy) -> bool {
+        let stop = match self.control {
+            Some(control) => control.terminate(by),
+            None => Stop::refused("the job's identity was not proven at its start"),
+        };
+        (self.on_stop)(by, &stop);
+        stop.sent.is_ok()
+    }
+}
+
+/// The job's output file as its thread reads it: when its size is next read, until the bound has
+/// acted.
+#[cfg(target_os = "macos")]
+struct OutputWatch<'a> {
+    held: &'a command_runner::HeldOutput,
+    bound: command_runner::OutputBound,
+    /// `None` once the bound has acted.
+    next: Option<std::time::Instant>,
+}
+
+#[cfg(target_os = "macos")]
+impl<'a> OutputWatch<'a> {
+    fn new(held: &'a command_runner::HeldOutput, bound: command_runner::OutputBound) -> Self {
+        let next = std::time::Instant::now().checked_add(bound.poll);
+        Self { held, bound, next }
+    }
+
+    /// How long until the next read, from `now`; `None` once the bound has acted.
+    fn left(&self, now: std::time::Instant) -> Option<Duration> {
+        self.next.map(|at| at.saturating_duration_since(now))
+    }
+
+    /// Whether a read due at `now` finds the file past the bound. True once at most.
+    fn passed(&mut self, now: std::time::Instant) -> bool {
+        if self.next.is_none_or(|at| now < at) {
+            return false;
+        }
+        self.next = now.checked_add(self.bound.poll);
+        let passed = self.held.size().is_some_and(|size| size > self.bound.max);
+        if passed {
+            self.next = None;
+        }
+        passed
+    }
+}
+
+/// Waits on `sys`'s exit watch until the program exits: true then, false when the watch fails.
+/// Each stop that comes due on the way is taken ([`Stops::act`]); once both have acted it waits on
+/// with no bound.
+#[cfg(target_os = "macos")]
+fn watch_until_exit<F: FnMut(StopBy, &Stop)>(sys: &mut RealSys, stops: &mut Stops<'_, F>) -> bool {
+    loop {
+        match sys.next_event(stops.left()) {
+            Ok(Some(Event::Exit)) => return true,
+            Ok(Some(Event::Cancel | Event::Eof) | None) => stops.act(),
             Err(_) => return false,
         }
     }
 }
 
-/// Polls every [`EXIT_POLL`] until the program exits and reaps it, under `control`'s lock when
-/// there is one. Once `deadline` passes it stops the program once ([`stop_at_max_secs`]).
+/// Polls every [`EXIT_POLL`] until the program exits and reaps it, under the stops' control's
+/// lock when there is one. Each stop that comes due on the way is taken ([`Stops::act`]).
 #[cfg(target_os = "macos")]
-fn poll_until_exit<F: FnOnce(&Stop)>(
+fn poll_until_exit<F: FnMut(StopBy, &Stop)>(
     child: &mut std::process::Child,
-    control: Option<&JobControl>,
-    deadline: &mut Option<std::time::Instant>,
-    on_stop: &mut Option<F>,
+    stops: &mut Stops<'_, F>,
 ) -> std::io::Result<std::process::ExitStatus> {
     loop {
-        let reaped = match control {
+        let reaped = match stops.control {
             Some(control) => control.try_reap(child)?,
             None => child.try_wait()?,
         };
         if let Some(status) = reaped {
             return Ok(status);
         }
-        if matches!(*deadline, Some(at) if std::time::Instant::now() >= at) {
-            *deadline = None;
-            stop_at_max_secs(control, on_stop);
-        }
+        stops.act();
         std::thread::sleep(EXIT_POLL);
-    }
-}
-
-/// The one SIGTERM `max_secs` allows, through `control`, or a refused stop when the program's
-/// identity was not proven; `on_stop` hears it once.
-#[cfg(target_os = "macos")]
-fn stop_at_max_secs<F: FnOnce(&Stop)>(control: Option<&JobControl>, on_stop: &mut Option<F>) {
-    let stop = match control {
-        Some(control) => control.terminate(StopBy::MaxSecs),
-        None => Stop::refused("the job's identity was not proven at its start"),
-    };
-    if let Some(heard) = on_stop.take() {
-        heard(&stop);
     }
 }
 
@@ -1671,13 +1752,21 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         /// A job run to its end on a thread of its own, with what it heard on the way.
         struct Running {
             spawned: mpsc::Receiver<Spawned>,
-            stops: mpsc::Receiver<Stop>,
+            stops: mpsc::Receiver<(StopBy, Stop)>,
             ended: mpsc::Receiver<JobEnd>,
             thread: JoinHandle<()>,
         }
 
         impl Running {
             fn start(job: Prepared, output: PathBuf) -> Self {
+                Self::start_bounded(job, output, command_runner::OutputBound::RUN)
+            }
+
+            fn start_bounded(
+                job: Prepared,
+                output: PathBuf,
+                bound: command_runner::OutputBound,
+            ) -> Self {
                 let (spawned_tx, spawned) = mpsc::channel();
                 let (stop_tx, stops) = mpsc::channel();
                 let (end_tx, ended) = mpsc::channel();
@@ -1685,8 +1774,9 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                     let (end, open) = run_to_end(
                         &job,
                         &output,
+                        bound,
                         |spawned| spawned_tx.send(spawned).unwrap(),
-                        |stop| stop_tx.send(stop.clone()).unwrap(),
+                        |by, stop| stop_tx.send((by, stop.clone())).unwrap(),
                     );
                     assert!(open.is_none(), "the output stayed open");
                     end_tx.send(end).unwrap();
@@ -1759,7 +1849,13 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let output = dir.path().join("out");
             fs::write(&output, "kept").unwrap();
             let job = prepared(dir.path(), "touch ran", None);
-            let (end, open) = run_to_end(&job, &output, |_| panic!("nothing spawned"), |_| {});
+            let (end, open) = run_to_end(
+                &job,
+                &output,
+                command_runner::OutputBound::RUN,
+                |_| panic!("nothing spawned"),
+                |_, _| {},
+            );
             assert!(matches!(end, JobEnd::NotStarted(_)), "{end:?}");
             assert!(open.is_none());
             assert_eq!(fs::read_to_string(&output).unwrap(), "kept");
@@ -1822,7 +1918,8 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let job = prepared(dir.path(), "sleep 30", Some(1));
             let began = Instant::now();
             let running = Running::start(job, dir.path().join("out"));
-            let stop = running.stops.recv_timeout(PATIENCE).unwrap();
+            let (by, stop) = running.stops.recv_timeout(PATIENCE).unwrap();
+            assert_eq!(by, StopBy::MaxSecs);
             assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
             match running.end() {
                 JobEnd::Exited { code, stopped, .. } => {
@@ -1832,6 +1929,36 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 other => panic!("the job's end: {other:?}"),
             }
             assert!(began.elapsed() < Duration::from_secs(10));
+        }
+
+        #[test]
+        fn a_job_whose_output_passes_the_bound_is_stopped_once_and_its_file_says_so() {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("out");
+            let bound = command_runner::OutputBound {
+                max: 4096,
+                poll: Duration::from_millis(20),
+            };
+            // 200 lines of 41 bytes pass the bound; the sleep keeps the job alive until its stop.
+            let script = "i=0; while [ $i -lt 200 ]; do \
+                          echo 0123456789012345678901234567890123456789; i=$((i+1)); done; \
+                          exec sleep 20";
+            let job = prepared(dir.path(), script, None);
+            let running = Running::start_bounded(job, output.clone(), bound);
+            let (by, stop) = running.stops.recv_timeout(PATIENCE).unwrap();
+            assert_eq!(by, StopBy::OutputBound);
+            assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
+            match running.end() {
+                JobEnd::Exited { code, stopped, .. } => {
+                    assert_eq!(code, 128 + libc::SIGTERM);
+                    assert_eq!(stopped, Some(StopBy::OutputBound));
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            // The job may still write after the last line, so only its one copy is asserted.
+            let text = fs::read_to_string(&output).unwrap();
+            let line = command_runner::bound_line(bound.max);
+            assert_eq!(text.matches(&line).count(), 1, "{text:?}");
         }
     }
 }
