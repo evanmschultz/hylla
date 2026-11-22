@@ -370,7 +370,7 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
     .await;
 }
 
-/// A comment's draft with a picked link survives an app relaunch (DL-576):
+/// A comment's draft with a picked link survives an app relaunch:
 /// `links-relaunch-before.test.ts` picks a link into the draft and quits the
 /// app as it quits; the app starts again on the same data dir, home and
 /// bundle id, and `links-relaunch-after.test.ts` finds the draft whole, picks
@@ -387,6 +387,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
         "HYLLA_REALAPP_LINKS_RELAUNCH_FILE",
         &[],
         Ending::OwnExit,
+        &[],
     )
     .await;
 }
@@ -701,8 +702,38 @@ async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending
             ("HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS", Path::new(wait_ms)),
         ],
         ending,
+        &[],
     )
     .await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_editor_recovery_survives_a_relaunch() {
+    relaunch_between(
+        "real_app_editor_recovery_survives_a_relaunch",
+        "tests/real-app/editor-recovery-before.test.ts",
+        "tests/real-app/editor-recovery-after.test.ts",
+        "HYLLA_REALAPP_EDITOR_RECOVERY",
+        "HYLLA_REALAPP_EDITOR_RECOVERY_FILE",
+        &[],
+        Ending::OwnExit,
+        &[
+            ("middle", "tests/real-app/editor-recovery-before.test.ts"),
+            ("keep-empty", "tests/real-app/editor-recovery-after.test.ts"),
+        ],
+    )
+    .await;
+}
+
+#[cfg(target_os = "macos")]
+fn check_relaunch_phase(result: real_app::Ran, app: &mut real_app::Reaped, phase: &str) {
+    if let Err(failure) = std::panic::catch_unwind(|| result.check()) {
+        eprintln!("relaunch phase {phase} failed; stopping its owned app");
+        app.stop();
+        std::panic::resume_unwind(failure);
+    }
 }
 
 /// Runs `before_spec` on an app that the spec quits through its own exit,
@@ -711,7 +742,8 @@ async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending
 /// `after`), and both are given `file_env` naming a file the first writes for
 /// the second, and `extra` as well. With [`Ending::Kill`] the first app is
 /// killed once its spec returns, and the time since the spec's last write
-/// (`typedAt` in that file, in ms since the epoch) is logged.
+/// (`typedAt` in that file, in ms since the epoch) is logged. Optional named
+/// intervening phases each run their spec and quit normally before `after`.
 #[cfg(target_os = "macos")]
 async fn relaunch_between(
     test: &str,
@@ -721,6 +753,7 @@ async fn relaunch_between(
     file_env: &str,
     extra: &[(&str, &Path)],
     ending: Ending,
+    intervening_phases: &[(&'static str, &str)],
 ) {
     use std::time::{Duration, Instant};
 
@@ -751,6 +784,7 @@ async fn relaunch_between(
     }
     .run(&base, &home)
     .await;
+    check_relaunch_phase(before, &mut first, "before");
     if ending == Ending::Kill {
         let made: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&made).expect("the first phase's file"))
@@ -781,12 +815,38 @@ async fn relaunch_between(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    before.check();
     assert!(
         made.exists(),
         "the first phase wrote nothing to {}",
         made.display()
     );
+
+    // Each intervening phase quits normally before the next cold read.
+    for &(name, spec) in intervening_phases {
+        let middle = real_app::RealApp::relaunch(&bin, data.path(), first).await;
+        let base = middle.base().to_owned();
+        first = middle.end().await;
+        let middle_env = phase(name);
+        let result = real_app::Specs {
+            test,
+            specs: &[spec],
+            bin: &bin,
+            data: data.path(),
+            env: &middle_env,
+            writer: Writer::Orchestrator,
+        }
+        .run(&base, &home)
+        .await;
+        check_relaunch_phase(result, &mut first, name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while first.alive() {
+            if Instant::now() > deadline {
+                first.stop();
+                panic!("the middle app did not quit through its own exit within 30s");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
 
     let second = real_app::RealApp::relaunch(&bin, data.path(), first).await;
     let base = second.base().to_owned();
