@@ -458,6 +458,17 @@ fn remove_if_present(path: &Path) -> Result<()> {
     }
 }
 
+/// Consent for the final path and for its leftover copy is independent.
+fn remove_obsolete(path: &Path, accepted: &Found, approved_copy: Option<PathBuf>) -> Result<()> {
+    if matches!(accepted, Found::File(_)) {
+        remove_if_present(path)?;
+    }
+    if let Some(copy) = approved_copy {
+        remove_if_present(&copy)?;
+    }
+    Ok(())
+}
+
 /// The checkout-relative temporary copy the install writes beside `rel` before it moves it into
 /// place.
 fn tmp_beside(rel: &str) -> String {
@@ -989,13 +1000,12 @@ fn install_generation(
     }
     for rel in &removals {
         let path = root.join(rel);
-        // The preflight proved the file there, if any, holds bytes an install wrote, or the last
-        // finished install wrote that path and the yes covered its change.
-        remove_if_present(&path)?;
         let tmp = tmp_beside(rel);
-        if leftovers.contains(&tmp) {
-            remove_if_present(&root.join(&tmp))?;
-        }
+        remove_obsolete(
+            &path,
+            &seen[rel.as_str()],
+            leftovers.contains(&tmp).then(|| root.join(tmp)),
+        )?;
         if let Some(dir) = path
             .parent()
             .filter(|d| d.starts_with(root.join(SKILLS_DIR)))
@@ -2003,6 +2013,20 @@ mod tests {
         ] {
             assert!(!copy_path(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn obsolete_file_created_after_acceptance_survives_copy_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("obsolete.md");
+        let copy = path.with_extension("tmp-install");
+        fs::write(&copy, b"").unwrap();
+        let accepted = found(dir.path(), "obsolete.md").unwrap();
+        assert_eq!(accepted, Found::Absent);
+        fs::write(&path, b"late arrival").unwrap();
+        remove_obsolete(&path, &accepted, Some(copy.clone())).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"late arrival");
+        assert!(!copy.exists());
     }
 
     #[test]
