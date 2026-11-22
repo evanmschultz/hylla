@@ -18,9 +18,15 @@
 //! An operator job ([`super::operator_job`]) does not go through the runner, so `CargoOnly` and
 //! the measured slots never see it: the service starts it itself, with no slot.
 //!
+//! Before anything can spawn, the service raises its own soft limit on open files to the config's
+//! `open_files` ([`raise_open_files`]), and fails to start when it cannot. Every run and operator
+//! job inherits that limit, so a run does not depend on the limit of the shell that started the
+//! service: macOS's default soft limit of 256 fails the gate's tests with "Too many open files".
+//!
 //! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
 //! redirected input. A console input that cannot be read ends it too, as an error.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -92,8 +98,183 @@ impl Issuer for Deferred {
     }
 }
 
+/// This process's limit on open files, as `getrlimit` gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NoFile {
+    pub(super) soft: u64,
+    pub(super) hard: u64,
+}
+
+/// The calls that read and set this process's limit on open files, and read the kernel's
+/// per-process maximum. A test gives its own, so a refused raise needs no low limit.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OpenFilesOps {
+    pub(super) get: fn() -> io::Result<NoFile>,
+    pub(super) set: fn(NoFile) -> io::Result<()>,
+    pub(super) kernel_max: fn() -> io::Result<u64>,
+}
+
+impl OpenFilesOps {
+    /// The real process and kernel.
+    pub(super) const SYSTEM: Self = Self {
+        get: get_open_files,
+        set: set_open_files,
+        kernel_max: kernel_max_open_files,
+    };
+}
+
+fn get_open_files() -> io::Result<NoFile> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` has room for one `struct rlimit`, which getrlimit fills.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(NoFile {
+        soft: limit.rlim_cur,
+        hard: limit.rlim_max,
+    })
+}
+
+fn set_open_files(limit: NoFile) -> io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: limit.soft,
+        rlim_max: limit.hard,
+    };
+    // SAFETY: `limit` is a filled `struct rlimit` that setrlimit only reads.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The kernel's per-process maximum of open files, `kern.maxfilesperproc`. macOS refuses a soft
+/// limit above it even when the hard limit reads as unlimited.
+fn kernel_max_open_files() -> io::Result<u64> {
+    let mut value: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, `value` has room for the one int this name holds and
+    // `len` says so, and no new value is given.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut value).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if len != std::mem::size_of::<libc::c_int>() {
+        return Err(io::Error::other(format!(
+            "kern.maxfilesperproc gave {len} bytes, not one int"
+        )));
+    }
+    u64::try_from(value)
+        .map_err(|_| io::Error::other(format!("kern.maxfilesperproc reads {value}")))
+}
+
+/// What [`raise_open_files`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenFiles {
+    /// The soft limit was below the declared value and is now that value.
+    Raised { from: u64, to: u64 },
+    /// The soft limit was already at least the declared value, and was left.
+    Found { soft: u64, declared: u64 },
+}
+
+impl OpenFiles {
+    /// The start line that names the limit runs get, and whether the service raised it.
+    fn line(self) -> String {
+        match self {
+            OpenFiles::Raised { from, to } => format!(
+                "heavy: open_files {to}: every run and operator job starts with a soft limit of \
+                 {to} open files; the service raised its own from {from}"
+            ),
+            OpenFiles::Found { soft, declared } => format!(
+                "heavy: open_files {declared}: every run and operator job starts with a soft limit \
+                 of {} open files; the service found its own already at least {declared} and \
+                 left it",
+                shown(soft)
+            ),
+        }
+    }
+}
+
+/// How a limit reads in a refusal: macOS gives an unlimited hard limit as `RLIM_INFINITY`.
+fn shown(limit: u64) -> String {
+    if limit == libc::RLIM_INFINITY {
+        "unlimited".into()
+    } else {
+        limit.to_string()
+    }
+}
+
+/// Raises this process's soft limit on open files to `declared` when it is lower, and never
+/// lowers a limit. A value the hard limit or the kernel's maximum does not reach is an error that
+/// names the value, the limit found and what to change: the service never starts with less.
+pub(super) fn raise_open_files(declared: u64, ops: OpenFilesOps) -> Result<OpenFiles, String> {
+    let found = (ops.get)().map_err(|e| {
+        format!(
+            "cannot read this process's limit on open files (getrlimit: {e}), so the declared \
+             `open_files` {declared} cannot be checked"
+        )
+    })?;
+    if found.soft >= declared {
+        return Ok(OpenFiles::Found {
+            soft: found.soft,
+            declared,
+        });
+    }
+    if found.hard < declared {
+        return Err(format!(
+            "the declared `open_files` {declared} is above this process's hard limit on open \
+             files, {}, which the service cannot raise; raise the hard limit of the shell that \
+             starts it (ulimit -Hn) or lower `open_files`",
+            shown(found.hard)
+        ));
+    }
+    let max = (ops.kernel_max)().map_err(|e| {
+        format!(
+            "cannot read the kernel's maximum of open files per process (kern.maxfilesperproc: \
+             {e}), so the declared `open_files` {declared} cannot be checked"
+        )
+    })?;
+    if max < declared {
+        return Err(format!(
+            "the declared `open_files` {declared} is above the kernel's maximum of open files \
+             per process, kern.maxfilesperproc {max}; raise it (sudo sysctl \
+             kern.maxfilesperproc={declared}) or lower `open_files`"
+        ));
+    }
+    (ops.set)(NoFile {
+        soft: declared,
+        hard: found.hard,
+    })
+    .map_err(|e| {
+        let errno = e
+            .raw_os_error()
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string());
+        format!(
+            "cannot raise the soft limit on open files from {} to the declared `open_files` \
+             {declared} (hard limit {}, kern.maxfilesperproc {max}): setrlimit failed with errno \
+             {errno} ({e}); lower `open_files` or raise the limit that refused it",
+            found.soft,
+            shown(found.hard)
+        )
+    })?;
+    Ok(OpenFiles::Raised {
+        from: found.soft,
+        to: declared,
+    })
+}
+
 /// The lines the service prints when it starts: what it admits by, and what it does not prove.
-fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
+fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> Vec<String> {
     let mut lines = vec![
         format!(
             "heavy: serving on {}",
@@ -112,6 +293,7 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
             config.gate_marker_limit_secs()
         ),
         run_limit_line(config.max_run_secs),
+        open_files.line(),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"
             .into(),
@@ -226,8 +408,8 @@ fn run_limit_line(max_run_secs: Option<u64>) -> String {
 
 /// Serves from the main checkout at `main` until the operator's console ends, with the config at
 /// `config`, or the checkout's own [`CONFIG_FILE`] when none is named. Returns the exit code: 0
-/// after a clean stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else,
-/// a console or input that failed included.
+/// after a clean stop, [`CONFIG_REFUSED`] for a config or a limit refused, an `open_files` this
+/// process cannot reach included, 1 for anything else, a console or input that failed included.
 pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
     let path = config.map_or_else(|| main.join(CONFIG_FILE), Path::to_path_buf);
     let text = match std::fs::read_to_string(&path) {
@@ -248,6 +430,14 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         Ok(limits) => limits,
         Err(e) => {
             eprintln!("heavy: serve: {} {e}", path.display());
+            return CONFIG_REFUSED;
+        }
+    };
+    // Before the service starts, so every run, job and leftover act it spawns inherits the limit.
+    let open_files = match raise_open_files(config.open_files, OpenFilesOps::SYSTEM) {
+        Ok(open_files) => open_files,
+        Err(e) => {
+            eprintln!("heavy: serve: {e}");
             return CONFIG_REFUSED;
         }
     };
@@ -288,7 +478,7 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
             return exit::ERROR;
         }
     };
-    for line in start_lines(&config, &made)
+    for line in start_lines(&config, &made, open_files)
         .iter()
         .chain(service.leftover_lines())
     {
@@ -324,6 +514,182 @@ mod tests {
         assert!(set.contains("max_run_secs 3600"), "{set}");
         assert!(set.contains("after 3600s"), "{set}");
         assert!(set.contains("one SIGKILL 30s later"), "{set}");
+    }
+
+    thread_local! {
+        /// The limit the stand-in setrlimit was given on this test's thread.
+        static SET: std::cell::Cell<Option<NoFile>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn limit(soft: u64, hard: u64) -> io::Result<NoFile> {
+        Ok(NoFile { soft, hard })
+    }
+
+    fn low_soft() -> io::Result<NoFile> {
+        limit(256, libc::RLIM_INFINITY)
+    }
+
+    fn equal_soft() -> io::Result<NoFile> {
+        limit(65_536, libc::RLIM_INFINITY)
+    }
+
+    fn higher_soft() -> io::Result<NoFile> {
+        limit(100_000, 200_000)
+    }
+
+    fn low_hard() -> io::Result<NoFile> {
+        limit(256, 10_240)
+    }
+
+    fn unreadable() -> io::Result<NoFile> {
+        Err(io::Error::from_raw_os_error(libc::EPERM))
+    }
+
+    fn recorded(limit: NoFile) -> io::Result<()> {
+        SET.with(|set| set.set(Some(limit)));
+        Ok(())
+    }
+
+    fn never_set(limit: NoFile) -> io::Result<()> {
+        panic!("setrlimit was called with {limit:?}")
+    }
+
+    fn refused(_: NoFile) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    fn roomy_kernel() -> io::Result<u64> {
+        Ok(245_760)
+    }
+
+    fn small_kernel() -> io::Result<u64> {
+        Ok(10_240)
+    }
+
+    fn never_read_kernel() -> io::Result<u64> {
+        panic!("the kernel maximum was read")
+    }
+
+    fn ops(
+        get: fn() -> io::Result<NoFile>,
+        set: fn(NoFile) -> io::Result<()>,
+        kernel_max: fn() -> io::Result<u64>,
+    ) -> OpenFilesOps {
+        OpenFilesOps {
+            get,
+            set,
+            kernel_max,
+        }
+    }
+
+    #[test]
+    fn a_lower_soft_limit_is_raised_to_the_declared_value_and_the_hard_limit_kept() {
+        SET.with(|set| set.set(None));
+        let got = raise_open_files(65_536, ops(low_soft, recorded, roomy_kernel)).unwrap();
+        assert_eq!(
+            got,
+            OpenFiles::Raised {
+                from: 256,
+                to: 65_536
+            }
+        );
+        assert_eq!(
+            SET.with(std::cell::Cell::get),
+            Some(NoFile {
+                soft: 65_536,
+                hard: libc::RLIM_INFINITY
+            })
+        );
+    }
+
+    #[test]
+    fn an_equal_or_higher_soft_limit_is_left() {
+        let got = raise_open_files(65_536, ops(equal_soft, never_set, never_read_kernel)).unwrap();
+        assert_eq!(
+            got,
+            OpenFiles::Found {
+                soft: 65_536,
+                declared: 65_536
+            }
+        );
+        let got = raise_open_files(65_536, ops(higher_soft, never_set, never_read_kernel)).unwrap();
+        assert_eq!(
+            got,
+            OpenFiles::Found {
+                soft: 100_000,
+                declared: 65_536
+            }
+        );
+    }
+
+    #[test]
+    fn a_hard_limit_under_the_declared_value_fails_naming_both() {
+        let err =
+            raise_open_files(65_536, ops(low_hard, never_set, never_read_kernel)).unwrap_err();
+        assert!(
+            err.contains("`open_files` 65536")
+                && err.contains("hard limit on open files, 10240")
+                && err.contains("ulimit -Hn"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_kernel_maximum_under_the_declared_value_fails_naming_both() {
+        let err = raise_open_files(65_536, ops(low_soft, never_set, small_kernel)).unwrap_err();
+        assert!(
+            err.contains("`open_files` 65536")
+                && err.contains("kern.maxfilesperproc 10240")
+                && err.contains("lower `open_files`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_refused_setrlimit_fails_naming_its_errno() {
+        let err = raise_open_files(65_536, ops(low_soft, refused, roomy_kernel)).unwrap_err();
+        assert!(
+            err.contains(&format!("setrlimit failed with errno {}", libc::EINVAL))
+                && err.contains("from 256 to the declared `open_files` 65536")
+                && err.contains("hard limit unlimited"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_limit_fails_loud() {
+        let err =
+            raise_open_files(65_536, ops(unreadable, never_set, never_read_kernel)).unwrap_err();
+        assert!(
+            err.contains("getrlimit") && err.contains("`open_files` 65536 cannot be checked"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_open_files_start_line_names_the_limit_and_whether_it_was_raised() {
+        let raised = OpenFiles::Raised {
+            from: 256,
+            to: 65_536,
+        }
+        .line();
+        assert!(raised.starts_with("heavy: open_files 65536:"), "{raised}");
+        assert!(
+            raised.contains("soft limit of 65536 open files"),
+            "{raised}"
+        );
+        assert!(raised.contains("raised its own from 256"), "{raised}");
+        let found = OpenFiles::Found {
+            soft: 100_000,
+            declared: 65_536,
+        }
+        .line();
+        assert!(found.starts_with("heavy: open_files 65536:"), "{found}");
+        assert!(found.contains("soft limit of 100000 open files"), "{found}");
+        assert!(
+            found.contains("already at least 65536 and left it"),
+            "{found}"
+        );
     }
 
     #[test]

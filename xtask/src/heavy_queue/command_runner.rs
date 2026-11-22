@@ -2062,6 +2062,45 @@ mod tests {
     }
 
     #[test]
+    fn a_run_reports_the_open_files_limit_it_got() {
+        use crate::heavy_queue::serve::{OpenFiles, OpenFilesOps, raise_open_files};
+        let before = (OpenFilesOps::SYSTEM.get)().unwrap();
+        let kernel = (OpenFilesOps::SYSTEM.kernel_max)().unwrap();
+        // One above the soft limit where the hard limit and the kernel leave room, so the raise
+        // acts; never below the soft limit, so nothing is lowered. Raising this process's own soft
+        // limit is harmless to the other tests in it: each may only open more descriptors, and
+        // none reads or counts the limit.
+        let declared = before
+            .soft
+            .saturating_add(1)
+            .min(before.hard)
+            .min(kernel)
+            .max(before.soft);
+        let got = raise_open_files(declared, OpenFilesOps::SYSTEM).unwrap();
+        let after = (OpenFilesOps::SYSTEM.get)().unwrap();
+        assert_eq!(after.hard, before.hard, "the hard limit is kept");
+        match got {
+            OpenFiles::Raised { from, to } => {
+                assert_eq!((from, to, after.soft), (before.soft, declared, declared));
+            }
+            OpenFiles::Found { soft, .. } => assert_eq!((soft, after.soft), (before.soft, soft)),
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "ulimit -n");
+        started.result.as_ref().unwrap();
+        assert_eq!(started.end(), (Final::Released(0), None));
+        let reported = started.output();
+        finish(&runner, &started);
+        let expected = if after.soft == libc::RLIM_INFINITY {
+            "unlimited".to_string()
+        } else {
+            after.soft.to_string()
+        };
+        assert_eq!(reported.trim(), expected, "the run's own soft limit");
+    }
+
+    #[test]
     fn spawn_logged_gives_the_child_a_session_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let mut cmd = Command::new(SH);

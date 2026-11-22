@@ -1,7 +1,7 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
 //! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
-//! `max_run_secs`, `run_env` and the operator tables (`[operators]` and `[operator_jobs]`, see
+//! `max_run_secs`, `open_files`, `run_env` and the operator tables (`[operators]` and `[operator_jobs]`, see
 //! [`super::operator_job`]) is required and no other key is allowed. Every path is absolute
 //! with no `..` part: a relative path would mean a different place to each reader, so it is
 //! refused, never resolved. No path lies in a `.cargo` or `.rustup` folder: those are a Cargo
@@ -85,6 +85,13 @@ pub struct Config {
     /// unreaped child ([`super::command_runner`]).
     #[serde(default)]
     pub max_run_secs: Option<u64>,
+    /// The soft limit on open files every run and operator job starts with: [`OPEN_FILES_MIN`] to
+    /// [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service raises its own soft
+    /// limit to it at start, before anything spawns, so a run does not depend on the limit of the
+    /// shell that started the service (`heavy serve`). A binary older than this key refuses a
+    /// config that names it, as an unknown field: add the key only after the binary swap.
+    #[serde(default = "default_open_files")]
+    pub open_files: u64,
     /// What a run's environment is: sealed unless the operator's config says otherwise.
     #[serde(default)]
     pub run_env: RunEnv,
@@ -113,12 +120,26 @@ pub const MAX_RUN_SECS_MIN: u64 = 60;
 /// The longest `max_run_secs` a config may set: one day.
 pub const MAX_RUN_SECS_MAX: u64 = 86_400;
 
+/// The open-files limit a config that names none gets: enough for a gate round's tests, which
+/// fail with "Too many open files" under macOS's default soft limit of 256.
+pub const DEFAULT_OPEN_FILES: u64 = 65_536;
+/// The smallest `open_files` a config may set: a lower one leaves runs near macOS's default of
+/// 256, too few for the gate's tests.
+pub const OPEN_FILES_MIN: u64 = 1_024;
+/// The largest `open_files` a config may set. The kernel's per-process maximum is often lower;
+/// the service then refuses to start and says so.
+pub const OPEN_FILES_MAX: u64 = 1_048_576;
+
 fn default_max_runs() -> u32 {
     DEFAULT_MAX_RUNS
 }
 
 fn default_max_load_1m() -> u32 {
     DEFAULT_MAX_LOAD_1M
+}
+
+fn default_open_files() -> u64 {
+    DEFAULT_OPEN_FILES
 }
 
 /// What a run's environment is.
@@ -231,6 +252,13 @@ impl Config {
             return Err(format!(
                 "has `max_run_secs` {secs}, which is not {MAX_RUN_SECS_MIN} to \
                  {MAX_RUN_SECS_MAX}; leave it out for no limit"
+            ));
+        }
+        if !(OPEN_FILES_MIN..=OPEN_FILES_MAX).contains(&self.open_files) {
+            return Err(format!(
+                "has `open_files` {}, which is not a whole number from {OPEN_FILES_MIN} to \
+                 {OPEN_FILES_MAX}; leave it out for {DEFAULT_OPEN_FILES}",
+                self.open_files
             ));
         }
         if let Some(rustc) = &self.fixture_rustc {
@@ -545,6 +573,29 @@ card = "lane-bo"
                 err.contains("`max_run_secs`") && err.contains("60 to 86400"),
                 "{secs}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn open_files_defaults_to_65536_and_is_refused_outside_its_bounds() {
+        assert_eq!(Config::parse(GOOD).unwrap().open_files, DEFAULT_OPEN_FILES);
+        assert_eq!(DEFAULT_OPEN_FILES, 65_536);
+        for n in [OPEN_FILES_MIN, 10_240, DEFAULT_OPEN_FILES, OPEN_FILES_MAX] {
+            let set = Config::parse(&format!("open_files = {n}\n{GOOD}")).unwrap();
+            assert_eq!(set.open_files, n);
+        }
+        for n in [0, OPEN_FILES_MIN - 1, OPEN_FILES_MAX + 1] {
+            let err = Config::parse(&format!("open_files = {n}\n{GOOD}")).unwrap_err();
+            assert!(
+                err.contains(&format!("has `open_files` {n}"))
+                    && err.contains("from 1024 to 1048576")
+                    && err.contains("leave it out for 65536"),
+                "{n}: {err}"
+            );
+        }
+        for bad in ["-1", "\"65536\"", "65536.0"] {
+            let err = Config::parse(&format!("open_files = {bad}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("cannot be parsed"), "{bad}: {err}");
         }
     }
 
