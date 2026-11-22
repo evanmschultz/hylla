@@ -60,8 +60,9 @@
 //! or an operator's act. The tick also reads the output size of each run no owner reads; once it
 //! passes the bound, that run's holder is refused at submit and at the queue's head until the run's
 //! claim is freed. Nothing is signalled, so the file can still grow until an operator ends what
-//! writes it. When claims no end freed hold every slot, every submit and every queued head is
-//! refused with one fixed text until one is freed (`lost_slots`), so no run waits without end.
+//! writes it. When claims only an operator's act frees hold every slot, every submit and every
+//! queued head is refused with one fixed text until one is freed (`lost_slots`), so no run waits
+//! without end; claims the tick frees by itself make runs queue, with the wait in the hold.
 //!
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
@@ -230,13 +231,15 @@ const RETIRED_GRANT: &str = "this key names a run submitted under a retired gran
 const OVER_BOUND: &str = "an earlier run of this holder has output past the bound and still holds \
      its slot; this holder's runs are refused until that slot is freed";
 /// The denial of a submit, and the end reason of a queued run that reaches the head, while every
-/// slot is held by a claim no end freed; the `all-slots-lost` audit line names those runs. It
-/// lifts the moment one of them is freed. The plain reconcile frees such a claim on its proof; the
-/// attested one frees, on the operator's word, one whose proof never was recorded.
-const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven, and no clock \
-     frees them; orch frees them with an operator act (`heavy operator reconcile <id> --holder \
-     <operator> --reason <text>`, or `reconcile-attest` in its place). Until then, the old locks \
-     (`cargo xtask heavy-run`) are the route";
+/// slot is held by a lost claim: one the tick does not free by itself, or one that waited past
+/// the config's `waiting_limit_secs`. The `all-slots-lost` audit line names those runs and which
+/// kind each is. It lifts the moment one of them is freed, by an operator act or by the tick once
+/// a run's processes end. The plain reconcile frees such a claim on its proof; the attested one
+/// frees, on the operator's word, one whose proof never was recorded.
+const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven within the \
+     service's limits; orch frees them with an operator act (`heavy operator reconcile \
+     <id> --holder <operator> --reason <text>`, or `reconcile-attest` in its place). Until one \
+     is freed, the old locks (`cargo xtask heavy-run`) are the route";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;
@@ -2199,6 +2202,7 @@ impl Shared {
         }
         match self.slots_hold() {
             Ok(Some(hold)) => {
+                let hold = self.with_slots_wait(inner, hold);
                 self.set_hold(inner, id, hold);
                 true
             }
@@ -3308,20 +3312,25 @@ impl Shared {
         } else if self.still_all_lost(&mut inner).is_some() {
             Some(ALL_SLOTS_LOST.to_string())
         } else if inner.queue.is_empty() {
-            operator_hold.or_else(|| {
-                self.slots_hold()
-                    .map(|hold| hold.map(|hold| hold.reason))
-                    .unwrap_or_else(Some)
-            })
+            match operator_hold {
+                Some(hold) => Some(hold),
+                None => match self.slots_hold() {
+                    Ok(hold) => hold.map(|hold| self.with_slots_wait(&mut inner, hold).reason),
+                    Err(why) => Some(why),
+                },
+            }
         } else {
             inner.hold.clone()
         };
         // A gate marker past its limit holds nothing, but every session is told it stands. A gate
-        // hold read before the marker passed its limit is stale, so the note takes its place.
+        // hold read before the marker passed its limit is stale, so the note takes its place, and
+        // the slots' wait added to it stays.
         let hold = match (hold, self.gate_past_limit()) {
-            (Some(hold), Some(past)) if hold == lock_slots::GATE_ON => {
-                Some(past.shown().to_string())
-            }
+            (Some(hold), Some(past)) if gate_hold(&hold) => Some(format!(
+                "{}{}",
+                past.shown(),
+                &hold[lock_slots::GATE_ON.len()..]
+            )),
             (Some(hold), Some(past)) => Some(format!("{hold}; {}", past.shown())),
             (None, Some(past)) => Some(past.shown().to_string()),
             (hold, None) => hold,
@@ -4003,6 +4012,12 @@ fn with(base: &Value, extra: Value) -> Value {
         target.extend(fields);
     }
     merged
+}
+
+/// Whether `hold` is the gate's hold, alone or with the slots' wait added to it.
+fn gate_hold(hold: &str) -> bool {
+    hold.strip_prefix(lock_slots::GATE_ON)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("; "))
 }
 
 fn unix_now() -> u64 {
