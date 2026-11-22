@@ -15,12 +15,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{ContainerScope, LanguageContainer, ReExportRule, UnitClass, UnitRules};
+use serde_json::Value as Json;
 
 use crate::db::{Row, Value};
 use crate::lsp::LSP_SEED_SET;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::retry::{count_returned_with_lock_retry, execute_with_lock_retry};
-use crate::seed::{SeedRow, ShippedSeedReport, seed_set, shipped_row_id};
+use crate::seed::{
+    SeedRow, ShippedDifference, ShippedSeedReport, canonical_hash, seed_set, shipped_row_id,
+    unreadable,
+};
 use crate::{SealDriverError, SettingsDb, SettingsError, util};
 
 /// The shipped defaults as data, grouped by class so a reviewer reads each
@@ -715,6 +719,103 @@ impl SettingsDb {
         })
     }
 
+    /// Every shipped language whose stored declaration — its kind rows, its
+    /// requirement row and its call-hierarchy and re-export settings — is not
+    /// what this release ships. A language the user removed whole is not
+    /// listed: removing it was their choice. A part removed alone, such as one
+    /// kind row, is listed, since a reset would bring it back.
+    pub(crate) async fn unit_rules_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let mut out = Vec::new();
+        for declared in seed_rules()? {
+            let language = declared.rules.language();
+            let shipped = shipped_review_body(&declared)?;
+            let yours = match self.stored_review_body(language).await {
+                Ok(Some(stored)) => stored,
+                Ok(None) => continue,
+                Err(e @ (SettingsError::CorruptRow(_) | SettingsError::Json(_))) => unreadable(&e),
+                Err(e) => return Err(e),
+            };
+            if canonical_hash(&yours)? != canonical_hash(&shipped)? {
+                out.push(ShippedDifference::new(
+                    UNIT_RULES_SEED_SET,
+                    language,
+                    yours,
+                    shipped,
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// `language`'s stored declaration in the shape [`shipped_review_body`]
+    /// gives, read raw so a row no declaration admits still shows what it
+    /// holds; `None` when nothing of the language is stored. A stored empty
+    /// call-hierarchy list reads as `null`, as the seed's absent one does: both
+    /// mean no kinds.
+    async fn stored_review_body(&self, language: &str) -> Result<Option<Json>, SettingsError> {
+        let mut kinds = serde_json::Map::new();
+        let rows = self
+            .conn()
+            .query(
+                "SELECT kind, class FROM unit_kind_rules WHERE language = ?1 ORDER BY kind",
+                [Value::Text(language.to_owned())],
+            )
+            .await
+            .seal()?;
+        for row in rows {
+            let kind: String = row.get(0).seal()?;
+            let class: String = row.get(1).seal()?;
+            kinds.insert(kind, Json::String(class));
+        }
+        let requirement = match self
+            .conn()
+            .query(
+                "SELECT requires_server, container_kind, container_scope
+                   FROM unit_language_rules WHERE language = ?1",
+                [Value::Text(language.to_owned())],
+            )
+            .await
+            .seal()?
+            .next()
+        {
+            Some(row) => {
+                let flag: i64 = row.get(0).seal()?;
+                let kind: Option<String> = row.get(1).seal()?;
+                let scope: Option<String> = row.get(2).seal()?;
+                let requires_server = match flag {
+                    0 => Json::Bool(false),
+                    1 => Json::Bool(true),
+                    other => Json::from(other),
+                };
+                let above_file = if kind.is_none() && scope.is_none() {
+                    Json::Null
+                } else {
+                    serde_json::json!({ "kind": kind, "scope": scope })
+                };
+                Some((requires_server, above_file))
+            }
+            None => None,
+        };
+        let calls = self.setting_get(&call_hierarchy_key(language)).await?;
+        let re_exports = self.setting_get(&re_exports_key(language)).await?;
+        if kinds.is_empty() && requirement.is_none() && calls.is_none() && re_exports.is_none() {
+            return Ok(None);
+        }
+        let (requires_server, above_file) = requirement.unwrap_or((Json::Null, Json::Null));
+        Ok(Some(review_body(
+            kinds,
+            requires_server,
+            above_file,
+            calls
+                .map(|e| e.value)
+                .filter(|v| v.as_array().is_none_or(|kinds| !kinds.is_empty()))
+                .unwrap_or(Json::Null),
+            re_exports.map_or(Json::Null, |e| e.value),
+        )))
+    }
+
     /// Writes this release's whole declaration for `language` — its kind
     /// rows, its requirement row and its call-hierarchy and re-export settings
     /// — over what is stored, bringing back one the user removed. The seed
@@ -805,7 +906,7 @@ impl SettingsDb {
     }
 }
 
-/// The set a language's unit rules reset under, as `<set>/<language>`.
+/// The set a language's unit rules are reviewed and reset under, as `<set>/<language>`.
 pub const UNIT_RULES_SEED_SET: &str = "unit_language_rules";
 
 /// What [`SettingsDb::seed_default_ingest_declarations`] did.
@@ -816,6 +917,54 @@ pub struct IngestSeedReport {
     /// `<set>/<key>` of every row kept as the user's edit although this release ships a
     /// different body. A host must say so: the edit may be holding back a fix.
     pub edited_kept: Vec<String>,
+}
+
+/// One shipped language's declaration as a review shows it, in the shape the
+/// seed writes it: a setting the seed does not write reads as `null`.
+fn shipped_review_body(declared: &SeedDeclaration) -> Result<Json, SettingsError> {
+    let rules = &declared.rules;
+    let kinds = rules
+        .iter()
+        .map(|(kind, class)| (kind.to_owned(), Json::from(class.as_str())))
+        .collect();
+    let above_file = declared.container.as_ref().map_or(
+        Json::Null,
+        |c| serde_json::json!({ "kind": c.kind.as_str(), "scope": c.scope.as_str() }),
+    );
+    let calls: Vec<&str> = rules.call_hierarchy_kinds().collect();
+    let calls = if calls.is_empty() {
+        Json::Null
+    } else {
+        serde_json::to_value(&calls)?
+    };
+    let re_exports = match rules.re_exports() {
+        Some(rule) => serde_json::to_value(rule)?,
+        None => Json::Null,
+    };
+    Ok(review_body(
+        kinds,
+        Json::Bool(declared.requires_server),
+        above_file,
+        calls,
+        re_exports,
+    ))
+}
+
+/// The one shape both sides of a unit-rules difference take, so they compare key by key.
+fn review_body(
+    kinds: serde_json::Map<String, Json>,
+    requires_server: Json,
+    above_file: Json,
+    call_hierarchy: Json,
+    re_exports: Json,
+) -> Json {
+    serde_json::json!({
+        "kinds": kinds,
+        "requires_server": requires_server,
+        "above_file": above_file,
+        "call_hierarchy": call_hierarchy,
+        "re_exports": re_exports,
+    })
 }
 
 /// A declared container column, or SQL `NULL` for a language that forms none.

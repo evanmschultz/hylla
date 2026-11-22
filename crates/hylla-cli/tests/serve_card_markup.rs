@@ -1,7 +1,7 @@
 //! Integration test: an agent reading a card through the real `hylla` binary
-//! sees a marked copy on the person's comment as a copy, and of which file
-//! (DL-585 items 1-2). The wire is the claim: a unit test on `AttachmentDto`
-//! would pass with the field dropped on the way out.
+//! sees a marked copy on the person's comment as a copy, and of which file.
+//! The wire is the claim: a unit test on `AttachmentDto` would pass with the field
+//! dropped on the way out.
 
 use std::io::Write;
 use std::process::Stdio;
