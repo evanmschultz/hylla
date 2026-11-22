@@ -1,0 +1,281 @@
+//! Pure admission and expansion of a launch declaration. No process or store access.
+
+use thiserror::Error;
+
+const VALUE_LIMIT: usize = 65_536;
+const TOTAL_LIMIT: usize = 262_144;
+const WRAPPER: [&str; 4] = [
+    "/bin/sh",
+    "-c",
+    "if ! (set -o pipefail) 2>/dev/null; then printf '%s\\n' 'launcher requires pipefail' >&2; exit 1; fi\nset -e\nset -o pipefail\nhylla_setup() { eval \"$1\"; }\nhylla_setup \"$1\"\nshift\nexec \"$@\"",
+    "hylla-launch",
+];
+
+#[derive(Clone, Copy)]
+pub enum Part<'a> {
+    Text(&'a str),
+    Slot(&'a str),
+}
+
+pub type Argument<'a> = &'a [Part<'a>];
+
+pub struct Component<'a> {
+    pub optional: bool,
+    pub words: &'a [Argument<'a>],
+}
+
+pub struct Template<'a> {
+    pub before: &'a str,
+    pub components: &'a [Component<'a>],
+}
+
+macro_rules! slots {
+    ($($field:ident => $name:literal),+ $(,)?) => {
+        #[derive(Default)]
+        pub struct Values<'a> {
+            $(pub $field: Option<&'a str>,)+
+        }
+
+        impl<'a> Values<'a> {
+            fn get(&self, name: &str) -> Option<&'a str> {
+                match name {
+                    $($name => self.$field,)+
+                    _ => None,
+                }
+            }
+
+            fn validate(&self) -> Result<(), ArgumentError> {
+                $(if let Some(s) = self.$field {
+                    let at = Location::Value($name);
+                    if s.len() > VALUE_LIMIT {
+                        return Err(at.error(Failure::ValueSize));
+                    }
+                    check_text(s, at)?;
+                })+
+                Ok(())
+            }
+        }
+
+        const NAMES: &[&str] = &[$($name),+];
+        const MARKERS: &[&str] = &[$(concat!("{", $name, "}")),+];
+    };
+}
+
+slots! {
+    agent_name => "agent_name", short_id => "short_id", agent_type => "type",
+    start_folder => "start_folder", working_folder => "working_folder", model => "model",
+    settings_file => "settings_file", board_connection_file => "board_connection_file",
+    first_prompt => "first_prompt",
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Location {
+    Before,
+    Argument(usize, usize),
+    Part(usize, usize, usize),
+    Value(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Program,
+    Nul,
+    SetupText,
+    UnknownSlot,
+    Missing,
+    PromptPosition,
+    ValueSize,
+    TotalSize,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("launcher arguments: {failure:?} at {location:?}")]
+pub struct ArgumentError {
+    pub location: Location,
+    pub failure: Failure,
+}
+
+impl Location {
+    fn error(self, failure: Failure) -> ArgumentError {
+        ArgumentError {
+            location: self,
+            failure,
+        }
+    }
+}
+
+fn check_text(text: &str, at: Location) -> Result<(), ArgumentError> {
+    if text.contains('\0') {
+        return Err(at.error(Failure::Nul));
+    }
+    Ok(())
+}
+
+fn charge(total: &mut usize, bytes: usize, at: Location) -> Result<(), ArgumentError> {
+    if bytes > TOTAL_LIMIT - *total {
+        return Err(at.error(Failure::TotalSize));
+    }
+    *total += bytes;
+    Ok(())
+}
+
+fn leading_literal_bytes<'a>(word: Argument<'a>) -> impl Iterator<Item = u8> + 'a {
+    word.iter()
+        .map_while(|part| match part {
+            Part::Text(text) => Some(text.bytes()),
+            Part::Slot(_) => None,
+        })
+        .flatten()
+}
+
+fn literal_separator(word: Argument<'_>) -> bool {
+    word.iter().all(|part| matches!(part, Part::Text(_)))
+        && leading_literal_bytes(word).eq(b"--".iter().copied())
+}
+
+fn needs_separator(word: Argument<'_>) -> bool {
+    if !word
+        .iter()
+        .any(|part| matches!(part, Part::Slot("first_prompt")))
+    {
+        return false;
+    }
+    let mut bytes = leading_literal_bytes(word);
+    if bytes.next() != Some(b'-')
+        || bytes.next() != Some(b'-')
+        || !bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    bytes.find(|b| !b.is_ascii_alphanumeric() && *b != b'-') != Some(b'=')
+}
+
+impl Template<'_> {
+    fn fixed_size(&self) -> Result<usize, ArgumentError> {
+        let mut total = WRAPPER.iter().map(|s| s.len() + 1).sum();
+        charge(&mut total, self.before.len() + 1, Location::Before)?;
+        Ok(total)
+    }
+
+    /// Checks every declaration, even one that a particular fill would omit.
+    pub fn validate(&self) -> Result<(), ArgumentError> {
+        check_text(self.before, Location::Before)?;
+        if self.before.contains('\r') || MARKERS.iter().any(|m| self.before.contains(*m)) {
+            return Err(Location::Before.error(Failure::SetupText));
+        }
+        let program = self
+            .components
+            .first()
+            .filter(|c| !c.optional)
+            .and_then(|c| c.words.first())
+            .copied();
+        if !program.is_some_and(|word| {
+            word.iter().all(|part| matches!(part, Part::Text(_)))
+                && leading_literal_bytes(word)
+                    .next()
+                    .is_some_and(|b| b != b'-')
+        }) {
+            return Err(Location::Argument(0, 0).error(Failure::Program));
+        }
+
+        let mut minimum = self.fixed_size()?;
+        let mut dependencies = Vec::new();
+        let mut required = 0u16;
+        for (c, component) in self.components.iter().enumerate() {
+            let mut mask = 0u16;
+            for (w, word) in component.words.iter().enumerate() {
+                for (p, part) in word.iter().enumerate() {
+                    let at = Location::Part(c, w, p);
+                    match part {
+                        Part::Text(s) => check_text(s, at)?,
+                        Part::Slot(name) => {
+                            let bit = NAMES
+                                .iter()
+                                .position(|n| n == name)
+                                .ok_or_else(|| at.error(Failure::UnknownSlot))?;
+                            mask |= 1 << bit;
+                        }
+                    }
+                }
+            }
+            dependencies.push(mask);
+            if !component.optional {
+                required |= mask;
+            }
+        }
+
+        let mut guards = Vec::new();
+        for (c, (component, mask)) in self.components.iter().zip(dependencies).enumerate() {
+            // Every successful fill has all mandatory slots. A surviving component
+            // also has every one of its own slots, including slots in later words.
+            let present = required | mask;
+            for (w, word) in component.words.iter().enumerate() {
+                let at = Location::Argument(c, w);
+                let guard_survives = |needed: &u16| *needed & !present == 0;
+                if needs_separator(word) && !guards.iter().any(guard_survives) {
+                    return Err(at.error(Failure::PromptPosition));
+                }
+                if literal_separator(word) && !guards.contains(&mask) {
+                    guards.push(mask);
+                }
+                if mask & required == mask {
+                    charge(&mut minimum, 1, at)?;
+                    for part in *word {
+                        if let Part::Text(s) = part {
+                            charge(&mut minimum, s.len(), at)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the entire argument vector, including the shell's `argv[0]`.
+    pub fn argv(&self, values: &Values<'_>) -> Result<Vec<String>, ArgumentError> {
+        self.validate()?;
+        values.validate()?;
+        let mut total = self.fixed_size()?;
+        let mut out: Vec<_> = WRAPPER
+            .into_iter()
+            .chain([self.before])
+            .map(str::to_owned)
+            .collect();
+        let mut separated = false;
+        'component: for (c, component) in self.components.iter().enumerate() {
+            for (w, word) in component.words.iter().enumerate() {
+                for (p, part) in word.iter().enumerate() {
+                    if let Part::Slot(name) = part
+                        && values.get(name).is_none()
+                    {
+                        if component.optional {
+                            continue 'component;
+                        }
+                        return Err(Location::Part(c, w, p).error(Failure::Missing));
+                    }
+                }
+            }
+            for (w, word) in component.words.iter().enumerate() {
+                let at = Location::Argument(c, w);
+                if !separated && needs_separator(word) {
+                    return Err(at.error(Failure::PromptPosition));
+                }
+                charge(&mut total, 1, at)?;
+                let mut arg = String::new();
+                for part in *word {
+                    let text = match part {
+                        Part::Text(s) => *s,
+                        Part::Slot(name) => {
+                            values.get(name).ok_or_else(|| at.error(Failure::Missing))?
+                        }
+                    };
+                    charge(&mut total, text.len(), at)?;
+                    arg.push_str(text);
+                }
+                out.push(arg);
+                separated |= literal_separator(word);
+            }
+        }
+        Ok(out)
+    }
+}
