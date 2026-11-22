@@ -1978,7 +1978,9 @@ fn completion(
 
 /// `end` and its held reason once a logged run's child record is known: a run whose start or reap
 /// record was not persisted is never released, since the log does not account for its child.
-/// Every other end stands.
+/// A cancel that won over such a run keeps `child-unlogged` as its held reason, so the record
+/// reads `cancelled; child-unlogged` and the group's proof alone does not free it. Every other end
+/// stands.
 fn unlogged_end(
     end: Final,
     held: Option<&'static str>,
@@ -1987,6 +1989,9 @@ fn unlogged_end(
     match end {
         Final::Released(code) if unlogged => {
             (Final::ExitHeld(code, CHILD_UNLOGGED), Some(CHILD_UNLOGGED))
+        }
+        Final::Cancelled(code) if unlogged && held.is_none() => {
+            (Final::Cancelled(code), Some(CHILD_UNLOGGED))
         }
         end => (end, held),
     }
