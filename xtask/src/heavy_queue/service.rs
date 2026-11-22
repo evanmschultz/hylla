@@ -72,6 +72,11 @@
 //! read, so a read stuck in the kernel (a stalled mount) still stops all admission and the
 //! scheduler's join at shutdown.
 //!
+//! A grant can be withdrawn while a run waits too (its session reassigned), so the same read first
+//! asks the [`GrantCheck`] whether the submitting principal's grant still holds. A refusal ends
+//! the run as a failed recheck does, with a fixed reason; only the audit keeps the check's own.
+//! A principal with no grant is not asked about.
+//!
 //! Each admitted run gets its own folders under `state_dir` ([`RunHome`]): its `CARGO_HOME`, its
 //! `HOME` and its `TMPDIR`, named in the run's environment by the submit check. They are made
 //! fresh once the run's slot claim is recorded, so they live with that claim: they go when the
@@ -107,7 +112,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::config::Config;
-use super::identity::{Credential, Issuer, Principal};
+use super::identity::{Credential, GrantCheck, Issuer, Principal};
 use super::outbox::{
     ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
 };
@@ -179,6 +184,9 @@ const NUMBERING_DENIED: &str =
 /// The denial of a credential the issuer refused; the `identity-refused` audit line keeps the
 /// issuer's reason.
 const CREDENTIAL_REFUSED: &str = "credential refused";
+/// What follows [`DISPATCH_REFUSED`] in the end reason of a queued run whose grant the grant check
+/// refused; the `dispatch-refused` audit line keeps the check's reason.
+const GRANT_NOT_HELD: &str = "the session's grant for this run no longer holds";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;
@@ -314,6 +322,8 @@ pub struct Parts {
     pub facts: Arc<dyn FactsReader>,
     /// Says which session and holder each request's credential was issued to.
     pub issuer: Arc<dyn Issuer>,
+    /// Says whether a queued run's grant still holds when the run is about to start.
+    pub grant_check: Arc<dyn GrantCheck>,
     /// The only peer uid served; `None` serves the service's own effective uid.
     pub peer_uid: Option<u32>,
     /// How often a waiting client hears why its run has not ended; normally
@@ -532,6 +542,7 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
         slots,
         facts,
         issuer,
+        grant_check,
         peer_uid,
         status_every,
     } = parts;
@@ -611,6 +622,7 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
         slots,
         facts,
         issuer,
+        grant_check,
         peer_uid: peer_uid.unwrap_or_else(effective_uid),
         status_every,
         starting: Mutex::new(None),
@@ -919,6 +931,7 @@ struct Shared {
     slots: Arc<dyn Slots>,
     facts: Arc<dyn FactsReader>,
     issuer: Arc<dyn Issuer>,
+    grant_check: Arc<dyn GrantCheck>,
     peer_uid: u32,
     status_every: Duration,
     /// The run the scheduler is admitting or handing to the runner, and what its completion saw
@@ -948,8 +961,8 @@ struct Inner {
     /// hold is audited too.
     take_failed_cause: Option<String>,
     /// Bumped on every change to `queue` or `admitted`, so a head read with the lock let go is
-    /// known stale when the lock comes back. No run carries an owner or assignment generation yet;
-    /// the requester bridge will bring one, and each change of it must bump this too.
+    /// known stale when the lock comes back. A queued run's grant is not tracked here: the head
+    /// read asks the grant check instead.
     generation: u64,
     /// Runs whose end the store could not record. Each client still hears its end, with the held
     /// capacity text while the run's record keeps its claim, and the run's meta, still live, comes
@@ -1016,10 +1029,12 @@ impl Inner {
     }
 }
 
-/// A queued run's request, kept for its dispatch recheck, and what its submit check admitted.
+/// A queued run's request and the principal that submitted it, kept for its dispatch recheck,
+/// and what its submit check admitted.
 #[derive(Clone, PartialEq, Eq)]
 struct Queued {
     request: Request,
+    principal: Principal,
     admitted: Admitted,
 }
 
@@ -1373,6 +1388,7 @@ impl Shared {
             id,
             Queued {
                 request: request.clone(),
+                principal: principal.clone(),
                 admitted,
             },
         );
@@ -1481,9 +1497,12 @@ impl Shared {
                 Head::Next => continue,
             };
             drop(inner);
-            let facts = self.read_facts(&read.queued.request);
+            // A refused grant needs no facts read.
+            let checked = self
+                .check_grant(&read.queued.principal)
+                .and_then(|()| self.read_facts(&read.queued.request).map_err(Denied::new));
             inner = self.lock();
-            match self.try_admit(&mut inner, read, facts) {
+            match self.try_admit(&mut inner, read, checked) {
                 Admission::Start(start) => return (inner, Some(*start)),
                 Admission::Idle => {
                     self.unmark_start();
@@ -1536,19 +1555,20 @@ impl Shared {
         }
     }
 
-    /// One try at the head, with the facts `read` was taken for: admitting is recorded before the
-    /// slot is taken, the slot and its lock line after, then spawning. A read the queue changed
-    /// under is stale and starts nothing, writes nothing and audits nothing, so the caller reads
-    /// again for the head as it is now. A failed write, a refused take or a take that may have
-    /// left a lock ends the head's admission at once, so a failure is audited once and never
-    /// blocks the runs behind it. A take that failed for a cause outside the run and left nothing
-    /// holds the head with that reason instead, so one lasting cause ends no run. A claim the run
-    /// may hold is kept: never freed here, so no lock is released twice or left unaccounted for.
+    /// One try at the head, with what the head read found (its grant check, then its facts):
+    /// admitting is recorded before the slot is taken, the slot and its lock line after, then
+    /// spawning. A read the queue changed under is stale and starts nothing, writes nothing and
+    /// audits nothing, so the caller reads again for the head as it is now. A failed write, a
+    /// refused take or a take that may have left a lock ends the head's admission at once, so a
+    /// failure is audited once and never blocks the runs behind it. A take that failed for a cause
+    /// outside the run and left nothing holds the head with that reason instead, so one lasting
+    /// cause ends no run. A claim the run may hold is kept: never freed here, so no lock is
+    /// released twice or left unaccounted for.
     fn try_admit(
         self: &Arc<Self>,
         inner: &mut Inner,
         read: HeadRead,
-        facts: std::result::Result<Facts, String>,
+        checked: std::result::Result<Facts, Denied>,
     ) -> Admission {
         let HeadRead {
             id,
@@ -1575,7 +1595,7 @@ impl Shared {
             return Admission::Idle;
         }
         // Before the admitting write and the take, so a refused run holds no claim.
-        if let Err(Denied { reason, detail }) = self.recheck(&queued, facts) {
+        if let Err(Denied { reason, detail }) = self.recheck(&queued, checked) {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
@@ -1704,6 +1724,26 @@ impl Shared {
         Admission::Start(Box::new((run, done)))
     }
 
+    /// Asks the grant check whether `principal`'s grant still holds, with a panic turned into a
+    /// refusal. A principal with no grant is not asked about. The run's end reason is a fixed
+    /// text; only the audit detail keeps the check's own reason. The scheduler calls it with the
+    /// service's lock let go.
+    fn check_grant(&self, principal: &Principal) -> std::result::Result<(), Denied> {
+        let Some(grant) = &principal.grant else {
+            return Ok(());
+        };
+        let holds = || self.grant_check.holds(&principal.session_id, grant);
+        let detail = match panic::catch_unwind(AssertUnwindSafe(holds)) {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(refused)) => refused.0,
+            Err(_) => "the grant check panicked".to_string(),
+        };
+        Err(Denied {
+            reason: format!("{DISPATCH_REFUSED}: {GRANT_NOT_HELD}"),
+            detail: Some(detail),
+        })
+    }
+
     /// Reads a queued run's facts again, with a panic turned into the run's refusal reason. The
     /// scheduler calls it with the service's lock let go.
     fn read_facts(&self, request: &Request) -> std::result::Result<Facts, String> {
@@ -1712,15 +1752,15 @@ impl Shared {
     }
 
     /// Reruns the queued run's submit check on the facts read again. Why the run may not start, if
-    /// the check now fails, the read panicked, or the start or the jobs cap the check gives differ
-    /// from what the submit admitted. Only the reason reaches the run's end; the detail stays in
-    /// the audit log.
+    /// its grant was refused, the check now fails, the read panicked, or the start or the jobs cap
+    /// the check gives differ from what the submit admitted. Only the reason reaches the run's
+    /// end; the detail stays in the audit log.
     fn recheck(
         &self,
         queued: &Queued,
-        read: std::result::Result<Facts, String>,
+        checked: std::result::Result<Facts, Denied>,
     ) -> std::result::Result<(), Denied> {
-        let facts = read.map_err(Denied::new)?;
+        let facts = checked?;
         let now = match request::check(&self.config, &queued.request, &facts) {
             Ok(now) => now,
             Err(denied) => {
@@ -3216,6 +3256,10 @@ mod upgrade_tests;
 // harness.
 #[cfg(test)]
 mod stop_tests;
+
+// A queued run's grant asked about just before its start, over the admission tests' harness.
+#[cfg(test)]
+mod grant_tests;
 
 #[cfg(test)]
 mod tests {

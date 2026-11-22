@@ -107,7 +107,7 @@ use super::facts::GitFactsReader;
 use super::fixture_runner::{
     self, ChildLog, ChildReap, ChildStart, FixtureJob, FixtureRunner, Layout,
 };
-use super::identity::{Credential, Issuer, Principal, Refused};
+use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
 use super::lock_slots::LockSlots;
 use super::protocol::{self, Client, Op, Reply, exit};
 use super::request::own_build_folder;
@@ -451,12 +451,23 @@ impl Issuer for DemoIssuer {
             Ok(Principal {
                 session_id: SESSION.into(),
                 holder: HOLDER.into(),
+                grant: None,
             })
         } else {
             Err(Refused(
                 "serve-fixture's issuer accepts only the one credential it minted".into(),
             ))
         }
+    }
+}
+
+/// The grant check of one demo. Its issuer binds no grant, so the service never asks it; a grant
+/// it is asked about anyway is refused.
+struct NoDemoGrants;
+
+impl GrantCheck for NoDemoGrants {
+    fn holds(&self, _session_id: &str, _grant: &GrantRef) -> Result<(), Refused> {
+        Err(Refused("serve-fixture's issuer binds no grant".into()))
     }
 }
 
@@ -806,6 +817,7 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
         slots: Arc::clone(&slots) as Arc<dyn Slots>,
         facts: Arc::new(facts),
         issuer: Arc::new(issuer),
+        grant_check: Arc::new(NoDemoGrants),
         peer_uid: None,
         status_every: protocol::STATUS_EVERY,
     });
@@ -1570,6 +1582,7 @@ mod tests {
             Principal {
                 session_id: SESSION.into(),
                 holder: HOLDER.into(),
+                grant: None,
             }
         );
         let (_, other) = DemoIssuer::mint().unwrap();

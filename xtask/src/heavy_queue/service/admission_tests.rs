@@ -25,6 +25,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::heavy_queue::facts::GitFactsReader;
 use crate::heavy_queue::identity::testing::TestIssuer;
+use crate::heavy_queue::identity::{GrantRef, Refused};
 use crate::heavy_queue::outbox::NOTICES_DIR;
 use crate::heavy_queue::protocol::{CAPACITY_HELD, Client};
 use crate::heavy_queue::request::{
@@ -346,6 +347,16 @@ impl FactsReader for LaneFacts {
     }
 }
 
+/// The harness's grant check unless a test gives its own. [`TestIssuer::issue`] binds no grant,
+/// so the service never asks it; a grant it is asked about anyway is refused.
+struct NoGrants;
+
+impl GrantCheck for NoGrants {
+    fn holds(&self, _session_id: &str, _grant: &GrantRef) -> std::result::Result<(), Refused> {
+        Err(Refused("the harness binds no grant".into()))
+    }
+}
+
 // Fields drop in order: the service stops before its temporary folder goes.
 pub(super) struct Harness {
     pub(super) service: Option<Service>,
@@ -359,6 +370,8 @@ pub(super) struct Harness {
     /// The facts reader the service uses in place of [`LaneFacts`], when a test gives its own.
     other_facts: Option<Arc<dyn FactsReader>>,
     issuer: Arc<TestIssuer>,
+    /// The grant check the service asks, [`NoGrants`] unless a test gives its own.
+    grant_check: Arc<dyn GrantCheck>,
     pub(super) creds: BTreeMap<String, Credential>,
     /// The jobs cap every lane's facts read, 6 until a test changes it.
     pub(super) jobs: Arc<Mutex<u32>>,
@@ -401,6 +414,26 @@ impl Harness {
         let mut h = Self::unstarted(holders);
         h.other_facts = Some(facts(&h.root, &h.config));
         h.status_every = STATUS_SHORT;
+        h.serve();
+        h
+    }
+
+    /// Starts the service with `check` as its grant check, each holder's credential bound to the
+    /// grant `grants` gives for it, or to none where it gives none.
+    pub(super) fn start_with_grants(
+        holders: &[&str],
+        check: Arc<dyn GrantCheck>,
+        grants: impl Fn(&str) -> Option<GrantRef>,
+    ) -> Self {
+        let mut h = Self::unstarted(holders);
+        h.grant_check = check;
+        for holder in holders {
+            if let Some(grant) = grants(holder) {
+                let session = format!("{holder}-requester");
+                let credential = h.issuer.issue_granted(&session, holder, grant).unwrap();
+                h.creds.insert(holder.to_string(), credential);
+            }
+        }
         h.serve();
         h
     }
@@ -453,6 +486,7 @@ impl Harness {
             other_slots: None,
             other_facts: None,
             issuer,
+            grant_check: Arc::new(NoGrants),
             creds,
             jobs: Arc::new(Mutex::new(6)),
             lang: Arc::new(Mutex::new("C".into())),
@@ -485,6 +519,7 @@ impl Harness {
                 }) as Arc<dyn FactsReader>
             }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
+            grant_check: Arc::clone(&self.grant_check),
             peer_uid: None,
             status_every: self.status_every,
         }

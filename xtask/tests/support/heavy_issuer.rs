@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::sync::Mutex;
 
-use xtask::heavy_queue::identity::{Credential, Issuer, Principal, Refused};
+use xtask::heavy_queue::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
 
 /// Issues random opaque credentials, keeps them in memory, and refuses one it never issued or has
 /// revoked.
@@ -33,6 +33,7 @@ impl TestIssuer {
         let principal = Principal {
             session_id: session_id.to_string(),
             holder: holder.to_string(),
+            grant: None,
         };
         self.table.lock().unwrap_or_else(|e| e.into_inner()).insert(
             token.clone(),
@@ -65,5 +66,15 @@ impl Issuer for TestIssuer {
             Some(issued) if issued.revoked => Err(Refused("it is revoked".into())),
             Some(issued) => Ok(issued.principal.clone()),
         }
+    }
+}
+
+/// The grant check for these tests. [`TestIssuer`] binds no grant, so the service never asks it;
+/// a grant it is asked about anyway is refused.
+pub struct NoGrants;
+
+impl GrantCheck for NoGrants {
+    fn holds(&self, _session_id: &str, _grant: &GrantRef) -> Result<(), Refused> {
+        Err(Refused("the test issuer binds no grant".into()))
     }
 }

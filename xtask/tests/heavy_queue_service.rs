@@ -32,7 +32,7 @@ use xtask::heavy_queue::store::{self, RunId, State};
 
 #[path = "support/heavy_issuer.rs"]
 mod heavy_issuer;
-use heavy_issuer::TestIssuer;
+use heavy_issuer::{NoGrants, TestIssuer};
 
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -397,6 +397,7 @@ impl Harness {
             slots: Arc::clone(&self.slots) as Arc<dyn Slots>,
             facts: Arc::new(FakeFacts { main, worktrees }),
             issuer: Arc::clone(&self.issuer) as Arc<dyn Issuer>,
+            grant_check: Arc::new(NoGrants),
             peer_uid: self.peer_uid,
             status_every: self.status_every,
         }

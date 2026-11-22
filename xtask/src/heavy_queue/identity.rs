@@ -8,6 +8,10 @@
 //! issuer, outside the shipping library. The one issuer the library holds is private to
 //! `heavy serve-fixture` (`demo`): it accepts only the one credential it minted in memory for its
 //! own in-process requester, and its service has no socket, so no other process can present it.
+//!
+//! A credential may be bound to a grant ([`GrantRef`]): the assignment, its generation and the
+//! declared job the session was given. A grant can be withdrawn after a run is queued, so the
+//! service asks a [`GrantCheck`] just before the run would start.
 
 use std::fmt;
 
@@ -38,11 +42,27 @@ impl fmt::Debug for Credential {
     }
 }
 
-/// The session a credential was issued to, and the holder that session is assigned.
+/// What a credential was granted for: one assignment of one session, at one generation, for one
+/// declared job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantRef {
+    pub assignment_id: String,
+    pub assignee: String,
+    /// Changes only when the assignment is given to another session.
+    pub generation: u64,
+    /// The declared job's name.
+    pub job: String,
+}
+
+/// The session a credential was issued to, the holder that session is assigned, and the grant
+/// the credential was bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
     pub session_id: String,
     pub holder: String,
+    /// `None` when the issuer bound no grant; only the in-process fixture issuer and tests do
+    /// that, and the service then asks no [`GrantCheck`].
+    pub grant: Option<GrantRef>,
 }
 
 /// Why an issuer did not accept a credential.
@@ -62,6 +82,13 @@ pub trait Issuer: Send + Sync {
     fn verify(&self, credential: &Credential) -> Result<Principal, Refused>;
 }
 
+/// Says whether a grant still holds now for the session it was issued to. The service asks it
+/// with its lock let go, just before a queued run would take a slot. It must return in bounded
+/// time: a check that hangs stops all admission and the scheduler's join at shutdown.
+pub trait GrantCheck: Send + Sync {
+    fn holds(&self, session_id: &str, grant: &GrantRef) -> Result<(), Refused>;
+}
+
 /// An issuer for this crate's own tests: random opaque credentials kept in memory; one it never
 /// issued or has revoked is refused. It exists only in test builds.
 #[cfg(test)]
@@ -70,7 +97,7 @@ pub(crate) mod testing {
     use std::io;
     use std::sync::Mutex;
 
-    use super::{Credential, Issuer, Principal, Refused};
+    use super::{Credential, GrantRef, Issuer, Principal, Refused};
     use crate::heavy_queue::store::random_hex;
 
     #[derive(Default)]
@@ -88,12 +115,32 @@ pub(crate) mod testing {
             Self::default()
         }
 
-        /// A new credential for `session_id`, assigned `holder`.
+        /// A new credential for `session_id`, assigned `holder`, bound to no grant.
         pub(crate) fn issue(&self, session_id: &str, holder: &str) -> io::Result<Credential> {
+            self.issue_for(session_id, holder, None)
+        }
+
+        /// A new credential for `session_id`, assigned `holder`, bound to `grant`.
+        pub(crate) fn issue_granted(
+            &self,
+            session_id: &str,
+            holder: &str,
+            grant: GrantRef,
+        ) -> io::Result<Credential> {
+            self.issue_for(session_id, holder, Some(grant))
+        }
+
+        fn issue_for(
+            &self,
+            session_id: &str,
+            holder: &str,
+            grant: Option<GrantRef>,
+        ) -> io::Result<Credential> {
             let token = random_hex(32)?;
             let principal = Principal {
                 session_id: session_id.to_string(),
                 holder: holder.to_string(),
+                grant,
             };
             self.table.lock().unwrap_or_else(|e| e.into_inner()).insert(
                 token.clone(),
@@ -144,6 +191,7 @@ mod tests {
             Principal {
                 session_id: "s1".into(),
                 holder: "ada".into(),
+                grant: None,
             }
         );
     }

@@ -67,7 +67,7 @@ use xtask::heavy_run::{self, HOLDER_FILE};
 #[path = "support/heavy_issuer.rs"]
 #[allow(dead_code)]
 mod heavy_issuer;
-use heavy_issuer::TestIssuer;
+use heavy_issuer::{NoGrants, TestIssuer};
 
 /// What a submit names; the fixture runner runs its own job whatever the request says.
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
@@ -554,6 +554,7 @@ impl Fixture {
             slots: Arc::clone(&slots) as Arc<dyn Slots>,
             facts: Arc::new(LaneFacts { main, worktrees }),
             issuer: Arc::clone(&issuer) as Arc<dyn Issuer>,
+            grant_check: Arc::new(NoGrants),
             peer_uid: None,
             status_every: protocol::STATUS_EVERY,
         })
