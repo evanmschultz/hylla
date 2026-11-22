@@ -553,6 +553,13 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     for row in &routes.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    let agent_types = settings
+        .seed_default_agent_types()
+        .await
+        .context("seed the shipped agent types")?;
+    for row in &agent_types.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
     settings
