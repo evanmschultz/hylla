@@ -1,13 +1,31 @@
 #!/bin/bash
 # Installs a new stable Hylla on this Mac: waits for the person to quit the running app, backs up
 # its data, swaps in the new app and command-line program, and reopens Hylla in the background.
+# After a passed swap it offers to remove older ways back, so that exactly one is kept.
 #
 #   scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>
+#   scripts/stable-install.sh --clean-only [--offer-unmarked]
+#
+# --clean-only does no install step at all (no quit, no backup, no swap): it only runs the
+# clean-up below. --offer-unmarked is valid only with --clean-only: it also offers older folders
+# that carry no marker, as their own list under their own typed yes.
+#
+# HYLLA_STABLE_BACKUPS_DIR names the backups folder. Unset or empty means $HOME/HyllaBackups. When
+# set it must be an absolute path to an existing real folder that is not a link; anything else is
+# refused before any step.
+#
+# Exit codes: 0 done; 2 nothing done (bad input, backups folder or install id); 3 the app did not
+# quit or came back; 4 backup failed, or a check of it could not be trusted, old app reopened; 5 the old app could not be kept; 6 the
+# swap failed; 7 another install or clean-up holds the lock (in an install: seen before the wait,
+# or after the quit, when this run changes nothing and does not reopen the app); 8 clean-up only: a removal failed part way; 9 clean-up
+# only: a check refused and nothing was removed; 64 usage. In an install the
+# clean-up never changes the exit code: the install counts as done.
 #
 # SAFETY RULES THIS SCRIPT KEEPS:
 #   - It never signals any process. Only the person quits the app; the session daemon is never
 #     touched. An unknown process state reads as "still running".
-#   - Nothing is swapped before every database is backed up and passes an integrity check.
+#   - Nothing is swapped before every database is backed up and its copy passes an integrity
+#     check and, when it has the text index `nodes_fts`, that index's own check.
 #   - On any failure before the swap it changes nothing and reopens the old app.
 #   - The backup never copies a per-launch secret or a dead handle: the control token and the
 #     sockets are left out. It does copy `remote-link.json` (the key the paired phones use),
@@ -15,28 +33,110 @@
 #     the person alone.
 #   - The old app and program are kept beside the backup, so the swap can be undone by hand.
 #
+# ONE WAY BACK. Each install makes one random install id and two folders that share one stamp:
+# stable-<stamp> (the checked database copies) and prev-<stamp> (the old app and program). When
+# it makes each folder it writes a marker into it: format, kind, stamp, install id, the partner
+# folder's name, for the backup the database copies it makes, and for the old app the sizes of
+# the app's program and of the old command-line program as they were just before the move. A separate completion file is
+# renamed into place only when the folder's work passed: for the backup after every copy passed
+# its check, for the old app after the new app and the new program are both in place. Two
+# complete folders whose markers name each other with one install id are a pair; a shared stamp
+# alone is not. The clean-up keeps one pair (this install's, or in --clean-only the newest),
+# checks it again (every database copy passes its integrity check and, when it has the text index
+# `nodes_fts`, that index's own check; the old app and the old program
+# are there, not empty, executable and of the recorded sizes; neither is ever run), lists
+# everything in the backups folder with its size, and removes older
+# complete pairs, and older folders of its own that an install began and never finished (a valid
+# marker and no completion file; each such line says incomplete, and says that the folder may
+# still hold an old app or database copies: an install that failed at the swap leaves the old app
+# in such a folder), only when the person types
+# exactly "yes" on a terminal. Just before removing it
+# checks every listed object again and removes nothing if anything differs. Folders without a
+# marker are offered only with --clean-only --offer-unmarked, under their own yes.
+# A complete folder whose partner is not a complete folder of the same install is no way back by
+# itself: older than the kept pair it is offered in the same list, and its line says no partner.
+# Nothing else is ever removed: not a link, not a folder with a bad or partial marker, not a
+# folder that is not older than the kept pair (an unfinished one may be an install still at
+# work), not anything else in the backups folder.
+#
 # KNOWN LIMITS: other `hylla` programs (the session daemon, `hylla serve`) keep running the old
 # code through the swap. A write they make after a database's copy is not in the backup. A
 # `storage.db_path` setting that moves a database out of the data folder is not followed.
+#   - The marker is a provenance convention inside a folder we trust; it does not protect against
+#     deliberate forgery by the same user.
+#   - A same-user process that ignores the lock can still swap a folder between the last check and
+#     its removal.
+#   - "Unchanged since the list" means: the same entries, each with the same type, size, inode and
+#     times of change. It does not compare the bytes of the files.
+#   - The text index check covers `nodes_fts` only. A copy without it (another board format, or
+#     not a board) is not checked: the install's log says so for each copy, and the clean-up says
+#     so on the line under the kept pair. The vector index is not checked. The check trusts the
+#     sqlite3 first on PATH to compare the index with its rows; this script does not prove that
+#     of it (its tests do, for the sqlite3 they run with). Its cost on a large board is not measured.
+#   - The lock is a folder. A run that is killed leaves it behind, and the next run refuses and
+#     names the one command that clears it. The script never clears a lock it did not make.
 set -uo pipefail
 
-if test "$#" -ne 3; then
-  echo "usage: $0 <new Hylla.app> <new hylla program> <log file>" >&2
-  exit 64
-fi
-NEW_APP="$1"
-NEW_CLI="$2"
-LOG="$3"
+INSTALL_SCRIPTS="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 2
+. "$INSTALL_SCRIPTS/stable-release-receipt.sh" || exit 2
+
+# Decode the caller's receipt as data, never as shell assignments. Print only validated words.
+receipt_parts() {
+  /usr/bin/perl -MJSON::PP -e '
+    local $/; my $j=decode_json(<>); ref($j) eq "HASH" && keys(%$j)==6 or die "invalid release receipt fields\n";
+    $j->{format} == 1 && $j->{source_commit} =~ /\A[0-9a-f]{40}\z/ && $j->{ios_build_number} =~ /\A[0-9]+\z/ or die "invalid release receipt header\n";
+    for (qw(hylla_sha256 mac_program_sha256 mac_bundle_sha256)) { defined $j->{$_} && $j->{$_} =~ /\A[0-9a-f]{64}\z/ or die "invalid release digest\n"; }
+    print join(" ", @$j{qw(source_commit ios_build_number hylla_sha256 mac_program_sha256 mac_bundle_sha256)}), "\n";
+  ' < "$1"
+}
+
+verify_incoming() {
+  local received actual source ios cli_sha mac_sha bundle_sha
+  received=$(receipt_parts "$1") || return 1
+  read -r source ios cli_sha mac_sha bundle_sha <<< "$received"
+  actual=$(release_receipt "$source" "$2" "$3" "$ios" | receipt_parts /dev/stdin) || return 1
+  test "$received" = "$actual" || { printf '%s\n' 'release artifacts do not match receipt' >&2; return 1; }
+}
 
 APP=/Applications/Hylla.app
 APP_BIN="$APP/Contents/MacOS/Hylla"
 CLI="$HOME/.cargo/bin/hylla"
 DATA="$HOME/Library/Application Support/io.hylla.app"
-BACKUPS="$HOME/HyllaBackups"
 # How long to wait for the quit before giving up with nothing changed.
 WAIT_LIMIT_S=14400
+# The four databases the app keeps (crates/hylla-config/src/data_dir.rs). All must be there: a
+# backup of fewer is not a backup.
+DBS="hylla.db settings.db audit.db work.db"
+
+MARKER_NAME=.hylla-install-marker
+COMPLETE_NAME=.hylla-install-complete
+LOCK_NAME=.hylla-stable-install.lock
+MARKER_FORMAT=hylla-stable-install-marker-1
+COMPLETE_FORMAT=hylla-stable-install-complete-1
+# A marker is a few hundred bytes; a larger file is not one.
+MARKER_MAX_BYTES=1024
+STAMP_RE='^[0-9]{8}T[0-9]{6}Z$'
+FOLDER_RE='^(stable|prev)-([0-9]{8}T[0-9]{6}Z)$'
+ID_RE='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+COPIES_RE='^[A-Za-z0-9_][A-Za-z0-9._-]*(,[A-Za-z0-9_][A-Za-z0-9._-]*)*$'
+BYTES_RE='^[1-9][0-9]{0,17}$'
+LINE_RE='^([a-z_]+)=(.*)$'
+
+LOG=
+WHY=
+LOCK_PATH=
+LOCK_MINE=0
+# Set by kv_read through printf -v.
+KV_format='' KV_kind='' KV_stamp='' KV_install_id='' KV_partner='' KV_copies='' KV_SEEN=''
+KV_app_bin_bytes='' KV_cli_bytes=''
 
 say() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >> "$LOG"; }
+
+# Prints to the person and, in an install, to the log as well.
+tell() {
+  printf '%s\n' "$*"
+  if test -n "$LOG"; then say "$*"; fi
+}
 
 # True when the app is running, and also when ps itself fails: an unknown state must never read
 # as "quit". grep reads its whole input, so no early exit breaks the pipe.
@@ -47,101 +147,1118 @@ app_runs() {
   printf '%s\n' "$out" | grep -Fx -- "$APP_BIN" >/dev/null
 }
 
-# Every later failure is reported through the log, so a log that cannot be written stops here.
-touch "$LOG" || { echo "cannot write the log file $LOG" >&2; exit 2; }
-test -d "$NEW_APP" || { say "ABORT: new app missing"; exit 2; }
-test -f "$NEW_CLI" && test -x "$NEW_CLI" || { say "ABORT: new program missing"; exit 2; }
-test -d "$DATA" || { say "ABORT: data folder missing"; exit 2; }
-# The four databases the app keeps (crates/hylla-config/src/data_dir.rs). All must be there: a
-# backup of fewer is not a backup.
-DBS="hylla.db settings.db audit.db work.db"
-for n in $DBS; do
-  test -f "$DATA/$n" || { say "ABORT: database missing: $n; nothing done"; exit 2; }
-done
-app_runs || { say "ABORT: the app is not running at start; nothing done"; exit 2; }
+# The request is advisory: only observation of the installed app's exit permits a swap.
+# Never write the launch token or an untrusted reply to the log.
+ask_app() {
+  set +x
+  local token='' reply started=$SECONDS
+  local sock="$DATA/app-control.sock" key="$DATA/app-control.token"
+  test ! -L "$sock" && test -S "$sock" && test ! -L "$key" && test -f "$key" || return 1
+  { IFS= read -r token < "$key"; } 2>/dev/null || :
+  [[ $token =~ ^[0-9a-f]{64}$ ]] || return 1
+  say 'Asking the app to save and quit for the update'
+  while (( SECONDS - started < WAIT_LIMIT_S )) && IFS= read -r -t 30 reply; do
+    case "$reply" in
+      '{"waiting":'*) continue ;;
+      '{"ok":true,"pid":'*) return 0 ;;
+      *) return 1 ;;
+    esac
+  done < <(builtin printf '{"action":"update_now","token":"%s","requester":"orch install","notice_ms":10000}\n' "$token" | (cd -- "$DATA" && /usr/bin/nc -U -w 60 app-control.sock) 2>/dev/null)
+  return 1
+}
 
-say "WAITING for the app to quit"
-waited=0
-while app_runs; do
-  sleep 2
-  waited=$((waited + 2))
-  if test "$waited" -ge "$WAIT_LIMIT_S"; then
-    say "GAVE UP after ${WAIT_LIMIT_S}s; nothing done"
-    exit 3
-  fi
-done
-# The quit must hold: an app seen again within a few seconds was a restart, not a quit.
-for _ in 1 2 3; do
-  sleep 2
-  if app_runs; then
-    say "ABORT: the app was seen again after the quit; nothing done"
-    exit 3
-  fi
-done
-say "APP QUIT seen after ${waited}s"
+present() { test -e "$1" || test -L "$1"; }
 
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-B="$BACKUPS/stable-$STAMP"
-PREV="$BACKUPS/prev-$STAMP"
-mkdir -p "$B" && chmod 700 "$B" || { say "ABORT: cannot make backup folder"; open -g "$APP"; exit 4; }
-ok=1
-for n in $DBS; do
-  f="$DATA/$n"
-  # One read transaction gives one consistent copy, however much another program writes
-  # meanwhile; the step-by-step `.backup` starts again on every such write. Read-only, so the
-  # live file and its write-ahead log are left exactly as they are.
-  if sqlite3 -readonly "$f" "VACUUM INTO '$B/$n'" && test "$(sqlite3 -readonly "$B/$n" 'PRAGMA integrity_check;')" = ok; then
-    say "backup ok: $n ($(stat -f %z "$B/$n") bytes)"
+# Sets BACKUPS (as given) and BACKUPS_REAL (resolved). Only an install makes the default folder
+# when it is missing; a set variable must already name a real folder.
+backups_dir_resolve() {
+  local given="${HYLLA_STABLE_BACKUPS_DIR:-}"
+  if test -n "$given"; then
+    case "$given" in
+      /*) ;;
+      *) WHY="HYLLA_STABLE_BACKUPS_DIR is not an absolute path: $given"; return 1 ;;
+    esac
+    BACKUPS="$given"
   else
-    say "BACKUP FAILED: $n"
-    ok=0
-    break
+    case "${HOME:-}" in
+      /*) ;;
+      *) WHY="HOME is not an absolute path"; return 1 ;;
+    esac
+    BACKUPS="$HOME/HyllaBackups"
+    if test "$1" = install && ! present "$BACKUPS"; then
+      mkdir -p -- "$BACKUPS" || { WHY="cannot make the backups folder $BACKUPS"; return 1; }
+    fi
   fi
-done
-if test "$ok" = 1; then
-  rsync -a --no-specials \
-    --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' \
-    --exclude '*.token' --exclude '*.sock' --exclude '*.socket' \
-    "$DATA/" "$B/" || { say "BACKUP FAILED: rsync"; ok=0; }
-fi
-if test "$ok" != 1; then
-  say "ABORT before swap: old app reopened, nothing changed"
-  open -g "$APP"
-  exit 4
-fi
-say "BACKUP DONE: $B"
+  # A trailing slash would make the link test below follow a link.
+  case "$BACKUPS" in
+    */ | *//* | */./* | */../* | */. | */..)
+      WHY="the backups folder path has a trailing slash or a . or .. part: $BACKUPS"; return 1 ;;
+  esac
+  if test -L "$BACKUPS"; then
+    WHY="the backups folder $BACKUPS is a link, which this script does not follow; this run changed nothing"
+    return 1
+  fi
+  if ! test -d "$BACKUPS"; then
+    WHY="the backups folder is missing or not a folder: $BACKUPS"; return 1
+  fi
+  BACKUPS_REAL="$(cd -P -- "$BACKUPS" && pwd -P)" || { WHY="cannot resolve $BACKUPS"; return 1; }
+}
 
-# The backup takes minutes. An app opened again meanwhile must not have its bundle moved.
-if app_runs; then
-  say "ABORT: the app was opened again during the backup; nothing swapped (backup kept)"
-  exit 3
-fi
-mkdir -p "$PREV" || { say "ABORT: cannot make prev folder"; open -g "$APP"; exit 5; }
-# Putting the old app back is a rename only on one volume; across volumes it is a copy that
-# can fail when the disk is full.
-if test "$(stat -f %d "$PREV")" != "$(stat -f %d /Applications)"; then
-  say "ABORT: the backup folder is on another volume than /Applications; nothing swapped"
-  open -g "$APP"
-  exit 5
-fi
-cp -p "$CLI" "$PREV/hylla" || { say "ABORT: cannot keep old program"; open -g "$APP"; exit 5; }
-mv "$APP" "$PREV/Hylla.app" || { say "ABORT: cannot move old app"; open -g "$APP"; exit 5; }
-if ! ditto "$NEW_APP" "$APP"; then
-  say "SWAP FAILED copying the new app; putting the old one back"
-  rm -rf "$APP"
-  mv "$PREV/Hylla.app" "$APP" || say "RESTORE FAILED: the old app is in $PREV/Hylla.app; move it back by hand"
-  open -g "$APP"
-  exit 6
-fi
-if cp -p "$NEW_CLI" "$CLI.new" && mv -f "$CLI.new" "$CLI"; then
-  say "program swapped"
-else
-  say "PROGRAM SWAP FAILED: the old program stays; the app is new"
-fi
-open -g "$APP"
-sleep 5
-if app_runs; then
-  say "SWAP PASS: new app running; old kept in $PREV"
-else
-  say "SWAP DONE but the app is not seen running; open it by hand"
+# One install or clean-up at a time. The trap removes only a lock this run made.
+lock_take() {
+  LOCK_PATH="$BACKUPS_REAL/$LOCK_NAME"
+  if mkdir -- "$LOCK_PATH" 2>/dev/null; then
+    LOCK_MINE=1
+    trap lock_release EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    return 0
+  fi
+  if present "$LOCK_PATH"; then
+    lock_held_why
+  else
+    WHY="cannot make the lock $LOCK_PATH"
+  fi
+  return 1
+}
+
+# Sets WHY for a lock that is there and is not this run's.
+lock_held_why() {
+  WHY="another install or clean-up holds the lock $LOCK_PATH; this run did not make it and will not clear it. If no install or clean-up runs, clear it with: rmdir $(printf '%q' "$LOCK_PATH")"
+}
+
+lock_release() {
+  if test "$LOCK_MINE" = 1; then
+    LOCK_MINE=0
+    rmdir -- "$LOCK_PATH" 2>/dev/null || true
+  fi
+}
+
+# marker_write <folder> backup <stamp> <install id> <partner name> <copies>
+# marker_write <folder> old-app <stamp> <install id> <partner name> <app program bytes> <program bytes>
+marker_write() {
+  local d="$1"
+  if present "$d/$MARKER_NAME" || present "$d/$MARKER_NAME.tmp"; then return 1; fi
+  {
+    printf 'format=%s\nkind=%s\nstamp=%s\ninstall_id=%s\npartner=%s\n' \
+      "$MARKER_FORMAT" "$2" "$3" "$4" "$5"
+    if test "$2" = backup; then
+      printf 'copies=%s\n' "${6:-}"
+    else
+      printf 'app_bin_bytes=%s\ncli_bytes=%s\n' "${6:-}" "${7:-}"
+    fi
+  } > "$d/$MARKER_NAME.tmp" && mv -f -- "$d/$MARKER_NAME.tmp" "$d/$MARKER_NAME"
+}
+
+# publish_complete <folder> <install id>: one rename inside the folder, so the file is whole or
+# absent.
+publish_complete() {
+  local d="$1"
+  printf 'format=%s\ninstall_id=%s\n' "$COMPLETE_FORMAT" "$2" > "$d/$COMPLETE_NAME.tmp" &&
+    mv -f -- "$d/$COMPLETE_NAME.tmp" "$d/$COMPLETE_NAME"
+}
+
+# small_plain_file <path> <what>: a regular file, not a link, 1..MARKER_MAX_BYTES bytes, holding
+# only printable ASCII and newlines.
+small_plain_file() {
+  local p="$1" size bad
+  if test -L "$p"; then WHY="$2 is a link"; return 1; fi
+  if ! test -f "$p"; then WHY="$2 is missing or not a regular file"; return 1; fi
+  size="$(stat -f %z -- "$p")" || { WHY="$2 cannot be read"; return 1; }
+  if ! test "$size" -ge 1 || ! test "$size" -le "$MARKER_MAX_BYTES"; then
+    WHY="$2 is empty or larger than $MARKER_MAX_BYTES bytes"; return 1
+  fi
+  bad="$(LC_ALL=C tr -d '\n -~' < "$p" | wc -c)" || { WHY="$2 cannot be read"; return 1; }
+  bad="${bad//[!0-9]/}"
+  if test "$bad" != 0; then WHY="$2 holds bytes other than printable ASCII"; return 1; fi
+}
+
+# kv_read <path> <what> <allowed key>...: strict key=value lines, each key at most once, nothing
+# else. Sets KV_<key> and KV_SEEN (" key key "). Never sources or evaluates the file.
+kv_read() {
+  local p="$1" what="$2" line key val k
+  shift 2
+  for k in "$@"; do printf -v "KV_$k" '%s' ''; done
+  KV_SEEN=" "
+  small_plain_file "$p" "$what" || return 1
+  line=
+  while IFS= read -r line; do
+    if ! [[ $line =~ $LINE_RE ]]; then WHY="$what: a line is not key=value"; return 1; fi
+    key="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[2]}"
+    case " $* " in
+      *" $key "*) ;;
+      *) WHY="$what: unknown key $key"; return 1 ;;
+    esac
+    case "$KV_SEEN" in
+      *" $key "*) WHY="$what: key $key appears twice"; return 1 ;;
+    esac
+    KV_SEEN="$KV_SEEN$key "
+    printf -v "KV_$key" '%s' "$val"
+    line=
+  done < <(head -c "$MARKER_MAX_BYTES" -- "$p")
+  if test -n "$line"; then WHY="$what: the last line has no newline"; return 1; fi
+}
+
+# marker_read <folder>: sets MK_KIND MK_STAMP MK_ID MK_PARTNER MK_COPIES MK_APP_BIN_BYTES
+# MK_CLI_BYTES, or WHY and fails.
+marker_read() {
+  local k need want have partner c seen
+  kv_read "$1/$MARKER_NAME" marker format kind stamp install_id partner copies app_bin_bytes \
+    cli_bytes || return 1
+  case "$KV_kind" in
+    backup) need=" format kind stamp install_id partner copies " ;;
+    old-app) need=" format kind stamp install_id partner app_bin_bytes cli_bytes " ;;
+    *) WHY="marker: kind is neither backup nor old-app"; return 1 ;;
+  esac
+  for k in format kind stamp install_id partner copies app_bin_bytes cli_bytes; do
+    case "$need" in *" $k "*) want=1 ;; *) want=0 ;; esac
+    case "$KV_SEEN" in *" $k "*) have=1 ;; *) have=0 ;; esac
+    if test "$want" != "$have"; then
+      WHY="marker: key $k is missing, or not allowed for kind $KV_kind"; return 1
+    fi
+  done
+  if test "$KV_format" != "$MARKER_FORMAT"; then WHY="marker: unknown format"; return 1; fi
+  if ! [[ $KV_stamp =~ $STAMP_RE ]]; then WHY="marker: bad stamp"; return 1; fi
+  if ! [[ $KV_install_id =~ $ID_RE ]]; then WHY="marker: bad install id"; return 1; fi
+  if test "$KV_kind" = backup; then partner="prev-$KV_stamp"; else partner="stable-$KV_stamp"; fi
+  if test "$KV_partner" != "$partner"; then WHY="marker: partner is not $partner"; return 1; fi
+  if test -n "$KV_copies"; then
+    if ! [[ $KV_copies =~ $COPIES_RE ]]; then WHY="marker: bad copy name"; return 1; fi
+    case "$KV_copies" in *..*) WHY="marker: a copy name holds .."; return 1 ;; esac
+    seen=" "
+    # Names are restricted to [A-Za-z0-9._-] above, so splitting on the commas is safe.
+    # shellcheck disable=SC2086
+    for c in ${KV_copies//,/ }; do
+      case "$seen" in *" $c "*) WHY="marker: copy $c named twice"; return 1 ;; esac
+      seen="$seen$c "
+    done
+  fi
+  if test "$KV_kind" = old-app; then
+    if ! [[ $KV_app_bin_bytes =~ $BYTES_RE ]] || ! [[ $KV_cli_bytes =~ $BYTES_RE ]]; then
+      WHY="marker: a recorded size is not a number above 0"; return 1
+    fi
+  fi
+  MK_KIND="$KV_kind" MK_STAMP="$KV_stamp" MK_ID="$KV_install_id" MK_PARTNER="$KV_partner"
+  MK_COPIES="$KV_copies" MK_APP_BIN_BYTES="$KV_app_bin_bytes" MK_CLI_BYTES="$KV_cli_bytes"
+}
+
+# complete_read <folder> <install id>
+complete_read() {
+  kv_read "$1/$COMPLETE_NAME" "completion file" format install_id || return 1
+  case "$KV_SEEN" in
+    " format install_id " | " install_id format ") ;;
+    *) WHY="completion file: a key is missing"; return 1 ;;
+  esac
+  if test "$KV_format" != "$COMPLETE_FORMAT"; then WHY="completion file: unknown format"; return 1; fi
+  if test "$KV_install_id" != "$2"; then
+    WHY="completion file: install id differs from the marker"; return 1
+  fi
+}
+
+# classify_entry <name in the backups folder>: sets C_STATE to own, unmarked, invalid or notmine,
+# and C_KIND C_STAMP C_ID C_PARTNER C_COPIES C_APP_BIN_BYTES C_CLI_BYTES C_COMPLETE and WHY.
+# Follows no link.
+classify_entry() {
+  local name="$1" path="$BACKUPS_REAL/$1" prefix stamp kind f
+  C_STATE=notmine C_KIND='' C_STAMP='' C_ID='' C_PARTNER='' C_COPIES='' C_COMPLETE=0 WHY=''
+  C_APP_BIN_BYTES='' C_CLI_BYTES=''
+  if test -L "$path"; then WHY="a link, not followed"; return 0; fi
+  if ! [[ $name =~ $FOLDER_RE ]]; then return 0; fi
+  prefix="${BASH_REMATCH[1]}"
+  stamp="${BASH_REMATCH[2]}"
+  if ! test -d "$path"; then WHY="not a folder"; return 0; fi
+  C_STAMP="$stamp"
+  if ! present "$path/$MARKER_NAME"; then
+    for f in "$MARKER_NAME.tmp" "$COMPLETE_NAME" "$COMPLETE_NAME.tmp"; do
+      if present "$path/$f"; then C_STATE=invalid; WHY="no marker, but $f is there"; return 0; fi
+    done
+    C_STATE=unmarked
+    return 0
+  fi
+  if ! marker_read "$path"; then C_STATE=invalid; return 0; fi
+  if test "$prefix" = stable; then kind=backup; else kind=old-app; fi
+  if test "$MK_KIND" != "$kind"; then C_STATE=invalid; WHY="marker kind does not match the name"; return 0; fi
+  if test "$MK_STAMP" != "$stamp"; then C_STATE=invalid; WHY="marker stamp does not match the name"; return 0; fi
+  C_STATE=own C_KIND="$MK_KIND" C_ID="$MK_ID" C_PARTNER="$MK_PARTNER" C_COPIES="$MK_COPIES"
+  C_APP_BIN_BYTES="$MK_APP_BIN_BYTES" C_CLI_BYTES="$MK_CLI_BYTES"
+  if ! present "$path/$COMPLETE_NAME"; then WHY="no completion file"; return 0; fi
+  if ! complete_read "$path" "$C_ID"; then C_STATE=invalid; return 0; fi
+  C_COMPLETE=1
+}
+
+# stamp_num <stamp>: sets SN to the stamp as one number, so stamps order by time.
+stamp_num() {
+  local d="${1//[TZ]/}"
+  SN=$((10#$d))
+}
+
+# idx_of <name>: sets IDX to the scanned entry with that name.
+idx_of() {
+  IDX=0
+  while test "$IDX" -lt "$E_N"; do
+    if test "${E_NAME[IDX]}" = "$1"; then return 0; fi
+    IDX=$((IDX + 1))
+  done
+  return 1
+}
+
+# Reads every entry directly in the backups folder once, and marks the complete pairs.
+scan_backups() {
+  local p name i j had_dot=0 had_null=0
+  E_N=0
+  E_NAME=()
+  E_STATE=()
+  E_KIND=()
+  E_STAMP=()
+  E_ID=()
+  E_PARTNER=()
+  E_COMPLETE=()
+  E_WHY=()
+  E_PAIRED=()
+  if shopt -q dotglob; then had_dot=1; fi
+  if shopt -q nullglob; then had_null=1; fi
+  shopt -s dotglob nullglob
+  for p in "$BACKUPS_REAL"/*; do
+    name="${p##*/}"
+    if test "$name" = "$LOCK_NAME"; then continue; fi
+    classify_entry "$name"
+    E_NAME[E_N]="$name" E_STATE[E_N]="$C_STATE" E_KIND[E_N]="$C_KIND" E_STAMP[E_N]="$C_STAMP"
+    E_ID[E_N]="$C_ID" E_PARTNER[E_N]="$C_PARTNER" E_COMPLETE[E_N]="$C_COMPLETE" E_WHY[E_N]="$WHY"
+    E_PAIRED[E_N]=0
+    E_N=$((E_N + 1))
+  done
+  if test "$had_dot" = 0; then shopt -u dotglob; fi
+  if test "$had_null" = 0; then shopt -u nullglob; fi
+  i=0
+  while test "$i" -lt "$E_N"; do
+    if test "${E_STATE[i]}" = own && test "${E_COMPLETE[i]}" = 1 && idx_of "${E_PARTNER[i]}"; then
+      j=$IDX
+      if test "${E_STATE[j]}" = own && test "${E_COMPLETE[j]}" = 1 &&
+        test "${E_PARTNER[j]}" = "${E_NAME[i]}" && test "${E_ID[j]}" = "${E_ID[i]}" &&
+        test "${E_STAMP[j]}" = "${E_STAMP[i]}" && test "${E_KIND[j]}" != "${E_KIND[i]}"; then
+        E_PAIRED[i]=1
+      fi
+    fi
+    i=$((i + 1))
+  done
+}
+
+# pick_kept_pair install <stamp> <install id> | pick_kept_pair clean: sets KEPT_B KEPT_P
+# KEPT_STAMP KEPT_ID. An install keeps its own pair; a clean-up keeps the newest complete pair.
+pick_kept_pair() {
+  local i best=-1 count=0
+  KEPT_B='' KEPT_P='' KEPT_STAMP='' KEPT_ID=''
+  if test "$1" = install; then
+    if idx_of "stable-$2" && test "${E_STATE[IDX]}" = own && test "${E_PAIRED[IDX]}" = 1 &&
+      test "${E_ID[IDX]}" = "$3"; then
+      KEPT_B="stable-$2" KEPT_P="prev-$2" KEPT_STAMP="$2" KEPT_ID="$3"
+      return 0
+    fi
+    WHY="this install's pair stable-$2 and prev-$2 is not a complete pair"
+    return 1
+  fi
+  i=0
+  while test "$i" -lt "$E_N"; do
+    if test "${E_PAIRED[i]}" = 1 && test "${E_KIND[i]}" = backup; then
+      stamp_num "${E_STAMP[i]}"
+      if test "$SN" -gt "$best"; then
+        best=$SN count=1
+        KEPT_B="${E_NAME[i]}" KEPT_P="${E_PARTNER[i]}" KEPT_STAMP="${E_STAMP[i]}" KEPT_ID="${E_ID[i]}"
+      elif test "$SN" -eq "$best"; then
+        count=$((count + 1))
+      fi
+    fi
+    i=$((i + 1))
+  done
+  if test "$count" = 0; then WHY="no complete pair in the backups folder, so none can be kept"; return 1; fi
+  if test "$count" != 1; then WHY="two complete pairs share the newest stamp"; return 1; fi
+}
+
+# real_dir <path>: a folder that is not a link.
+real_dir() { ! test -L "$1" && test -d "$1"; }
+
+# kept_file <path> <what> <recorded bytes, or empty> <must be executable 0|1>: a regular file
+# that is not a link, is not empty, has the recorded size when one is given, and carries the
+# execute bit when asked. It is read by its metadata only and never run.
+kept_file() {
+  local size
+  if test -L "$1" || ! test -f "$1"; then WHY="$2 is missing, a link, or not a regular file"; return 1; fi
+  size="$(stat -f %z -- "$1")" || { WHY="$2 cannot be read"; return 1; }
+  if ! [[ $size =~ $BYTES_RE ]]; then WHY="$2 is empty"; return 1; fi
+  if test -n "$3" && test "$size" != "$3"; then
+    WHY="$2 has $size bytes, not the $3 the marker records"; return 1
+  fi
+  if test "$4" = 1 && ! test -x "$1"; then WHY="$2 is not executable"; return 1; fi
+}
+
+# kept_half_on_this_volume <name>: the folder is a real folder, and neither it nor anything inside
+# it sits on another device than the backups folder. It reads metadata only.
+kept_half_on_this_volume() {
+  local path="$BACKUPS_REAL/$1"
+  if ! real_dir "$path"; then WHY="$1 is missing or a link"; return 1; fi
+  if ! walk_stat "$path"; then WHY="$1 cannot be walked"; return 1; fi
+  if test "$W_FOREIGN" != 0; then WHY="$1 holds a mount or sits on another volume"; return 1; fi
+}
+
+# copies_are_the_set <comma list>: the list names every database an install copies (DBS), each
+# once, and nothing else. The set is this script's own, so a marker cannot shorten it.
+copies_are_the_set() {
+  local want got
+  # shellcheck disable=SC2086
+  want="$(printf '%s\n' $DBS | LC_ALL=C sort)" || return 1
+  # shellcheck disable=SC2086
+  got="$(printf '%s\n' ${1//,/ } | LC_ALL=C sort)" || return 1
+  test -n "$want" && test "$want" = "$got"
+}
+
+# text_index_check <database copy>: the text index's own check, on a copy this script made and
+# never on a live file. A board in the old format keeps its text index in `nodes_fts`, which
+# reads its text from `nodes` by row number; FTS5's integrity check compares the two, and fails
+# when a copy gave rows new numbers. The check is written as an INSERT, so it needs a writable
+# open: this is the one command here without -readonly. A copy with a -wal, -shm or -journal file
+# beside it, or one that is a link or has a second name (a hard link), is not opened that way at
+# all. The check must leave the copy as it was: the same
+# bytes, and no such file beside it. The person's sqlite3 start-up file is not read.
+# Sets TI to `checked`, or to `none` for a copy with no `nodes_fts` (another format, or not a
+# board): that copy is not checked, and the caller says so. Returns 0 for those two; 1 when the
+# index and its rows disagree (a failed backup); 2 when the check itself could not be trusted
+# (it could not run, or it changed something). 1 and 2 set WHY. It does not cover the vector index.
+text_index_check() {
+  local db="$1" has before after out rc f links
+  TI=''
+  # Only an FTS5 table of that name is the index: the check would insert a row into a plain one.
+  has="$(sqlite3 -init /dev/null -batch -readonly "$db" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts' AND sql LIKE 'CREATE VIRTUAL TABLE%USING fts5%';" 2>/dev/null </dev/null)" ||
+    { WHY="its tables cannot be listed"; return 2; }
+  if test "$has" = 0; then TI=none; return 0; fi
+  if test "$has" != 1; then WHY="its tables cannot be listed"; return 2; fi
+  # The writable open must reach this one file and no other: not a link to a file elsewhere, and
+  # not a file that has a second name (a hard link), which could be a live database.
+  if test -L "$db" || ! test -f "$db"; then WHY="it is a link or not a regular file, so it is not opened for writing"; return 2; fi
+  links="$(stat -f %l -- "$db")" || { WHY="it cannot be read"; return 2; }
+  if test "$links" != 1; then WHY="it has $links names (hard links), so it is not opened for writing"; return 2; fi
+  for f in "$db-wal" "$db-shm" "$db-journal"; do
+    if present "$f"; then WHY="${f##*/} sits beside the copy, so it is not opened for writing"; return 2; fi
+  done
+  before="$(shasum -a 256 < "$db")" || { WHY="it cannot be read"; return 2; }
+  out="$(sqlite3 -init /dev/null -batch "$db" "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1);" 2>&1 </dev/null)"
+  rc=$?
+  for f in "$db-wal" "$db-shm" "$db-journal"; do
+    if present "$f"; then WHY="${f##*/} sits beside the copy after the check"; return 2; fi
+  done
+  after="$(shasum -a 256 < "$db")" || { WHY="it cannot be read after the check"; return 2; }
+  if test "$before" != "$after"; then WHY="the check changed the copy's bytes"; return 2; fi
+  if test "$rc" = 0 && test -z "$out"; then TI=checked; return 0; fi
+  case "$out" in
+    *"database disk image is malformed"*) WHY="its text index does not agree with its rows"; return 1 ;;
+  esac
+  WHY="the check could not run (${out:-exit $rc})"
+  return 2
+}
+
+# Reads the kept pair fresh from disk. First, before any database or any file of the old app is
+# opened: both folders are real folders with nothing on another device (the scan that picked the
+# pair has read their marker and completion files by then). Then: both our own and complete, naming each other
+# with the kept install id; the backup's marker lists exactly the databases an install copies, and
+# each of those (taken from this script's list, not the marker's) is a regular file that passes a
+# read-only integrity check, is not empty, holds at least one table, and passes its text index's
+# own check when it has one (text_index_check); the old app a real bundle
+# shape (its Info.plist and its program, not empty, the program executable and of the recorded
+# size) and the old command-line program executable and of the recorded size. Nothing of the old
+# app or program is run.
+kept_pair_validate() {
+  local b="$BACKUPS_REAL/$KEPT_B" p="$BACKUPS_REAL/$KEPT_P" b_id b_partner copies c out d
+  KEPT_TI_CHECKED='' KEPT_TI_NONE=''
+  kept_half_on_this_volume "$KEPT_B" || return 1
+  kept_half_on_this_volume "$KEPT_P" || return 1
+  classify_entry "$KEPT_B"
+  if test "$C_STATE" != own || test "$C_COMPLETE" != 1 || test "$C_KIND" != backup; then
+    WHY="$KEPT_B is not a complete backup of ours${WHY:+ ($WHY)}"; return 1
+  fi
+  b_id="$C_ID" b_partner="$C_PARTNER" copies="$C_COPIES"
+  classify_entry "$KEPT_P"
+  if test "$C_STATE" != own || test "$C_COMPLETE" != 1 || test "$C_KIND" != old-app; then
+    WHY="$KEPT_P is not a complete old app of ours${WHY:+ ($WHY)}"; return 1
+  fi
+  if test "$b_partner" != "$KEPT_P" || test "$C_PARTNER" != "$KEPT_B" ||
+    test "$C_ID" != "$b_id" || test "$b_id" != "$KEPT_ID"; then
+    WHY="$KEPT_B and $KEPT_P are not one pair"; return 1
+  fi
+  if test -z "$copies"; then WHY="$KEPT_B lists no database copies"; return 1; fi
+  if ! copies_are_the_set "$copies"; then
+    WHY="$KEPT_B lists the copies $copies, not exactly the databases an install copies ($DBS)"; return 1
+  fi
+  for c in $DBS; do
+    kept_file "$b/$c" "$KEPT_B: copy $c" "" 0 || return 1
+    out="$(sqlite3 -readonly "$b/$c" 'PRAGMA integrity_check;' 2>/dev/null </dev/null)"
+    if test "$out" != ok; then WHY="$KEPT_B: copy $c fails its integrity check"; return 1; fi
+    # An empty file, and a database with no table, both pass the integrity check.
+    out="$(sqlite3 -readonly "$b/$c" "SELECT count(*) FROM sqlite_master WHERE type = 'table';" 2>/dev/null </dev/null)"
+    if ! [[ $out =~ $BYTES_RE ]]; then WHY="$KEPT_B: copy $c holds no table"; return 1; fi
+    text_index_check "$b/$c"
+    case $? in
+      0)
+        if test "$TI" = checked; then KEPT_TI_CHECKED="${KEPT_TI_CHECKED:+$KEPT_TI_CHECKED }$c"
+        else KEPT_TI_NONE="${KEPT_TI_NONE:+$KEPT_TI_NONE }$c"; fi ;;
+      1) WHY="$KEPT_B: copy $c: $WHY"; return 1 ;;
+      *) WHY="$KEPT_B: copy $c: the text index check is broken, which proves nothing about the copy: $WHY"; return 1 ;;
+    esac
+  done
+  for d in Hylla.app Hylla.app/Contents Hylla.app/Contents/MacOS; do
+    if ! real_dir "$p/$d"; then WHY="$KEPT_P: $d is missing or a link"; return 1; fi
+  done
+  kept_file "$p/Hylla.app/Contents/Info.plist" "$KEPT_P: Hylla.app/Contents/Info.plist" "" 0 || return 1
+  kept_file "$p/Hylla.app/Contents/MacOS/Hylla" "$KEPT_P: Hylla.app/Contents/MacOS/Hylla" \
+    "$C_APP_BIN_BYTES" 1 || return 1
+  kept_file "$p/hylla" "$KEPT_P: hylla" "$C_CLI_BYTES" 1 || return 1
+}
+
+# marker_hash <folder> [marker]: one hash of the marker and the completion file, for "unchanged".
+# With `marker`, of the marker alone: an incomplete folder has no completion file.
+marker_hash() {
+  local h
+  if test "${2:-}" = marker; then
+    h="$(shasum -a 256 < "$1/$MARKER_NAME")" || return 1
+  else
+    h="$({ cat -- "$1/$MARKER_NAME" && cat -- "$1/$COMPLETE_NAME"; } | shasum -a 256)" || return 1
+  fi
+  printf '%s\n' "${h%% *}"
+}
+
+# Sets KI: for both folders of the kept pair, the device and inode, the marker hash, and the walk's
+# evidence of every entry inside (walk_stat), so a change inside the kept pair after the list is
+# seen as a change inside a candidate is. A half that holds an entry on another device has no
+# identity.
+kept_identity() {
+  local b="$BACKUPS_REAL/$KEPT_B" p="$BACKUPS_REAL/$KEPT_P" bi bh bf pi ph pf
+  bi="$(stat -f '%d %i' -- "$b")" && bh="$(marker_hash "$b")" && walk_stat "$b" || return 1
+  test "$W_FOREIGN" = 0 || return 1
+  bf="$W_COUNT $W_BYTES $W_FOREIGN $W_FP"
+  pi="$(stat -f '%d %i' -- "$p")" && ph="$(marker_hash "$p")" && walk_stat "$p" || return 1
+  test "$W_FOREIGN" = 0 || return 1
+  pf="$W_COUNT $W_BYTES $W_FOREIGN $W_FP"
+  KI="$bi $bh $bf $pi $ph $pf"
+}
+
+# walk_stat <path>: a walk that follows no link and stays on one volume. Sets W_COUNT (entries),
+# W_BYTES, W_FOREIGN (lines on another device than the backups folder: a nested mount, or the
+# path itself mounted) and W_FP: one hash over every entry's device, inode, type and mode, size,
+# time of last change of its bytes and of its metadata (both with their fraction of a second),
+# and path, sorted. Two walks with one W_FP saw the same entries with the same sizes, inodes and
+# times; the bytes of the files are not read. A name that holds a newline would break the lines
+# apart, so a folder that holds one cannot be walked and is left alone.
+walk_stat() {
+  local out sums
+  W_COUNT='' W_BYTES='' W_FOREIGN='' W_FP=''
+  out="$(find -P -x "$1" -name $'*\n*' -print 2>/dev/null)" || return 1
+  test -z "$out" || return 1
+  out="$(find -P -x "$1" -exec stat -f '%d %i %p %z %Fm %Fc %N' {} + 2>/dev/null)" || return 1
+  test -n "$out" || return 1
+  sums="$(printf '%s\n' "$out" | awk -v d="$BACKUPS_DEV" '
+    { n++; b += $4; if (($1 "") != (d "")) x++ }
+    END { printf "%.0f %.0f %.0f\n", n, b, x }')" || return 1
+  read -r W_COUNT W_BYTES W_FOREIGN <<< "$sums"
+  W_FP="$(printf '%s\n' "$out" | LC_ALL=C sort | shasum -a 256)" || return 1
+  W_FP="${W_FP%% *}"
+  test "${W_COUNT:-0}" -ge 1 && test "${#W_FP}" = 64
+}
+
+human_bytes() {
+  awk -v b="$1" 'BEGIN { split("bytes KiB MiB GiB TiB", u, " "); i = 1
+    while (b >= 1024 && i < 5) { b /= 1024; i++ }
+    if (i == 1) printf "%d bytes\n", b; else printf "%.1f %s\n", b, u[i] }'
+}
+
+# offer_candidate <entry index> <class 1|2> [0|1|2]: records the entry for removal from the walk
+# just made, or says why it is left alone. The third word tells the folders of class 1 apart:
+# 0 a half of a complete pair; 1 an incomplete folder (ours by its marker, no completion file);
+# 2 a complete folder whose partner is not a complete folder of the same install. The list line
+# of 1 and of 2 says which it is. Sets OFFER_CLS.
+offer_candidate() {
+  local i="$1" path="$BACKUPS_REAL/${E_NAME[$1]}" id hash label inc="${3:-0}"
+  if test "$2" != 1; then label="unmarked; origin unproven"
+  elif test "$inc" = 1; then label="mine, older, incomplete"
+  elif test "$inc" = 2; then label="mine, older, no partner"
+  else label="mine, older"; fi
+  if test "$W_FOREIGN" != 0; then OFFER_CLS="$label; holds a mount, left alone"; return 0; fi
+  if ! id="$(stat -f '%d %i' -- "$path")"; then OFFER_CLS="$label; cannot be read, left alone"; return 0; fi
+  if test "$2" != 1; then
+    hash=none
+  elif test "$inc" = 1; then
+    if ! hash="$(marker_hash "$path" marker)"; then OFFER_CLS="$label; cannot be read, left alone"; return 0; fi
+  elif ! hash="$(marker_hash "$path")"; then
+    OFFER_CLS="$label; cannot be read, left alone"; return 0
+  fi
+  L_NAME[L_N]="${E_NAME[i]}" L_CLASS[L_N]="$2" L_DEVINO[L_N]="$id" L_HASH[L_N]="$hash" L_INC[L_N]="$inc"
+  L_FP[L_N]="$W_COUNT $W_BYTES $W_FP" L_SIZE[L_N]="$(human_bytes "$W_BYTES")" L_OK[L_N]=0
+  L_N=$((L_N + 1))
+  if test "$2" = 1; then OFFER_CLS="$label: offered"; else OFFER_CLS="$label: offered under its own yes"; fi
+}
+
+# build_list <offer unmarked 0|1>: the one list. D_LINE holds a line for every entry; L_* holds
+# the candidates with their recorded identity.
+build_list() {
+  local offer="$1" i name path size cls walked kept
+  L_N=0 D_N=0
+  L_NAME=()
+  L_CLASS=()
+  L_DEVINO=()
+  L_HASH=()
+  L_FP=()
+  L_SIZE=()
+  L_OK=()
+  L_INC=()
+  D_LINE=()
+  stamp_num "$KEPT_STAMP"
+  kept=$SN
+  i=0
+  while test "$i" -lt "$E_N"; do
+    name="${E_NAME[i]}"
+    path="$BACKUPS_REAL/$name"
+    walked=0
+    if test -L "$path"; then
+      size="a link, not followed"
+    elif walk_stat "$path"; then
+      walked=1
+      size="$(human_bytes "$W_BYTES")"
+    else
+      size="cannot be read"
+    fi
+    if test "$name" = "$KEPT_B" || test "$name" = "$KEPT_P"; then
+      cls="kept: the one way back"
+    else
+      case "${E_STATE[i]}" in
+        own)
+          if test "${E_COMPLETE[i]}" != 1; then
+            # Ours by its marker, never finished: an install that died left it. One that is not
+            # older than the kept pair may be an install still at work, so it stays.
+            stamp_num "${E_STAMP[i]}"
+            if test "$SN" -ge "$kept"; then
+              cls="incomplete, not older than the kept pair, left alone"
+            elif test "$walked" != 1; then
+              cls="mine, older, incomplete; cannot be read, left alone"
+            else
+              offer_candidate "$i" 1 1
+              cls="$OFFER_CLS"
+            fi
+          elif test "${E_PAIRED[i]}" != 1; then
+            # Complete, but the other half of its install is missing, unfinished or another
+            # install's: it is no way back by itself.
+            stamp_num "${E_STAMP[i]}"
+            if test "$SN" -ge "$kept"; then
+              cls="no partner, not older than the kept pair, left alone"
+            elif test "$walked" != 1; then
+              cls="mine, older, no partner; cannot be read, left alone"
+            else
+              offer_candidate "$i" 1 2
+              cls="$OFFER_CLS"
+            fi
+          else
+            stamp_num "${E_STAMP[i]}"
+            if test "$SN" -ge "$kept"; then
+              cls="mine, not older than the kept pair, left alone"
+            elif test "$walked" != 1; then
+              cls="mine, older; cannot be read, left alone"
+            else
+              offer_candidate "$i" 1
+              cls="$OFFER_CLS"
+            fi
+          fi ;;
+        unmarked)
+          stamp_num "${E_STAMP[i]}"
+          if test "$SN" -ge "$kept"; then
+            cls="unmarked, not older than the kept pair, left alone"
+          elif test "$offer" != 1; then
+            cls="unmarked; origin unproven; left alone (only --clean-only --offer-unmarked offers it)"
+          elif test "$walked" != 1; then
+            cls="unmarked; origin unproven; cannot be read, left alone"
+          else
+            offer_candidate "$i" 2
+            cls="$OFFER_CLS"
+          fi ;;
+        invalid) cls="marker invalid, left alone: ${E_WHY[i]}" ;;
+        *) cls="not mine, left alone" ;;
+      esac
+    fi
+    D_LINE[D_N]="  $(printf '%q' "$name")  [$size]  $cls"
+    D_N=$((D_N + 1))
+    i=$((i + 1))
+  done
+}
+
+# The production check: only a terminal can carry a person's yes.
+stdin_is_terminal() { test -t 0; }
+
+# confirm <prompt>: true only when exactly "yes" is typed on a terminal. Anything else, end of
+# input, or no terminal at all is a no.
+confirm() {
+  local answer
+  if ! stdin_is_terminal; then tell "No terminal to ask on: not approved, these stay."; return 1; fi
+  printf '%s ' "$1"
+  if ! IFS= read -r answer; then
+    printf '\n'
+    tell "End of input: not approved, these stay."
+    return 1
+  fi
+  if test "$answer" = yes; then return 0; fi
+  tell "The answer was not \"yes\": not approved, these stay."
+  return 1
+}
+
+# candidate_unchanged <index>: the recorded object is still exactly what was listed.
+candidate_unchanged() {
+  local i="$1" name="${L_NAME[$1]}" path now id partner kind
+  path="$BACKUPS_REAL/$name"
+  if test -L "$path" || ! test -d "$path"; then WHY="$name is no longer a real folder"; return 1; fi
+  now="$(stat -f '%d %i' -- "$path")" || { WHY="$name cannot be read"; return 1; }
+  if test "$now" != "${L_DEVINO[i]}"; then WHY="$name was swapped for another folder"; return 1; fi
+  classify_entry "$name"
+  if test "${L_CLASS[i]}" = 1 && test "${L_INC[i]}" = 1; then
+    if test "$C_STATE" != own || test "$C_COMPLETE" != 0; then
+      WHY="$name is no longer an incomplete folder of ours"; return 1
+    fi
+    now="$(marker_hash "$path" marker)" || { WHY="$name: its marker cannot be read"; return 1; }
+    if test "$now" != "${L_HASH[i]}"; then WHY="$name: its marker changed"; return 1; fi
+  elif test "${L_CLASS[i]}" = 1; then
+    if test "$C_STATE" != own || test "$C_COMPLETE" != 1; then
+      WHY="$name: its marker is no longer valid and complete${WHY:+ ($WHY)}"; return 1
+    fi
+    now="$(marker_hash "$path")" || { WHY="$name: its marker cannot be read"; return 1; }
+    if test "$now" != "${L_HASH[i]}"; then WHY="$name: its marker changed"; return 1; fi
+    if test "${L_INC[i]}" = 2; then
+      # It was listed as having no partner. A partner that is complete now makes it a pair, and
+      # the words the person said yes to are no longer true.
+      id="$C_ID" partner="$C_PARTNER" kind="$C_KIND"
+      classify_entry "$partner"
+      if test "$C_STATE" = own && test "$C_COMPLETE" = 1 && test "$C_PARTNER" = "$name" &&
+        test "$C_ID" = "$id" && test "$C_KIND" != "$kind"; then
+        WHY="$name now has a complete partner, $partner"; return 1
+      fi
+      WHY=''
+    fi
+  elif test "$C_STATE" != unmarked; then
+    WHY="$name is no longer unmarked"; return 1
+  fi
+  if ! walk_stat "$path"; then WHY="$name can no longer be read"; return 1; fi
+  if test "$W_FOREIGN" != 0; then WHY="$name now holds a mount"; return 1; fi
+  if test "$W_COUNT $W_BYTES $W_FP" != "${L_FP[i]}"; then
+    WHY="$name changed inside (an entry was added, removed, resized, replaced or changed since the list)"
+    return 1
+  fi
+}
+
+# After the yes and before the first removal: the backups folder, the kept pair and every
+# listed candidate must be exactly as listed.
+revalidate_all() {
+  local i now
+  if test -L "$BACKUPS_REAL" || ! test -d "$BACKUPS_REAL"; then
+    WHY="the backups folder is no longer a real folder"; return 1
+  fi
+  now="$(stat -f '%d %i' -- "$BACKUPS_REAL")" || { WHY="the backups folder cannot be read"; return 1; }
+  if test "$now" != "$BACKUPS_ID"; then WHY="the backups folder was replaced"; return 1; fi
+  now="$(cd -P -- "$BACKUPS_REAL" && pwd -P)" || { WHY="the backups folder cannot be entered"; return 1; }
+  if test "$now" != "$BACKUPS_REAL"; then WHY="the backups folder now resolves elsewhere"; return 1; fi
+  if ! kept_pair_validate; then WHY="the kept pair: $WHY"; return 1; fi
+  if ! kept_identity || test "$KI" != "$KEPT_IDENTITY"; then
+    WHY="the kept pair changed since the list"; return 1
+  fi
+  i=0
+  while test "$i" -lt "$L_N"; do
+    candidate_unchanged "$i" || return 1
+    i=$((i + 1))
+  done
+}
+
+# Removes the approved candidates by relative name from inside the checked backups folder, never
+# crossing a volume. Stops at the first failure and says exactly what was and was not removed.
+# "Nothing removed." is said only when no removal was started: a removal that failed may have
+# removed part of its folder.
+remove_approved() {
+  local i name now removed="" failed="" rest="" started=0
+  if ! cd -- "$BACKUPS_REAL"; then tell "NOTHING REMOVED: cannot enter the backups folder"; return 9; fi
+  now="$(stat -f '%d %i' .)"
+  if test "$now" != "$BACKUPS_ID"; then
+    tell "NOTHING REMOVED: the backups folder changed just before removal"; return 9
+  fi
+  i=0
+  while test "$i" -lt "$L_N"; do
+    if test "${L_OK[i]}" = 1; then
+      name="${L_NAME[i]}"
+      if test -n "$failed"; then
+        rest="$rest $name"
+      else
+        now="$(stat -f '%d %i' -- "./$name" 2>/dev/null)"
+        if test -L "./$name" || ! test -d "./$name" || test "$now" != "${L_DEVINO[i]}"; then
+          failed="$name (it changed just before removal; not touched)"
+        else
+          started=1
+          if rm -rf -x -- "./$name" && ! present "./$name"; then
+            removed="$removed $name"
+          else
+            failed="$name (its removal failed; it may be partly removed)"
+          fi
+        fi
+      fi
+    fi
+    i=$((i + 1))
+  done
+  if test -n "$failed"; then
+    tell "REMOVAL STOPPED at: $failed"
+    tell "Removed whole:${removed:- none}"
+    tell "Not attempted:${rest:- none}"
+    if test "$started" = 0; then tell "Nothing removed."; fi
+    return 8
+  fi
+  tell "Removed:$removed"
+}
+
+# clean_up install <offer unmarked 0|1> <stamp> <install id> | clean_up clean <offer unmarked>
+# Returns 0 when it finished (removed what was approved, nothing approved, or nothing to remove),
+# 9 when a check refused and nothing was removed, 8 when a removal failed part way.
+clean_up() {
+  local mode="$1" offer="$2" i n1=0 n2=0 approved=0
+  BACKUPS_ID="$(stat -f '%d %i' -- "$BACKUPS_REAL")" ||
+    { tell "NOTHING REMOVED: cannot read the backups folder"; return 9; }
+  BACKUPS_DEV="${BACKUPS_ID%% *}"
+  scan_backups
+  if ! pick_kept_pair "$mode" "${3:-}" "${4:-}"; then tell "NOTHING REMOVED: $WHY"; return 9; fi
+  if ! kept_pair_validate; then tell "NOTHING REMOVED: the kept pair failed its check: $WHY"; return 9; fi
+  if ! kept_identity; then tell "NOTHING REMOVED: the kept pair cannot be read, or holds a mount"; return 9; fi
+  KEPT_IDENTITY="$KI"
+  build_list "$offer"
+  tell "Backups folder: $BACKUPS_REAL"
+  tell "Kept, the one way back: $KEPT_B and $KEPT_P"
+  tell "  text index checked in: ${KEPT_TI_CHECKED:-no copy}; no text index (nodes_fts) to check in: ${KEPT_TI_NONE:-no copy}"
+  i=0
+  while test "$i" -lt "$D_N"; do tell "${D_LINE[i]}"; i=$((i + 1)); done
+  i=0
+  while test "$i" -lt "$L_N"; do
+    if test "${L_CLASS[i]}" = 1; then n1=$((n1 + 1)); else n2=$((n2 + 1)); fi
+    i=$((i + 1))
+  done
+  if test "$n1" = 0 && test "$n2" = 0; then tell "Nothing to remove."; return 0; fi
+  if test "$n1" != 0; then
+    tell ""
+    tell "Backups folder: $BACKUPS_REAL"
+    tell "Older folders this script made, by their markers:"
+    i=0
+    while test "$i" -lt "$L_N"; do
+      if test "${L_CLASS[i]}" = 1 && test "${L_INC[i]}" = 1; then
+        tell "  ${L_NAME[i]}  [${L_SIZE[i]}]  incomplete: an install did not finish it; it may still hold an old app or database copies"
+      elif test "${L_CLASS[i]}" = 1 && test "${L_INC[i]}" = 2; then
+        tell "  ${L_NAME[i]}  [${L_SIZE[i]}]  no partner: the other half of this install is missing"
+      elif test "${L_CLASS[i]}" = 1; then
+        tell "  ${L_NAME[i]}  [${L_SIZE[i]}]"
+      fi
+      i=$((i + 1))
+    done
+    if confirm "Type yes to remove these $n1 folders:"; then
+      approved=1
+      i=0
+      while test "$i" -lt "$L_N"; do
+        if test "${L_CLASS[i]}" = 1; then L_OK[i]=1; fi
+        i=$((i + 1))
+      done
+    fi
+  fi
+  if test "$n2" != 0; then
+    tell ""
+    tell "Backups folder: $BACKUPS_REAL"
+    tell "This script cannot prove it made these folders: they carry no marker."
+    i=0
+    while test "$i" -lt "$L_N"; do
+      if test "${L_CLASS[i]}" = 2; then tell "  ${L_NAME[i]}  [${L_SIZE[i]}]"; fi
+      i=$((i + 1))
+    done
+    if confirm "Type yes to remove these $n2 unmarked folders:"; then
+      approved=1
+      i=0
+      while test "$i" -lt "$L_N"; do
+        if test "${L_CLASS[i]}" = 2; then L_OK[i]=1; fi
+        i=$((i + 1))
+      done
+    fi
+  fi
+  if test "$approved" = 0; then tell "Nothing removed."; return 0; fi
+  if ! revalidate_all; then tell "NOTHING REMOVED: $WHY"; return 9; fi
+  remove_approved
+}
+
+# --clean-only: no install step at all.
+clean_only_main() {
+  if ! backups_dir_resolve clean; then echo "REFUSED: $WHY" >&2; return 2; fi
+  if ! lock_take; then echo "REFUSED: $WHY" >&2; return 7; fi
+  clean_up clean "$1"
+}
+
+# Only paths known not to define persistent formats allow a mixed-revision install.
+# Unknown commits, missing objects and new source areas require a paired install.
+compatible_sources() {
+  local a=$1 b=$2
+  git -C "$INSTALL_SCRIPTS" cat-file -e "$a^{commit}" && git -C "$INSTALL_SCRIPTS" cat-file -e "$b^{commit}" || return 1
+  git -C "$INSTALL_SCRIPTS/.." diff --quiet --no-ext-diff --ignore-submodules=none "$a" "$b" -- . ':(exclude)docs/**' ':(exclude)AGENTS.md' ':(exclude)CLAUDE.md' ':(exclude)app/src/**/*.css'
+}
+
+install_main() {
+  local swap_ok=0 plan=both cli_change=1 mac_change=1
+  local incoming src ios cli_hash mac_hash bundle_hash old_cli_src old_mac_src installed old_receipt='' prior verified
+  incoming=$(receipt_parts "$4") && verify_incoming "$4" "$2" "$1" || { echo 'Invalid incoming release' >&2; exit 2; }
+  read -r src ios cli_hash mac_hash bundle_hash <<< "$incoming"
+  NEW_APP="$1"
+  NEW_CLI="$2"
+  if ! backups_dir_resolve install; then echo "ABORT: $WHY; nothing done" >&2; exit 2; fi
+  # Absolute, because the clean-up later works from inside the backups folder.
+  case "$3" in
+    /*) LOG="$3" ;;
+    *) LOG="$PWD/$3" ;;
+  esac
+
+  # Every later failure is reported through the log, so a log that cannot be written stops here.
+  touch "$LOG" || { echo "cannot write the log file $LOG" >&2; exit 2; }
+  # A lock that is already there is said now, before the person is asked to quit the app.
+  LOCK_PATH="$BACKUPS_REAL/$LOCK_NAME"
+  if present "$LOCK_PATH"; then
+    lock_held_why
+    say "ABORT: $WHY; nothing done"
+    echo "$WHY" >&2
+    exit 7
+  fi
+  INSTALL_ID="$(uuidgen 2>/dev/null)"
+  if ! [[ $INSTALL_ID =~ $ID_RE ]]; then say "ABORT: cannot make an install id; nothing done"; exit 2; fi
+  test -d "$NEW_APP" || { say "ABORT: new app missing"; exit 2; }
+  test -f "$NEW_CLI" && test -x "$NEW_CLI" || { say "ABORT: new program missing"; exit 2; }
+  test -d "$DATA" || { say "ABORT: data folder missing"; exit 2; }
+  for n in $DBS; do
+    test -f "$DATA/$n" || { say "ABORT: database missing: $n; nothing done"; exit 2; }
+  done
+  installed="$BACKUPS_REAL/installed-release.json"
+  old_cli_src=$src; old_mac_src=$src
+  if present "$installed"; then
+    test -f "$installed" && ! test -L "$installed" || exit 2
+    old_receipt=$(<"$installed") || exit 2
+    prior=$(/usr/bin/perl -MJSON::PP -e 'local $/; my $j=decode_json(<>); for(qw(hylla_source_commit mac_source_commit)){ $j->{$_}=~/\A[0-9a-f]{40}\z/ or die "bad installed commit"; } for(qw(hylla_sha256 mac_program_sha256 mac_bundle_sha256)){ $j->{$_}=~/\A[0-9a-f]{64}\z/ or die "bad installed digest"; } $j->{format} == 1 or die "bad installed receipt version"; print join(" ", @$j{qw(hylla_source_commit mac_source_commit hylla_sha256 mac_program_sha256 mac_bundle_sha256)})' <<< "$old_receipt") || exit 2
+    local ch mh bh
+    read -r old_cli_src old_mac_src ch mh bh <<< "$prior"
+    verified=$(release_receipt "$src" "$CLI" "$APP" "$ios" | receipt_parts /dev/stdin) || exit 2
+    test "$verified" = "$src $ios $ch $mh $bh" || { say 'ABORT: installed bytes differ from receipt'; exit 2; }
+    test "$ch" != "$cli_hash" || cli_change=0
+    test "$mh $bh" != "$mac_hash $bundle_hash" || mac_change=0
+    if test "$cli_change:$mac_change" = 0:0; then say 'No Mac parts changed'; return 0; fi
+    if test "$mac_change" = 0 && compatible_sources "$old_mac_src" "$src"; then plan=cli; fi
+    if test "$cli_change" = 0 && compatible_sources "$old_cli_src" "$src"; then plan=app; fi
+  fi
+  if test "$plan" != cli; then
+  app_runs || { say "ABORT: the app is not running at start; nothing done"; exit 2; }
+
+  ask_app || say 'Automatic update request unavailable; waiting for a hand quit'
+  say "WAITING for the app to quit"
+  waited=0
+  while app_runs; do
+    sleep 2
+    waited=$((waited + 2))
+    if test "$waited" -ge "$WAIT_LIMIT_S"; then
+      say "GAVE UP after ${WAIT_LIMIT_S}s; nothing done"
+      exit 3
+    fi
+  done
+  # The quit must hold: an app seen again within a few seconds was a restart, not a quit.
+  for _ in 1 2 3; do
+    sleep 2
+    if app_runs; then
+      say "ABORT: the app was seen again after the quit; nothing done"
+      exit 3
+    fi
+  done
+  say "APP QUIT seen after ${waited}s"
+  fi
+  reopen() { if test "$plan" != cli; then open -g "$APP"; fi; }
+
+  # The wait can last hours: the backups folder is checked again before anything is made in it.
+  if ! backups_dir_resolve install; then
+    say "ABORT: $WHY; old app reopened, nothing changed"
+    reopen
+    exit 2
+  fi
+  # The lock is taken only now, before the first step that makes a folder in the backups folder
+  # or moves the app: the wait for the quit holds none. A lock lost here belongs to another
+  # install that saw the same quit and may be moving the app, so this run does not reopen it.
+  if ! lock_take; then
+    say "ABORT: $WHY; this run changed nothing and leaves the app to the install that holds the lock. If none runs, clear the lock and open Hylla by hand"
+    echo "$WHY" >&2
+    exit 7
+  fi
+
+  # A competing installer may have finished during the quit wait.
+  if present "$installed"; then
+    test -f "$installed" && ! test -L "$installed" && test "$(<"$installed")" = "$old_receipt" || exit 2
+  else test -z "$old_receipt" || exit 2; fi
+  test "$(receipt_parts "$4")" = "$incoming" && verify_incoming "$4" "$NEW_CLI" "$NEW_APP" || exit 2
+  STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  B="$BACKUPS/stable-$STAMP"
+  PREV="$BACKUPS/prev-$STAMP"
+  mkdir -m 700 -- "$B" || { say "ABORT: cannot make backup folder"; reopen; exit 4; }
+  if ! marker_write "$B" backup "$STAMP" "$INSTALL_ID" "prev-$STAMP" "${DBS// /,}"; then
+    say "ABORT: cannot write the backup marker; old app reopened, nothing changed"
+    reopen
+    exit 4
+  fi
+  ok=1
+  for n in $DBS; do
+    f="$DATA/$n"
+    # One read transaction gives one consistent copy, however much another program writes
+    # meanwhile; the step-by-step `.backup` starts again on every such write. Read-only, so the
+    # live file and its write-ahead log are left exactly as they are.
+    if sqlite3 -readonly "$f" "VACUUM INTO '$B/$n'" && test "$(sqlite3 -readonly "$B/$n" 'PRAGMA integrity_check;')" = ok; then
+      # On the copy only, and before the backup is published as complete.
+      text_index_check "$B/$n"
+      case $? in
+        0)
+          if test "$TI" = checked; then
+            say "backup ok: $n ($(stat -f %z "$B/$n") bytes; text index checked)"
+          else
+            say "backup ok: $n ($(stat -f %z "$B/$n") bytes; text index not checked for this format: no nodes_fts)"
+          fi ;;
+        1)
+          say "BACKUP FAILED: $n: $WHY"
+          ok=0
+          break ;;
+        *)
+          say "CHECK BROKEN: $n: $WHY. This is a fault of the check, not a proven bad backup"
+          ok=0
+          break ;;
+      esac
+    else
+      say "BACKUP FAILED: $n"
+      ok=0
+      break
+    fi
+  done
+  if test "$ok" = 1; then
+    rsync -a --no-specials \
+      --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' \
+      --exclude '*.token' --exclude '*.sock' --exclude '*.socket' \
+      --exclude "/$MARKER_NAME" --exclude "/$MARKER_NAME.tmp" \
+      --exclude "/$COMPLETE_NAME" --exclude "/$COMPLETE_NAME.tmp" \
+      "$DATA/" "$B/" || { say "BACKUP FAILED: rsync"; ok=0; }
+  fi
+  if test "$ok" != 1; then
+    say "ABORT before swap: old app reopened, nothing changed"
+    reopen
+    exit 4
+  fi
+  # Every copy passed its check: only now is the backup published as complete.
+  if ! publish_complete "$B" "$INSTALL_ID"; then
+    say "ABORT before swap: cannot mark the backup complete; old app reopened, nothing changed"
+    reopen
+    exit 4
+  fi
+  say "BACKUP DONE: $B"
+
+  # The backup takes minutes. An app opened again meanwhile must not have its bundle moved.
+  if test "$plan" != cli && app_runs; then
+    say "ABORT: the app was opened again during the backup; nothing swapped (backup kept)"
+    exit 3
+  fi
+  mkdir -m 700 -- "$PREV" || { say "ABORT: cannot make prev folder"; reopen; exit 5; }
+  # Recorded before the move, so the kept old app can later be told from an empty or cut one. The
+  # old program may be a link: cp below copies what it points at, so that file's size is recorded.
+  if ! { app_bin_bytes="$(stat -f %z -- "$APP_BIN")" && cli_bytes="$(stat -L -f %z -- "$CLI")"; }; then
+    say "ABORT: cannot read the size of the old app's program or of the old program; nothing swapped"
+    reopen
+    exit 5
+  fi
+  if ! marker_write "$PREV" old-app "$STAMP" "$INSTALL_ID" "stable-$STAMP" "$app_bin_bytes" "$cli_bytes"; then
+    say "ABORT: cannot write the prev marker; nothing swapped"
+    reopen
+    exit 5
+  fi
+  # Putting the old app back is a rename only on one volume; across volumes it is a copy that
+  # can fail when the disk is full.
+  if test "$(stat -f %d "$PREV")" != "$(stat -f %d "${APP%/*}")"; then
+    say "ABORT: the backup folder is on another volume than /Applications; nothing swapped"
+    reopen
+    exit 5
+  fi
+  cp -p "$CLI" "$PREV/hylla" || { say "ABORT: cannot keep old program"; reopen; exit 5; }
+  if test "$plan" = cli; then
+    ditto "$APP" "$PREV/Hylla.app" || { say 'Cannot preserve rollback app'; exit 5; }
+  else
+    mv "$APP" "$PREV/Hylla.app" || { say "ABORT: cannot move old app"; reopen; exit 5; }
+  fi
+  if test "$plan" != cli && ! ditto "$NEW_APP" "$APP"; then
+    say "SWAP FAILED copying the new app; putting the old one back"
+    rm -rf "$APP"
+    mv "$PREV/Hylla.app" "$APP" || say "RESTORE FAILED: the old app is in $PREV/Hylla.app; move it back by hand"
+    reopen
+    exit 6
+  fi
+  local stage
+  if test "$plan" = app || { stage=$(mktemp "${CLI}.new.XXXXXXXX") && cp -p "$NEW_CLI" "$stage" && mv -f "$stage" "$CLI"; }; then
+    say "selected parts swapped: $plan"
+    # The swap passed: the new app and the new program are both in place.
+    if publish_complete "$PREV" "$INSTALL_ID"; then
+      swap_ok=1
+    else
+      say "cannot mark $PREV complete; no clean-up this time"
+    fi
+  else
+    test -z "${stage:-}" || rm -f -- "$stage"
+    if test "$plan" != cli; then
+      mv "$APP" "$PREV/failed-new.app" && mv "$PREV/Hylla.app" "$APP" || { say 'RESTORE FAILED: inspect rollback pair'; exit 6; }
+    fi
+    say 'Program swap failed'; reopen; exit 6
+  fi
+  verified=$(release_receipt "$src" "$CLI" "$APP" "$ios" | receipt_parts /dev/stdin) && test "$verified" = "$incoming" || { say 'Installed bytes failed verification; rollback retained'; exit 6; }
+  test "$plan" = app || old_cli_src=$src
+  test "$plan" = cli || old_mac_src=$src
+  stage=$(mktemp "$BACKUPS_REAL/.installed-release.XXXXXXXX") || exit 6
+  if ! printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$stage" || ! mv -f -- "$stage" "$installed"; then
+    rm -f -- "$stage"; say 'Failed to publish installed receipt'; exit 6
+  fi
+  reopen
+  sleep 5
+  if app_runs; then
+    say "SWAP PASS: new app running; old kept in $PREV"
+    # The only way into the clean-up: a swap that passed and a new app seen running. Its result
+    # never changes the install's exit code.
+    if test "$swap_ok" = 1; then
+      clean_up install 0 "$STAMP" "$INSTALL_ID" || true
+    fi
+  else
+    say "SWAP DONE but the app is not seen running; open it by hand"
+  fi
+}
+
+usage() {
+  echo "usage: $0 <new Hylla.app> <new hylla program> <log file> <release receipt>" >&2
+  echo "       $0 --clean-only [--offer-unmarked]" >&2
+}
+
+main() {
+  local a clean=0 offer=0
+  case "${1:-}" in
+    --*)
+      for a in "$@"; do
+        case "$a" in
+          --clean-only) clean=1 ;;
+          --offer-unmarked) offer=1 ;;
+          *) usage; exit 64 ;;
+        esac
+      done
+      if test "$clean" != 1; then usage; exit 64; fi
+      clean_only_main "$offer"
+      exit $?
+      ;;
+  esac
+  if test "$#" -ne 4; then
+    usage
+    exit 64
+  fi
+  install_main "$1" "$2" "$3" "$4"
+}
+
+# Sourcing (the tests do) defines the functions and runs nothing.
+if test "${BASH_SOURCE[0]}" = "$0"; then
+  main "$@"
 fi
