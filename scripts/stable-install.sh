@@ -1272,11 +1272,7 @@ install_main() {
   sleep 5
   if app_observed; then
     say "SWAP PASS: new app running; old kept in $PREV"
-    # The only way into the clean-up: a swap that passed and a new app seen running. Its result
-    # never changes the install's exit code.
-    if test "$swap_ok" = 1; then
-      clean_up install 0 "$STAMP" "$INSTALL_ID" || true
-    fi
+    say 'Rollback pairs retained; use --clean-only to review and remove older pairs'
   else
     say "SWAP DONE but the app is not seen running; open it by hand"
     exit 8

@@ -880,30 +880,8 @@ t_b_install_id_must_match() (
 
 # ---- G: the install reaches the clean-up only after a passed swap ----
 
-# The install steps are not run here. This reads the script's text: one call, inside the branch
-# after "SWAP PASS", gated by swap_ok, which is set only after the old app's completion is
-# published, which comes after "program swapped".
-t_g_cleanup_only_after_swap_pass() (
-  setup
-  local calls call pass done_line ok_lines ok_line published swapped
-  # shellcheck disable=SC2016
-  calls="$(grep -cF 'clean_up install 0 "$STAMP" "$INSTALL_ID"' "$SCRIPT")"
-  test "$calls" = 1 || fail "clean_up install is called $calls times"
-  # shellcheck disable=SC2016
-  call="$(grep -nF 'clean_up install 0 "$STAMP" "$INSTALL_ID"' "$SCRIPT" | cut -d: -f1)"
-  pass="$(grep -nF 'say "SWAP PASS' "$SCRIPT" | cut -d: -f1)"
-  done_line="$(grep -nF 'say "SWAP DONE but' "$SCRIPT" | cut -d: -f1)"
-  ok_lines="$(grep -cE '^[[:space:]]*swap_ok=1$' "$SCRIPT")"
-  test "$ok_lines" = 1 || fail "swap_ok=1 is set $ok_lines times"
-  ok_line="$(grep -nE '^[[:space:]]*swap_ok=1$' "$SCRIPT" | cut -d: -f1)"
-  # shellcheck disable=SC2016
-  published="$(grep -nF 'publish_complete "$PREV" "$INSTALL_ID"' "$SCRIPT" | cut -d: -f1)"
-  # Locate the actual replacement, not a human-readable log message.
-  swapped="$(grep -nF 'publish_component "$TX_CLI" "$CLI"' "$SCRIPT" | cut -d: -f1)"
-  test "$pass" -lt "$call" && test "$call" -lt "$done_line" || fail "the call is not inside the SWAP PASS branch"
-  test "$swapped" -lt "$published" && test "$published" -lt "$ok_line" || fail "swap_ok is set before the swap passed"
-  test "$ok_line" -lt "$pass" || fail "swap_ok is set after SWAP PASS"
-)
+# The paired-install fixture below refuses a cleanup call even when a terminal is available.
+# Explicit --clean-only confirmation and candidate retention are exercised separately.
 
 # The kept old app must be a way back that can be used: each made-up fault refuses every removal.
 t_b_kept_old_app_that_is_not_usable_refuses_all() (
@@ -1802,6 +1780,8 @@ t_paired_update_asks_fixture_app_and_preserves_rollback() (
   printf 'new-app' > "$new_app/Contents/MacOS/Hylla"; printf 'new-cli' > "$new_cli"
   chmod 755 "$APP_BIN" "$CLI" "$new_app/Contents/MacOS/Hylla" "$new_cli" || fail chmod
   for db in $DBS; do mkdb "$DATA/$db" || fail mkdb; done
+  stdin_is_terminal() { return 0; }
+  clean_up() { fail 'normal install entered interactive cleanup'; }
   app_state() { test -f "$CASE/running"; }
   open() { test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'; touch "$CASE/running"; }
   sleep() { command sleep 0.01; }
