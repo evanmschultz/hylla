@@ -13,6 +13,11 @@
 //! that names no lock line, by a search that finds none. The attested form refuses while the
 //! recorded child or group still runs, and while a lock folder with no holder file stands, naming
 //! that folder; once a person removed it, the same command frees the record.
+//!
+//! A run kept for its group whose group number a new process took is refused by the plain form,
+//! which names the attested form, and is freed by the attested form on the operator's word. While
+//! its leader lives, or its leader is gone but its group lists members, the attested form refuses;
+//! once its group lists empty, it sends the operator back to the plain form.
 
 use std::io::Cursor;
 
@@ -782,6 +787,132 @@ fn an_ended_run_whose_group_number_a_new_process_took_is_freed_on_the_operators_
     assert_eq!(evidence["group_reused"], true, "{evidence}");
     assert_eq!(evidence["group_empty"], false, "{evidence}");
     assert_eq!(evidence["pid_start_now"], START + 1, "{evidence}");
+}
+
+/// The process table: group `PGID` lists `members`, and the leader's pid has `start`, or is gone.
+fn table(h: &Harness, members: Vec<i32>, start: Option<u64>) {
+    let mut procs = h.processes.state.lock().unwrap();
+    procs.groups.insert(PGID, members);
+    procs.starts.clear();
+    if let Some(start) = start {
+        procs.starts.insert(PID, start);
+    }
+}
+
+#[test]
+fn a_run_kept_for_its_group_whose_number_a_new_process_took_is_freed_on_the_operators_word() {
+    let h = Harness::start(&["ada", "bo"]);
+    // The leader's pid now has another start time, and its group number lists that process.
+    table(&h, vec![PID], Some(START + 1));
+    let (a, a_line) = ended_held(&h, fixture::GROUP_LIVE);
+
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains("the kernel gave the group's number to a new process"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("then type reconcile {a} attest")),
+        "{out}"
+    );
+    let held = console(&h, "held\n");
+    assert!(
+        held.contains(&format!("frees it: reconcile {a} attest, on your word")),
+        "{held}"
+    );
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.releases, vec![a_line]);
+        assert_eq!(slots.held[1].as_deref(), Some(OTHER), "another claim stays");
+    }
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert_eq!(outcomes(&h, a), vec!["refused", "released"]);
+    let outcome = last_of(&h, "reconcile-outcome", a);
+    assert_eq!(outcome["attested"], true, "{outcome}");
+    let evidence = &last_of(&h, "reconcile-evidence", a)["evidence"];
+    assert_eq!(evidence["kind"], "attested", "{evidence}");
+    assert_eq!(evidence["overrode"], fixture::GROUP_LIVE, "{evidence}");
+    assert_eq!(evidence["group_reused"], true, "{evidence}");
+    assert_eq!(evidence["group_empty"], false, "{evidence}");
+    assert_eq!(evidence["pid_start_now"], START + 1, "{evidence}");
+}
+
+#[test]
+fn a_run_kept_for_its_group_is_not_freed_on_the_operators_word_while_its_own_processes_may_run() {
+    let h = Harness::start(&["ada", "bo"]);
+    // The leader itself still runs with its recorded start time.
+    table(&h, vec![PID], Some(START));
+    let (a, a_line) = ended_held(&h, fixture::GROUP_LIVE);
+    let out = attest(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "pid {PID} with its recorded start time, still runs"
+        )),
+        "{out}"
+    );
+    assert!(out.contains("a kill by hand comes first"), "{out}");
+
+    // The leader's pid is gone while its group lists members, which may be the run's own.
+    table(&h, vec![PID + 1], None);
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(!out.contains(&format!("reconcile {a} attest")), "{out}");
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!("process group {PGID} still lists members")),
+        "{out}"
+    );
+    assert!(out.contains("a kill by hand comes first"), "{out}");
+
+    // A group that cannot be read whole refuses too.
+    h.processes.state.lock().unwrap().unreadable.push(PGID);
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!("process group {PGID} cannot be read whole")),
+        "{out}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+        assert_eq!(slots.held[0].as_deref(), Some(a_line.as_str()));
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    // Once the group lists empty its proof holds, so the attested form sends back to the plain.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.unreadable.clear();
+        procs.groups.clear();
+    }
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "type reconcile {a} to free this one on its recorded proof"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert_eq!(
+        outcomes(&h, a),
+        vec!["refused", "refused", "refused", "refused", "refused"]
+    );
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![a_line]);
 }
 
 #[test]

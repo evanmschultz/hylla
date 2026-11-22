@@ -45,7 +45,11 @@
 //! A run that ended with its slot kept because its group still had members (`group-live`),
 //! because a cancel left it so (`cancelled`), or both (`cancelled; group-live`), with its pid,
 //! group and start time recorded, is freed by a reconcile on its group's proof: its group lists
-//! empty and no process has that pid with that start time. Its output file is not probed. It has no attested form.
+//! empty and no process has that pid with that start time. Its output file is not probed. When
+//! its leader's pid has another start time while the group lists members, the kernel gave the
+//! group's number to a new process: the plain form refuses and names `reconcile <run id> attest`,
+//! which frees it on the operator's word as below. While the leader lives with its start time, or
+//! its pid cannot be read, both forms refuse.
 //!
 //! The scheduler frees the runs these plain proofs cover on its own, on each tick, through the
 //! same check and the same free (`super::leftovers`). `held` says, while it does, whether the
@@ -61,11 +65,11 @@
 //! first. A group whose leader was the run's child, and whose leader's pid now has another start
 //! time, is the new process's group: the kernel gives no new process a pid that still numbers a
 //! live group, so the run's group ended, and the members listed now are not the run's. A pid that
-//! cannot be read, or a group that cannot be read whole, still refuses. It releases only a lock that still carries the run's recorded line. When the record
-//! names no line, the slot locks are searched for one in the run's holder form, and none found
-//! frees only the record; a lock folder with no holder file stops the search, and once a person
-//! removed that folder the same command frees the record. An operator job's run is not freed
-//! here, since `clear-job` owns its hold.
+//! cannot be read, or a group that cannot be read whole, still refuses. It releases only a lock
+//! that still carries the run's recorded line. When the record names no line, the slot locks are
+//! searched for one in the run's holder form, and none found frees only the record; a lock folder
+//! with no holder file stops the search, and once a person removed that folder the same command
+//! frees the record. An operator job's run is not freed here, since `clear-job` owns its hold.
 //!
 //! An operator job ([`crate::heavy_queue::operator_job`]) holds admission with no slot, so
 //! `held` lists it first, with its form, and two commands reach it, each confirmed by typing the
@@ -434,7 +438,11 @@ impl Shared {
                 };
                 lines.push(tick);
             }
-            if proofless(meta) && !self.operator_run(&inner, meta) {
+            let attest_frees = meta.interrupted.is_none()
+                && group_proof_applies(meta)
+                && plain.is_err()
+                && assess(self, &inner, meta, true).is_ok();
+            if (proofless(meta) || attest_frees) && !self.operator_run(&inner, meta) {
                 lines.push(match assess(self, &inner, meta, true) {
                     Ok(_) => format!(
                         "  frees it: reconcile {id} attest, on your word, only after you checked \
@@ -800,6 +808,8 @@ pub(super) fn group_kept(held: Option<&str>) -> bool {
 
 /// Whether ended run `meta`'s claim has the group's plain proof to rest on: it was kept for its
 /// group, with its child, group, start time, slot and lock line recorded, and no other proof.
+/// The runners record a child only once it leads a group of its own, so a recorded group's number
+/// is always its leader's pid.
 fn group_proof_applies(meta: &Meta) -> bool {
     meta.evidence.is_none()
         && group_kept(meta.held.as_deref())
@@ -1018,7 +1028,9 @@ fn assess_restarted(
 /// The lock of ended run `meta`, kept with no recorded proof, that the attested form frees on the
 /// operator's word, with the readings it took, or why not. The word stands in only for the
 /// missing proof, so a reading that contradicts it refuses: the recorded child still has its pid
-/// with its start time, or the recorded group lists members. Only a lock that carries the run's
+/// with its start time, or the recorded group lists members while its leader's pid is gone. A
+/// claim kept for its group is freed here only once its group's number went to a new process,
+/// since then no proof can ever show its group empty. Only a lock that carries the run's
 /// recorded line is released. When the record names no line, the slot locks are searched for one
 /// in the run's holder form, and none found frees only the record.
 fn assess_attested(
@@ -1027,11 +1039,14 @@ fn assess_attested(
     meta: &Meta,
 ) -> std::result::Result<Plan, String> {
     let id = meta.id;
-    if meta.evidence.is_some() || group_proof_applies(meta) {
-        return Err(format!(
+    let on_its_proof = || {
+        format!(
             "the attest form frees only a claim no recorded proof covers; type reconcile {id} to \
              free this one on its recorded proof"
-        ));
+        )
+    };
+    if meta.evidence.is_some() {
+        return Err(on_its_proof());
     }
     if shared.operator_run(inner, meta) {
         return Err(format!(
@@ -1046,6 +1061,9 @@ fn assess_attested(
     let group_reused =
         meta.child_pid.is_some() && meta.child_pid == meta.pgid && pid_start_now.is_some();
     let group_empty = attested_group_empty(shared, meta, group_reused)?;
+    if group_proof_applies(meta) && group_empty != Some(false) {
+        return Err(on_its_proof());
+    }
     let (lock, searched) = match (&meta.slot, &meta.lock_line) {
         (Some(slot), Some(line)) => (Some((slot.clone(), line.clone())), false),
         _ => match search_own_line(shared, &holder) {
@@ -1184,8 +1202,9 @@ fn child_start_now(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u
 /// The plain proof that run `meta`'s recorded `child` is gone, read now: no process has its pid
 /// with its start time (already read into `child`), and its group lists empty. `lock` is the
 /// run's exact slot and lock line. `restart` is the live state a restart found the run in, with
-/// the run's output file. A run kept for its group has no attested form, so only a restart-left
-/// run's refusals here name that form, and only its proof also needs no process to hold that file.
+/// the run's output file. A run kept for its group names the attested form only once its leader's
+/// pid has another start time while its group lists members; a restart-left run's refusals name
+/// it always, and only its proof also needs no process to hold that file.
 fn group_ended(
     shared: &Shared,
     meta: &Meta,
@@ -1222,6 +1241,12 @@ fn group_ended(
                      reconcile {id} again; if none is the run's (the kernel may have given its \
                      number to new processes), check them by hand, then type reconcile {id} \
                      attest"
+                ),
+                None if start_now.is_some() && pid == pgid => format!(
+                    "process group {pgid} still lists members, but its leader's pid {pid} now has \
+                     another start time, so the kernel gave the group's number to a new process \
+                     and the members are not the run's; check them by hand, then type reconcile \
+                     {id} attest"
                 ),
                 None => format!(
                     "process group {pgid} still lists members; wait for them to end, then type \
