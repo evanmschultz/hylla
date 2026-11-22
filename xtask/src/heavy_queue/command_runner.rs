@@ -139,6 +139,10 @@
 //! and who asked, the limit or the operator's act. A run killed at its limit ends with
 //! [`RUN_LIMIT_KILLED`]. Its slot is freed only on the evidence any cancelled run needs.
 //!
+//! Every one of these SIGKILLs goes through one call, a [`SendKill`], and only after its checks
+//! passed. The service uses [`kill_group_now`], the real `killpg`; a test puts a stand-in in its
+//! place that sends nothing and counts each send.
+//!
 //! # What this proves, and what it does not
 //!
 //! The evidence covers only processes that stay in the run's process group or keep a descriptor
@@ -397,6 +401,10 @@ pub struct CommandRunner {
     /// Each child starts with SIGTERM ignored, so a test's child ignores it from its first moment.
     #[cfg(test)]
     term_ignored: bool,
+    /// The signal that ended each reaped run's leader, `None` for an exit, in the order the owners
+    /// ended.
+    #[cfg(test)]
+    ended_by: Arc<Mutex<Vec<Option<i32>>>>,
 }
 
 impl Default for CommandRunner {
@@ -422,6 +430,8 @@ impl CommandRunner {
             kills: Arc::default(),
             #[cfg(test)]
             term_ignored: false,
+            #[cfg(test)]
+            ended_by: Arc::default(),
         }
     }
 
@@ -444,6 +454,16 @@ impl CommandRunner {
     pub(super) fn with_term_ignored(mut self) -> Self {
         self.term_ignored = true;
         self
+    }
+
+    /// The signal that ended each reaped run's leader, `None` for an exit, so a test tells a death
+    /// by SIGKILL from an exit with code 137.
+    #[cfg(test)]
+    pub(super) fn ended_by(&self) -> Vec<Option<i32>> {
+        self.ended_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// How long each owner waits after the reap for the group to empty and the held pipe to
@@ -639,12 +659,15 @@ impl CommandRunner {
                 output: self.output_bound,
                 run: self.run_limit,
                 grace: self.kill_grace,
+                kill: kill_group_now,
             },
             live: Arc::clone(&self.live),
             detached: Arc::clone(&self.detached),
             unproven: Arc::clone(&self.unproven),
             signals: Arc::clone(&self.signals),
             kills: Arc::clone(&self.kills),
+            #[cfg(test)]
+            ended_by: Arc::clone(&self.ended_by),
         };
         let task = Arc::new(Mutex::new(Some(task)));
         let take = |task: &Mutex<Option<OwnerTask>>| {
@@ -1096,16 +1119,20 @@ struct Ended {
     bounded: bool,
     /// The run limit sent the run's one SIGTERM.
     limited: bool,
+    /// The signal that ended the reaped leader; `None` for an exit or no reap.
+    #[cfg(test)]
+    signal: Option<i32>,
 }
 
 /// How long an owner waits for the group after the reap, its run's output bound, its run limit
-/// (`None` for none), and the grace before a SIGKILL.
+/// (`None` for none), the grace before a SIGKILL, and the call that sends that SIGKILL.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     group: Duration,
     output: OutputBound,
     run: Option<Duration>,
     grace: Duration,
+    kill: SendKill,
 }
 
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
@@ -1123,6 +1150,8 @@ struct OwnerTask {
     unproven: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
     kills: Arc<AtomicUsize>,
+    #[cfg(test)]
+    ended_by: Arc<Mutex<Vec<Option<i32>>>>,
 }
 
 impl OwnerTask {
@@ -1166,8 +1195,15 @@ impl OwnerTask {
                 kills: 0,
                 bounded: false,
                 limited: false,
+                #[cfg(test)]
+                signal: None,
             },
         };
+        #[cfg(test)]
+        self.ended_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ended.signal);
         if ended.reader_done || self.reader.is_finished() {
             let _ = self.reader.join();
         } else {
@@ -1313,6 +1349,11 @@ fn own(
         kills: seen.kills,
         bounded: due.bounded,
         limited: due.limited,
+        #[cfg(test)]
+        signal: match waited {
+            Ok(Wait::NotExited { signal, .. }) => signal,
+            Ok(Wait::Exited(_)) | Err(_) => None,
+        },
     }
 }
 
@@ -1377,7 +1418,7 @@ fn act_when_due(
     {
         seen.kill_at = None;
         seen.kill_tried = true;
-        match kill_group(sys, w, seen) {
+        match kill_group(sys, w, seen, limits.kill) {
             // The run ended by itself in the grace: nothing was sent, and nothing is said.
             Err(Signal::Exited) => {}
             tried => note(Note::Kill(cause, tried)),
@@ -1734,14 +1775,20 @@ fn signal_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Signal {
     }
 }
 
-/// Sends the run's process group its one SIGKILL: only after its one SIGTERM, only once, and only
-/// while every check of [`prove_leader`] holds again now. The proof it was sent on.
-fn kill_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillProof, Signal> {
+/// Sends the run's process group its one SIGKILL through `send`: only after its one SIGTERM, only
+/// once, and only while every check of [`prove_leader`] holds again now. The proof it was sent
+/// on.
+fn kill_group(
+    sys: &mut dyn Sys,
+    w: &Watch,
+    seen: &mut Seen,
+    send: SendKill,
+) -> Result<KillProof, Signal> {
     if seen.signals != 1 || seen.kills > 0 {
         return Err(Signal::Refused);
     }
     let proof = prove_leader(sys, w, seen)?;
-    kill_group_now(proof.pgid).map_err(Signal::KillFailed)?;
+    send(proof.pgid).map_err(Signal::KillFailed)?;
     seen.kills += 1;
     Ok(proof)
 }
@@ -1758,12 +1805,14 @@ pub(super) enum KillWithheld {
 
 /// [`kill_group`] for an owner outside this runner: the one SIGKILL to the group of its child
 /// `pid`, after the child's one SIGTERM, on the same proof read now through `sys`, the owner's
-/// own exit watch. `recorded` is what the process table showed at the spawn. Only an owner that
-/// alone reaps the child, and has not yet, calls it. The proof it was sent on.
+/// own exit watch, sent through `send`. `recorded` is what the process table showed at the
+/// spawn. Only an owner that alone reaps the child, and has not yet, calls it. The proof it was
+/// sent on.
 pub(super) fn kill_proven_child(
     sys: &mut dyn Sys,
     pid: i32,
     recorded: ProcInfo,
+    send: SendKill,
 ) -> Result<KillProof, KillWithheld> {
     let w = Watch {
         pid,
@@ -1775,7 +1824,7 @@ pub(super) fn kill_proven_child(
         signals: 1,
         ..Seen::default()
     };
-    kill_group(sys, &w, &mut seen).map_err(|signal| match signal {
+    kill_group(sys, &w, &mut seen, send).map_err(|signal| match signal {
         Signal::Exited => KillWithheld::Exited,
         other => KillWithheld::Refused(other.withheld()),
     })
@@ -1792,8 +1841,13 @@ pub(super) fn terminate_group(pgid: i32) -> Result<(), i32> {
     }
 }
 
-/// `killpg(pgid, SIGKILL)`, for [`kill_group`] alone.
-fn kill_group_now(pgid: i32) -> Result<(), i32> {
+/// The one call every SIGKILL of the service goes through: one SIGKILL to the process group
+/// `pgid`, sent only after [`kill_group`]'s checks passed. An error is the errno, and then nothing
+/// was sent. A test puts a stand-in in its place to count the sends.
+pub(super) type SendKill = fn(i32) -> Result<(), i32>;
+
+/// `killpg(pgid, SIGKILL)`: the [`SendKill`] the service uses.
+pub(super) fn kill_group_now(pgid: i32) -> Result<(), i32> {
     // SAFETY: killpg takes a group id and a signal and no pointers; the caller proved, with the
     // leader unreaped, that the group is the run's own and not ours.
     if unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0 {
@@ -1807,6 +1861,29 @@ fn errno() -> i32 {
     io::Error::last_os_error()
         .raw_os_error()
         .unwrap_or(libc::EIO)
+}
+
+/// A [`SendKill`] stand-in that sends nothing: it notes each group a SIGKILL was sent to, on the
+/// calling thread, and says it was sent. A test that calls a kill on its own thread reads every
+/// send there, and no other test's.
+#[cfg(test)]
+pub(super) mod counted_kills {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SENT: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes one SIGKILL to `pgid` on this thread, and sends nothing.
+    pub(in crate::heavy_queue) fn send(pgid: i32) -> Result<(), i32> {
+        SENT.with(|sent| sent.borrow_mut().push(pgid));
+        Ok(())
+    }
+
+    /// The groups this thread's sends went to, in order.
+    pub(in crate::heavy_queue) fn sent() -> Vec<i32> {
+        SENT.with(|sent| sent.borrow().clone())
+    }
 }
 
 #[cfg(test)]
@@ -2083,7 +2160,20 @@ mod tests {
             OpenFiles::Raised { from, to } => {
                 assert_eq!((from, to, after.soft), (before.soft, declared, declared));
             }
-            OpenFiles::Found { soft, .. } => assert_eq!((soft, after.soft), (before.soft, soft)),
+            OpenFiles::Found {
+                soft,
+                declared: asked,
+            } => {
+                // Found only where no raise was possible: the soft limit already stood at it.
+                assert_eq!(
+                    declared, before.soft,
+                    "a raise was possible, yet none was made"
+                );
+                assert_eq!(
+                    (soft, asked, after.soft),
+                    (before.soft, declared, before.soft)
+                );
+            }
         }
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new();
@@ -2519,6 +2609,11 @@ mod tests {
         started.result.as_ref().unwrap();
         let (end, held) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGKILL)));
+        assert_eq!(
+            runner.ended_by(),
+            [Some(libc::SIGKILL)],
+            "it died by the SIGKILL"
+        );
         assert_eq!(held, None, "the run's own evidence proved its group empty");
         assert!(
             began.elapsed() >= LIMIT + GRACE,
@@ -2651,6 +2746,11 @@ mod tests {
         runner.cancel(ID).unwrap();
         let (end, _) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGKILL)));
+        assert_eq!(
+            runner.ended_by(),
+            [Some(libc::SIGKILL)],
+            "it died by the SIGKILL"
+        );
         assert!(
             cancelled.elapsed() >= GRACE,
             "the SIGKILL waited out the grace"
@@ -2691,6 +2791,11 @@ mod tests {
         started.result.as_ref().unwrap();
         let (end, _) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGKILL)));
+        assert_eq!(
+            runner.ended_by(),
+            [Some(libc::SIGKILL)],
+            "it died by the SIGKILL"
+        );
         assert!(
             started.bounded.lock().unwrap().1,
             "the end is the bound's stop"
@@ -2735,8 +2840,9 @@ mod tests {
 
     /// A stand-in kernel for one owner: its events come in order, and it counts its timed waits.
     /// Its process table gives `table` for every pid (none by default), its child runs for
-    /// `running` reaps that do not wait, and it never signals: the owner signals only through
-    /// `killpg`, which here could reach only [`NO_PID`].
+    /// `running` reaps that do not wait, and it never signals: the owner's SIGTERM goes to
+    /// `killpg`, which here could reach only [`NO_PID`], and its SIGKILL to the stand-in the test
+    /// gives it.
     struct Kernel {
         events: Vec<Option<Event>>,
         decision: Decision,
@@ -2836,6 +2942,7 @@ mod tests {
             },
             run: None,
             grace: RUN_KILL_GRACE,
+            kill: counted_kills::send,
         };
         let mut heard = Vec::new();
         let noted = Cell::new(None);
@@ -3017,9 +3124,15 @@ mod tests {
             signals: 1,
             ..Seen::default()
         };
-        assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Exited));
+        assert_eq!(
+            kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
         assert!(seen.exit);
-        assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Exited));
+        assert_eq!(
+            kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
         assert_eq!(seen.kills, 0);
         // Before the run's one SIGTERM, or after its one SIGKILL, nothing is tried.
         for (signals, kills) in [(0, 0), (1, 1)] {
@@ -3030,7 +3143,10 @@ mod tests {
                 kills,
                 ..Seen::default()
             };
-            assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Refused));
+            assert_eq!(
+                kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+                Err(Signal::Refused)
+            );
             assert_eq!(seen.kills, kills);
         }
         // A leader whose start time changed is not the run's.
@@ -3040,8 +3156,149 @@ mod tests {
             signals: 1,
             ..Seen::default()
         };
-        assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Refused));
+        assert_eq!(
+            kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+            Err(Signal::Refused)
+        );
         assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    /// A proven stand-in run that had its one SIGTERM.
+    const PROVEN: Watch = Watch {
+        pid: NO_PID,
+        identity: Identity::Proven(INFO),
+        recorded: true,
+        watch: Ok(()),
+    };
+
+    /// Limits under which only an armed SIGKILL acts: no output read, no run limit, and the
+    /// counting stand-in for the send.
+    const KILL_ONLY: Limits = Limits {
+        group: Duration::from_secs(5),
+        output: OutputBound {
+            max: u64::MAX,
+            poll: Duration::ZERO,
+        },
+        run: None,
+        grace: RUN_KILL_GRACE,
+        kill: counted_kills::send,
+    };
+
+    /// An owner's timed acts with only the armed SIGKILL left.
+    fn kill_due_only() -> Due {
+        Due {
+            next_read: None,
+            term_at: None,
+            bounded: false,
+            limited: false,
+        }
+    }
+
+    /// The owner's look at its armed SIGKILL once the grace is over: what `note` heard of it.
+    fn look_at_the_kill(
+        sys: &mut Kernel,
+        seen: &mut Seen,
+        output: &HeldOutput,
+    ) -> Vec<(KillCause, Result<KillProof, Signal>)> {
+        let mut heard = Vec::new();
+        let mut hear = |note: Note| {
+            if let Note::Kill(cause, tried) = note {
+                heard.push((cause, tried));
+            }
+        };
+        let mut due = kill_due_only();
+        act_when_due(sys, &PROVEN, seen, output, KILL_ONLY, &mut due, &mut hear);
+        heard
+    }
+
+    #[test]
+    fn a_leader_reaped_before_the_graces_end_gets_no_sigkill_and_nothing_is_sent() {
+        // The owner saw the exit, as it does just before the reap, and the table still proves the
+        // leader, as it would for a pid reused at once.
+        let mut sys = Kernel::new(&[]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            exit: true,
+            signals: 1,
+            ..Seen::default()
+        };
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+        // The same through the call an operator job's thread makes, with the exit pending.
+        let mut sys = Kernel::new(&[Some(Event::Exit)]);
+        sys.table = Ok(INFO);
+        assert_eq!(
+            kill_proven_child(&mut sys, NO_PID, INFO, counted_kills::send),
+            Err(KillWithheld::Exited)
+        );
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn an_exit_pending_when_the_grace_ends_withholds_the_armed_sigkill_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        // The exit came during the grace; the table still proves the leader.
+        let mut sys = Kernel::new(&[Some(Event::Exit)]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            kill_at: Some((Instant::now(), KillCause::RunLimit)),
+            ..Seen::default()
+        };
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(
+            heard.is_empty(),
+            "an exit is not a refusal to report: {heard:?}"
+        );
+        assert!(seen.exit, "the look found the exit");
+        assert!(seen.kill_tried && seen.kill_at.is_none(), "{seen:?}");
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn an_unreaped_leader_past_its_grace_gets_exactly_one_sigkill_to_its_group_and_no_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        // No exit is pending, and the table proves the leader: the checks hold.
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            kill_at: Some((Instant::now(), KillCause::RunLimit)),
+            ..Seen::default()
+        };
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        let (cause, tried) = &heard[0];
+        assert_eq!(*cause, KillCause::RunLimit);
+        let proof = tried.as_ref().expect("the SIGKILL was sent");
+        assert_eq!((proof.pid, proof.pgid, proof.ppid), (NO_PID, NO_PID, 100));
+        assert_eq!(
+            counted_kills::sent(),
+            [NO_PID],
+            "one SIGKILL, to the run's group"
+        );
+        assert_eq!(seen.kills, 1);
+        // A second look, a second try and a new arming send nothing more.
+        let again = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(again.is_empty(), "{again:?}");
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, counted_kills::send),
+            Err(Signal::Refused)
+        );
+        arm_kill(&mut seen, KillCause::StopRun, Duration::ZERO);
+        assert!(
+            seen.kill_at.is_none(),
+            "a tried SIGKILL is never armed again"
+        );
+        assert_eq!(counted_kills::sent(), [NO_PID], "still one SIGKILL");
     }
 
     #[test]
@@ -3071,6 +3328,7 @@ mod tests {
             },
             run: None,
             grace: RUN_KILL_GRACE,
+            kill: counted_kills::send,
         };
         let mut due = Due {
             next_read: None,

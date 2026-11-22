@@ -1218,12 +1218,15 @@ pub struct JobControl {
     grace: Duration,
     /// The job's own kqueue, so an operator's stop wakes the job's thread for its SIGKILL.
     kq: Arc<Kqueue>,
+    /// The call the SIGKILL goes through, the command runner's own.
+    send_kill: command_runner::SendKill,
     state: Mutex<ControlState>,
 }
 
 #[cfg(target_os = "macos")]
 struct ControlState {
-    sys: RealSys,
+    /// The system calls the stops make: the real kernel's, or a test's stand-in.
+    sys: Box<dyn Sys + Send>,
     reaped: bool,
     signalled: Option<StopBy>,
     /// When the job's thread tries the SIGKILL, and the operator's act that armed it.
@@ -1232,6 +1235,20 @@ struct ControlState {
     kill_tried: bool,
     /// The job's thread sent the SIGKILL.
     killed: bool,
+    /// The signal that ended the reaped program; `None` for an exit.
+    #[cfg(test)]
+    ended_by: Option<i32>,
+}
+
+#[cfg(all(target_os = "macos", test))]
+impl ControlState {
+    /// Keeps the signal that ended the program, once a reap gave its `status`.
+    fn note_end(&mut self, status: Option<&std::process::ExitStatus>) {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(status) = status {
+            self.ended_by = status.signal();
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1246,13 +1263,16 @@ impl JobControl {
             recorded: info,
             grace,
             kq: Arc::clone(kq),
+            send_kill: command_runner::kill_group_now,
             state: Mutex::new(ControlState {
-                sys,
+                sys: Box::new(sys),
                 reaped: false,
                 signalled: None,
                 kill_at: None,
                 kill_tried: false,
                 killed: false,
+                #[cfg(test)]
+                ended_by: None,
             }),
         })
     }
@@ -1286,6 +1306,13 @@ impl JobControl {
     /// Whether the job's thread sent the SIGKILL an operator's stop armed.
     pub fn killed(&self) -> bool {
         self.lock().killed
+    }
+
+    /// The signal that ended the reaped program, `None` for an exit or before the reap, so a
+    /// test tells a death by SIGKILL from an exit with code 137.
+    #[cfg(test)]
+    fn ended_by(&self) -> Option<i32> {
+        self.lock().ended_by
     }
 
     /// Sends the program's group one SIGTERM for `by`, or says why not. It holds this control's
@@ -1402,7 +1429,8 @@ impl JobControl {
         } else if state.signalled.is_none() {
             Err("no SIGTERM reached the program, so no SIGKILL may follow".to_string())
         } else {
-            match command_runner::kill_proven_child(&mut state.sys, self.pid, self.recorded) {
+            let sys = state.sys.as_mut();
+            match command_runner::kill_proven_child(sys, self.pid, self.recorded, self.send_kill) {
                 Ok(proof) => {
                     state.killed = true;
                     Ok(proof)
@@ -1419,7 +1447,10 @@ impl JobControl {
     fn reap(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
         let mut state = self.lock();
         state.reaped = true;
-        child.wait()
+        let status = child.wait();
+        #[cfg(test)]
+        state.note_end(status.as_ref().ok());
+        status
     }
 
     /// Reaps `child` under the lock if it has exited, so no stop runs beside the reap. After an
@@ -1433,6 +1464,8 @@ impl JobControl {
         if !matches!(reaped, Ok(None)) {
             state.reaped = true;
         }
+        #[cfg(test)]
+        state.note_end(reaped.as_ref().ok().and_then(Option::as_ref));
         reaped
     }
 
@@ -2185,6 +2218,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         use std::time::Instant;
 
         use super::*;
+        use crate::heavy_queue::fixture_runner::{Decision, Wait};
 
         /// The longest any test waits for one thing.
         const PATIENCE: Duration = Duration::from_secs(20);
@@ -2484,6 +2518,11 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 }
                 other => panic!("the job's end: {other:?}"),
             }
+            assert_eq!(
+                control.ended_by(),
+                Some(libc::SIGKILL),
+                "it died by the SIGKILL"
+            );
             assert!(control.killed());
             assert!(running.kills.try_recv().is_err(), "one SIGKILL at most");
             assert!(control.reaped() && !control.kill_armed());
@@ -2567,9 +2606,176 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 }
                 other => panic!("the job's end: {other:?}"),
             }
+            assert_eq!(
+                control.ended_by(),
+                Some(libc::SIGKILL),
+                "it died by the SIGKILL"
+            );
             assert!(
                 running.kills.try_recv().is_err(),
                 "the job's thread tried none"
+            );
+        }
+
+        /// A pid no process has: above the highest pid macOS gives.
+        const NO_PID: i32 = 0x3fff_fff0;
+
+        /// What the stand-in's process table shows for [`NO_PID`], at the spawn and now: the
+        /// stand-in its parent, and its group its own.
+        const INFO: ProcInfo = ProcInfo {
+            ppid: 100,
+            pgid: NO_PID,
+            status: 0,
+            start: 1,
+        };
+
+        /// A stand-in kernel whose table proves [`NO_PID`] the control's unreaped program, so
+        /// only the control's own guards stand between an armed SIGKILL and its send. It never
+        /// signals and never reaps.
+        struct Proving {
+            decision: Decision,
+            /// One exit is pending in the kqueue.
+            exit_pending: bool,
+        }
+
+        impl Sys for Proving {
+            fn own_pid(&self) -> i32 {
+                100
+            }
+
+            fn decision(&self) -> &Decision {
+                &self.decision
+            }
+
+            fn watch_exit(&mut self, _pid: i32) -> Result<(), i32> {
+                Ok(())
+            }
+
+            fn next_event(&mut self, _timeout: Option<Duration>) -> Result<Option<Event>, i32> {
+                let pending = std::mem::take(&mut self.exit_pending);
+                Ok(pending.then_some(Event::Exit))
+            }
+
+            fn reap(&mut self, _pid: i32) -> Result<Wait, i32> {
+                panic!("the control never reaps through its stand-in");
+            }
+
+            fn proc_info(&mut self, _pid: i32) -> Result<ProcInfo, i32> {
+                Ok(INFO)
+            }
+
+            fn group_pids(&mut self, _pgid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
+                Ok(Vec::new())
+            }
+
+            fn children_kept(&mut self) -> Result<bool, i32> {
+                Ok(true)
+            }
+
+            fn terminate(&mut self, _pid: i32) -> Result<(), i32> {
+                panic!("the control never signals through terminate");
+            }
+        }
+
+        /// A control of [`NO_PID`] over the stand-in, whose program had its one SIGTERM from an
+        /// operator's act and whose armed SIGKILL is due now. `reaped` says its program was
+        /// reaped; `exit_pending` that its exit waits in the kqueue. Its sends go to the counting
+        /// stand-in, which sends nothing.
+        fn armed(reaped: bool, exit_pending: bool) -> JobControl {
+            let sys = Proving {
+                decision: Decision::default(),
+                exit_pending,
+            };
+            JobControl {
+                pid: NO_PID,
+                recorded: INFO,
+                grace: Duration::ZERO,
+                kq: Arc::new(Kqueue::new().unwrap()),
+                send_kill: command_runner::counted_kills::send,
+                state: Mutex::new(ControlState {
+                    sys: Box::new(sys),
+                    reaped,
+                    signalled: Some(StopBy::Operator),
+                    kill_at: Some((Instant::now(), asker())),
+                    kill_tried: false,
+                    killed: false,
+                    ended_by: None,
+                }),
+            }
+        }
+
+        #[test]
+        fn an_operators_sigkill_due_after_the_reap_is_refused_and_nothing_is_sent() {
+            // The table still proves the program, as it would for a pid reused at once: only the
+            // reap guard refuses.
+            let control = armed(true, false);
+            match control.kill_if_due(Instant::now()) {
+                Some(KillTry::Tried(Kill { sent: Err(why), .. })) => {
+                    assert!(why.contains("was reaped"), "{why}");
+                }
+                Some(KillTry::Tried(Kill {
+                    sent: Ok(proof), ..
+                })) => panic!("sent: {proof:?}"),
+                Some(KillTry::Exited) => panic!("the stand-in had no exit pending"),
+                None => panic!("the SIGKILL was not due at its time"),
+            }
+            assert!(
+                command_runner::counted_kills::sent().is_empty(),
+                "nothing was sent"
+            );
+            assert!(!control.killed() && !control.kill_armed());
+            assert!(
+                control.kill_if_due(Instant::now()).is_none(),
+                "one try at most"
+            );
+            assert!(command_runner::counted_kills::sent().is_empty());
+        }
+
+        #[test]
+        fn an_operators_sigkill_with_the_exit_pending_at_the_graces_end_sends_nothing() {
+            let control = armed(false, true);
+            assert!(
+                matches!(control.kill_if_due(Instant::now()), Some(KillTry::Exited)),
+                "the pending exit withholds the SIGKILL, and the thread reaps"
+            );
+            assert!(
+                command_runner::counted_kills::sent().is_empty(),
+                "nothing was sent"
+            );
+            assert!(!control.killed() && !control.kill_armed());
+        }
+
+        #[test]
+        fn an_operators_sigkill_to_an_unreaped_program_is_sent_once_to_its_group() {
+            let control = armed(false, false);
+            match control.kill_if_due(Instant::now()) {
+                Some(KillTry::Tried(Kill {
+                    sent: Ok(proof),
+                    asker: by,
+                })) => {
+                    assert_eq!((proof.pid, proof.pgid, proof.ppid), (NO_PID, NO_PID, 100));
+                    assert_eq!(by, asker());
+                }
+                Some(KillTry::Tried(Kill { sent: Err(why), .. })) => panic!("refused: {why}"),
+                Some(KillTry::Exited) => panic!("the stand-in had no exit pending"),
+                None => panic!("the SIGKILL was not due at its time"),
+            }
+            assert_eq!(
+                command_runner::counted_kills::sent(),
+                [NO_PID],
+                "one SIGKILL, to the program's group"
+            );
+            assert!(control.killed() && !control.kill_armed());
+            // A second look, and a second operator's act, send nothing more.
+            assert!(control.kill_if_due(Instant::now()).is_none());
+            let late = control.terminate_for_operator(asker());
+            assert!(late.sent.is_err(), "no second SIGTERM");
+            assert_eq!(late.evidence["sigkill_armed"], serde_json::json!(false));
+            assert!(control.kill_if_due(Instant::now()).is_none());
+            assert_eq!(
+                command_runner::counted_kills::sent(),
+                [NO_PID],
+                "still one SIGKILL"
             );
         }
 
