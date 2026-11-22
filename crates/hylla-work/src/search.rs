@@ -1255,35 +1255,56 @@ impl WorkGraph {
         rows: usize,
     ) -> Result<Meaning<(&'a BoardVectors, Vec<SearchHit>)>, WorkError> {
         let query = vectors.embed_query(text).await?;
-        let hits = hylla_search::vector_search(
-            vectors.graph().storage().as_ref(),
-            &query,
-            k,
-            Some(&self.scope),
-            VectorSearchMode::Exact,
-        )
-        .await?;
+        let (scan_matches, hits) = if let Some(file) = &vectors.graph().file {
+            let (state, hits) = file.board_vector_snapshot(&self.scope, &query, k).await?;
+            (
+                state.generation.as_deref().is_none_or(|stored| {
+                    state.vectors_valid && vectors.embedder().generation.as_deref() == Some(stored)
+                }),
+                hits,
+            )
+        } else {
+            (
+                true,
+                hylla_search::vector_search(
+                    vectors.graph().storage().as_ref(),
+                    &query,
+                    k,
+                    Some(&self.scope),
+                    VectorSearchMode::Exact,
+                )
+                .await?,
+            )
+        };
         #[cfg(test)]
         if let Some(pause) = &self.after_vector_scan {
             pause.hits.set(hits.clone()).expect("one scan per fixture");
             pause.scanned.notify_one();
             pause.resume.notified().await;
         }
-        let hits = checked_scan(&self.artifact, hits, k, rows)?;
+        if !scan_matches {
+            return Ok(Meaning::Pending {
+                comments: vectors.embeds_comments(),
+            });
+        }
         if let Some(file) = &vectors.graph().file {
             let state = file
                 .board_embed_state(&self.scope, 0)
                 .await
                 .map_err(hylla_storage::StorageError::from)?;
             if let Some(stored) = state.generation.as_deref()
-                && (!state.vectors_valid || vectors.embedder().generation.as_deref() != Some(stored))
+                && (!state.vectors_valid
+                    || vectors.embedder().generation.as_deref() != Some(stored))
             {
                 return Ok(Meaning::Pending {
                     comments: vectors.embeds_comments(),
                 });
             }
         }
-        Ok(Meaning::Ready((vectors, hits)))
+        Ok(Meaning::Ready((
+            vectors,
+            checked_scan(&self.artifact, hits, k, rows)?,
+        )))
     }
 
     /// Vector ranking: embeds the query, then scores every vector in this

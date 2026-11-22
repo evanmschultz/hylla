@@ -287,6 +287,10 @@ fn claim(
     }))
 }
 
+pub(super) fn scan_state(conn: &Connection, scope: &Scope) -> Result<BoardEmbedState, SqliteError> {
+    read_state(conn, &ScopeKey::of(scope), 0)
+}
+
 fn read_state(
     conn: &Connection,
     key: &ScopeKey,
