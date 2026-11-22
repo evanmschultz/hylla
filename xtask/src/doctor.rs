@@ -237,7 +237,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
             cargo_sub(
                 root,
                 "shear",
-                "cargo install --locked cargo-shear --version =1.14.0",
+                "cargo install --locked cargo-shear --version =1.14.1",
             ),
         ),
         opt(

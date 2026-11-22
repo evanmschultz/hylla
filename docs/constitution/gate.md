@@ -828,7 +828,7 @@ complete. Local checks remain required as selected by the map and the two-checkp
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
   duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
-  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
+  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.1` and installed with
   `cargo install --locked`.
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
