@@ -217,13 +217,17 @@ All agent communication uses Hylla's board, logged and auditable. Board data use
 
 Acknowledge addressed channel items after reading them.
 
+Immediately before dispatching a code-only helper, the parent reads its current assignment and gives the helper its assignment, version and scope. The helper uses the parent’s check and makes no board calls. The parent rechecks the assignment before accepting the result.
+
+Source: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.
+
 Source: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).
 
 ## shared: keep owned work in its true state
 
 Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.
 
-No agent sits idle behind a block. Tell orch the exact block at once. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
+No agent sits idle behind a block. Tell orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
 
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
@@ -267,7 +271,7 @@ File contents use Read/Edit/Write, never shell reads/writes. Refuse cat/head/sed
 
 ## shared: require scoped approval for outward or destructive acts
 
-Ask before outward or destructive action unless a current explicit standing authorization covers that exact scope. Inspect ownership and prerequisites. Permission for one event is not a blanket waiver.
+Ask the developer before an outward or destructive act, on your own Q card, unless a current explicit standing authorization covers that exact scope. Inspect ownership and prerequisites. Permission for one event is not a blanket waiver.
 
 Ask unresolved developer-only forks immediately; only dependent work waits. A temporary stopgap is a visible warning/error with owner, code, question and removal path, never silent behaviour.
 
