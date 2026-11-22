@@ -1751,7 +1751,8 @@ impl SqliteStorage {
             .map_err(StorageError::from)
     }
 
-    /// Returns the exact hits and the board state visible to the same SQLite read transaction.
+    /// Scores only a compatible generation, in the same read transaction as its state.
+    /// `None` means the query's generation is unavailable, not an empty ranking.
     ///
     /// # Errors
     /// Returns a storage error if the state or vector scan cannot be read.
@@ -1760,15 +1761,21 @@ impl SqliteStorage {
         scope: &Scope,
         embedding: &[f32],
         k: NonZeroU32,
-    ) -> Result<(crate::BoardEmbedState, Vec<SearchHit>), StorageError> {
+        generation: Option<&str>,
+    ) -> Result<Option<Vec<SearchHit>>, StorageError> {
+        let generation = generation.map(str::to_owned);
         let this = self.clone();
         let scope = scope.clone();
         let embedding = embedding.to_vec();
         self.conn
             .with_read(move |conn| {
                 let state = crate::board_embed_state::scan_state(conn, &scope)?;
-                let hits = this.exact_top_k_on(conn, &embedding, k, Some(&scope))?;
-                Ok((state, hits))
+                if let Some(stored) = state.generation.as_deref()
+                    && (!state.vectors_valid || generation.as_deref() != Some(stored))
+                {
+                    return Ok(None);
+                }
+                this.exact_top_k_on(conn, &embedding, k, Some(&scope)).map(Some)
             })
             .await
             .map_err(StorageError::from)

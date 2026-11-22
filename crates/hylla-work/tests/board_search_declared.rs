@@ -437,6 +437,18 @@ async fn invalid_generation_keeps_mixed_keyword_hits_when_the_provider_route_is_
         if matches!(inner.as_ref(), ContentRuntimeError::ProviderRouteUnresolved { algo, .. } if algo == "embed_board")),
         "{error:?}");
 
+    // A valid generation does not turn a missing width into a missing route.
+    host.push(Layer::defaults("[providers.fx]\nbase_url = 'http://127.0.0.1:1/v1'\nauth_mode = 'none'\ntimeout_ms = 2000\nconnect_timeout_ms = 2000").unwrap());
+    db.setting_set("models.embed_board", &serde_json::json!({
+        "model": "fx/plover", "max_input_tokens": 8192,
+        "max_batch_tokens": 8192, "tokenizer": "cl100k_base"
+    })).await.unwrap();
+    let missing = search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed))
+        .await.expect_err("query model needs a declared width");
+    assert!(matches!(&missing, BoardSearchRefusal::Model(inner)
+        if matches!(inner.as_ref(), ContentRuntimeError::MissingEmbeddingDim { algo } if algo == "embed_board")),
+        "{missing:?}");
+
     let answer = pending.expect("invalid vectors must not prevent keyword matches");
     let [card] = answer.cards.as_slice() else { panic!("expected c00 alone") };
     assert_eq!(card.key, "c00");

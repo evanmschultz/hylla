@@ -1256,13 +1256,10 @@ impl WorkGraph {
     ) -> Result<Meaning<(&'a BoardVectors, Vec<SearchHit>)>, WorkError> {
         let query = vectors.embed_query(text).await?;
         let (scan_matches, hits) = if let Some(file) = &vectors.graph().file {
-            let (state, hits) = file.board_vector_snapshot(&self.scope, &query, k).await?;
-            (
-                state.generation.as_deref().is_none_or(|stored| {
-                    state.vectors_valid && vectors.embedder().generation.as_deref() == Some(stored)
-                }),
-                hits,
-            )
+            let hits = file
+                .board_vector_snapshot(&self.scope, &query, k, vectors.embedder().generation.as_deref())
+                .await?;
+            (hits.is_some(), hits.unwrap_or_default())
         } else {
             (
                 true,

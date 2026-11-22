@@ -314,11 +314,14 @@ async fn vectors(
             .map_err(WorkError::from)?;
         if let Some(stored) = state.generation {
             let current_generation = || {
-                crate::embed::generation(cascade, algo).map_err(|source| {
-                    ContentRuntimeError::ProviderRouteUnresolved {
-                        algo: algo.to_owned(),
-                        source: Box::new(source),
+                crate::embed::generation(cascade, algo).map_err(|source| match source {
+                    hylla_config::ConfigError::MissingEmbeddingDim { algo_id } => {
+                        ContentRuntimeError::MissingEmbeddingDim { algo: algo_id }
                     }
+                    other => ContentRuntimeError::ProviderRouteUnresolved {
+                        algo: algo.to_owned(),
+                        source: Box::new(other),
+                    },
                 })
             };
             if !state.vectors_valid || current_generation()? != stored {

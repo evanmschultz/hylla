@@ -18,6 +18,23 @@ enum AfterScan {
     ReplaceGeneration,
     InvalidateVectors,
     DuringQuery { whole: bool, replace: bool },
+    WidthChange { whole: bool },
+    InvalidWidthInCurrentGeneration,
+}
+
+#[tokio::test]
+async fn matching_generation_does_not_hide_a_scan_error() {
+    check_scan(AfterScan::InvalidWidthInCurrentGeneration).await;
+}
+
+#[tokio::test]
+async fn narrow_changed_width_preserves_keyword_results() {
+    check_scan(AfterScan::WidthChange { whole: false }).await;
+}
+
+#[tokio::test]
+async fn whole_changed_width_preserves_keyword_results() {
+    check_scan(AfterScan::WidthChange { whole: true }).await;
 }
 
 #[tokio::test]
@@ -130,7 +147,15 @@ async fn check_scan(change: AfterScan) {
     let published = store.board_embed_publish(&scope, &lease, &clock, &generation, writes).await.unwrap().unwrap();
     assert_eq!((published.embedded, published.too_long), (2, 1));
     work.after_vector_scan = Some(super::ScanPause::default());
-    if let AfterScan::DuringQuery { whole, replace } = change {
+    if matches!(change, AfterScan::DuringQuery { .. } | AfterScan::WidthChange { .. } | AfterScan::InvalidWidthInCurrentGeneration) {
+        let same_generation_error = matches!(change, AfterScan::InvalidWidthInCurrentGeneration);
+        let changed_width = matches!(change, AfterScan::WidthChange { .. }) || same_generation_error;
+        let (whole, replace) = match change {
+            AfterScan::DuringQuery { whole, replace } => (whole, replace),
+            AfterScan::WidthChange { whole } => (whole, true),
+            AfterScan::InvalidWidthInCurrentGeneration => (false, true),
+            _ => unreachable!(),
+        };
         let run = async {
             let cascade = db.current_cascade(&host).await.unwrap();
             let vectors = crate::BoardVectors::reading(
@@ -167,17 +192,37 @@ async fn check_scan(change: AfterScan) {
             assert_eq!(call.call().inputs, ["plover"]);
             let marker = work.id_for(WorkNodeKind::Card, "far").unwrap();
             if replace {
-                transition(&store, &scope, &lease, &clock, "B").await;
-                let row = store.get_node(&scope, &marker).await.unwrap();
-                let published = store.board_embed_publish(&scope, &lease, &clock, "B", vec![EmbeddingWrite {
+                let stored_generation = if same_generation_error { generation.as_str() } else { "B" };
+                if same_generation_error {
+                    transition(&store, &scope, &lease, &clock, "B").await;
+                }
+                transition(&store, &scope, &lease, &clock, stored_generation).await;
+                let replacement;
+                let publisher = if changed_width {
+                    // Rebuild only this owned fixture's vector table with B's width.
+                    let conn = rusqlite::Connection::open(path.as_std_path()).unwrap();
+                    conn.execute_batch("DROP TABLE node_embeddings").unwrap();
+                    drop(conn);
+                    replacement = SqliteStorage::open_local_as(path.as_std_path(), StoreRole::Work).await.unwrap();
+                    replacement.configure_embedding_dim(NonZeroU32::new(2).unwrap()).unwrap();
+                    replacement.ensure_schema().await.unwrap();
+                    &replacement
+                } else { &store };
+                let row = publisher.get_node(&scope, &marker).await.unwrap();
+                let published = publisher.board_embed_publish(&scope, &lease, &clock, stored_generation, vec![EmbeddingWrite {
                     node_id: marker.clone(), facet: EmbeddingFacet::Content,
                     expected_version_start: row.version.version_start,
                     expected_content_fingerprint: row.core.content_fingerprint(),
-                    outcome: EmbeddingOutcome::Embedded(vec![4., 3., 0.]),
+                    outcome: EmbeddingOutcome::Embedded(if changed_width { vec![4., 3.] } else { vec![4., 3., 0.] }),
                 }]).await.unwrap().unwrap();
                 assert_eq!(published.embedded, 1);
             }
             call.respond(EmbeddingsReply::Vectors(vec![vec![1., 0., 0.]])).unwrap();
+            if same_generation_error {
+                let error = searching.await.expect_err("matching generation must surface scan failure");
+                assert!(matches!(error, crate::WorkError::Storage(_)), "{error:?}");
+                return;
+            }
             let pause = work.after_vector_scan.as_ref().unwrap();
             tokio::select! {
                 () = pause.scanned.notified() => {},
@@ -185,15 +230,15 @@ async fn check_scan(change: AfterScan) {
             }
             let hits = pause.hits.get().expect("actual scan hits");
             if replace {
-                let [hit] = hits.as_slice() else { panic!("expected only the B marker: {hits:?}") };
-                assert_eq!(hit.id, marker);
-                assert!((hit.score - 0.8).abs() < 1e-6, "B marker cosine: {}", hit.score);
-                transition(&store, &scope, &lease, &clock, &generation).await;
+                assert!(hits.is_empty(), "the published B marker must not be scored");
+                if !changed_width {
+                    transition(&store, &scope, &lease, &clock, &generation).await;
+                }
             } else {
                 assert_eq!(hits.len(), 2);
             }
             let state = store.board_embed_state(&scope, clock()).await.unwrap();
-            assert_eq!((state.generation.as_deref(), state.vectors_valid), (Some(generation.as_str()), true));
+            assert_eq!((state.generation.as_deref(), state.vectors_valid), (Some(if changed_width { "B" } else { generation.as_str() }), true));
             pause.resume.notify_one();
             let page = searching.await.unwrap();
             assert_eq!(page.matched, 1);
@@ -237,7 +282,7 @@ async fn check_scan(change: AfterScan) {
     let original = generation.as_str();
     assert_eq!((before.generation.as_deref(), before.vectors_valid), (Some(original), true));
     let (expected, valid) = match change {
-        AfterScan::DuringQuery { .. } => unreachable!(),
+        AfterScan::DuringQuery { .. } | AfterScan::WidthChange { .. } | AfterScan::InvalidWidthInCurrentGeneration => unreachable!(),
         AfterScan::Unchanged => (original, true),
         AfterScan::ReplaceGeneration => ("replacement", true),
         AfterScan::InvalidateVectors => (original, false),
