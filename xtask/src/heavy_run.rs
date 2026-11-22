@@ -36,8 +36,10 @@
 //! is ever sent. A link or a file where a lock folder would be is never followed, and a free
 //! touches only the folder that was read.
 //!
-//! The program's own end does not end the hold while a process it left in its group still runs:
-//! the wrapper keeps the slot then, and a later run frees it once the group is empty.
+//! The program's own end does not end the hold while a process it left in its group still runs,
+//! or while its group cannot be read: the wrapper keeps the slot then, and a later run frees it
+//! once the work is proven ended. A system with no reader at all releases on the program's own
+//! end.
 //!
 //! The proof sees only the program's process group. Work that leaves it is not seen: a process
 //! that makes a group or session of its own, such as a test runner's test processes or a daemon,
@@ -138,8 +140,9 @@ program goes on and its slot stays held until it ends; --status shows it.
 
 The slot this run took is released when the program ends, fails or cannot start, and only
 while its holder still reads the line this run wrote. When the program ends but a process it
-left in its group still runs, the slot stays held, and a later run frees it once the group is
-empty. Otherwise nothing is removed and a
+left in its group still runs, or its group cannot be read, the slot stays held, and a later run
+frees it once the work is proven ended. A system with no process table reader releases on the
+program's own end, with a warning. Otherwise nothing is removed and a
 warning names what holder reads. If the program started but its end could not be observed,
 the lock is kept and the error names the process id.
 
@@ -361,6 +364,9 @@ pub enum Release {
     /// The program ended but these processes of its group still run: nothing was removed, and a
     /// later run frees the slot once the group is empty.
     StillRunning(Vec<u32>),
+    /// The program ended but its group could not be read, so its work is not proven ended:
+    /// nothing was removed. The text is the read's error.
+    Unread(String),
 }
 
 impl Release {
@@ -380,6 +386,10 @@ impl Release {
             )),
             Release::Failed(why) => Some(format!(
                 "heavy-run: warning: could not release {dir}: {why}"
+            )),
+            Release::Unread(why) => Some(format!(
+                "heavy-run: {dir} stays held: the program ended, but its process group could not be \
+                 read ({why}); a later run frees it once its work is proven ended"
             )),
             Release::StillRunning(pids) => Some(format!(
                 "heavy-run: {dir} stays held: the program ended, but processes {pids:?} of its group \
@@ -1223,17 +1233,36 @@ pub fn heavy_run(
         Err(e) => return Err(end_unobserved(lock, program, pid, e)),
     };
     // The program's own end does not show that the work it started ended: a process it left in
-    // its group keeps the slot. A table that cannot be read leaves only the observed end to go by.
+    // its group keeps the slot, and so does a group that could not be read. Only a system with
+    // no reader at all has nothing but the observed end to go by.
     let release = match table.group_members(pid) {
         Ok(left) if !left.is_empty() => {
             lock.keep();
             Release::StillRunning(left)
         }
         Ok(_) => lock.release(),
+        Err(e) if table.has_reader() => {
+            let seen = Seen {
+                holder: lock.line.trim_end().to_owned(),
+                text: None,
+                since: fs::metadata(dir.join(HOLDER_FILE))
+                    .and_then(|m| m.modified())
+                    .ok(),
+                folder: None,
+                verdict: Verdict::Unsure(e.clone()),
+            };
+            let why = format!(
+                "held: its program ended, but its process group could not be read ({e}), so \
+                 the end of its work is not proven"
+            );
+            record_idle(dir, &held_idle(dir, &seen, &why));
+            lock.keep();
+            Release::Unread(e)
+        }
         Err(e) => {
             eprintln!(
-                "heavy-run: warning: the program's process group could not be read ({e}); the \
-                 slot is released on the program's own end"
+                "heavy-run: warning: this system has no process table reader ({e}); the slot is \
+                 released on the program's own end"
             );
             lock.release()
         }
@@ -1757,6 +1786,8 @@ printf 'someone else\n' > "$1/holder""#;
         /// Members every group absent from `groups` reads as having.
         lingering: Vec<u32>,
         broken: bool,
+        /// The system has no reader: every group read fails and `has_reader` says so.
+        no_reader: bool,
     }
 
     impl Fake {
@@ -1778,8 +1809,12 @@ printf 'someone else\n' > "$1/holder""#;
             Ok(self.starts.get(&pid).copied())
         }
 
+        fn has_reader(&self) -> bool {
+            !self.no_reader
+        }
+
         fn group_members(&self, pgid: u32) -> Result<Vec<u32>, String> {
-            if self.broken {
+            if self.broken || self.no_reader {
                 return Err("made-up table error".to_owned());
             }
             Ok(self
@@ -2110,6 +2145,73 @@ printf 'someone else\n' > "$1/holder""#;
         assert!(line.program.is_some(), "{kept}");
         let warning = outcome_warning(&dirs[0], &[4_000_009]);
         assert!(warning.contains("stays held"), "{warning}");
+    }
+
+    /// A table that reads pids but fails every group read, as a reader in trouble does.
+    struct GroupsUnread(Fake);
+
+    impl ProcTable for GroupsUnread {
+        fn start_time(&self, pid: u32) -> Result<Option<u64>, String> {
+            self.0.start_time(pid)
+        }
+
+        fn group_members(&self, _pgid: u32) -> Result<Vec<u32>, String> {
+            Err("made-up group error".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_program_whose_group_cannot_be_read_keeps_its_slot_and_is_recorded() {
+        let (d, dirs) = volume();
+        let table = GroupsUnread(Fake::alive());
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Unread("made-up group error".to_owned())
+            }
+        );
+        let kept = fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
+        assert!(HolderLine::parse(&kept).is_some(), "{kept}");
+        let records = records(&d);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(records[0].contains("made-up group error"), "{records:?}");
+        assert!(records[0].contains("not proven"), "{records:?}");
+    }
+
+    #[test]
+    fn a_program_whose_group_reads_empty_releases_its_slot() {
+        let (d, dirs) = volume();
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &Fake::alive()).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert!(!dirs[0].exists());
+        assert!(records(&d).is_empty());
+    }
+
+    #[test]
+    fn a_system_with_no_reader_releases_on_the_programs_own_end() {
+        let (d, dirs) = volume();
+        let table = Fake {
+            no_reader: true,
+            ..Fake::alive()
+        };
+        let outcome = heavy_run(&dirs, "me", None, &sh("exit 0", &[]), &table).unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert!(!dirs[0].exists());
+        assert!(records(&d).is_empty());
     }
 
     /// The warning a run prints for a slot kept because `pids` of its group still run.

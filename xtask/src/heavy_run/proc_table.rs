@@ -13,6 +13,12 @@ pub(crate) trait ProcTable {
 
     /// The ids of the processes in process group `pgid`; empty when the group has no member.
     fn group_members(&self, pgid: u32) -> Result<Vec<u32>, String>;
+
+    /// Whether this system has a reader at all. Without one every read is an error that says
+    /// nothing about any process.
+    fn has_reader(&self) -> bool {
+        true
+    }
 }
 
 /// This machine's process table.
@@ -106,6 +112,10 @@ impl ProcTable for RealProcTable {
         Err(format!(
             "this system has no process table reader, so group {pgid} cannot be read"
         ))
+    }
+
+    fn has_reader(&self) -> bool {
+        false
     }
 }
 
