@@ -144,6 +144,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   words once a day and after every long answer of his: each answer traced to where it lives now.
 - Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
   it against git and the board, then archive it.
+- A session may read every hand-off card written under its name, archived or not, and every card
+  assigned or reassigned to it. Orch may read any hand-off card it needs. None of this needs the
+  developer's yes. (Developer, 2026-11-21.)
 - The board queue holds who owns what. A session reads it before starting, asking or creating.
   Immediately before dispatching a code-only helper, the parent checks its own assignment and gives
   the helper the assignment, version and scope in its brief. The helper uses that check and makes
