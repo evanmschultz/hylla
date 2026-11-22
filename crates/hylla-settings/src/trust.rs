@@ -29,7 +29,7 @@
 //!   crate deliberately never touches disk. Therefore ANY caller gating actual
 //!   filesystem access MUST `std::fs::canonicalize` an existing path (resolving
 //!   symlinks + `..`) BEFORE handing it to [`SettingsDb::trust_check`]; T2's
-//!   access-gate layer owns that step (DL-12). Skipping it lets a symlink
+//!   access-gate layer owns that step. Skipping it lets a symlink
 //!   escape the trusted subtree.
 //!
 //! Coverage — longest-ancestor-prefix wins (ASYMMETRIC case rule, A3):
@@ -40,7 +40,7 @@
 //!   that is an ancestor-or-equal of it. So a deeper `denied` overrides a
 //!   shallower `trusted` (carve a denied hole inside a trusted tree) and vice
 //!   versa. No ancestor at all → [`TrustDecision::Unknown`].
-//! - Ancestor matching is CASE-ASYMMETRIC and Unicode-aware (DL-14). BOTH sides
+//! - Ancestor matching is CASE-ASYMMETRIC and Unicode-aware. BOTH sides
 //!   first NFC-normalize each path component (APFS stores names decomposed/NFD;
 //!   composed NFC is the stable key so an NFD query cannot escape an NFC-stored
 //!   prefix). THEN: a stored `denied` prefix matches under Unicode case-fold
@@ -55,7 +55,7 @@
 //!   between a fold-`denied` and an exact `trusted` ancestor, `denied` wins
 //!   (false-deny safe).
 //!
-//! Residual accepted trades (DL-14):
+//! Residual accepted trades:
 //! - `focaccia` 2.0.0 exposes ONLY FULL Unicode folding (no simple-fold API), so
 //!   `ß`↔`ss` DOES fold on the denied side (full mapping `ß`→`ss`): a denied
 //!   `.../ss` also denies a `.../ß` sibling. That is an over-deny (false-deny =
@@ -63,7 +63,7 @@
 //!   directories so there is no same-dir authority hole either way.
 //! - `İ` (U+0130) folds to `i` + combining dot (U+0307) under full folding, NOT
 //!   to plain ASCII `i`, so `İ`↔`i` is NOT folded — again different dir names on
-//!   APFS/NTFS, no hole. If a future filesystem folds these, re-open DL-14.
+//!   APFS/NTFS, no hole. If a future filesystem folds these, revisit this trade.
 
 use std::future::Future;
 
@@ -164,7 +164,7 @@ pub struct TrustedPath {
     /// `None` = not yet bound (a TOFU-eligible root, or any `denied` row — a
     /// deny is never bound). A `Some` value is set by [`SettingsDb::trust_bind`]
     /// (explicit or first-write TOFU) and is compared `artifact_id`-only —
-    /// branch is deliberately OUT of the binding key (DL-82).
+    /// branch is deliberately OUT of the binding key.
     pub artifact_id: Option<String>,
     /// Count of IN-FLIGHT first-write reservations pinning this root (F2). `0`
     /// in steady state; a `> 0` value seen after a crash is a STALE reserve.
@@ -337,8 +337,7 @@ impl SettingsDb {
     /// `path` (D4c target-binding). UNCONDITIONAL UPDATE keyed on the canonical
     /// path AND `decision = 'trusted'`: a `denied` row is never bound, and a
     /// missing/denied path is a `false` return (no row updated), never an error.
-    /// Branch is deliberately absent: the binding key is `artifact_id` alone
-    /// (DL-82).
+    /// Branch is deliberately absent: the binding key is `artifact_id` alone.
     ///
     /// This is the MANUAL surface (an operator/FE re-pointing a root): it MAY
     /// OVERWRITE an existing binding — re-running it is exactly how a root is
@@ -652,7 +651,7 @@ impl SettingsDb {
     /// Drains the full table (trust sets are inherently small; no silent cap)
     /// and picks the longest matching prefix in-process. Deepest ancestor-or-equal
     /// wins; depth = component count. Matching is case-ASYMMETRIC (A3) +
-    /// NFC-normalized (DL-14): `denied` matches under Unicode full case-fold (a
+    /// NFC-normalized: `denied` matches under Unicode full case-fold (a
     /// case/normalization variant still denies — false-deny safe), `trusted`
     /// matches BYTE-EXACT post-NFC (a case variant grants NOTHING — false-trust =
     /// authority hole). On an equal-depth tie, `denied` wins (also false-deny safe).
@@ -694,7 +693,7 @@ impl SettingsDb {
     }
 }
 
-/// NFC-normalizes one path component (DL-14). APFS stores names decomposed
+/// NFC-normalizes one path component. APFS stores names decomposed
 /// (NFD); composing to NFC gives both stored-prefix and query a single stable
 /// key so a decomposed query cannot escape a composed denied prefix (or vice
 /// versa). Cheap: trust sets are tiny and folded per lookup.
@@ -814,7 +813,7 @@ fn is_ancestor_by(prefix: &Utf8Path, query: &Utf8Path, cmp: impl Fn(&str, &str) 
     true
 }
 
-/// Ancestor-or-equal test for DENIED prefixes (A3 + DL-14): NFC-normalize each
+/// Ancestor-or-equal test for DENIED prefixes (A3): NFC-normalize each
 /// component, then compare under Unicode FULL case-fold
 /// ([`focaccia::CaseFold::Full`]). So a denied secret dir referenced with a
 /// different case OR normalization form on a case-insensitive filesystem STILL
@@ -827,7 +826,7 @@ fn is_ancestor_ci(prefix: &Utf8Path, query: &Utf8Path) -> bool {
     })
 }
 
-/// Ancestor-or-equal test for TRUSTED prefixes (A3 + DL-14): NFC-normalize each
+/// Ancestor-or-equal test for TRUSTED prefixes (A3): NFC-normalize each
 /// component, then require a BYTE-EXACT match. NFC closes the NFD-escape hole
 /// (an APFS-decomposed query still matches an NFC-stored trusted prefix) while
 /// keeping case/fold variants from ever granting trust (false-trust = hole).
@@ -1319,7 +1318,7 @@ mod tests {
     /// string prefix even though its real target may be outside the tree. This
     /// locks the documented enforcement-point contract: a caller gating actual
     /// filesystem access MUST `fs::canonicalize` an existing path BEFORE
-    /// `trust_check` (T2 owns that; DL-12). We assert the lexical answer here;
+    /// `trust_check` (T2 owns that). We assert the lexical answer here;
     /// resolving the escape is NOT this layer's job.
     #[tokio::test]
     async fn symlink_inside_trusted_is_lexically_trusted() {
@@ -1337,7 +1336,7 @@ mod tests {
         );
     }
 
-    /// DL-14 F1 — the NFD/NFC APFS escape is closed: a denied prefix stored in
+    /// F1 — an NFD query cannot escape an NFC-stored denied prefix: a denied prefix stored in
     /// composed (NFC) form STILL denies a query written in decomposed (NFD)
     /// form. `café` = `caf` + `é`; NFC `é` = U+00E9, NFD `é` = `e` + U+0301.
     /// Pre-fix (`to_lowercase`, no NFC) the two byte-differed and the query
@@ -1360,7 +1359,7 @@ mod tests {
         );
     }
 
-    /// DL-14 F2 — Greek final sigma no longer diverges. Denied `ΟΔΟΣ` (uppercase,
+    /// F2 — Greek final sigma folds the same on both sides. Denied `ΟΔΟΣ` (uppercase,
     /// medial Σ U+03A3); query `οδος` ends in final sigma `ς` (U+03C2). Under the
     /// old `to_lowercase` the stored side became medial `σ` (U+03C3) while the
     /// query kept `ς`, so it escaped to `Unknown`. Full case-fold maps BOTH
@@ -1384,7 +1383,7 @@ mod tests {
         );
     }
 
-    /// DL-14 documented behavior — Kelvin sign `K` (U+212A) folds to ASCII `k`,
+    /// Documented behavior — Kelvin sign `K` (U+212A) folds to ASCII `k`,
     /// so a denied `kelvin` also denies a `Kelvin`-sign spelling.
     #[tokio::test]
     async fn kelvin_sign_folds_to_k_denied() {
@@ -1398,7 +1397,7 @@ mod tests {
         );
     }
 
-    /// DL-14 documented behavior — `İ` (U+0130) folds to `i` + combining dot
+    /// Documented behavior — `İ` (U+0130) folds to `i` + combining dot
     /// (U+0307) under FULL folding, NOT plain ASCII `i`, so `İ`↔`i` is NOT
     /// folded: a denied `/i/i` does NOT cover a `/i/İ` query → `Unknown`. These
     /// are different dir names on APFS/NTFS, so no same-dir authority hole.
@@ -1420,12 +1419,11 @@ mod tests {
         );
     }
 
-    /// DL-14 residual trade — `focaccia` 2.0.0 exposes ONLY full folding, whose
+    /// Residual trade — `focaccia` 2.0.0 exposes ONLY full folding, whose
     /// `ß`→`ss` mapping DOES fold on the denied side: a denied `/b/ss` also
     /// denies a `/b/ß` query. This over-denies (false-deny = safe); on
     /// mainstream filesystems `ß` and `ss` name DIFFERENT dirs so there is no
-    /// same-dir authority hole. (Deviates from the pre-impl DL-14 assumption
-    /// that ß↔ss would be un-folded — surfaced for doc ratification.)
+    /// same-dir authority hole.
     #[tokio::test]
     async fn eszett_folds_to_ss_denied_documented() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -1438,7 +1436,7 @@ mod tests {
         );
     }
 
-    /// DL-14 — NFC applies to the TRUSTED side too, but stays BYTE-EXACT after
+    /// NFC applies to the TRUSTED side too, but stays BYTE-EXACT after
     /// normalization: an NFD-decomposed query matches an NFC-stored trusted
     /// prefix (closes the escape), while a case variant grants NOTHING.
     #[tokio::test]
@@ -1517,7 +1515,7 @@ mod tests {
         );
     }
 
-    /// F2/DL-82 — race-safe first-write-wins under the refcount model: two
+    /// F2 — race-safe first-write-wins under the refcount model: two
     /// DIFFERENT artifacts CONCURRENTLY reserve their first write under ONE
     /// trusted root; the per-statement-atomic CAS acquire lets EXACTLY ONE bind
     /// (`first: true`), the rival is a fail-loud [`SettingsError::TrustReserveLost`]
@@ -1885,7 +1883,7 @@ mod tests {
 
     /// F3/F2 — the EXPLICIT manual `trust_bind` MAY overwrite an existing binding
     /// (unbind = re-run it) AND marks it DURABLE, whereas
-    /// `trust_acquire_first_write` never overwrites a rival. Locks the DL-82
+    /// `trust_acquire_first_write` never overwrites a rival. Locks the
     /// asymmetry: manual = operator override, TOFU = first-write-only.
     #[tokio::test]
     async fn manual_trust_bind_overwrites_but_acquire_does_not() {

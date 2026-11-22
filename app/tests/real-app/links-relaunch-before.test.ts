@@ -14,7 +14,7 @@ import {
   shot,
   shownLinks,
 } from "./links-relaunch";
-import { answerQuit, askToQuit } from "./quit-flush";
+import { quit } from "./quit-flush";
 import type { WebDriver } from "./webdriver";
 
 // The first half of the relaunch proof; `links-relaunch.ts` says how both run.
@@ -78,10 +78,9 @@ describe.skipIf(!declaredFor("before"))(
         stamp,
       };
       writeFileSync(RELAUNCH_FILE as string, JSON.stringify(made));
-      // Quit as a person does: the menu's Quit, then Quit in "Quit Hylla?",
-      // which keeps what the box owes the board before the app ends.
-      await askToQuit(wd);
-      await answerQuit(wd, 300);
+      // Quit as a person does, by the menu's Quit: the page keeps what the
+      // box owes the board, asking nothing, before the app ends.
+      await quit(wd);
     }, 240_000);
   },
 );
