@@ -106,22 +106,30 @@ impl HeldId {
 }
 
 impl Reaped {
-    pub fn quit_fixture(&self) -> bool { self.quit_fixture }
+    pub fn quit_fixture(&self) -> bool {
+        self.quit_fixture
+    }
 
     #[cfg(target_os = "macos")]
     pub fn confirm_quit_app_exit(&mut self, stop_first: bool) -> Result<(), String> {
         let found = self.found.clone().ok_or("app birth identity unavailable")?;
-        if stop_first { self.stop(); }
+        if stop_first {
+            self.stop();
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         while instance_present(&found.token).map_err(|e| e.to_string())? {
-            if Instant::now() >= deadline { return Err("app exit not confirmed".into()); }
+            if Instant::now() >= deadline {
+                return Err("app exit not confirmed".into());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(())
     }
 
     pub fn forget_quit_bundle(&self) {
-        if let Some(id) = self.bundle_id() { forget_bundle_state(&self.home, id); }
+        if let Some(id) = self.bundle_id() {
+            forget_bundle_state(&self.home, id);
+        }
     }
 
     /// The HOME the app was given.
@@ -468,7 +476,9 @@ pub fn signal_token(token: &Token, sig: Signal) -> std::io::Result<bool> {
 
 #[cfg(target_os = "macos")]
 pub fn instance_present(token: &Token) -> std::io::Result<bool> {
-    let pid = i32::try_from(token.pid()).ok().filter(|&p| p > 1)
+    let pid = i32::try_from(token.pid())
+        .ok()
+        .filter(|&p| p > 1)
         .ok_or_else(|| std::io::Error::other("invalid launch pid"))?;
     if let Some(now) = token_of(token.pid()) {
         // Credentials can change within one lifetime. The kernel's pidversion
@@ -479,10 +489,14 @@ pub fn instance_present(token: &Token) -> std::io::Result<bool> {
     // queries the pid; ESRCH here proves the original instance cannot remain.
     if unsafe { libc::kill(pid, 0) } == -1 {
         let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ESRCH) { return Ok(false); }
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
         return Err(err);
     }
-    Err(std::io::Error::other("pid exists but its instance identity is unreadable"))
+    Err(std::io::Error::other(
+        "pid exists but its instance identity is unreadable",
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -1643,12 +1657,19 @@ fn launch_with(
         ),
     };
     // Never this launch's app: a pid the system still lists for a moment.
-    let quit_fixture = env.iter().any(|(key, value)| *key == "HYLLA_WDIO_QUIT_FIXTURE" && value == "1");
+    let quit_fixture = env
+        .iter()
+        .any(|(key, value)| *key == "HYLLA_WDIO_QUIT_FIXTURE" && value == "1");
     let ended_procs = if quit_fixture {
         // A shared wrapper path cannot prove a leftover belongs to this launch.
-        assert!(app_pids(&id).is_empty(), "quit fixture id occupied; refusing launch");
+        assert!(
+            app_pids(&id).is_empty(),
+            "quit fixture id occupied; refusing launch"
+        );
         Vec::new()
-    } else { end_leftover(dir, &id) };
+    } else {
+        end_leftover(dir, &id)
+    };
     let ended_here: Vec<u32> = ended_procs.iter().map(|ended| ended.pid).collect();
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let wrapper = wrap_in(&canon, dir, &id);

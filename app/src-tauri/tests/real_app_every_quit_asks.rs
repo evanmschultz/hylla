@@ -45,7 +45,11 @@ impl QuitFixture {
     fn new() -> Self {
         let data = short_dir("qa");
         let home = short_dir("qh");
-        Self { data: data.keep(), home: home.keep(), released: false }
+        Self {
+            data: data.keep(),
+            home: home.keep(),
+            released: false,
+        }
     }
 
     fn launch_with<'a, T>(&'a self, launch: impl FnOnce(&'a Path, &'a Path) -> T) -> T {
@@ -53,7 +57,10 @@ impl QuitFixture {
     }
 
     fn lock_path(&self) -> std::path::PathBuf {
-        let mut path = self.data.join(hylla_config::TERMINAL_SESSIONS_SOCKET).into_os_string();
+        let mut path = self
+            .data
+            .join(hylla_config::TERMINAL_SESSIONS_SOCKET)
+            .into_os_string();
         path.push(".lock");
         path.into()
     }
@@ -62,15 +69,28 @@ impl QuitFixture {
         self.finish_with(checked_exit, || {})
     }
 
-    fn finish_with(mut self, checked_exit: impl FnOnce(&Path) -> Result<(), String>, release_bundle: impl FnOnce()) -> Result<(), String> {
+    fn finish_with(
+        mut self,
+        checked_exit: impl FnOnce(&Path) -> Result<(), String>,
+        release_bundle: impl FnOnce(),
+    ) -> Result<(), String> {
         checked_exit(&self.data)?;
         // Keep the daemon's lock until both removals finish. Exit of the original
         // instance alone does not rule out a successor serving this fixture.
-        let lock = std::fs::File::open(self.lock_path()).map_err(|e| format!("open daemon lock: {e}"))?;
-        lock.try_lock().map_err(|e| format!("successor not ruled out: {e}"))?;
+        let lock =
+            std::fs::File::open(self.lock_path()).map_err(|e| format!("open daemon lock: {e}"))?;
+        lock.try_lock()
+            .map_err(|e| format!("successor not ruled out: {e}"))?;
         release_bundle();
-        std::fs::remove_dir_all(&self.home).map_err(|e| format!("remove HOME {}: {e}", self.home.display()))?;
-        std::fs::remove_dir_all(&self.data).map_err(|e| format!("removed HOME {}; failed to remove data {}: {e}", self.home.display(), self.data.display()))?;
+        std::fs::remove_dir_all(&self.home)
+            .map_err(|e| format!("remove HOME {}: {e}", self.home.display()))?;
+        std::fs::remove_dir_all(&self.data).map_err(|e| {
+            format!(
+                "removed HOME {}; failed to remove data {}: {e}",
+                self.home.display(),
+                self.data.display()
+            )
+        })?;
         self.released = true;
         Ok(())
     }
@@ -85,7 +105,10 @@ impl Drop for QuitFixture {
                     Ok(false) => "absent",
                     Err(_) => "unknown",
                 };
-                eprintln!("quit fixture cleanup incomplete; {label} {}: {state}", path.display());
+                eprintln!(
+                    "quit fixture cleanup incomplete; {label} {}: {state}",
+                    path.display()
+                );
             }
         }
     }
@@ -93,27 +116,61 @@ impl Drop for QuitFixture {
 
 fn stop_daemon(data: &Path) -> Result<(), String> {
     use real_app::background::{instance_present, signal_token, token_of, Signal, Token};
-    let ambiguous = data.join("quit-daemon.ambiguous").try_exists().map_err(|e| e.to_string())?;
-    if ambiguous { return Err("multiple daemon births".into()); }
-    let bytes: [u8; 32] = std::fs::read(data.join("quit-daemon.birth")).map_err(|e| e.to_string())?.try_into().map_err(|_| "incomplete birth record")?;
-    let birth = Token(std::array::from_fn(|i| u32::from_ne_bytes(bytes[4*i..4*i+4].try_into().unwrap())));
+    let ambiguous = data
+        .join("quit-daemon.ambiguous")
+        .try_exists()
+        .map_err(|e| e.to_string())?;
+    if ambiguous {
+        return Err("multiple daemon births".into());
+    }
+    let bytes: [u8; 32] = std::fs::read(data.join("quit-daemon.birth"))
+        .map_err(|e| e.to_string())?
+        .try_into()
+        .map_err(|_| "incomplete birth record")?;
+    let birth = Token(std::array::from_fn(|i| {
+        u32::from_ne_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())
+    }));
     let socket = data.join(hylla_config::TERMINAL_SESSIONS_SOCKET);
-    let serving = hylla_sessions::identify(&socket, ASK).map_err(|_| "cannot identify serving daemon")?;
+    let serving =
+        hylla_sessions::identify(&socket, ASK).map_err(|_| "cannot identify serving daemon")?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    verified_exit(birth, serving.pid, token_of(serving.pid),
-        || signal_token(&birth, Signal::Term), || instance_present(&birth),
-        || { if Instant::now() >= deadline { false } else { std::thread::sleep(Duration::from_millis(50)); true } })
+    verified_exit(
+        birth,
+        serving.pid,
+        token_of(serving.pid),
+        || signal_token(&birth, Signal::Term),
+        || instance_present(&birth),
+        || {
+            if Instant::now() >= deadline {
+                false
+            } else {
+                std::thread::sleep(Duration::from_millis(50));
+                true
+            }
+        },
+    )
 }
 
 use real_app::background::Token;
 
-fn verified_exit(birth: Token, serving: u32, observed: Option<Token>, term: impl FnOnce() -> std::io::Result<bool>, mut present: impl FnMut() -> std::io::Result<bool>, mut wait: impl FnMut() -> bool) -> Result<(), String> {
+fn verified_exit(
+    birth: Token,
+    serving: u32,
+    observed: Option<Token>,
+    term: impl FnOnce() -> std::io::Result<bool>,
+    mut present: impl FnMut() -> std::io::Result<bool>,
+    mut wait: impl FnMut() -> bool,
+) -> Result<(), String> {
     if serving <= 1 || serving != birth.pid() || observed != Some(birth) {
         return Err("serving daemon does not match launch proof".into());
     }
-    if !term().map_err(|e| e.to_string())? { return Err("daemon changed before TERM".into()); }
+    if !term().map_err(|e| e.to_string())? {
+        return Err("daemon changed before TERM".into());
+    }
     while present().map_err(|e| e.to_string())? {
-        if !wait() { return Err("daemon exit timed out".into()); }
+        if !wait() {
+            return Err("daemon exit timed out".into());
+        }
     }
     Ok(())
 }
@@ -125,37 +182,73 @@ fn quit_fixture_retains_home_and_data_on_identity_refusal() {
     for observed in [None, Some(Token([0, 0, 0, 0, 0, 42, 0, 18]))] {
         let fixture = QuitFixture::new();
         let (home, data) = (fixture.home.clone(), fixture.data.clone());
-        let refused = fixture.finish(|_| verified_exit(SYNTHETIC, 42, observed, || panic!("unverified signal"), || panic!("unverified wait"), || false));
+        let refused = fixture.finish(|_| {
+            verified_exit(
+                SYNTHETIC,
+                42,
+                observed,
+                || panic!("unverified signal"),
+                || panic!("unverified wait"),
+                || false,
+            )
+        });
         let retained = (home.is_dir(), data.is_dir());
-        for p in [home, data] { if p.is_dir() { std::fs::remove_dir(p).unwrap(); } }
-        assert_eq!(refused.unwrap_err(), "serving daemon does not match launch proof");
+        for p in [home, data] {
+            if p.is_dir() {
+                std::fs::remove_dir(p).unwrap();
+            }
+        }
+        assert_eq!(
+            refused.unwrap_err(),
+            "serving daemon does not match launch proof"
+        );
         assert_eq!(retained, (true, true));
     }
     let fixture = QuitFixture::new();
     let home = fixture.home.clone();
     let data = fixture.data.clone();
     let refused = std::panic::catch_unwind(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
         runtime.block_on(async move {
-            fixture.launch_with(|_, _| async {
-                tokio::task::yield_now().await;
-                real_app::background::require_launch_executable(
-                    "synthetic", 42, Path::new("other"), Path::new("expected"),
-                );
-            }).await;
+            fixture
+                .launch_with(|_, _| async {
+                    tokio::task::yield_now().await;
+                    real_app::background::require_launch_executable(
+                        "synthetic",
+                        42,
+                        Path::new("other"),
+                        Path::new("expected"),
+                    );
+                })
+                .await;
         });
-    }).expect_err("mismatched executable must refuse the launch");
+    })
+    .expect_err("mismatched executable must refuse the launch");
     let retained = (home.is_dir(), data.is_dir());
     for path in [&home, &data] {
-        if path.is_dir() { std::fs::remove_dir(path).expect("clean retained test directory"); }
+        if path.is_dir() {
+            std::fs::remove_dir(path).expect("clean retained test directory");
+        }
     }
-    assert!(refused.downcast_ref::<String>().is_some_and(|s| s.contains("refusing")));
-    assert_eq!(retained, (true, true), "identity refusal must retain (HOME, data)");
+    assert!(refused
+        .downcast_ref::<String>()
+        .is_some_and(|s| s.contains("refusing")));
+    assert_eq!(
+        retained,
+        (true, true),
+        "identity refusal must retain (HOME, data)"
+    );
     let fixture = QuitFixture::new();
     let (home, data) = (fixture.home.clone(), fixture.data.clone());
     assert!(fixture.finish(stop_daemon).is_err(), "missing birth proof");
     let retained = (home.is_dir(), data.is_dir());
-    for p in [home, data] { if p.is_dir() { std::fs::remove_dir(p).unwrap(); } }
+    for p in [home, data] {
+        if p.is_dir() {
+            std::fs::remove_dir(p).unwrap();
+        }
+    }
     assert_eq!(retained, (true, true));
 }
 
@@ -167,7 +260,18 @@ fn quit_fixture_cleans_on_confirmed_exit() {
     lock.try_lock().unwrap();
     drop(lock);
     let mut observations = [true, false].into_iter();
-    fixture.finish(|_| verified_exit(SYNTHETIC, 42, Some(SYNTHETIC), || Ok(true), || Ok(observations.next().unwrap()), || true)).expect("confirmed exit releases directories");
+    fixture
+        .finish(|_| {
+            verified_exit(
+                SYNTHETIC,
+                42,
+                Some(SYNTHETIC),
+                || Ok(true),
+                || Ok(observations.next().unwrap()),
+                || true,
+            )
+        })
+        .expect("confirmed exit releases directories");
     assert!(!home.exists() && !data.exists());
 }
 
@@ -178,12 +282,25 @@ fn quit_fixture_retains_when_successor_holds_lock() {
     let successor = std::fs::File::create(fixture.lock_path()).unwrap();
     successor.try_lock().unwrap();
     let refused = fixture.finish_with(
-        |_| verified_exit(SYNTHETIC, 42, Some(SYNTHETIC), || Ok(true), || Ok(false), || false),
+        |_| {
+            verified_exit(
+                SYNTHETIC,
+                42,
+                Some(SYNTHETIC),
+                || Ok(true),
+                || Ok(false),
+                || false,
+            )
+        },
         || panic!("must not release bundle while successor holds lock"),
     );
     let retained = (home.is_dir(), data.is_dir());
     drop(successor);
-    for p in [home, data] { if p.is_dir() { std::fs::remove_dir_all(p).unwrap(); } }
+    for p in [home, data] {
+        if p.is_dir() {
+            std::fs::remove_dir_all(p).unwrap();
+        }
+    }
     assert!(refused.unwrap_err().contains("successor not ruled out"));
     assert_eq!(retained, (true, true));
 }
@@ -192,9 +309,25 @@ fn quit_fixture_retains_when_successor_holds_lock() {
 fn quit_fixture_retains_on_exit_timeout() {
     let fixture = QuitFixture::new();
     let (home, data) = (fixture.home.clone(), fixture.data.clone());
-    assert_eq!(fixture.finish(|_| verified_exit(SYNTHETIC, 42, Some(SYNTHETIC), || Ok(true), || Ok(true), || false)).unwrap_err(), "daemon exit timed out");
+    assert_eq!(
+        fixture
+            .finish(|_| verified_exit(
+                SYNTHETIC,
+                42,
+                Some(SYNTHETIC),
+                || Ok(true),
+                || Ok(true),
+                || false
+            ))
+            .unwrap_err(),
+        "daemon exit timed out"
+    );
     let retained = (home.is_dir(), data.is_dir());
-    for p in [home, data] { if p.is_dir() { std::fs::remove_dir(p).unwrap(); } }
+    for p in [home, data] {
+        if p.is_dir() {
+            std::fs::remove_dir(p).unwrap();
+        }
+    }
     assert_eq!(retained, (true, true));
 }
 
@@ -224,10 +357,9 @@ fn reconstructed_long_socket_pathname_is_rejected() {
         .join(hylla_config::TERMINAL_SESSIONS_SOCKET);
     let error = socket_address(&socket).expect_err("an overlong socket pathname must fail");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(error.to_string().contains(&format!(
-        "{} bytes",
-        socket.as_os_str().as_bytes().len()
-    )));
+    assert!(error
+        .to_string()
+        .contains(&format!("{} bytes", socket.as_os_str().as_bytes().len())));
 }
 
 fn alive(pid: u32) -> bool {
@@ -344,9 +476,12 @@ async fn quits_keeping_the_shells_with(what: &str, input: serde_json::Value, bef
     let fixture = QuitFixture::new();
     let data = fixture.data.as_path();
     let socket = data.join(hylla_config::TERMINAL_SESSIONS_SOCKET);
-    socket_address(&socket).expect("validate the terminal socket pathname before launching the app");
+    socket_address(&socket)
+        .expect("validate the terminal socket pathname before launching the app");
     println!("{what}: fresh launch starting");
-    let app = fixture.launch_with(|data, home| RealApp::launch_quit(&bin, data, home)).await;
+    let app = fixture
+        .launch_with(|data, home| RealApp::launch_quit(&bin, data, home))
+        .await;
     let pid = app.app.pid.expect("the app's pid");
     open_terminal(&app).await;
     let started = Instant::now();
@@ -376,14 +511,25 @@ async fn quits_keeping_the_shells_with(what: &str, input: serde_json::Value, bef
             }
             Err(error) => match error {
                 hylla_sessions::ClientError::DaemonNotRunning { source, .. } => {
-                    format!("DaemonNotRunning: {:?}, os={:?}", source.kind(), source.raw_os_error())
+                    format!(
+                        "DaemonNotRunning: {:?}, os={:?}",
+                        source.kind(),
+                        source.raw_os_error()
+                    )
                 }
                 hylla_sessions::ClientError::NoReply { .. } => "NoReply".to_owned(),
                 hylla_sessions::ClientError::DaemonGone => "DaemonGone".to_owned(),
-                hylla_sessions::ClientError::ProtocolMismatch { daemon, client, pid } => {
+                hylla_sessions::ClientError::ProtocolMismatch {
+                    daemon,
+                    client,
+                    pid,
+                } => {
                     format!("ProtocolMismatch: daemon={daemon}, client={client}, pid={pid}")
                 }
-                other => format!("error kind {:?} (payload redacted)", std::mem::discriminant(other)),
+                other => format!(
+                    "error kind {:?} (payload redacted)",
+                    std::mem::discriminant(other)
+                ),
             },
         };
         if previous.as_ref() != Some(&state) {
@@ -449,7 +595,9 @@ async fn quits_keeping_the_shells_with(what: &str, input: serde_json::Value, bef
         shell.session, shell.pid, daemon.pid
     );
     reaped.confirm_quit_app_exit(false).expect("quit app exit");
-    fixture.finish_with(stop_daemon, || reaped.forget_quit_bundle()).expect("quit fixture cleanup");
+    fixture
+        .finish_with(stop_daemon, || reaped.forget_quit_bundle())
+        .expect("quit fixture cleanup");
     drop(reaped);
 }
 
@@ -609,7 +757,9 @@ async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
     let bin = real_app::wdio_bin("real_app_quit_keeps_a_sidebar_choice_before_its_debounce");
     let fixture = QuitFixture::new();
     let data = &fixture.data;
-    let app = fixture.launch_with(|data, home| RealApp::launch_quit(&bin, data, home)).await;
+    let app = fixture
+        .launch_with(|data, home| RealApp::launch_quit(&bin, data, home))
+        .await;
     files_baseline(&app).await;
     let chose = app.run_async(CHOOSE_BEFORE_SAVE).await;
     assert_eq!(chose["ok"], true, "{chose}");
@@ -643,8 +793,12 @@ async fn real_app_quit_keeps_a_sidebar_choice_before_its_debounce() {
     )
     .await;
     let mut final_app = again.end().await;
-    final_app.confirm_quit_app_exit(true).expect("relaunched app exit");
-    fixture.finish_with(stop_daemon, || final_app.forget_quit_bundle()).expect("relaunched quit fixture cleanup");
+    final_app
+        .confirm_quit_app_exit(true)
+        .expect("relaunched app exit");
+    fixture
+        .finish_with(stop_daemon, || final_app.forget_quit_bundle())
+        .expect("relaunched quit fixture cleanup");
     drop(final_app);
 }
 

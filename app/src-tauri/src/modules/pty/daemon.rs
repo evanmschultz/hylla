@@ -814,7 +814,9 @@ impl Link {
             })?;
         #[cfg(all(feature = "wdio", target_os = "macos"))]
         if std::env::var_os(quit_spawn::ENABLE).as_deref() == Some(std::ffi::OsStr::new("1")) {
-            if let Err(error) = quit_spawn::record(&child, self.socket.parent().expect("socket directory")) {
+            if let Err(error) =
+                quit_spawn::record(&child, self.socket.parent().expect("socket directory"))
+            {
                 log::error!("quit fixture cannot bind the daemon at launch: {error}");
             }
         }

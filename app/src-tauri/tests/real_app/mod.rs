@@ -127,14 +127,22 @@ impl RealApp {
         Self::start_with(bin, data_dir, id, home, false).await
     }
 
-    async fn start_with(bin: &str, data_dir: &Path, id: As<'_>, home: Option<&Path>, quit: bool) -> Self {
+    async fn start_with(
+        bin: &str,
+        data_dir: &Path,
+        id: As<'_>,
+        home: Option<&Path>,
+        quit: bool,
+    ) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
             ("TAURI_WEBDRIVER_PORT", port.to_string()),
             ("HYLLA_DATA_DIR", data_dir.display().to_string()),
         ];
-        if quit { env.push(("HYLLA_WDIO_QUIT_FIXTURE", "1".to_owned())); }
+        if quit {
+            env.push(("HYLLA_WDIO_QUIT_FIXTURE", "1".to_owned()));
+        }
         if let Some(home) = home {
             env.push(("HOME", home.display().to_string()));
         }
