@@ -51,8 +51,9 @@ use crate::heavy_queue::operator_job::{
     DEFAULT_HELD_LIMIT_SECS, DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS,
     ENDED_BY_EXIT_AND_MARKER, Form, Held, JOB_BUSY, JOB_CLEARED, JOB_DRAINED_TOO_LONG,
     JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE,
-    MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase, STOPPED_AT_CONSOLE,
-    STOPPED_AT_MAX_SECS, STOPPED_BY_OPERATOR, Spawned, TEST_KILL_GRACE_MS, drain_hold,
+    KILLED_BY_OPERATOR, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase,
+    STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, STOPPED_BY_OPERATOR, Spawned, TEST_KILL_GRACE_MS,
+    drain_hold,
 };
 use crate::heavy_queue::protocol::{CAPACITY_HELD, OperatorAction};
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -917,7 +918,7 @@ fn an_operators_stop_job_kills_a_job_that_ignores_sigterm_once_after_the_grace()
             ..
         } => {
             assert_eq!(code, 128 + libc::SIGKILL);
-            assert_eq!(reason, STOPPED_BY_OPERATOR);
+            assert_eq!(reason, KILLED_BY_OPERATOR);
         }
         other => panic!("the job's end: {other:?}"),
     }
@@ -946,6 +947,9 @@ fn an_operators_stop_job_kills_a_job_that_ignores_sigterm_once_after_the_grace()
     let evidence = audit_lines(&h, "job-stop-evidence");
     assert_eq!(evidence[0]["sigkill_armed"], true, "{evidence:?}");
     assert_eq!(evidence[0]["sigkill_grace_ms"], 200);
+    let ended = audit_lines(&h, "operator-job-ended");
+    assert_eq!(ended[0]["stopped_by"], "operator", "{ended:?}");
+    assert_eq!(ended[0]["sigkill_sent"], true);
 }
 
 #[test]
@@ -1018,7 +1022,7 @@ fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it(
         Reply::Acted { text, .. } => {
             assert!(text.contains("already sent, by the max-secs"), "{text}");
             assert!(
-                text.contains("one SIGKILL follows after the grace"),
+                text.contains("this act armed one SIGKILL, which follows after the grace of 200"),
                 "{text}"
             );
         }
@@ -1032,7 +1036,7 @@ fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it(
             ..
         } => {
             assert_eq!(code, 128 + libc::SIGKILL);
-            assert_eq!(reason, STOPPED_AT_MAX_SECS);
+            assert_eq!(reason, KILLED_BY_OPERATOR);
         }
         other => panic!("the job's end: {other:?}"),
     }
@@ -1045,6 +1049,12 @@ fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it(
     assert_eq!(kills[0]["outcome"], "sigkill-sent");
     assert_eq!(kills[0]["by"], format!("operator:{ORCH}"));
     assert_eq!(kills[0]["reason"], KILL_WHY);
+    // The end's audit keeps who sent the SIGTERM the SIGKILL followed.
+    let ended = audit_lines(&h, "operator-job-ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["stopped_by"], "max-secs");
+    assert_eq!(ended[0]["sigkill_sent"], true);
+    assert_eq!(ended[0]["proof"], KILLED_BY_OPERATOR);
 }
 
 #[test]

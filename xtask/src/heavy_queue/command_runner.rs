@@ -122,21 +122,22 @@
 //! These are the only places the service sends SIGKILL, one per run or operator job at most:
 //! - an accepted cancel, which only an operator's `stop-run` asks for, whatever the limit says;
 //! - the run limit, and only when the config sets one;
-//! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`]
-//!   (see the operator job module's "A stop").
+//! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`],
+//!   audited in one `job-kill` line; a job it kills ends with
+//!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop").
 //!
-//! Each waits [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit, after it found
-//! that SIGTERM already sent. Then the owner thread, which holds the child and alone reaps it,
-//! sends one SIGKILL to the run's own group, and only while every check of the SIGTERM holds again
-//! at that moment: the leader is not yet reaped and no exit is pending, its pid is above 1 and not
-//! ours, its group is its own pid and not ours, and the process table still names us its parent,
-//! with the recorded start time and group. So the pid, which is the group's id, cannot have been
-//! reused. A run reaped before the grace's end, or whose exit is pending, gets nothing. A run with
-//! no owner, one a restart found or one whose end kept its slot, is never killed: the service is
-//! not its parent, and a record proves nothing about a pid now. Each SIGKILL sent, or refused by
-//! its checks, writes one `run-kill` audit line: the proof it stood on and who asked, the limit or
-//! the operator's act. A run killed at its limit ends with [`RUN_LIMIT_KILLED`]. Its slot is freed
-//! only on the evidence any cancelled run needs.
+//! The runner's two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
+//! after it found that SIGTERM already sent. Then the owner thread, which holds the child and alone
+//! reaps it, sends one SIGKILL to the run's own group, and only while every check of the SIGTERM
+//! holds again at that moment: the leader is not yet reaped and no exit is pending, its pid is
+//! above 1 and not ours, its group is its own pid and not ours, and the process table still names
+//! us its parent, with the recorded start time and group. So the pid, which is the group's id,
+//! cannot have been reused. A run reaped before the grace's end, or whose exit is pending, gets
+//! nothing. A run with no owner, one a restart found or one whose end kept its slot, is never
+//! killed: the service is not its parent, and a record proves nothing about a pid now. Each SIGKILL
+//! the runner sends, or its checks refuse, writes one `run-kill` audit line: the proof it stood on
+//! and who asked, the limit or the operator's act. A run killed at its limit ends with
+//! [`RUN_LIMIT_KILLED`]. Its slot is freed only on the evidence any cancelled run needs.
 //!
 //! # What this proves, and what it does not
 //!

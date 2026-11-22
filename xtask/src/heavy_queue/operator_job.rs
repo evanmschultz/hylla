@@ -220,8 +220,9 @@
 //! so the stop and `max_secs` still apply. A program whose identity the process table did not
 //! show at the spawn gets no stop: its `max_secs` and its output bound are each audited once as
 //! a refused stop, and it runs on. A stopped job ends failed, whatever its code, with
-//! [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`], [`STOPPED_AT_MAX_SECS`] or
-//! [`STOPPED_AT_OUTPUT_BOUND`], and its marker and output holds apply as for any end. Once the
+//! [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`], [`STOPPED_AT_MAX_SECS`],
+//! [`STOPPED_AT_OUTPUT_BOUND`] or, once an operator's SIGKILL was sent, [`KILLED_BY_OPERATOR`],
+//! and its marker and output holds apply as for any end. Once the
 //! bound's SIGTERM is sent, the service appends one last line to the output file,
 //! `[heavy queue: output passed <N> bytes; the run was stopped]`; the job's processes may still
 //! write a little after it. The job's thread reads the file's size every
@@ -238,9 +239,12 @@
 //! and not ours, its group is its own pid and not ours, and the process table still names this
 //! service its parent, with the start time read at the spawn. A program reaped by then, or whose
 //! exit is pending, gets nothing. One `job-kill` audit line names the proof, or why its checks
-//! sent nothing, with the operator's name and reason. The job then ends through its usual end,
-//! with [`STOPPED_BY_OPERATOR`]. The console's `stop-job`, the `max_secs` and the output bound
-//! send their one SIGTERM and nothing more. A job a restart left gets no stop at all: this
+//! sent nothing, with the operator's name and reason. The job then ends through its usual end:
+//! with [`KILLED_BY_OPERATOR`] once the SIGKILL was sent, whoever sent the SIGTERM, which the
+//! end's audit line names; otherwise with the reason of the stop that sent the SIGTERM. An act
+//! that finds the SIGTERM already sent still arms the SIGKILL, and its reply says so. The
+//! console's `stop-job`, the `max_secs` and the output bound send their one SIGTERM and nothing
+//! more. A job a restart left gets no stop at all: this
 //! service is not its parent.
 //!
 //! # A restart
@@ -386,6 +390,11 @@ pub const STOPPED_AT_MAX_SECS: &str =
 /// The end reason of a job stopped by an operator's `stop-job` act over the socket.
 pub const STOPPED_BY_OPERATOR: &str =
     "stopped by one SIGTERM from an operator's act; not a process-group proof";
+/// The end reason of a job that outlived its one SIGTERM, from whichever stop sent it, and that
+/// an operator's `stop-job` act then sent one SIGKILL after the grace. The audit names who sent
+/// the SIGTERM.
+pub const KILLED_BY_OPERATOR: &str = "stopped by one SIGTERM, then one SIGKILL after the grace \
+     from an operator's act; not a process-group proof";
 /// The end reason of a job stopped once its output file passed the bound.
 pub const STOPPED_AT_OUTPUT_BOUND: &str =
     "stopped by one SIGTERM because its output passed the bound; not a process-group proof";
@@ -1043,13 +1052,14 @@ pub enum JobEnd {
     NotStarted(String),
     /// It was reaped with `code`. `pgid` is the group it led; `marker_stands` says whether the
     /// marker, when the job declares one, still stood at the bound; `stopped` names who sent its
-    /// one SIGTERM, if one was sent.
+    /// one SIGTERM, if one was sent; `killed` says an operator's stop sent its one SIGKILL.
     Exited {
         code: i32,
         pgid: Option<i32>,
         marker_stands: bool,
         output: Output,
         stopped: Option<StopBy>,
+        killed: bool,
     },
     /// Whether it ended is not known, with why, and the group it leads if it was spawned.
     Unknown { why: String, pgid: Option<i32> },
@@ -1220,6 +1230,8 @@ struct ControlState {
     kill_at: Option<(Instant, serde_json::Value)>,
     /// The job's thread tried the SIGKILL, sent or not, so nothing arms it again.
     kill_tried: bool,
+    /// The job's thread sent the SIGKILL.
+    killed: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -1240,6 +1252,7 @@ impl JobControl {
                 signalled: None,
                 kill_at: None,
                 kill_tried: false,
+                killed: false,
             }),
         })
     }
@@ -1270,6 +1283,11 @@ impl JobControl {
         self.lock().kill_at.is_some()
     }
 
+    /// Whether the job's thread sent the SIGKILL an operator's stop armed.
+    pub fn killed(&self) -> bool {
+        self.lock().killed
+    }
+
     /// Sends the program's group one SIGTERM for `by`, or says why not. It holds this control's
     /// lock through every check and the signal, and takes no other lock.
     pub fn terminate(&self, by: StopBy) -> Stop {
@@ -1297,6 +1315,7 @@ impl JobControl {
         if let Some(evidence) = stop.evidence.as_object_mut() {
             let after = u64::try_from(self.grace.as_millis()).unwrap_or(u64::MAX);
             evidence.insert("sigkill_armed".into(), serde_json::json!(armed));
+            evidence.insert("sigkill_armed_now".into(), serde_json::json!(arm));
             evidence.insert("sigkill_grace_ms".into(), serde_json::json!(after));
         }
         if arm {
@@ -1384,7 +1403,10 @@ impl JobControl {
             Err("no SIGTERM reached the program, so no SIGKILL may follow".to_string())
         } else {
             match command_runner::kill_proven_child(&mut state.sys, self.pid, self.recorded) {
-                Ok(proof) => Ok(proof),
+                Ok(proof) => {
+                    state.killed = true;
+                    Ok(proof)
+                }
                 Err(command_runner::KillWithheld::Exited) => return Some(KillTry::Exited),
                 Err(command_runner::KillWithheld::Refused(why)) => Err(why),
             }
@@ -1521,6 +1543,7 @@ pub fn run_to_end(
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
     let stopped = control.as_ref().and_then(|c| c.signalled());
+    let killed = control.as_ref().is_some_and(|c| c.killed());
     // A process the job left behind may hold the held pipe or the output file open; then the
     // hold waits for it.
     let drained_by = std::time::Instant::now() + OUTPUT_DRAIN;
@@ -1559,6 +1582,7 @@ pub fn run_to_end(
         marker_stands,
         output,
         stopped,
+        killed,
     };
     (end, open)
 }
@@ -2257,6 +2281,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 marker_stands: false,
                 output: Output::Closed,
                 stopped: Some(StopBy::Console),
+                killed: false,
             };
             assert_eq!(end, want);
         }
@@ -2447,12 +2472,19 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let end = running.ended.recv_timeout(PATIENCE).unwrap();
             running.thread.join().unwrap();
             match end {
-                JobEnd::Exited { code, stopped, .. } => {
+                JobEnd::Exited {
+                    code,
+                    stopped,
+                    killed,
+                    ..
+                } => {
                     assert_eq!(code, 128 + libc::SIGKILL);
                     assert_eq!(stopped, Some(StopBy::Operator));
+                    assert!(killed, "the end says the SIGKILL was sent");
                 }
                 other => panic!("the job's end: {other:?}"),
             }
+            assert!(control.killed());
             assert!(running.kills.try_recv().is_err(), "one SIGKILL at most");
             assert!(control.reaped() && !control.kill_armed());
             let late = control.terminate_for_operator(asker());
@@ -2476,13 +2508,69 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let end = running.ended.recv_timeout(PATIENCE).unwrap();
             running.thread.join().unwrap();
             match end {
-                JobEnd::Exited { code, stopped, .. } => {
+                JobEnd::Exited {
+                    code,
+                    stopped,
+                    killed,
+                    ..
+                } => {
                     assert_eq!(code, 128 + libc::SIGTERM);
                     assert_eq!(stopped, Some(StopBy::Operator));
+                    assert!(!killed, "no SIGKILL was sent");
                 }
                 other => panic!("the job's end: {other:?}"),
             }
             assert!(running.kills.try_recv().is_err(), "no SIGKILL was tried");
+        }
+
+        #[test]
+        fn an_operators_sigkill_is_not_due_before_its_grace_and_is_sent_once_it_is() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut job = prepared(dir.path(), IGNORES_TERM, None);
+            // Long enough that the job's own thread never reaches it: the test takes it.
+            job.kill_grace = PATIENCE;
+            let running = Running::start(job, dir.path().join("out"));
+            let control = running
+                .spawned()
+                .control
+                .expect("the job's identity is proven");
+            ready(dir.path());
+            let asked = Instant::now();
+            let stop = control.terminate_for_operator(asker());
+            assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
+            assert_eq!(stop.evidence["sigkill_armed_now"], serde_json::json!(true));
+            let due = control.kill_due().expect("the SIGKILL is armed");
+            assert!(
+                due >= asked + PATIENCE,
+                "the SIGKILL is due after its grace"
+            );
+            let early = due.checked_sub(Duration::from_millis(1)).unwrap();
+            assert!(
+                control.kill_if_due(early).is_none(),
+                "nothing is sent early"
+            );
+            assert!(control.kill_armed() && !control.killed() && !control.reaped());
+            match control.kill_if_due(due) {
+                Some(KillTry::Tried(Kill { sent: Ok(_), .. })) => {}
+                Some(KillTry::Tried(Kill { sent: Err(why), .. })) => panic!("refused: {why}"),
+                Some(KillTry::Exited) => panic!("the program had exited"),
+                None => panic!("the SIGKILL was not due at its time"),
+            }
+            assert!(control.killed() && !control.kill_armed());
+            assert!(control.kill_if_due(due).is_none(), "one SIGKILL at most");
+            let end = running.ended.recv_timeout(PATIENCE).unwrap();
+            running.thread.join().unwrap();
+            match end {
+                JobEnd::Exited { code, killed, .. } => {
+                    assert_eq!(code, 128 + libc::SIGKILL);
+                    assert!(killed, "the end says the SIGKILL was sent");
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            assert!(
+                running.kills.try_recv().is_err(),
+                "the job's thread tried none"
+            );
         }
 
         #[test]

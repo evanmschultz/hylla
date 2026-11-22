@@ -146,6 +146,8 @@ impl Shared {
                 let stopped = self.stop_job_by(id, actor);
                 let acted = match &stopped {
                     Stopped::Sent => Acted::Changed,
+                    // A stop that armed the SIGKILL changed what happens to the job.
+                    Stopped::Already(repeat) if repeat.armed_now => Acted::Changed,
                     Stopped::Already(_) => Acted::Already,
                     Stopped::Refused(_) => Acted::Refused,
                 };

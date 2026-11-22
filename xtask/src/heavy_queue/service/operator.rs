@@ -648,6 +648,7 @@ impl Shared {
             held,
             error,
             stopped,
+            killed,
         } = ending(&end, marker);
         let state = job_state(code, stopped);
         let kept = held.as_ref().map(|held| held.record_text(job));
@@ -702,6 +703,7 @@ impl Shared {
                 "code": code,
                 "proof": matches!(end, JobEnd::Exited { .. }).then_some(reason),
                 "stopped_by": stopped.map(StopBy::word),
+                "sigkill_sent": killed,
                 "marker": shown,
                 "held": kept.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
                 "error": error.map(|why| cut_to(why, AUDIT_DETAIL_MAX)),
@@ -1048,6 +1050,12 @@ pub(super) struct Repeat {
     pub(super) by: StopBy,
     /// Whether the job's one SIGKILL waits for its grace.
     pub(super) kill_armed: bool,
+    /// Whether this stop armed it.
+    pub(super) armed_now: bool,
+    /// The grace, in milliseconds.
+    pub(super) grace_ms: u64,
+    /// Whether the job's thread already sent that SIGKILL.
+    pub(super) killed: bool,
 }
 
 /// A clear of an operator job that went ahead: the console's line, and whether it changed
@@ -1061,11 +1069,24 @@ pub(super) struct Cleared {
 pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
     match stopped {
         Stopped::Sent => format!("{id}: sent its group one SIGTERM"),
-        Stopped::Already(Repeat { by, kill_armed }) => {
-            let kill = if *kill_armed {
-                "; one SIGKILL follows after the grace if it is still this service's unreaped child"
-            } else {
-                ""
+        Stopped::Already(Repeat {
+            by,
+            kill_armed,
+            armed_now,
+            grace_ms,
+            killed,
+        }) => {
+            let when = "if it is still this service's unreaped child";
+            let kill = match (*kill_armed, *armed_now) {
+                (true, true) => format!(
+                    "; this act armed one SIGKILL, which follows after the grace of {grace_ms} ms \
+                     {when}"
+                ),
+                (true, false) => {
+                    format!("; one SIGKILL is already armed and follows after the grace {when}")
+                }
+                (false, _) if *killed => "; its one SIGKILL was already sent".to_string(),
+                (false, _) => String::new(),
             };
             format!(
                 "{id}: one SIGTERM was already sent, by the {}; no second SIGTERM was sent{kill}",
@@ -1197,16 +1218,27 @@ impl Shared {
             Err(why) => (Stop::refused(why), None),
         };
         drop(inner);
+        let control = control.as_deref();
         // A stop refused before its signal by a control that has sent its SIGTERM is a repeat.
         let already = control
             .and_then(|control| control.signalled())
             .filter(|_| stop.sent.is_err() && !stop.tried);
         let intent = actor.intent(json!({ "confirmed": true }));
         self.audit_stop(id, intent, &stop, already);
-        let kill_armed = stop.evidence["sigkill_armed"] == true;
+        // The control, not this stop's evidence, knows of a SIGKILL an earlier act armed or sent.
+        let kill_armed = control.is_some_and(|control| control.kill_armed());
+        let killed = control.is_some_and(|control| control.killed());
+        let armed_now = stop.evidence["sigkill_armed_now"] == true;
+        let grace_ms = stop.evidence["sigkill_grace_ms"].as_u64().unwrap_or(0);
         match (stop.sent, already) {
             (Ok(()), _) => Stopped::Sent,
-            (Err(_), Some(by)) => Stopped::Already(Repeat { by, kill_armed }),
+            (Err(_), Some(by)) => Stopped::Already(Repeat {
+                by,
+                kill_armed,
+                armed_now,
+                grace_ms,
+                killed,
+            }),
             (Err(why), None) => Stopped::Refused(why),
         }
     }
@@ -1616,13 +1648,15 @@ fn clear_evidence(inner: &Inner, id: RunId) -> Value {
 }
 
 /// A job's end as the service records it: the code, the record's reason, the hold kept if any,
-/// and the error only the audit keeps.
+/// and the error, who sent the one SIGTERM and whether an operator's SIGKILL followed, which only
+/// the audit keeps.
 struct Ending<'a> {
     code: Option<i32>,
     reason: &'static str,
     held: Option<Held>,
     error: Option<&'a str>,
     stopped: Option<StopBy>,
+    killed: bool,
 }
 
 /// How `end` ends a job that declares `marker`. A kept hold's limit is not known here: the caller
@@ -1635,6 +1669,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             held: None,
             error: Some(why.as_str()),
             stopped: None,
+            killed: false,
         },
         JobEnd::Exited {
             code,
@@ -1642,8 +1677,12 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             marker_stands,
             output,
             stopped,
+            killed,
         } => {
-            let reason = if let Some(by) = stopped {
+            // The SIGKILL ended the job, whoever sent the SIGTERM before it.
+            let reason = if *killed {
+                operator_job::KILLED_BY_OPERATOR
+            } else if let Some(by) = stopped {
                 by.reason()
             } else if *marker_stands {
                 operator_job::MARKER_STANDS
@@ -1677,6 +1716,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
                 held,
                 error: None,
                 stopped: *stopped,
+                killed: *killed,
             }
         }
         JobEnd::Unknown { why, pgid } => Ending {
@@ -1693,6 +1733,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             }),
             error: Some(why.as_str()),
             stopped: None,
+            killed: false,
         },
     }
 }
@@ -1928,12 +1969,66 @@ mod tests {
             marker_stands: false,
             output: Output::Closed,
             stopped: Some(StopBy::OutputBound),
+            killed: false,
         };
         let ending = ending(&end, None);
         assert_eq!(ending.reason, operator_job::STOPPED_AT_OUTPUT_BOUND);
         assert_eq!(ending.code, Some(143));
         assert!(ending.held.is_none(), "a closed output keeps no hold");
         assert_eq!(job_state(ending.code, ending.stopped), State::Failed);
+    }
+
+    #[test]
+    fn a_job_an_operators_sigkill_ended_says_so_whoever_sent_its_sigterm() {
+        for by in [
+            StopBy::Console,
+            StopBy::MaxSecs,
+            StopBy::Operator,
+            StopBy::OutputBound,
+        ] {
+            let end = JobEnd::Exited {
+                code: 137,
+                pgid: Some(4321),
+                marker_stands: false,
+                output: Output::Closed,
+                stopped: Some(by),
+                killed: true,
+            };
+            let ending = ending(&end, None);
+            assert_eq!(ending.reason, operator_job::KILLED_BY_OPERATOR, "{by:?}");
+            assert_eq!(
+                ending.stopped,
+                Some(by),
+                "the audit keeps who sent the SIGTERM"
+            );
+            assert!(ending.killed);
+            assert_eq!(job_state(ending.code, ending.stopped), State::Failed);
+        }
+    }
+
+    #[test]
+    fn a_repeated_stop_says_whether_it_armed_the_sigkill() {
+        let id = RunId(7);
+        let line = |kill_armed, armed_now| {
+            let repeat = Repeat {
+                by: StopBy::MaxSecs,
+                kill_armed,
+                armed_now,
+                grace_ms: 30_000,
+                killed: !kill_armed && !armed_now,
+            };
+            stop_line(id, &Stopped::Already(repeat))
+        };
+        let now = line(true, true);
+        assert!(now.contains("already sent, by the max-secs"), "{now}");
+        assert!(
+            now.contains("this act armed one SIGKILL, which follows after the grace of 30000 ms"),
+            "{now}"
+        );
+        let before = line(true, false);
+        assert!(before.contains("one SIGKILL is already armed"), "{before}");
+        let sent = line(false, false);
+        assert!(sent.contains("its one SIGKILL was already sent"), "{sent}");
     }
 
     #[test]
