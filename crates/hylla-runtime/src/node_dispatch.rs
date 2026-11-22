@@ -66,8 +66,22 @@ pub(crate) async fn run_for_each(
     let holder = drive.caller_id.clone();
     let driven = drive_to_end(inner.clone(), route, drive, req, cancel).await;
     let closed = inner.close_killed_serves(&holder).await;
+    with_close(driven, closed)
+}
+
+/// The drive's result once its killed server runs are closed. A failed close joins the drive's
+/// own error, and an unknown end stays an unknown end, so the engine never retries it.
+fn with_close<T, E: std::fmt::Display>(
+    driven: Result<AgentOutcome, AgentSpawnError>,
+    closed: Result<T, E>,
+) -> Result<AgentOutcome, AgentSpawnError> {
     match (driven, closed) {
         (driven, Ok(_)) => driven,
+        (Err(AgentSpawnError::EndUnknown(driven)), Err(closed)) => {
+            Err(AgentSpawnError::EndUnknown(format!(
+                "{driven}; also, close the drive's killed server run: {closed}"
+            )))
+        }
         (Err(driven), Err(closed)) => Err(AgentSpawnError::Spawn(format!(
             "{driven}; also, close the drive's killed server run: {closed}"
         ))),
@@ -231,26 +245,28 @@ async fn drive_to_end(
                 caller_id: drive.caller_id.clone(),
             });
             let spawn = inner.spawn_route(one, req.clone(), cancel.clone());
-            spawns.push(async move {
-                let attempt = match spawn.await {
-                    Ok(outcome) => Attempt {
-                        audit_run_id: outcome.audit_run_id,
-                        result: Ok(outcome.output),
-                    },
-                    Err(err) => Attempt {
-                        audit_run_id: match &err {
-                            AgentSpawnError::FailedAudited { audit_run_id, .. } => {
-                                Some(audit_run_id.clone())
-                            }
-                            _ => None,
-                        },
-                        result: Err(err.to_string()),
-                    },
-                };
-                (node_id, attempt)
-            });
+            spawns.push(async move { (node_id, attempt_of(spawn.await)) });
         }
-        awaiting.extend(join_all(spawns).await);
+        if let Err(unknown) = sort_round(join_all(spawns).await, &mut awaiting) {
+            // The unknown items stay claimed by this holder while their agents may still run;
+            // the items known to have ended go back.
+            let mut known = std::mem::take(&mut stuck);
+            known.append(&mut retrying);
+            let detail = format!(
+                "{unknown}; left unjudged: {:?}; submitted before: {}",
+                awaiting.keys().collect::<Vec<_>>(),
+                submitted.len()
+            );
+            let err = end_unknown(
+                session,
+                feed_tool,
+                &authority,
+                &drive.caller_id,
+                known,
+                detail,
+            );
+            return Err(err.await);
+        }
     }
 
     // Failed with attempts left, yet never offered again: nothing more can be tried, and the
@@ -300,6 +316,77 @@ async fn drive_to_end(
             failed.len()
         )))
     }
+}
+
+/// One item's spawn result as an attempt for the feed to judge, or the detail of an end that is
+/// not proven. That stops the drive: trying the item again could start a second agent beside one
+/// that may still run.
+fn attempt_of(result: Result<AgentOutcome, AgentSpawnError>) -> Result<Attempt, String> {
+    match result {
+        Ok(outcome) => Ok(Attempt {
+            audit_run_id: outcome.audit_run_id,
+            result: Ok(outcome.output),
+        }),
+        Err(AgentSpawnError::EndUnknown(detail)) => Err(detail),
+        Err(err) => Ok(Attempt {
+            audit_run_id: match &err {
+                AgentSpawnError::FailedAudited { audit_run_id, .. } => Some(audit_run_id.clone()),
+                _ => None,
+            },
+            result: Err(err.to_string()),
+        }),
+    }
+}
+
+/// Files each item's attempt of one round in `awaiting`, or gives the details of every item whose
+/// end is unknown, which stops the drive.
+fn sort_round(
+    ended: Vec<(String, Result<Attempt, String>)>,
+    awaiting: &mut BTreeMap<String, Attempt>,
+) -> Result<(), String> {
+    let mut unknown = Vec::new();
+    for (node_id, ended) in ended {
+        match ended {
+            Ok(attempt) => {
+                awaiting.insert(node_id, attempt);
+            }
+            Err(detail) => unknown.push(format!("node {node_id}: {detail}")),
+        }
+    }
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(unknown.join("; "))
+    }
+}
+
+/// Hands back the items whose agents are known to have ended, closes the session, and gives the
+/// unknown end with whatever the hand-back could not do.
+async fn end_unknown(
+    session: UpstreamSession,
+    feed_tool: &str,
+    authority: &Value,
+    caller_id: &str,
+    known: BTreeSet<String>,
+    mut detail: String,
+) -> AgentSpawnError {
+    let session = if known.is_empty() {
+        session
+    } else {
+        let mut give_back = authority.clone();
+        give_back["claim"] = json!({
+            "caller_id": caller_id,
+            "max_units": 0,
+            "release": known,
+        });
+        let (session, released) = call(session, feed_tool, give_back).await;
+        if let Err(err) = released {
+            detail = format!("{detail}; also, hand back the items known to have ended: {err}");
+        }
+        session
+    };
+    close(session).await;
+    AgentSpawnError::EndUnknown(detail)
 }
 
 /// Every attempt an item gets. Validation refuses a count that overflows; a definition that
@@ -887,6 +974,82 @@ mod tests {
         assert!(err.contains(&format!("max_retries {}", u32::MAX)), "{err}");
         assert!(runs.is_empty(), "no agent ran: {runs:?}");
         assert!(released.is_empty());
+    }
+
+    /// An item whose agent's end is unknown stops the drive instead of becoming an attempt to
+    /// retry. Fails if the unknown end is judged and retried like any failed attempt.
+    #[test]
+    fn an_items_unknown_end_is_not_an_attempt() {
+        let ended = attempt_of(Err(AgentSpawnError::EndUnknown("reap ran out".into())));
+        assert!(
+            matches!(&ended, Err(detail) if detail == "reap ran out"),
+            "the unknown end stops the drive"
+        );
+        let Ok(attempt) = attempt_of(Err(AgentSpawnError::Spawn("exec failed".into()))) else {
+            panic!("an ordinary failure is an attempt the feed judges");
+        };
+        assert_eq!(
+            attempt.result.expect_err("a failed attempt"),
+            "agent spawn error: exec failed"
+        );
+    }
+
+    /// One unknown end among known ones stops the round, naming that item, while the known
+    /// attempts still wait for the feed's verdict. Fails if the unknown item is dropped, filed as
+    /// an attempt, or if the round goes on.
+    #[test]
+    fn a_round_with_an_unknown_end_stops_the_drive() {
+        let known = || Attempt {
+            audit_run_id: None,
+            result: Ok(json!("done")),
+        };
+        let mut awaiting = BTreeMap::new();
+        let round = vec![
+            ("n1".to_owned(), Ok(known())),
+            ("n2".to_owned(), Err("reap ran out".to_owned())),
+            ("n3".to_owned(), Ok(known())),
+        ];
+        let stopped = sort_round(round, &mut awaiting);
+        assert_eq!(stopped, Err("node n2: reap ran out".to_owned()));
+        assert_eq!(awaiting.keys().collect::<Vec<_>>(), ["n1", "n3"]);
+
+        let mut awaiting = BTreeMap::new();
+        let round = vec![("n1".to_owned(), Ok(known()))];
+        assert_eq!(sort_round(round, &mut awaiting), Ok(()));
+        assert_eq!(awaiting.len(), 1);
+    }
+
+    /// An unknown end leaves the drive as an unknown end, whether its server runs closed or
+    /// not. Fails if a failed close folds it into an ordinary, retryable error.
+    #[test]
+    fn the_drives_unknown_end_survives_the_close() {
+        fn unknown() -> Result<AgentOutcome, AgentSpawnError> {
+            Err(AgentSpawnError::EndUnknown("node n1: reap ran out".into()))
+        }
+        let closed: Result<(), String> = Ok(());
+        let kept = with_close(unknown(), closed);
+        assert!(
+            matches!(&kept, Err(AgentSpawnError::EndUnknown(d)) if d == "node n1: reap ran out"),
+            "{kept:?}"
+        );
+        let failed: Result<(), String> = Err("audit locked".into());
+        match with_close(unknown(), failed) {
+            Err(AgentSpawnError::EndUnknown(d)) => {
+                assert!(
+                    d.contains("reap ran out") && d.contains("audit locked"),
+                    "{d}"
+                );
+            }
+            other => panic!("expected EndUnknown, got {other:?}"),
+        }
+        let ordinary = with_close(
+            Err(AgentSpawnError::Spawn("x".into())),
+            Err::<(), _>("audit locked"),
+        );
+        assert!(
+            matches!(ordinary, Err(AgentSpawnError::Spawn(_))),
+            "{ordinary:?}"
+        );
     }
 
     #[test]
