@@ -1,0 +1,317 @@
+//! The scheduler's own free of a leftover claim, over the admission tests' harness with its
+//! stand-in process table and the tick turned on: a run a restart found live whose child is gone
+//! is freed on the next tick with no console act, and the next run takes its slot; a child that
+//! still lives, or a group that still lists a member, keeps the slot tick after tick with no audit
+//! line, and a group that cannot be read is audited once; a run that ended with its slot kept as
+//! group-live, cancelled, or cancelled while its group still had members, under a live service, is
+//! freed once its group empties; a run held as no-eof is never freed by the tick; and a
+//! replacement lock on the slot is never removed.
+
+use std::time::{Duration, Instant};
+
+use super::admission_tests::Harness;
+use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
+use super::*;
+use crate::heavy_queue::fixture_runner as fixture;
+
+/// The child the runner records for ada's run, in its own process group.
+const PID: i32 = 4242;
+const PGID: i32 = 4242;
+const START: u64 = 1_800_000_000_000_000;
+/// The held reason the runner records for a cancelled run whose group still had members.
+const CANCELLED_GROUP_LIVE: &str = "cancelled; group-live";
+/// The longest any test waits for the scheduler.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The harness with the scheduler's own free turned on.
+fn ticking() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo"]);
+    h.leftover_tick = true;
+    h.serve();
+    h
+}
+
+/// The stand-in process table shows ada's child alive, in a group that lists it.
+fn child_lives(h: &Harness) {
+    let mut procs = h.processes.state.lock().unwrap();
+    procs.groups.insert(PGID, vec![PID]);
+    procs.starts.insert(PID, START);
+}
+
+/// Ada's run started in slot 0 with its child recorded, slot 1 carries another claim, `before`
+/// changes what it likes, and then the whole service crashed and started again. Returns the run
+/// and its lock line.
+fn lost_run(h: &mut Harness, before: impl FnOnce(&Harness)) -> (RunId, String) {
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = take_line(h, 0);
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    before(h);
+    h.restart_after_crash();
+    assert_eq!(meta(h, a).state, State::Lost);
+    (a, line)
+}
+
+/// One tick's free of the leftovers, under the service's lock, as the scheduler makes it.
+fn tick(h: &Harness) {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.free_leftovers(&mut inner);
+}
+
+/// Waits until `done` holds, within [`PATIENCE`].
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} never came");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn releases(h: &Harness) -> Vec<String> {
+    h.slots.state.lock().unwrap().releases.clone()
+}
+
+/// The tick freed nothing and wrote nothing about run `id`.
+fn still_held_and_silent(h: &Harness, id: RunId) {
+    assert!(meta(h, id).lock_released_at.is_none());
+    assert!(releases(h).is_empty());
+    assert!(events(h, "leftover-freed").is_empty());
+    assert!(events(h, "leftover-check-failed").is_empty());
+}
+
+#[test]
+fn a_restart_left_run_whose_child_is_gone_is_freed_on_the_next_tick_and_its_slot_admits() {
+    let mut h = ticking();
+    child_lives(&h);
+    let (a, a_line) = lost_run(&mut h, |_| {});
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        started[0].contains("the scheduler also frees it on its own on that proof"),
+        "{started:?}"
+    );
+    let b = h.submit("bo", "k1");
+    tick(&h);
+    still_held_and_silent(&h, a);
+    assert_eq!(h.runner.starts(), vec![a]);
+
+    // The child and its group end; its pid now names another process. Nobody acts.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "a tick frees the slot and admits the next run"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.releases, vec![a_line]);
+        assert_eq!(
+            slots.held[1].as_deref(),
+            Some(OTHER),
+            "another claim is untouched"
+        );
+        assert_eq!(
+            slots.takes.last().map(|(i, _)| *i),
+            Some(0),
+            "into the freed slot"
+        );
+    }
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let freed = events(&h, "leftover-freed");
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["id"], a.to_string());
+    assert_eq!(freed[0]["kind"], "restart-group-ended");
+    assert_eq!(freed[0]["slot"], "/fake-slot-0");
+    assert_eq!(freed[0]["freed_now"], true);
+    assert_eq!(freed[0]["evidence"]["pid_start_now"], START + 1);
+    assert!(outcomes(&h, a).is_empty(), "no console act");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_child_that_lives_keeps_the_slot_tick_after_tick_with_no_audit_line_per_tick() {
+    let mut h = ticking();
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |_| {});
+    for _ in 0..5 {
+        tick(&h);
+    }
+    still_held_and_silent(&h, a);
+
+    // The child is gone, but its group still lists a member.
+    h.processes.state.lock().unwrap().starts.clear();
+    for _ in 0..5 {
+        tick(&h);
+    }
+    still_held_and_silent(&h, a);
+
+    // The group cannot be read whole: one audit line, however many ticks.
+    h.processes.state.lock().unwrap().unreadable.push(PGID);
+    for _ in 0..5 {
+        tick(&h);
+    }
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["id"], a.to_string());
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("cannot be read whole"), "{error}");
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+}
+
+/// Ada's run, its child recorded, ends under a live service with its slot kept for `held`, by
+/// `end`, while slot 1 carries another claim. Returns the run and its lock line.
+fn ended_held(h: &Harness, end: impl FnOnce(&Harness, RunId), held: &str) -> (RunId, String) {
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = take_line(h, 0);
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    end(h, a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let recorded = meta(h, a);
+    assert_eq!(recorded.held.as_deref(), Some(held), "{recorded:?}");
+    assert!(recorded.interrupted.is_none(), "{recorded:?}");
+    (a, line)
+}
+
+#[test]
+fn a_run_held_group_live_or_cancelled_under_a_live_service_is_freed_once_its_group_empties() {
+    assert_eq!(
+        fixture::cancelled_reason(Some(fixture::GROUP_LIVE)),
+        CANCELLED_GROUP_LIVE
+    );
+    /// A held reason, and the fake runner's end that records it.
+    type Ending = (&'static str, fn(&Harness, RunId));
+    let ends: [Ending; 3] = [
+        (fixture::GROUP_LIVE, |h, id| {
+            h.runner.finish_held(id, fixture::GROUP_LIVE)
+        }),
+        (fixture::CANCELLED, |h, id| {
+            h.runner.finish_cancelled(id, Some(0))
+        }),
+        // A stop-run's SIGTERM reaped the leader while its group still had members.
+        (CANCELLED_GROUP_LIVE, |h, id| {
+            h.runner.finish_cancelled_held(id, CANCELLED_GROUP_LIVE);
+        }),
+    ];
+    for (held, end) in ends {
+        let h = ticking();
+        // A process is left in the run's group; the child itself is gone.
+        h.processes
+            .state
+            .lock()
+            .unwrap()
+            .groups
+            .insert(PGID, vec![PID + 1]);
+        let (a, a_line) = ended_held(&h, end, held);
+        for _ in 0..3 {
+            tick(&h);
+        }
+        still_held_and_silent(&h, a);
+        let shown = console(&h, "held\n");
+        assert!(
+            shown.contains("tick: the scheduler frees it on its own once that proof holds"),
+            "{held}: {shown}"
+        );
+        assert!(
+            shown.contains(&format!("process group {PGID} still lists members")),
+            "{held}: {shown}"
+        );
+
+        h.processes.state.lock().unwrap().groups.clear();
+        let b = h.submit("bo", "k1");
+        assert_eq!(h.wait_starts(2), vec![a, b], "{held}");
+        {
+            let slots = h.slots.state.lock().unwrap();
+            assert_eq!(slots.releases, vec![a_line], "{held}");
+            assert_eq!(slots.takes.last().map(|(i, _)| *i), Some(0), "{held}");
+        }
+        let freed = events(&h, "leftover-freed");
+        assert_eq!(freed.len(), 1, "{held}: {freed:?}");
+        assert_eq!(freed[0]["kind"], "held-group-ended", "{held}");
+        assert_eq!(freed[0]["evidence"]["held"], held);
+        assert!(outcomes(&h, a).is_empty(), "{held}: no console act");
+        h.runner.finish(b);
+    }
+}
+
+#[test]
+fn a_run_held_as_no_eof_is_never_freed_by_the_tick() {
+    let h = ticking();
+    let (a, _) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::NO_EOF),
+        fixture::NO_EOF,
+    );
+    // Its group is empty and its pid is gone, yet only the console may free it.
+    for _ in 0..5 {
+        tick(&h);
+    }
+    still_held_and_silent(&h, a);
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("tick: never; no plain reconcile frees it now; see reconcile: above"),
+        "{shown}"
+    );
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(releases(&h).is_empty());
+    assert!(meta(&h, a).lock_released_at.is_none());
+}
+
+#[test]
+fn a_replacement_lock_on_a_leftovers_slot_is_never_removed_by_the_tick() {
+    /// Another run's claim, placed on the slot while the service was down.
+    const REPLACEMENT: &str = "bo run=r98 pid=2";
+    let mut h = ticking();
+    let (a, _) = lost_run(&mut h, |h| {
+        h.slots.state.lock().unwrap().held[0] = Some(REPLACEMENT.into());
+    });
+    until("the tick's free", || meta(&h, a).lock_released_at.is_some());
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.held[0].as_deref(), Some(REPLACEMENT));
+        assert_eq!(slots.held[1].as_deref(), Some(OTHER));
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    }
+    let freed = events(&h, "leftover-freed");
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["freed_now"], false);
+}
+
+#[test]
+fn only_a_cancel_kept_for_group_live_joins_the_freeable_held_reasons() {
+    use super::console::group_kept;
+    for held in [
+        fixture::GROUP_LIVE,
+        fixture::CANCELLED,
+        CANCELLED_GROUP_LIVE,
+    ] {
+        assert!(group_kept(Some(held)), "{held}");
+    }
+    let kept_for = |reason: &str| fixture::cancelled_reason(Some(reason));
+    let never = [
+        kept_for(fixture::NO_EOF),
+        kept_for(fixture::NOT_EXITED),
+        kept_for("not-our-child"),
+        kept_for("watch-uncertain"),
+        kept_for("spawn-unrecorded"),
+        kept_for("owner-failed"),
+        format!("{CANCELLED_GROUP_LIVE}; more"),
+        format!("{}; {}", fixture::GROUP_LIVE, fixture::CANCELLED),
+        fixture::NO_EOF.to_string(),
+    ];
+    for held in &never {
+        assert!(!group_kept(Some(held.as_str())), "{held}");
+    }
+    assert!(!group_kept(None));
+}

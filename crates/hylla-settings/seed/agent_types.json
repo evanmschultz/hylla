@@ -1,0 +1,53 @@
+[
+  {
+    "id": "3f6c2a1e-8d4b-4e7a-9c15-2b7e0d9a4f61",
+    "declaration": {
+      "name": "builder",
+      "constitutions": [],
+      "lagom_limit": "builder",
+      "profile": "",
+      "prompt_parts": [],
+      "skills": [],
+      "naming_rule": "{type}{n}",
+      "start_folder_rule": "",
+      "working_folder_rule": "",
+      "when_cut_off": "bring_back",
+      "fresh_or_kept": "follow_board"
+    },
+    "previously_shipped": []
+  },
+  {
+    "id": "a8d47e02-5c1f-4b39-8e6a-71f3c09b2d5e",
+    "declaration": {
+      "name": "researcher",
+      "constitutions": [],
+      "lagom_limit": "researcher",
+      "profile": "",
+      "prompt_parts": [],
+      "skills": [],
+      "naming_rule": "{type}{n}",
+      "start_folder_rule": "",
+      "working_folder_rule": "",
+      "when_cut_off": "bring_back",
+      "fresh_or_kept": "follow_board"
+    },
+    "previously_shipped": []
+  },
+  {
+    "id": "c2e95b7d-1a60-4f8c-b4d3-9e0a6f27c18b",
+    "declaration": {
+      "name": "orch",
+      "constitutions": [],
+      "lagom_limit": "orchestrator",
+      "profile": "",
+      "prompt_parts": [],
+      "skills": [],
+      "naming_rule": "{type}",
+      "start_folder_rule": "",
+      "working_folder_rule": "",
+      "when_cut_off": "bring_back",
+      "fresh_or_kept": "follow_board"
+    },
+    "previously_shipped": []
+  }
+]

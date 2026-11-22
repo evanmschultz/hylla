@@ -8,6 +8,7 @@ import {
   startDeviceDrafts,
 } from "@/lib/fieldDraft";
 import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
+import { setAsideKept } from "@/lib/setAside";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,9 +20,12 @@ const toast = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast }));
 
 import {
+  baseOf,
   clearDraft,
   DRAFT_FLUSH_MS,
+  flushEditorDrafts,
   listDraftPaths,
+  listEditorAsides,
   readDraft,
   useDraftNotice,
   useEditorDraft,
@@ -63,6 +67,7 @@ type Props = {
   ready: boolean;
   disk: string | null;
   failed?: boolean;
+  canApply?: boolean;
 };
 
 function mount(
@@ -70,11 +75,14 @@ function mount(
   initial: Props = { dirty: false, ready: true, disk: "disk\n" },
   enabled = true,
   path = PATH,
+  auto = false,
 ) {
   return renderHook(
     (p: Props) =>
       useEditorDraft({
         enabled,
+        auto,
+        canApply: p.canApply,
         path,
         ready: p.ready,
         failed: p.failed ?? false,
@@ -133,7 +141,192 @@ afterEach(() => {
   installDeviceDrafts(null);
 });
 
-describe("phone editor drafts: a dirty buffer is never silently lost", () => {
+describe("editor aside recovery", () => {
+  it.each([
+    "",
+    "  \n",
+  ])("restores an older offer without losing current blank edit %j", async (blank) => {
+    writeDraft(PATH, "older words");
+    const apply = vi.fn();
+    const { result, rerender, unmount } = mount(apply);
+    act(() => result.current.note(blank));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    await act(async () => {
+      result.current.restore();
+      await flushEditorDrafts();
+    });
+    expect(apply).toHaveBeenLastCalledWith("older words");
+    await deviceDrafts().flush();
+    unmount();
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    await deviceDrafts().load();
+    const copy = listEditorAsides(PATH)?.find((aside) => aside.text === blank);
+    expect(copy).toBeDefined();
+    const restored = mount(apply);
+    if (!copy) throw new Error("the blank recovery copy is missing");
+    await act(async () => restored.result.current.restoreAside(copy.key));
+    expect(apply).toHaveBeenLastCalledWith(blank);
+    expect(readDraft(PATH)?.content).toBe(blank);
+  });
+  it.each([
+    "",
+    "  \n",
+  ])("keeps new words and the older blank offer %j", async (blank) => {
+    writeDraft(PATH, blank);
+    const { result, rerender, unmount } = mount(vi.fn());
+    act(() => result.current.note("new words"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    await act(async () => flushEditorDrafts());
+    await deviceDrafts().flush();
+    unmount();
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    await deviceDrafts().load();
+    expect(readDraft(PATH)?.content).toBe("new words");
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([blank]);
+    const apply = vi.fn();
+    const restored = mount(apply);
+    const copy = listEditorAsides(PATH)?.[0];
+    if (!copy) throw new Error("the older blank recovery copy is missing");
+    await act(async () => restored.result.current.restoreAside(copy.key));
+    expect(apply).toHaveBeenLastCalledWith(blank);
+    expect(readDraft(PATH)?.content).toBe(blank);
+  });
+  it("drains preservation already started before unmount with the latest typing", async () => {
+    writeDraft(PATH, "older offer");
+    await deviceDrafts().flush();
+    const apply = vi.fn();
+    const { result, rerender, unmount } = mount(apply);
+    act(() => result.current.note("first typing"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    recovery.holdIf = (key) => key !== BOX;
+    act(() => hide());
+    act(() => result.current.note("last typing before close"));
+    unmount();
+    let drained = false;
+    const drain = flushEditorDrafts().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const drainedWhileHeld = drained;
+    recovery.holdIf = null;
+    recovery.answerHeld();
+    await drain;
+    await deviceDrafts().flush();
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    await deviceDrafts().load();
+    expect(readDraft(PATH)?.content).toBe("last typing before close");
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
+      "older offer",
+    ]);
+    expect(drainedWhileHeld).toBe(false);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("finishes the captured file without reading the next file's buffer", async () => {
+    const other = "/w/other.txt";
+    writeDraft(PATH, "older offer");
+    await deviceDrafts().flush();
+    const apply = vi.fn();
+    const hook = renderHook(
+      ({ path, dirty }) =>
+        useEditorDraft({
+          enabled: true,
+          path,
+          dirty,
+          ready: true,
+          failed: false,
+          diskContent: "disk\n",
+          apply,
+        }),
+      { initialProps: { path: PATH, dirty: false } },
+    );
+    act(() => hook.result.current.note("first file typing"));
+    hook.rerender({ path: PATH, dirty: true });
+    recovery.holdIf = (key) => key !== BOX;
+    act(() => hide());
+    hook.rerender({ path: other, dirty: false });
+    act(() => hook.result.current.note("second file typing"));
+    hook.rerender({ path: other, dirty: true });
+    recovery.holdIf = null;
+    recovery.answerHeld();
+    await act(async () => flushEditorDrafts());
+    await deviceDrafts().flush();
+    hook.unmount();
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    await deviceDrafts().load();
+    expect(readDraft(PATH)?.content).toBe("first file typing");
+    expect(readDraft(other)?.content).toBe("second file typing");
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
+      "older offer",
+    ]);
+    expect(listEditorAsides(other)).toEqual([]);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "primary offer",
+    "",
+    "  \n",
+  ])("keeps an outstanding primary offer %j when restoring an aside before typing", async (primary) => {
+    writeDraft(PATH, primary);
+    const key = await setAsideKept(
+      deviceDrafts(),
+      BOX,
+      "aside words",
+      "box-text",
+    );
+    const apply = vi.fn();
+    const { result } = mount(apply);
+    await act(async () => result.current.restoreAside(key!));
+    expect(apply).toHaveBeenLastCalledWith("aside words");
+    expect(readDraft(PATH)?.base).toBeUndefined();
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
+      "aside words",
+      primary,
+    ]);
+    cleanup();
+    installDeviceDrafts(new DeviceDrafts(recovery));
+    await deviceDrafts().load();
+    expect(readDraft(PATH)?.content).toBe("aside words");
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
+      "aside words",
+      primary,
+    ]);
+  });
+
+  it("leaves the offer and typing intact when preservation is rejected", async () => {
+    writeDraft(PATH, "primary offer");
+    const key = await setAsideKept(
+      deviceDrafts(),
+      BOX,
+      "aside words",
+      "box-text",
+    );
+    const apply = vi.fn();
+    const { result, rerender } = mount(apply);
+    act(() => result.current.note("latest typing"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    recovery.failWith = new Error("disk full");
+    await act(async () => {
+      await expect(result.current.restoreAside(key!)).rejects.toThrow(
+        "disk full",
+      );
+    });
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.current.offer?.content).toBe("primary offer");
+    expect(readDraft(PATH)?.content).toBe("primary offer");
+    recovery.failWith = null;
+    await act(async () => flushEditorDrafts());
+    expect(readDraft(PATH)?.content).toBe("latest typing");
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
+      "aside words",
+      "primary offer",
+    ]);
+  });
+});
+
+describe("editor drafts: a dirty buffer is never silently lost", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     toast.warning.mockClear();
@@ -219,14 +412,17 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     expect(await onDisk()).toBe("disk\ntyped");
   });
 
-  it("an offer over typing says so until Restore puts the older edits back", () => {
+  it("an offer over typing says so until Restore puts the older edits back", async () => {
     writeDraft(PATH, "kept edit");
     const apply = vi.fn();
     const { result, rerender } = mount(apply);
     act(() => result.current.note("disk\ntyped"));
     rerender({ dirty: true, ready: true, disk: "disk\n" });
     expect(result.current.typedSince).toBe(true);
-    act(() => result.current.restore());
+    await act(async () => {
+      result.current.restore();
+      await flushEditorDrafts();
+    });
     expect(result.current.typedSince).toBe(false);
     expect(apply).toHaveBeenCalledWith("kept edit");
   });
@@ -239,7 +435,7 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     expect(await onDisk()).toBeNull();
   });
 
-  it("desktop control: disabled hook keeps nothing", async () => {
+  it("a disabled hook keeps nothing, at a quit either", async () => {
     const { result, rerender } = mount(
       vi.fn(),
       { dirty: false, ready: true, disk: "d" },
@@ -248,6 +444,9 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
     act(() => result.current.note("x"));
     rerender({ dirty: true, ready: true, disk: "d" });
     act(() => hide());
+    act(() => {
+      void flushEditorDrafts();
+    });
     expect(listDraftPaths()).toEqual([]);
     await deviceDrafts().flush();
     expect(recovery.records.size).toBe(0);
@@ -326,6 +525,214 @@ describe("phone editor drafts: a dirty buffer is never silently lost", () => {
   });
 });
 
+describe("a quit keeps a recovery copy of every unsaved file", () => {
+  const OTHER = "/w/other.md";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    toast.error.mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps every dirty buffer at once, before the keystroke pause ends", async () => {
+    const DISK = { dirty: false, ready: true, disk: "disk\n" };
+    const a = mount(vi.fn());
+    const b = mount(vi.fn(), DISK, true, OTHER);
+    act(() => a.result.current.note("a edited"));
+    act(() => b.result.current.note("b edited"));
+    a.rerender({ ...DISK, dirty: true });
+    b.rerender({ ...DISK, dirty: true });
+    expect(listDraftPaths()).toEqual([]);
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)?.content).toBe("a edited");
+    expect(readDraft(OTHER)?.content).toBe("b edited");
+    expect(await onDisk()).toBe("a edited");
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps nothing for a file with no unsaved changes, and drops its old copy", async () => {
+    const { result, rerender } = mount(vi.fn());
+    act(() => result.current.note("x"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)?.content).toBe("x");
+    // Typed back to the disk text: nothing is unsaved any more.
+    act(() => result.current.note("disk\n"));
+    rerender({ dirty: false, ready: true, disk: "disk\n" });
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)).toBeNull();
+    expect(await onDisk()).toBeNull();
+  });
+
+  it("keeps nothing for a file never edited", async () => {
+    mount(vi.fn());
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(listDraftPaths()).toEqual([]);
+    await deviceDrafts().flush();
+    expect(recovery.records.size).toBe(0);
+  });
+
+  it("no longer reaches a file that was closed", () => {
+    const { result, rerender, unmount } = mount(vi.fn());
+    act(() => result.current.note("x"));
+    rerender({ dirty: true, ready: true, disk: "disk\n" });
+    unmount();
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)).toBeNull();
+  });
+});
+
+describe("a launch puts a kept copy back as unsaved changes, unasked", () => {
+  const READY = { dirty: false, ready: true, disk: "disk\n" };
+
+  /** A copy the last quit kept, of edits made on the text still on disk. */
+  const keep = () => writeDraft(PATH, "kept edit", baseOf(READY.disk));
+
+  /** As the editor's change path does: text put into the buffer is noted. */
+  function mountNoting(initial: Props) {
+    let note: (content: string) => void = () => {};
+    const hook = mount((c) => note(c), initial, true, PATH, true);
+    note = (c) => hook.result.current.note(c);
+    return hook;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    toast.dismiss.mockClear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("applies the kept text with no offer, and keeps the copy", async () => {
+    keep();
+    const apply = vi.fn();
+    const { result } = mount(apply, READY, true, PATH, true);
+    expect(apply).toHaveBeenCalledExactlyOnceWith("kept edit");
+    expect(result.current.offer).toBeNull();
+    // Still unsaved, so still kept: only a save or a revert drops it.
+    expect(readDraft(PATH)?.content).toBe("kept edit");
+    expect(await onDisk()).toBe("kept edit");
+  });
+
+  it("waits for the editor before it applies, and shows no offer meanwhile", () => {
+    keep();
+    const apply = vi.fn();
+    const { result, rerender } = mount(
+      apply,
+      { ...READY, canApply: false },
+      true,
+      PATH,
+      true,
+    );
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.current.offer).toBeNull();
+    // Unapplied, the copy is not written over by a quit.
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)?.content).toBe("kept edit");
+    rerender({ ...READY, canApply: true });
+    expect(apply).toHaveBeenCalledExactlyOnceWith("kept edit");
+  });
+
+  it("keeps the copy through a quit that comes before the file reads as unsaved", () => {
+    keep();
+    const hook = mountNoting({ ...READY, canApply: false });
+    // Applied, and the file still reads as saved until the next render.
+    hook.rerender({ ...READY, canApply: true });
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)?.content).toBe("kept edit");
+  });
+
+  it("drops the copy once the restored text is saved", async () => {
+    keep();
+    const hook = mountNoting({ ...READY, canApply: false });
+    hook.rerender({ ...READY, canApply: true });
+    hook.rerender({ ...READY, canApply: true, dirty: true });
+    expect(readDraft(PATH)?.content).toBe("kept edit");
+    hook.rerender({ ...READY, canApply: true, disk: "kept edit" });
+    expect(readDraft(PATH)).toBeNull();
+    expect(await onDisk()).toBeNull();
+  });
+
+  it("still offers when the file cannot be read: there is no text to put it into", () => {
+    writeDraft(PATH, "kept edit");
+    const apply = vi.fn();
+    const { result } = mount(
+      apply,
+      { dirty: false, ready: false, failed: true, disk: null },
+      true,
+      PATH,
+      true,
+    );
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.current.offer?.content).toBe("kept edit");
+  });
+
+  it("leaves the boot notice up for the other files it names", () => {
+    keep();
+    const apply = vi.fn();
+    mount(apply, READY, true, PATH, true);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(toast.dismiss).not.toHaveBeenCalled();
+  });
+
+  it("keeps the base of a restored copy, so the next launch restores it too", () => {
+    keep();
+    const hook = mountNoting({ ...READY, canApply: false });
+    hook.rerender({ ...READY, canApply: true });
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)?.base).toBe(baseOf(READY.disk));
+  });
+
+  it("offers the copy, unapplied, when the file changed on disk since it was kept", () => {
+    keep();
+    const apply = vi.fn();
+    const { result } = mount(
+      apply,
+      { ...READY, disk: "changed by another program\n" },
+      true,
+      PATH,
+      true,
+    );
+    // Nothing goes into the buffer, so no auto save can write over the file.
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.current.offer?.content).toBe("kept edit");
+    // Awaiting the choice, the copy is not written over by a quit.
+    act(() => {
+      void flushEditorDrafts();
+    });
+    expect(readDraft(PATH)?.content).toBe("kept edit");
+    act(() => result.current.restore());
+    expect(apply).toHaveBeenCalledExactlyOnceWith("kept edit");
+  });
+
+  it("offers a copy that names no base: what it was made on is not known", () => {
+    writeDraft(PATH, "kept edit");
+    const apply = vi.fn();
+    const { result } = mount(apply, READY, true, PATH, true);
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.current.offer?.content).toBe("kept edit");
+  });
+});
+
 describe("a store still opening", () => {
   // The phone asks for its drafts before its store has opened; a file shown
   // meanwhile is offered its kept edits as soon as the store answers.
@@ -340,6 +747,34 @@ describe("a store still opening", () => {
     const { result } = mount(vi.fn());
     expect(result.current.offer).toBeNull();
     await act(() => drafts.load());
+    expect(result.current.offer?.content).toBe("kept edit");
+  });
+
+  it("offers, and does not put back unasked, a copy found after this launch's typing", async () => {
+    await recovery.recoveryWrite({
+      key: BOX,
+      generation: { epoch: 1, seq: 1 },
+      body: {
+        draft: JSON.stringify({
+          content: "kept edit",
+          savedAt: 1,
+          base: baseOf("disk\n"),
+        }),
+      },
+    });
+    const drafts = new DeviceDrafts(recovery);
+    installDeviceDrafts(drafts);
+    const apply = vi.fn();
+    const { result } = mount(
+      apply,
+      { dirty: false, ready: true, disk: "disk\n" },
+      true,
+      PATH,
+      true,
+    );
+    act(() => result.current.note("typed first"));
+    await act(() => drafts.load());
+    expect(apply).not.toHaveBeenCalled();
     expect(result.current.offer?.content).toBe("kept edit");
   });
 });

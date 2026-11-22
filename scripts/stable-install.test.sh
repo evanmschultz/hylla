@@ -1945,6 +1945,34 @@ t_reopen_cleans_only_recorded_stages() (
   want_gone "$TX_APP"; want_gone "$TX_CLI"; want_gone "$TX_RECORD"; want_gone "$STATE/.install-reopen"; want_here "$CASE/foreign/unrelated"
 )
 
+# Keep the server end open until the client shell and all captured pipes finish.
+# A detached transport inheriting stderr used to delay that EOF past the fallback.
+t_silent_peer_releases_socket_and_output_pipes() (
+  setup
+  python3 -I -c '
+import json, os, pathlib, secrets, socket, subprocess, sys, time
+os.chdir(sys.argv[2]); token = secrets.token_hex(32)
+pathlib.Path("app-control.token").write_text(token)
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind("app-control.sock"); server.listen(1); server.settimeout(5)
+    cmd = "source \"$1\"; DATA=$PWD; LOG=$PWD/log; ask_app; rc=$?; printf %s \"$rc\" > returned; exit \"$rc\""
+    with subprocess.Popen(["/bin/bash", "-c", cmd, "fixture", sys.argv[1]], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        conn, _ = server.accept()
+        with conn:
+            conn.settimeout(35); start = time.monotonic()
+            with conn.makefile("rb") as req:
+                assert json.loads(req.readline(4096))["token"] == token
+            marker = pathlib.Path("returned")
+            while not (marker.exists() and marker.stat().st_size):
+                if time.monotonic() - start > 34: raise AssertionError("silent request did not return")
+                time.sleep(.02)
+            returned = time.monotonic(); out, err = p.communicate(timeout=1)
+            assert pathlib.Path("returned").read_text() == "1" and p.returncode == 1
+            assert 29 <= returned-start < 34 and conn.recv(1) == b""
+            assert token.encode() not in out+err+pathlib.Path("log").read_bytes()
+' "$SCRIPT" "$CASE"
+)
+
 FAILS=0
 COUNT=0
 for t in $(declare -F | awk '{ print $3 }' | grep '^t_'); do

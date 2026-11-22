@@ -333,7 +333,7 @@ async fn archived_same_column_moves_ignore_positions_without_writes() {
 }
 
 /// `tool`'s listed description is its generated doc; a tool that takes a
-/// column adds the person's columns as they are now (DL-574 item 5), and
+/// column adds the person's columns as they are now, and
 /// nothing else.
 fn assert_generated_doc(name: &str, tool: &Value) {
     let spec = hylla_mcp::registry::find(name).expect("registered");
@@ -718,7 +718,7 @@ fn cli(data_dir: &Path, args: &[&str], ok: bool) -> Value {
 }
 
 /// A card change made from the command line stores its writer's id beside
-/// the name (DL-438 item 5): the card's new version and its thread line both
+/// the name: the card's new version and its thread line both
 /// carry the id the writer's name keeps in settings.db, read straight from
 /// the rows through a handle that looks no id up.
 #[test]
@@ -1122,8 +1122,8 @@ fn every_card_change_is_a_line_in_its_thread_on_every_surface() {
     cli(&env.data_dir, &["card", "archive", "a"], true);
     let restored = cli(&env.data_dir, &["card", "restore", "a"], true);
     assert_eq!(restored["archived"], json!(false));
-    // A restore is activity, so `a` comes back on top of the unpinned cards
-    // (DL-619 item 2), under the pin.
+    // A restore is activity, so `a` comes back on top of the unpinned cards,
+    // under the pin.
     let order = cli(&env.data_dir, &["order"], true);
     assert_eq!(order["columns"]["backlog"], json!(["c", "a", "b"]));
 }
@@ -1261,7 +1261,7 @@ fn a_draft_saved_for_no_one_reaches_no_agent() {
 }
 
 /// The person's comment draft on an agent's card, naming the agent, is the
-/// person's alone (DL-738 item 1): the card read, a search for its words, an
+/// person's alone: the card read, a search for its words, an
 /// entry read by its id and a link to it all find nothing, and the agent's
 /// own comment beside it still reads.
 #[test]
@@ -1467,8 +1467,7 @@ fn a_blank_comment_is_refused_and_writes_nothing() {
 
 /// Through the real serve, the orchestrator changes one of the person's
 /// columns only with the person's yes to that exact change, written in the
-/// app; it cannot answer for them, and one yes approves one change
-/// (DL-574 item 6).
+/// app; it cannot answer for them, and one yes approves one change.
 #[test]
 fn a_column_changes_only_with_the_persons_yes() {
     let env = env();
@@ -1580,7 +1579,7 @@ fn children_of(data_dir: &Path, key: &str) -> Vec<Value> {
 }
 
 /// The orchestrator puts a card under another, moves it to a third and takes
-/// it out again over MCP (DL-665 item 3). Each time only the parent link
+/// it out again over MCP. Each time only the parent link
 /// changes: the card keeps its key, column and thread, a line records it, and
 /// every read of the parent and its children follows. A stale version, a
 /// card under itself and a loop are refused and write nothing.
@@ -1661,8 +1660,7 @@ fn the_orchestrator_re_parents_a_card_and_every_read_follows() {
         ],
     );
     refused(&refusals[0], "parent-loop");
-    // The loop refusal names no card: one on the way may be private (DL-684
-    // item 7).
+    // The loop refusal names no card: one on the way may be private.
     let said = refusals[0]["error"].to_string();
     assert!(
         refusals[0]["error"]["data"].get("parent").is_none(),
@@ -1751,7 +1749,7 @@ fn a_private_parent_never_reaches_an_agent() {
     assert!(line["change"].get("to").is_none(), "{line}");
     assert_eq!(line["change"]["hidden"], json!(["to"]));
     // Written while the parent was public, read now it is private: the text
-    // names it only as a private card (DL-684 item 3).
+    // names it only as a private card.
     assert_eq!(line["body"], json!("Put under a private card."), "{line}");
     for said in [line.to_string(), read.to_string()] {
         assert!(!said.contains("“secret”"), "{said}");

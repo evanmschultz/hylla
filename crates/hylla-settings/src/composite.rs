@@ -1,7 +1,7 @@
 //! The `workflow_composites` repo: user-stored composite node definitions,
 //! keyed by an OPAQUE user name.
 //!
-//! A composite is a node kind assembled from the five workflow primitives. The
+//! A composite is a node kind assembled from the executable workflow node kinds. The
 //! ones Hylla ships are SEEDED here as ordinary rows; without a store there is
 //! nowhere for a user's OWN composite to live, so adding one needs a recompile —
 //! which the hardcode-nothing rule forbids. The resolvable library is exactly these rows: a
