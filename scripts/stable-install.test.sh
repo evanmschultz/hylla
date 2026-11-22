@@ -1802,7 +1802,7 @@ t_paired_update_asks_fixture_app_and_preserves_rollback() (
   printf 'new-app' > "$new_app/Contents/MacOS/Hylla"; printf 'new-cli' > "$new_cli"
   chmod 755 "$APP_BIN" "$CLI" "$new_app/Contents/MacOS/Hylla" "$new_cli" || fail chmod
   for db in $DBS; do mkdb "$DATA/$db" || fail mkdb; done
-  app_runs() { test -f "$CASE/running"; }
+  app_state() { test -f "$CASE/running"; }
   open() { test "$1" = -g && test "$2" = "$APP" || fail 'unexpected open'; touch "$CASE/running"; }
   sleep() { command sleep 0.01; }
   touch "$CASE/running"
@@ -1852,6 +1852,15 @@ with socket.socket(socket.AF_UNIX) as server:
   date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S2"; else command date "$@"; fi; }
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || fail 'resource-only install'
   test "$(stat -f %i "$CLI")" = "$cli_inode" && test "$(<"$APP/Contents/Resources/update")" = 'resource only' || fail 'resource-only result'
+  printf 'next resource' > "$new_app/Contents/Resources/update"
+  bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 15 > "$CASE/release.json" || fail producer
+  date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S3"; else command date "$@"; fi; }
+  local rc=0
+  (ask_app() { rm -- "$CASE/running"; }; open() { return 1; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || rc=$?
+  want_rc "$rc" 8
+  rc=0
+  (app_state() { return 2; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || rc=$?
+  want_rc "$rc" 8
 )
 
 # Materialize each possible interruption between renames, including the receipt publication.

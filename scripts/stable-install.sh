@@ -140,12 +140,14 @@ tell() {
 
 # True when the app is running, and also when ps itself fails: an unknown state must never read
 # as "quit". grep reads its whole input, so no early exit breaks the pipe.
-app_runs() {
+app_state() {
   local out
-  out="$(ps -axo comm=)" || return 0
-  test -n "$out" || return 0
+  out="$(ps -axo comm=)" && test -n "$out" || return 2
   printf '%s\n' "$out" | grep -Fx -- "$APP_BIN" >/dev/null
 }
+# Unknown prevents moving a possibly running bundle, but is not proof of a successful reopen.
+app_runs() { app_state; test "$?" != 1; }
+app_observed() { app_state; }
 
 # The request is advisory: only observation of the installed app's exit permits a swap.
 # Never write the launch token or an untrusted reply to the log.
@@ -1104,7 +1106,10 @@ install_main() {
     test "$verified" = "$src $ios $ch $mh $bh" || { say 'ABORT: installed bytes differ from receipt'; exit 2; }
     test "$ch" != "$cli_hash" || cli_change=0
     test "$mh $bh" != "$mac_hash $bundle_hash" || mac_change=0
-    if test "$cli_change:$mac_change" = 0:0; then say 'No Mac parts changed'; return 0; fi
+    if test "$cli_change:$mac_change" = 0:0; then
+      app_observed || { say 'No Mac parts changed; app not confirmed running'; exit 8; }
+      say 'No Mac parts changed'; return 0
+    fi
     if test "$mac_change" = 0 && compatible_sources "$old_mac_src" "$src"; then plan=cli; fi
     if test "$cli_change" = 0 && compatible_sources "$old_cli_src" "$src"; then plan=app; fi
   fi
@@ -1151,9 +1156,9 @@ install_main() {
 
   # A competing installer may have finished during the quit wait.
   if present "$installed"; then
-    test -f "$installed" && ! test -L "$installed" && test "$(<"$installed")" = "$old_receipt" || exit 2
-  else test -z "$old_receipt" || exit 2; fi
-  test "$(receipt_parts "$4")" = "$incoming" && verify_incoming "$4" "$NEW_CLI" "$NEW_APP" || exit 2
+    test -f "$installed" && ! test -L "$installed" && test "$(<"$installed")" = "$old_receipt" || { reopen || exit 8; exit 2; }
+  else test -z "$old_receipt" || { reopen || exit 8; exit 2; }; fi
+  test "$(receipt_parts "$4")" = "$incoming" && verify_incoming "$4" "$NEW_CLI" "$NEW_APP" || { reopen || exit 8; exit 2; }
   STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
   B="$BACKUPS/stable-$STAMP"
   PREV="$BACKUPS/prev-$STAMP"
@@ -1263,9 +1268,9 @@ install_main() {
     recover_transaction && reopen
     exit 6
   fi
-  reopen
+  reopen || { say 'SWAP DONE but app reopen failed'; exit 8; }
   sleep 5
-  if app_runs; then
+  if app_observed; then
     say "SWAP PASS: new app running; old kept in $PREV"
     # The only way into the clean-up: a swap that passed and a new app seen running. Its result
     # never changes the install's exit code.
@@ -1274,6 +1279,7 @@ install_main() {
     fi
   else
     say "SWAP DONE but the app is not seen running; open it by hand"
+    exit 8
   fi
 }
 
