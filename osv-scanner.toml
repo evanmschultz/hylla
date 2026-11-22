@@ -76,5 +76,50 @@ id = "GHSA-fc5q-39xc-vjpf"
 ignoreUntil = 2026-12-01
 reason = "npm: picomatch <=4.0.7 ReDoS on a crafted glob, no fix; build and test tools only, globs are our own config"
 
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0574"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0575"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0576"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0577"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0578"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0579"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0580"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0581"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0582"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
 # minimatch is fixed by an override in app/pnpm-workspace.yaml, so it is not ignored here: an
 # ignore the lock no longer needs would hide a regression of the same id.
