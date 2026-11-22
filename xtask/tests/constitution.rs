@@ -1,8 +1,10 @@
 //! `cargo xtask constitution` through the built binary: the check refuses a bad document or a
 //! stale AGENTS.md, the install writes nothing until it is accepted and then exactly its files and
-//! AGENTS.md's marked lines, and the SessionStart hook gives each role only its own rules or says
-//! loudly why it cannot.
+//! AGENTS.md's marked lines, replacing only bytes an install wrote or a change it named before
+//! the question, and the SessionStart hook gives each role only its own rules or says loudly why
+//! it cannot.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,16 @@ const STAMP: &str = ".claude/constitution/stamp.json";
 const PENDING: &str = ".claude/constitution/install-pending.json";
 /// Where the install writes AGENTS.md's new text before it moves it into place.
 const AGENTS_TMP: &str = ".claude/constitution/AGENTS.tmp-install";
+/// The record's own temporary copy.
+const PENDING_TMP: &str = ".claude/constitution/install-pending.tmp-install";
+const ORCH: &str = ".claude/constitution/roles/orch.md";
+const ORCH_TMP: &str = ".claude/constitution/roles/orch.tmp-install";
+const BUILD_SKILL: &str = ".claude/skills/build/SKILL.md";
+const BUILD_TMP: &str = ".claude/skills/build/SKILL.tmp-install";
+const STAMP_TMP: &str = ".claude/constitution/stamp.tmp-install";
+const HOOK_TMP: &str = ".claude/constitution/bin/constitution-hook.tmp-install";
+/// The line every refusal of a temporary copy ends with.
+const REMOVE_BY_HAND: &str = "A person may remove it and run the install again.";
 
 /// AGENTS.md as the checkout holds it, with `between` between its two marker lines.
 fn agents_text(between: &str) -> String {
@@ -686,30 +698,105 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// The SHA-256 of `bytes`, as the install writes digests.
+fn sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The digests the stamp names, one per path, as a pending record holds them.
+fn stamped_digests(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
+    let stamp = read_json(&root.join(STAMP));
+    let mut digests: BTreeMap<_, _> = stamp["files"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(path, digest)| {
+            let digest = digest.as_str().unwrap().to_owned();
+            (path.clone(), BTreeSet::from([digest]))
+        })
+        .collect();
+    digests.insert(
+        ".claude/constitution/bin/constitution-hook".into(),
+        BTreeSet::from([stamp["hook_digest"].as_str().unwrap().to_owned()]),
+    );
+    digests
+}
+
+/// The temporary copies an install of the stamped files writes through: one beside each file,
+/// beside the stamp, the record and the hook binary, and AGENTS.md's.
+fn written_copies(root: &Path) -> BTreeSet<String> {
+    let mut copies: BTreeSet<String> = stamped_digests(root)
+        .keys()
+        .map(|rel| {
+            Path::new(rel)
+                .with_extension("tmp-install")
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    copies.extend([STAMP_TMP, PENDING_TMP, HOOK_TMP, AGENTS_TMP].map(str::to_owned));
+    copies
+}
+
+/// A pending record, byte for byte as the install writes it: its fields in this order.
+fn record_text(files: &BTreeMap<String, BTreeSet<String>>, copies: &BTreeSet<String>) -> String {
+    #[derive(serde::Serialize)]
+    struct Record<'a> {
+        files: &'a BTreeMap<String, BTreeSet<String>>,
+        copies: &'a BTreeSet<String>,
+    }
+    serde_json::to_string_pretty(&Record { files, copies }).unwrap() + "\n"
+}
+
+/// The record at PENDING: its files and its copies.
+fn read_record(root: &Path) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
+    let record = read_json(&root.join(PENDING));
+    let files = serde_json::from_value(record["files"].clone()).unwrap();
+    let copies = serde_json::from_value(record["copies"].clone()).unwrap();
+    (files, copies)
+}
+
+/// Changes the copies the record names.
+fn edit_record_copies(root: &Path, change: impl FnOnce(&mut BTreeSet<String>)) {
+    let (files, mut copies) = read_record(root);
+    change(&mut copies);
+    fs::write(root.join(PENDING), record_text(&files, &copies)).unwrap();
+}
+
 /// What an install cut off after it removed the old stamp leaves: no stamp, its files on disk,
 /// and the pending record it wrote. The stamp before it also named the legacy shared file.
 fn cut_off(root: &Path) {
     installed(root);
-    fs::write(
-        root.join(LEGACY_SHARED),
-        "# The shared rules, as an older install wrote them\n",
-    )
-    .unwrap();
-    let stamp = read_json(&root.join(STAMP));
-    let mut owned: Vec<String> = stamp["files"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    owned.push(LEGACY_SHARED.into());
-    owned.sort();
-    fs::write(
-        root.join(PENDING),
-        serde_json::to_string_pretty(&json!({ "files": owned })).unwrap(),
-    )
-    .unwrap();
+    let legacy = "# The shared rules, as an older install wrote them\n";
+    fs::write(root.join(LEGACY_SHARED), legacy).unwrap();
+    let copies = written_copies(root);
+    let mut owned = stamped_digests(root);
+    owned.insert(
+        LEGACY_SHARED.into(),
+        BTreeSet::from([sha(legacy.as_bytes())]),
+    );
+    fs::write(root.join(PENDING), record_text(&owned, &copies)).unwrap();
     fs::remove_file(root.join(STAMP)).unwrap();
+}
+
+#[test]
+fn an_existing_hook_requires_ownership_of_the_final_path() {
+    let (_d, root) = checkout();
+    sealed(&root, &document());
+    let hook = root.join(".claude/constitution/bin/constitution-hook");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, b"unowned hook").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    refused(&out, "constitution-hook");
+    assert_eq!(fs::read(&hook).unwrap(), b"unowned hook");
+    assert!(!root.join(PENDING).exists());
+    assert!(!root.join(STAMP).exists());
+    assert!(!root.join(ORCH).exists());
 }
 
 /// A stamp can name a file that is already gone; removing it again is done, not an error.
@@ -749,7 +836,7 @@ fn the_next_install_finishes_an_install_that_was_cut_off() {
     assert!(out.status.success(), "{}", text(&out));
     let remove = format!("  remove {LEGACY_SHARED}");
     for line in [
-        "  finish the install that was cut off (4 files it owned)",
+        "  finish the install that was cut off (5 files it owned)",
         remove.as_str(),
     ] {
         assert!(text(&out).contains(line), "{line:?}: {}", text(&out));
@@ -781,7 +868,7 @@ fn a_cut_off_install_stays_as_it_is_unless_the_next_one_is_accepted() {
     refused(&out, "not accepted; nothing written");
     refused(
         &out,
-        "finish the install that was cut off (4 files it owned)",
+        "finish the install that was cut off (5 files it owned)",
     );
     let after: Vec<_> = paths.iter().map(|p| fs::read(root.join(p)).ok()).collect();
     assert_eq!(before, after);
@@ -792,8 +879,24 @@ fn a_cut_off_install_stays_as_it_is_unless_the_next_one_is_accepted() {
 #[test]
 fn install_refuses_a_pending_record_it_cannot_trust_and_writes_nothing() {
     for (record, needle) in [
-        (r#"{"files":["../outside.md"]}"#, "which no install writes"),
+        (
+            r#"{"files":{"../outside.md":[]},"copies":[]}"#,
+            "which no install writes",
+        ),
+        (
+            r#"{"files":{},"copies":["../outside.tmp-install"]}"#,
+            "which no install writes",
+        ),
         ("not json", "parsing"),
+        (
+            r#"{"files":[".claude/skills/build/SKILL.md"],"copies":[]}"#,
+            "parsing",
+        ),
+        // The older shape names no copies, so it cannot say which copies it wrote.
+        (
+            r#"{"files":{".claude/skills/build/SKILL.md":[]}}"#,
+            "missing field `copies`",
+        ),
     ] {
         let (_d, root) = checkout();
         sealed(&root, &document());
@@ -814,30 +917,399 @@ fn install_refuses_a_pending_record_it_cannot_trust_and_writes_nothing() {
     }
 }
 
-#[test]
-fn a_leftover_temporary_copy_neither_stops_nor_outlives_an_install() {
+/// Asserts the install refused `rel` before its question and left it as it is.
+fn refused_before_asking(out: &Output, rel: &str) {
+    refused(out, rel);
+    refused(out, "it is left as it is");
+    assert!(!text(out).contains("Type yes"), "{}", text(out));
+}
+
+/// Every temporary copy left under `.claude`.
+fn copies_left(root: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    let mut dirs = vec![root.join(".claude")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.to_string_lossy().ends_with(".tmp-install") {
+                left.push(path);
+            }
+        }
+    }
+    left
+}
+
+/// What the install writes at `rel` for `doc`, read from a checkout of its own.
+fn installed_bytes(doc: &Value, rel: &str) -> Vec<u8> {
     let (_d, root) = checkout();
-    sealed(&root, &document());
-    fs::create_dir_all(root.join(".claude/constitution")).unwrap();
-    fs::write(root.join(AGENTS_TMP), "bytes a cut-off install left").unwrap();
+    sealed(&root, doc);
     let out = xtask(&root, &["install"], "yes\n", &[]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(!root.join(AGENTS_TMP).exists());
-    // A second install keeps AGENTS.md as it is, so it writes no copy over the leftover.
-    let skill_tmp = root.join(".claude/skills/build/SKILL.tmp-install");
-    for leftover in [root.join(AGENTS_TMP), skill_tmp.clone()] {
-        fs::write(leftover, "bytes a cut-off install left").unwrap();
+    assert!(out.status.success(), "install: {}", text(&out));
+    fs::read(root.join(rel)).unwrap()
+}
+
+/// Asserts the install refused the temporary copy `rel` before its question, left it as it is,
+/// and said that a person may remove it.
+fn copy_refused(out: &Output, rel: &str) {
+    refused_before_asking(out, rel);
+    refused(out, REMOVE_BY_HAND);
+}
+
+/// With no record, nothing names a file at a temporary path: even an empty one, which is the
+/// start of anything, is kept.
+#[test]
+fn with_no_record_any_temporary_copy_is_refused_and_kept() {
+    for leftover in [AGENTS_TMP, ORCH_TMP] {
+        for content in ["", "bytes no install wrote"] {
+            let (_d, root) = checkout();
+            sealed(&root, &document());
+            fs::create_dir_all(root.join(leftover).parent().unwrap()).unwrap();
+            fs::write(root.join(leftover), content).unwrap();
+            let out = xtask(&root, &["install"], "yes\n", &[]);
+            copy_refused(&out, leftover);
+            refused(&out, "no install record names it");
+            assert_eq!(
+                fs::read_to_string(root.join(leftover)).unwrap(),
+                content,
+                "{leftover}"
+            );
+            for path in [
+                STAMP,
+                PENDING,
+                ORCH,
+                ".claude/constitution/bin",
+                ".claude/skills",
+            ] {
+                assert!(!root.join(path).exists(), "{leftover}: wrote {path}");
+            }
+            assert_eq!(agents(&root), agents_text("\n\n"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_refuses_a_link_at_a_temporary_path_and_follows_none() {
+    for leftover in [AGENTS_TMP, ORCH_TMP] {
+        for with_record in [false, true] {
+            let (_d, root) = checkout();
+            if with_record {
+                cut_off(&root);
+            } else {
+                sealed(&root, &document());
+                fs::create_dir_all(root.join(leftover).parent().unwrap()).unwrap();
+            }
+            let outside = root.join("outside.txt");
+            fs::write(&outside, "kept").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join(leftover)).unwrap();
+            let agents_before = agents(&root);
+            let record = fs::read(root.join(PENDING)).ok();
+            let out = xtask(&root, &["install"], "yes\n", &[]);
+            copy_refused(&out, leftover);
+            refused(&out, "is a link");
+            assert!(
+                fs::symlink_metadata(root.join(leftover))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "kept");
+            assert_eq!(agents(&root), agents_before);
+            assert_eq!(fs::read(root.join(PENDING)).ok(), record);
+            assert!(!root.join(STAMP).exists());
+        }
+    }
+}
+
+/// A copy cut off while it was written holds the start of what the install writes there. The
+/// record names it, so the next install replaces it and leaves none: beside a file, AGENTS.md's,
+/// the record's own, the stamp's and the hook binary's.
+#[test]
+fn with_a_record_a_named_copy_holding_a_prefix_is_replaced() {
+    let orch = installed_bytes(&document(), ORCH);
+    let skill = installed_bytes(&document(), BUILD_SKILL);
+    let stamp = installed_bytes(&document(), STAMP);
+    let hook = fs::read(env!("CARGO_BIN_EXE_xtask")).unwrap();
+    let (_d, root) = checkout();
+    cut_off(&root);
+    let record = fs::read(root.join(PENDING)).unwrap();
+    fs::create_dir_all(root.join(HOOK_TMP).parent().unwrap()).unwrap();
+    for (copy, bytes) in [
+        (ORCH_TMP, &orch[..orch.len() / 2]),
+        (BUILD_TMP, &skill[..]),
+        (AGENTS_TMP, &[][..]),
+        (PENDING_TMP, &record[..record.len() / 2]),
+        (STAMP_TMP, &stamp[..stamp.len() / 2]),
+        (HOOK_TMP, &hook[..64]),
+    ] {
+        fs::write(root.join(copy), bytes).unwrap();
     }
     let out = xtask(&root, &["install"], "yes\n", &[]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains("keep  AGENTS.md (its marked lines already match)"),
-        "{}",
-        text(&out)
-    );
-    assert!(!root.join(AGENTS_TMP).exists());
-    assert!(!skill_tmp.exists());
+    assert_eq!(copies_left(&root), Vec::<PathBuf>::new());
+    assert_eq!(fs::read(root.join(ORCH)).unwrap(), orch);
+    assert_eq!(fs::read(root.join(BUILD_SKILL)).unwrap(), skill);
+    assert_eq!(fs::read(root.join(STAMP)).unwrap(), stamp);
+    assert!(!root.join(PENDING).exists());
     assert_eq!(agents(&root), agents_text(SHARED_SECTION));
+    let (v, ctx) = hook_event(&root, Some("orch"), "startup");
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains(ORCH_RULE), "{v}");
+}
+
+/// The record is the ownership; a prefix only shows that nothing unknown is lost. A copy the
+/// record does not name is kept even when it is a prefix, and a named one that is no prefix too.
+#[test]
+fn with_a_record_an_unnamed_copy_or_one_that_is_no_prefix_is_refused_and_kept() {
+    let orch = installed_bytes(&document(), ORCH);
+    for (drop_name, content, needle) in [
+        (
+            true,
+            &orch[..orch.len() / 2],
+            "the cut-off install's record does not name",
+        ),
+        (true, &[][..], "the cut-off install's record does not name"),
+        (
+            false,
+            &b"not the start of orch.md"[..],
+            "holds bytes this install would not write there",
+        ),
+    ] {
+        let (_d, root) = checkout();
+        cut_off(&root);
+        if drop_name {
+            edit_record_copies(&root, |copies| {
+                assert!(copies.remove(ORCH_TMP));
+            });
+        }
+        fs::write(root.join(ORCH_TMP), content).unwrap();
+        let record = fs::read(root.join(PENDING)).unwrap();
+        let before = fs::read(root.join(ORCH)).unwrap();
+        let out = xtask(&root, &["install"], "yes\n", &[]);
+        copy_refused(&out, ORCH_TMP);
+        refused(&out, needle);
+        assert_eq!(fs::read(root.join(ORCH_TMP)).unwrap(), content);
+        assert_eq!(fs::read(root.join(PENDING)).unwrap(), record);
+        assert_eq!(fs::read(root.join(ORCH)).unwrap(), before);
+        assert!(root.join(LEGACY_SHARED).exists());
+        assert!(!root.join(STAMP).exists());
+    }
+}
+
+/// An install of a newer document cut off between its writes: the record names the old bytes and
+/// the new, the build skill already holds the new, orch.md still the old, and its copy is half
+/// written.
+#[test]
+fn the_next_install_finishes_a_cut_off_install_whose_files_hold_old_and_new_bytes() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let mut newer = document();
+    newer["constitutions"][1]["rules"][0]["body"] = json!("A newer orch rule.");
+    newer["skills"][0]["rules"][0]["body"] = json!("A newer build rule.");
+    let new_orch = installed_bytes(&newer, ORCH);
+    let new_skill = installed_bytes(&newer, BUILD_SKILL);
+    let old_orch = fs::read(root.join(ORCH)).unwrap();
+    let copies = written_copies(&root);
+    let mut owned = stamped_digests(&root);
+    owned.get_mut(ORCH).unwrap().insert(sha(&new_orch));
+    owned.get_mut(BUILD_SKILL).unwrap().insert(sha(&new_skill));
+    sealed(&root, &newer);
+    fs::write(root.join(PENDING), record_text(&owned, &copies)).unwrap();
+    fs::remove_file(root.join(STAMP)).unwrap();
+    fs::write(root.join(BUILD_SKILL), &new_skill).unwrap();
+    fs::write(root.join(ORCH_TMP), &new_orch[..new_orch.len() / 2]).unwrap();
+    assert_eq!(fs::read(root.join(ORCH)).unwrap(), old_orch);
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(fs::read(root.join(ORCH)).unwrap(), new_orch);
+    assert_eq!(fs::read(root.join(BUILD_SKILL)).unwrap(), new_skill);
+    assert!(!root.join(PENDING).exists());
+    assert_eq!(copies_left(&root), Vec::<PathBuf>::new());
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains("A newer orch rule."), "{v}");
+}
+
+/// The stamp is gone, so no finished install vouches for orch.md: bytes the record does not
+/// name there are kept.
+#[test]
+fn install_refuses_a_recorded_file_a_person_replaced_and_keeps_the_record() {
+    let (_d, root) = checkout();
+    cut_off(&root);
+    fs::write(root.join(ORCH), "a person's own orch file").unwrap();
+    let record = fs::read(root.join(PENDING)).unwrap();
+    let others = [LEGACY_SHARED, BUILD_SKILL, "AGENTS.md"];
+    let before: Vec<_> = others.iter().map(|p| fs::read(root.join(p)).ok()).collect();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    refused_before_asking(&out, ORCH);
+    refused(&out, "holds bytes no install wrote");
+    assert_eq!(
+        fs::read_to_string(root.join(ORCH)).unwrap(),
+        "a person's own orch file"
+    );
+    assert_eq!(fs::read(root.join(PENDING)).unwrap(), record);
+    assert!(!root.join(STAMP).exists());
+    let after: Vec<_> = others.iter().map(|p| fs::read(root.join(p)).ok()).collect();
+    assert_eq!(before, after);
+    assert!(before.iter().all(Option::is_some));
+}
+
+/// A removal writes nothing through its copy, so only an empty leftover the record names goes.
+#[test]
+fn a_leftover_copy_beside_a_removed_file_goes_only_when_named_and_empty() {
+    let copy = ".claude/constitution/shared.tmp-install";
+    // The record does not name it: kept, even empty.
+    let (_d, root) = checkout();
+    cut_off(&root);
+    fs::write(root.join(copy), "").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    copy_refused(&out, copy);
+    refused(&out, "the cut-off install's record does not name");
+    assert_eq!(fs::read(root.join(copy)).unwrap(), b"");
+    assert!(root.join(LEGACY_SHARED).exists());
+    // The record names it: kept with bytes, replaced when empty.
+    edit_record_copies(&root, |copies| {
+        copies.insert(copy.to_owned());
+    });
+    fs::write(root.join(copy), "x").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    copy_refused(&out, copy);
+    refused(&out, "holds bytes this install would not write there");
+    assert_eq!(fs::read_to_string(root.join(copy)).unwrap(), "x");
+    assert!(root.join(LEGACY_SHARED).exists());
+    fs::write(root.join(copy), "").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!root.join(LEGACY_SHARED).exists());
+    assert_eq!(copies_left(&root), Vec::<PathBuf>::new());
+}
+
+/// With no record, a copy beside a removal is kept, even empty.
+#[test]
+fn with_no_record_a_copy_beside_a_removed_file_is_refused() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let mut doc = document();
+    doc["skills"].as_array_mut().unwrap().pop();
+    doc["skills"][0]["requires"] = json!(["shared"]);
+    sealed(&root, &doc);
+    let copy = ".claude/skills/test/SKILL.tmp-install";
+    fs::write(root.join(copy), "").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    copy_refused(&out, copy);
+    refused(&out, "no install record names it");
+    assert_eq!(fs::read(root.join(copy)).unwrap(), b"");
+    assert!(root.join(".claude/skills/test/SKILL.md").exists());
+}
+
+/// AGENTS.md already holds its new text, so nothing is written through its copy: a named copy
+/// holding the start of AGENTS.md is kept, as at a removal.
+#[test]
+fn with_a_record_agents_copy_is_kept_unless_empty_when_agents_md_is_kept() {
+    let (_d, root) = checkout();
+    cut_off(&root);
+    let current = agents(&root);
+    let content = &current.as_bytes()[..current.len() / 2];
+    fs::write(root.join(AGENTS_TMP), content).unwrap();
+    let record = fs::read(root.join(PENDING)).unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    copy_refused(&out, AGENTS_TMP);
+    refused(&out, "holds bytes this install would not write there");
+    assert_eq!(fs::read(root.join(AGENTS_TMP)).unwrap(), content);
+    assert_eq!(fs::read(root.join(PENDING)).unwrap(), record);
+    assert_eq!(agents(&root), current);
+}
+
+/// Every refused path is named in one refusal, AGENTS.md's copy too.
+#[test]
+fn one_refusal_names_an_unknown_file_and_a_foreign_agents_copy() {
+    let (_d, root) = checkout();
+    cut_off(&root);
+    fs::write(root.join(ORCH), "edited by hand").unwrap();
+    fs::write(root.join(AGENTS_TMP), "not the start of AGENTS.md").unwrap();
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    refused_before_asking(&out, ORCH);
+    copy_refused(&out, AGENTS_TMP);
+    assert_eq!(
+        fs::read_to_string(root.join(AGENTS_TMP)).unwrap(),
+        "not the start of AGENTS.md"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(ORCH)).unwrap(),
+        "edited by hand"
+    );
+}
+
+/// The last finished install wrote these paths, so a person's change there is named before the
+/// question and the yes covers it. Without the yes nothing changes.
+#[test]
+fn a_stamped_file_changed_by_hand_is_named_before_the_question_and_replaced_after_yes() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let test_skill = ".claude/skills/test/SKILL.md";
+    fs::write(root.join(ORCH), "edited by hand").unwrap();
+    fs::write(root.join(test_skill), "edited by hand too").unwrap();
+    // The next document no longer has the test skill, so its changed file is removed.
+    let mut doc = document();
+    doc["skills"].as_array_mut().unwrap().pop();
+    doc["skills"][0]["requires"] = json!(["shared"]);
+    sealed(&root, &doc);
+    let orch = installed_bytes(&doc, ORCH);
+    let stamp = fs::read(root.join(STAMP)).unwrap();
+    let replaced = format!("  changed since the last install: will be replaced: {ORCH}");
+    let removed = format!("  changed since the last install: will be removed: {test_skill}");
+    let out = xtask(&root, &["install"], "no\n", &[]);
+    refused(&out, "not accepted; nothing written");
+    let said = text(&out);
+    let question = said.find("Type yes to write them:").expect(&said);
+    for line in [&replaced, &removed] {
+        let at = said
+            .find(line.as_str())
+            .unwrap_or_else(|| panic!("{line:?}: {said}"));
+        assert!(at < question, "{said}");
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(ORCH)).unwrap(),
+        "edited by hand"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(test_skill)).unwrap(),
+        "edited by hand too"
+    );
+    assert_eq!(fs::read(root.join(STAMP)).unwrap(), stamp);
+    assert!(!root.join(PENDING).exists());
+    let out = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains(&replaced), "{}", text(&out));
+    assert_eq!(fs::read(root.join(ORCH)).unwrap(), orch);
+    assert!(!root.join(test_skill).exists());
+    assert!(!root.join(PENDING).exists());
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(v.get("systemMessage").is_none(), "{v}");
+    assert!(ctx.contains(ORCH_RULE), "{v}");
+}
+
+/// With no record, the record's own copy is no install's: kept, empty or holding the start of the
+/// very record this install would write.
+#[test]
+fn with_no_record_the_records_own_copy_is_refused_and_kept() {
+    let (_d, root) = checkout();
+    installed(&root);
+    let record = record_text(&stamped_digests(&root), &written_copies(&root));
+    for content in ["", &record[..record.len() / 2]] {
+        fs::write(root.join(PENDING_TMP), content).unwrap();
+        let stamp = fs::read(root.join(STAMP)).unwrap();
+        let orch = fs::read(root.join(ORCH)).unwrap();
+        let out = xtask(&root, &["install"], "yes\n", &[]);
+        copy_refused(&out, PENDING_TMP);
+        refused(&out, "no install record names it");
+        assert_eq!(fs::read_to_string(root.join(PENDING_TMP)).unwrap(), content);
+        assert_eq!(fs::read(root.join(STAMP)).unwrap(), stamp);
+        assert_eq!(fs::read(root.join(ORCH)).unwrap(), orch);
+        assert!(!root.join(PENDING).exists());
+    }
 }
 
 #[test]

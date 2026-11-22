@@ -383,11 +383,39 @@ fn mcp_fixture_process() {
                                 .unwrap(),
                         )
                         .unwrap();
+                        // The record names each file it wrote with the digest of its bytes.
                         for path in [
                             ".claude/constitution/roles/orch.md",
                             ".claude/skills/test/SKILL.md",
                         ] {
-                            assert!(pending["files"].as_array().unwrap().contains(&json!(path)));
+                            let digest: String = Sha256::digest(fs::read(root.join(path)).unwrap())
+                                .iter()
+                                .map(|byte| format!("{byte:02x}"))
+                                .collect();
+                            let named = pending["files"][path].as_array().unwrap();
+                            assert!(named.contains(&json!(digest)), "{path}: {pending}");
+                        }
+                        // It names every temporary copy the install writes through.
+                        let copies = pending["copies"].as_array().unwrap();
+                        for copy in [
+                            ".claude/constitution/roles/orch.tmp-install",
+                            ".claude/skills/test/SKILL.tmp-install",
+                            ".claude/constitution/stamp.tmp-install",
+                            ".claude/constitution/install-pending.tmp-install",
+                            ".claude/constitution/bin/constitution-hook.tmp-install",
+                            ".claude/constitution/AGENTS.tmp-install",
+                        ] {
+                            assert!(copies.contains(&json!(copy)), "{copy}: {pending}");
+                        }
+                        // The yes covered a stamped file a person changed, so the record holds
+                        // the digest of those bytes too.
+                        if let Some(changed) =
+                            wire.get("changed_by_hand").and_then(Value::as_object)
+                        {
+                            for (path, digest) in changed {
+                                let named = pending["files"][path.as_str()].as_array().unwrap();
+                                assert!(named.contains(digest), "{path}: {pending}");
+                            }
                         }
                         fs::write(
                             "postwrite-observed.json",
@@ -1004,6 +1032,14 @@ fn board_install_rechecks_source_after_writes_before_publishing_success_stamp() 
         let declaration = declaration(&root, &wire);
         if reinstall {
             accepted(&root, &declaration);
+            let orch = ".claude/constitution/roles/orch.md";
+            let changed = b"edited by hand";
+            fs::write(root.join(orch), changed).unwrap();
+            let digest: String = Sha256::digest(changed)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            wire["changed_by_hand"] = json!({ orch: digest });
         }
         wire["postwrite_control"] = json!(if drift { "drift" } else { "accept" });
         fs::write(
@@ -1027,6 +1063,29 @@ fn board_install_rechecks_source_after_writes_before_publishing_success_stamp() 
             );
             assert!(!root.join(".claude/constitution/stamp.json").exists());
             assert!(!text(&out).contains("constitution install: wrote"));
+            wire["postwrite_control"] = json!("accept");
+            fs::write(
+                root.join("synthetic-board/board-wire.json"),
+                wire.to_string(),
+            )
+            .unwrap();
+            if reinstall {
+                fs::write(
+                    root.join(".claude/constitution/roles/orch.md"),
+                    b"edited by hand",
+                )
+                .unwrap();
+            }
+            let copy = root.join(".claude/constitution/roles/orch.tmp-install");
+            fs::write(&copy, []).unwrap();
+            accepted(&root, &declaration);
+            assert!(!copy.exists());
+            assert!(
+                !root
+                    .join(".claude/constitution/install-pending.json")
+                    .exists()
+            );
+            assert!(root.join(".claude/constitution/stamp.json").is_file());
         } else {
             assert!(
                 out.status.success(),
