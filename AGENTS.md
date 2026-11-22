@@ -18,8 +18,12 @@ product feature. This file holds what must be in view at every start.
 - Memory is the board's Memory column, never Claude Code's built-in memory, which is switched
   off. At every start, read the titles of the Memory column's cards and open the ones your work
   touches. (The launcher will put those titles into the first prompt; this line goes then.)
-  Write a memory card rarely. A lasting thing found in memory moves to AGENTS.md or a
-  constitution only with the developer's yes.
+  Write a memory card rarely. A lasting rule found in memory moves to `constitutions/hylla.json`
+  or AGENTS.md only with the developer's yes. A lasting fact moves to its card at once.
+- At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
+  links. Use its words. If it has no word for a thing you must name, ask the developer on your own
+  Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
+  line goes then.)
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -50,7 +54,8 @@ Developer's order, 2026-11-13. The crates are too coupled and the build is slow 
 Developer's order, 2026-11-14.
 
 - We leave no trash, whoever made it. Clean what is yours. Report what is not, in the same turn:
-  a plain small fix goes to orch, a complex one to the developer.
+  a plain small fix goes to orch; a complex one goes to the developer on your own Q card, and orch
+  adds its view there.
 - Whatever you start, you clean up: a test removes what it made, a script its scratch files, a
   session its helpers' output, a tool its old state. No separate watcher does it for you.
 - Kept on purpose, and only this: state that keeps the next run fast (a warm build folder, saved
@@ -72,10 +77,11 @@ Developer's order, 2026-11-15 and 2026-11-19.
 - Scout the work-list first. Read the result and check it yourself after. In the ready call, say
   which workflow ran and what its refuters found.
 - Workflow agents keep your limits. They use read-only git, write to the board only when the
-  brief says so, and start nothing heavy outside the one-run rule.
+  brief says so, and run at most one heavy run at a time, as the shared rule "read-only work never
+  waits for load" says.
 - A workflow agent calls a tool from `node_modules/.bin`, never through `pnpm exec`.
 - A workflow agent runs no test unless its brief names it.
-  (Both lines go when no agent runs commands outside Hylla.)
+  (Orch removes these two lines once every agent's commands run through Hylla.)
 
 ## Bad code found on the way: report it, do not fix it alone
 
@@ -98,13 +104,20 @@ if old.
 Developer's order, 2026-11-21, on card
 q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-19.
 
-- Every open question, owed step and later refinement gets a card and a queue row, through orch,
-  linked to the cards it touches.
+- Every open question, owed step and later refinement gets a card. Orch gives it a queue row and
+  links it to the cards it touches.
 - A question is asked and answered before its work can start. Until then keep moving on the rest,
   in the order of his priorities.
 - The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
   grilling in time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
+- An answer or a new idea of his does not change the order of work. He often speaks of things
+  several steps ahead. It changes what we build, not when. Give it a card, as above; orch gives it
+  its queue row. Keep the order. An answer unblocks its piece; the piece keeps its place in the
+  queue.
+- Only he changes the order, in words. One exception: orch may run a small queued piece beside
+  big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
+  q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
 
 ## Talking
 
@@ -116,17 +129,19 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - Notify the developer only to ask him something or to answer him. Address a session (`to`) only
   for a state change it must act on. Progress goes on the card with `notify: false` and no `to`.
   Never pass both `to` and `notify: false`.
-- Every mention of a card, sub-card, comment, question, answer or file is a link, every time:
-  pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. Never write
-  "that card", "the ask above", a bare key or a bare title. A person types `[[` for the same
-  thing. Links are what a reader clicks and what builds the board's graph.
+- In board text, every mention of a card, sub-card, comment, question, answer or file is a link,
+  every time: pass it in the item's `links` and write `[its title](./ref/<key>)` in the text. A
+  file is linked the same way, by its absolute path. Never write "that card", "the ask above", a
+  bare key or a bare title. A person types `[[` for the same thing. Links are what a reader clicks
+  and what builds the board's graph.
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
 - Every session asks the developer directly, on its own Q card, when the thing needs him. Other
   work goes to the agents it touches, on the piece's card. Ask orch for the big picture and for
   architecture. Ask orch also for load, heavy slots, the gate, landing, queue order and untangling
   two sessions. When that needs the developer, you both bring it: you post the Q card, and orch
-  adds its view there. No session relays another's question. (Developer, 2026-11-21, on card
+  adds its view there. No session relays another's question. A helper is not a session: its
+  parent asks its question, on the parent's own Q card. (Developer, 2026-11-21, on card
   afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
 - Before you ask him, search the board (mixed search; keyword for a helper). Where the question
   says where things stand, name the cards the search found, or write "searched for <words>, found
@@ -145,23 +160,22 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 
 - The board is a kanban: every card sits in its true column, and moves in the same turn its state
   changes.
-- Discussions holds only what the developer must answer. The moment he is not needed, move the
+- Discussions holds only what the developer must answer or acknowledge, as the shared rule "keep
+  developer questions and answers in their true state" says. The moment he is not needed, move the
   card to where its work is.
 - A decision of the developer is held only when a contract, a ticket or a rule carries it in his
   words, with a link to his answer. A "settled" list holds nothing. Orch runs the audit of his
   words once a day and after every long answer of his: each answer traced to where it lives now.
-- Before a compaction, write the handoff card the handoff mod asks for. After one, read it, check
-  it against git and the board, then archive it.
+- Before a compaction, a restart or a close, write the hand-off card the `handoff-guard:handoff`
+  skill asks for. After a compaction, a resume or a start under an earlier session's name, read
+  your newest hand-off card, check it against git and the board, then archive it.
 - A session may read every hand-off card written under its name, archived or not, and every card
   assigned or reassigned to it. Orch may read any hand-off card it needs. None of this needs the
   developer's yes. (Developer, 2026-11-21.)
 - The board queue holds who owns what. A session reads it before starting, asking or creating.
-  Immediately before dispatching a code-only helper, the parent checks its own assignment and gives
-  the helper the assignment, version and scope in its brief. The helper uses that check and makes
-  no board calls. The parent checks the assignment again before accepting the result.
-  A card in Ready or Running has a queue row with its owner; orch writes the rows, and a session reports
-  the state of its own row. The state `failed` is a verifier's finding: only orch sets and clears
-  it.
+  A card in Ready or Running has a queue row with its owner; orch writes the rows, and a session
+  reports the state of its own row. The state `failed` is a verifier's finding: only orch sets and
+  clears it.
 
 ## Git and worktrees
 
@@ -169,31 +183,30 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
   and changes no other git state. Every other agent uses read-only git.
 - Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
-- A change to docs or rules only needs no gate round: it lands at once, by its own pull request.
-  While a gate round runs it waits for that round to end, because a moved main voids the round.
-  In the same turn orch merges main into every worktree and tells every session, with the new
-  words.
+- Land through a pull request. The local gate passes on the exact commit
+  (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI is off by the
+  developer's ruling, so the local gate stands alone.
+- Two changes need no gate round: docs or rules only, and the install script alone
+  (`scripts/stable-install.sh` and its test file). Each lands by its own pull request. The install
+  script's own tests run first, and a verifier reads it. (Developer, 2026-11-21.)
+- Neither of those two changes lands while a gate round runs: a moved main voids the round. After
+  a docs or rules change lands, orch merges main into every worktree in the same turn and tells
+  every session the new words.
 - When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
   here without asking him again. The edit is surgical: it changes only what the order names.
   Before it lands, a new helper with no context of the edit reads each changed file whole and
   reports anything confusing, contradicting or said twice. When several files change, a workflow
   with a refuter does that. Orch fixes what the read finds with the smallest change, lands it as
-  the bullet above says, and runs the install. Each session then reads each changed file again,
+  the bullets above say, and runs the install. Each session then reads each changed file again,
   whole, and confirms on the card orch names. (Developer, 2026-11-21.)
-- A change to the install script alone (`scripts/stable-install.sh` and its test file) needs no
-  gate round either: it is not core logic. Its own script tests run, a verifier reads it, and it
-  lands by its own pull request. (Developer, 2026-11-21.)
-- Land through a pull request: the local gate passes on the exact commit
-  (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
-  developer's ruling: the local gate on the exact commit stands alone.
 
 ## What no hook checks: these rules hold by your own hand
 
 Developer's ruling, 2026-11-15: five guards are removed. Three stay: they protect his app, his
 keys and his data folder.
 
-- A helper writes to the board or to git only when its brief says so. A brief never lifts the
-  rule above: only orch touches main, and only a builder commits, on its own branch.
+- A helper writes to the board only when its brief says so. Its git is read-only, whatever the
+  brief says.
 - Images go under the folders named for them, never beside code.
 - We do not build telemetry into Hylla.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
@@ -225,7 +238,7 @@ Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, n
 
 Meet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.
 
-No agent accepts a surface it has not run and used in the real app or simulator, as a person would. Read every screenshot and judge design as well as accessibility. A green suite is not visual acceptance. This rule is Rule Zero. It wins conflicts.
+No agent accepts a surface it has not run and used in the real app or simulator, as a person would. Read every screenshot and judge design as well as accessibility. A green suite is not visual acceptance. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release; running and seeing every surface does not wait.
 
 ## shared: communicate through the board only
 
@@ -247,13 +260,13 @@ No agent sits idle behind a block. Tell orch the exact block at once. If only th
 
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
-Archive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.
+Archive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.
 
 Source: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”.
 
 ## shared: ask once with a clear decision
 
-Check current rulings/state and search before an ask/create: mixed for top-level sessions, keyword for subagents. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and detail link. Several decisions go on one `Q:` card as separately answerable questions, in one batch. A helper without the question tool gives its question to the session that started it.
+Check current rulings/state and search before an ask/create: mixed for top-level sessions, keyword for subagents. Use a short top-level Q card with unblock, choices, consequence, recommendation, reply form and an optional detail link; the question never depends on it. Several decisions go on one `Q:` card as separately answerable questions, in one batch. A helper gives its question to the session that started it.
 
 Every question to the developer explains itself in full. He must be able to answer from the question alone, with no other card open. In plain words, each question says: what the thing is (what it does or was for, who made it, when, how big); where it stands now (what is done elsewhere, what is not, what is broken); what each answer does (exactly what happens, what is lost or kept, what can be undone); the recommendation and why. Ask one thing per question; never ask about several items in one question: give each its own question, or explain each item on its own lines. A lane, branch, card, file or DL number is never enough on its own; say what it is. A short question is good only when it is still complete.
 
@@ -301,7 +314,7 @@ PLANNING.md remains the developer/planner prototype until they approve its move.
 
 Board constitutions, skills and work cards take priority over agent memory. Put each lasting rule or procedure in `constitutions/hylla.json`, and each lasting fact on its card. Never leave it only in a Memory-column card. Memory is not an authority or a second editable home.
 
-Use memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, remove the note through the authorized cleanup route. Keep no stale copy. A cleanup batch names its owner and cards.
+Use memory only for short-lived notes. Each note names its replacement card with a titled link. Once the proper card holds the content and any required replacement loading is proved, have orch archive the note. Keep no stale copy. A cleanup batch names its owner and cards.
 
 Source: developer on the drain card, 2026-10-25 ("we prioritize board skills and constitutions over memory. Memory is meant to be temp").
 
@@ -359,7 +372,7 @@ Discussions holds only what the developer must address: a question he must answe
 
 ## shared: read-only work never waits for load
 
-Only builds, test suites, apps and simulators are heavy runs, and only they wait (one at a time per agent, and for disk). Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.
+Only heavy runs wait: the machine file lists them. Each agent runs one at a time, and only when the disk has room. Read-only research, audits, reviews and board triage start at once and run in parallel; never hold them behind independent work or heavy runs.
 
 A real evidence, authority or safety dependency still applies. Name it and block only the dependent part. A read-only task that needs a build, suite, app or simulator waits only for that heavy action, not for its independent reading. Read-only permission never authorizes cleanup, private-state probes or other effects.
 

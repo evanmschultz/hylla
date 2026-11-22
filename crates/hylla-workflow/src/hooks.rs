@@ -1,4 +1,4 @@
-//! Sandboxed rquickjs hook runtime — the §1.1.28 security invariant.
+//! Sandboxed rquickjs hook runtime — a security invariant.
 //!
 //! Workflow DAGs embed small JS hooks at seams the DECLARATION names. Hook kinds
 //! are an OPEN registry ([`HookKindRegistry`]): a kind exists because a
@@ -567,8 +567,8 @@ impl HookRuntime {
     }
 
     /// Map a failed eval to a typed [`HookError`] using HOST-owned / un-forgeable
-    /// signals — never author-controllable JS exception text (§8 "branch typed
-    /// variants, never string-match" + audit honesty):
+    /// signals — never author-controllable JS exception text (branch typed
+    /// variants, never string-match; audit honesty):
     ///
     /// * ops/deadline → the host-owned [`Halt`] flag (interrupt handler).
     /// * memory → `oom_hit` (set by [`CapAllocator`] the instant a request
@@ -892,7 +892,7 @@ type ConfiguredRuntime = (Runtime, Rc<Cell<Halt>>, Rc<Cell<bool>>);
 /// [`Halt`] flag (ops/deadline trip) and the [`CapAllocator`] `oom_hit` flag
 /// (memory trip), both read by [`HookRuntime::classify`].
 ///
-/// Fail-loud construction (§1.1.28): there is no path to a runtime with a
+/// Fail-loud construction: there is no path to a runtime with a
 /// missing guardrail. quickjs-ng 0.15.1's proven host-crashing memory-limit band
 /// is rejected before any allocator/runtime state exists. Every other accepted
 /// memory cap is enforced by [`CapAllocator`] at the allocation boundary (NOT
