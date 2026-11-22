@@ -24,11 +24,19 @@
 //! within the limit and are lost past it. A run past the limit beside one within it queues a
 //! submit, and the hold counts it among the runs only an operator's act frees. A second restart
 //! keeps the end the first one wrote, so the limit's clock does not move.
+//!
+//! Claims that cannot be read, through a record planted that does not parse while outside holders
+//! keep both slots busy: within the waiting limit the queued run stays queued, its hold says since
+//! when, and the stretch is audited once with its error. At the limit, with no run of this service
+//! live, the queued run ends with the fixed text and a submit is denied with it; the first good
+//! read lifts the denial and the next submit is admitted. While a run of this service is live, a
+//! stretch past the limit refuses nothing. A run leaves the live runs at its end, and a stop-run's
+//! intent goes once the sweep removes its run's record.
 
 use super::admission_tests::Harness;
 use super::admission_tests::OutputProbe;
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives};
-use super::lost_slots::{AllLost, SLOTS_COME_BACK, SlotsWait};
+use super::lost_slots::{AllLost, CLAIMS_UNREAD, SLOTS_COME_BACK, SlotsWait};
 use super::operator_job_tests::until;
 use super::reconcile_tests::{events, meta, reconcile};
 use super::*;
@@ -747,4 +755,252 @@ fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_counts_among_the
         "one slot still waits within the limit"
     );
     assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+}
+
+/// Both slots busy for outside holders, as the old locks' own holders keep them: the slots say so
+/// while no run of this service holds one.
+fn outside_holders_fill_the_slots(h: &Harness) {
+    h.slots.state.lock().unwrap().hold = Some("all 2 slots busy".into());
+}
+
+/// A record in a run folder of its own that no read of the store can parse, so every read of the
+/// claims fails while it stands. The folder is returned so a test can take it away.
+fn plant_unreadable_record(h: &Harness) -> PathBuf {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let dir = shared.lock().store.run_dir(RunId(900));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("meta.json"), b"{ \"id\": cut off").unwrap();
+    dir
+}
+
+fn unread_lines(h: &Harness) -> Vec<Value> {
+    events(h, "slot-claims-unread")
+}
+
+fn waiting_limit(h: &Harness) -> u64 {
+    h.service.as_ref().unwrap().shared.config.waiting_limit_secs
+}
+
+/// The unix second the stretch of unread claims began at.
+fn unread_since(h: &Harness) -> u64 {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let inner = shared.lock();
+    inner
+        .claims_unread
+        .as_ref()
+        .expect("a stretch stands")
+        .since
+}
+
+/// Moves the start of the stretch of unread claims to unix second `since`.
+fn move_unread_since(h: &Harness, since: u64) {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    inner
+        .claims_unread
+        .as_mut()
+        .expect("a stretch stands")
+        .since = since;
+}
+
+/// The refusal every submit and queued head reads at unix second `now`.
+fn refusal_at(h: &Harness, now: u64) -> Option<&'static str> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.slots_refusal_at(&mut inner, now)
+}
+
+/// The queue head's hold, once it contains `part`.
+fn head_hold_with(h: &Harness, part: &str) -> String {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let hold = || shared.lock().hold.clone().unwrap_or_default();
+    until("the head's hold", || hold().contains(part));
+    hold()
+}
+
+#[test]
+fn claims_that_cannot_be_read_within_the_waiting_limit_queue_a_run_and_its_hold_says_since_when() {
+    let h = counted();
+    outside_holders_fill_the_slots(&h);
+    let c = h.submit("cy", "k1");
+    plant_unreadable_record(&h);
+
+    until("the first failed read", || unread_lines(&h).len() == 1);
+    let since = unread_since(&h);
+    let hold = head_hold_with(&h, &format!("unread since unix second {since}"));
+    assert!(hold.starts_with("all 2 slots busy; "), "{hold}");
+    assert!(
+        hold.contains("the service cannot read its slot claims"),
+        "{hold}"
+    );
+    assert!(!hold.contains("meta.json"), "no path: {hold}");
+    let line = &unread_lines(&h)[0];
+    assert_eq!(line["since"], since);
+    assert!(
+        line["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("is not valid")),
+        "{line}"
+    );
+
+    let limit = waiting_limit(&h);
+    assert_eq!(
+        refusal_at(&h, since + limit - 1),
+        None,
+        "a second before the limit"
+    );
+    assert_eq!(
+        refusal_at(&h, since + limit - 1),
+        None,
+        "read again, still within it"
+    );
+    assert_eq!(
+        unread_lines(&h).len(),
+        1,
+        "one line per stretch, not per read"
+    );
+    assert_eq!(
+        meta(&h, c).state,
+        State::Queued,
+        "a doubt does not deny at once"
+    );
+    assert!(events(&h, "slot-claims-unread-refused").is_empty());
+    assert!(events(&h, "dispatch-refused").is_empty());
+    assert!(h.runner.starts().is_empty(), "nothing started");
+}
+
+#[test]
+fn claims_unread_for_the_waiting_limit_with_every_slot_busy_refuse_runs_until_one_good_read() {
+    let h = counted();
+    outside_holders_fill_the_slots(&h);
+    let c = h.submit("cy", "k1");
+    let planted = plant_unreadable_record(&h);
+    until("the first failed read", || unread_lines(&h).len() == 1);
+
+    // The stretch began a whole waiting limit ago, so the service's own clock is at it or past it.
+    let limit = waiting_limit(&h);
+    let since = unix_now() - limit;
+    move_unread_since(&h, since);
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(CLAIMS_UNREAD));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    let refused: Vec<Value> = events(&h, "dispatch-refused")
+        .into_iter()
+        .filter(|line| line["id"] == c.to_string())
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], CLAIMS_UNREAD);
+    assert_eq!(denied(&h, "cy", "k2"), CLAIMS_UNREAD);
+    assert_eq!(refusal_at(&h, since + limit), Some(CLAIMS_UNREAD));
+    assert!(
+        !CLAIMS_UNREAD.contains("lost"),
+        "the service cannot tell, so it calls no slot lost"
+    );
+    assert_eq!(unread_lines(&h).len(), 1, "one line per stretch");
+    let refusals = events(&h, "slot-claims-unread-refused");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0]["since"], since);
+    assert!(episodes(&h).is_empty(), "no slot is counted lost");
+    assert!(h.runner.starts().is_empty(), "nothing started");
+
+    std::fs::remove_dir_all(&planted).unwrap();
+    assert_eq!(
+        refusal_at(&h, since + limit),
+        None,
+        "a good read lifts it while every slot is still busy"
+    );
+    h.slots.state.lock().unwrap().hold = None;
+    let d = h.submit("cy", "k3");
+    assert_eq!(
+        h.wait_starts(1),
+        vec![d],
+        "the first good read lifts the denial"
+    );
+    let read = events(&h, "slot-claims-read");
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert_eq!(read[0]["unread_since"], since);
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().claims_unread.is_none());
+    h.runner.finish(d);
+}
+
+#[test]
+fn claims_unread_past_the_waiting_limit_refuse_nothing_while_a_run_of_this_service_is_live() {
+    let h = counted();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    // The other slot goes to an outside holder, so the slots say every slot is busy.
+    outside_holders_fill_the_slots(&h);
+    let c = h.submit("cy", "k1");
+    let planted = plant_unreadable_record(&h);
+
+    let limit = waiting_limit(&h);
+    assert_eq!(
+        refusal_at(&h, unix_now()),
+        None,
+        "the failed read starts the stretch"
+    );
+    assert_eq!(unread_lines(&h).len(), 1);
+    let since = unix_now() - limit;
+    move_unread_since(&h, since);
+    assert_eq!(
+        refusal_at(&h, since + limit),
+        None,
+        "the live run ends by itself and frees its slot"
+    );
+    // The head is looked at with the stretch past its limit, and stays queued.
+    head_hold_with(&h, &format!("unread since unix second {since}"));
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert!(events(&h, "slot-claims-unread-refused").is_empty());
+    assert!(events(&h, "dispatch-refused").is_empty());
+
+    std::fs::remove_dir_all(&planted).unwrap();
+    h.slots.state.lock().unwrap().hold = None;
+    h.runner.finish(a);
+    assert_eq!(h.wait_starts(2), vec![a, c], "the live run's end admits it");
+    h.runner.finish(c);
+}
+
+#[test]
+fn a_run_leaves_the_live_runs_at_its_end_and_its_stop_intent_goes_with_its_swept_record() {
+    let h = counted();
+    let shared = &h.service.as_ref().unwrap().shared;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    assert!(shared.lock().live.contains(&a));
+    // As an operator's stop-run leaves it.
+    shared
+        .lock()
+        .run_stops
+        .insert(a, json!({ "by": "an operator" }));
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    {
+        let inner = shared.lock();
+        assert!(!inner.live.contains(&a), "its end takes it out");
+        assert!(
+            inner.run_stops.contains_key(&a),
+            "kept while its record stays, so the same act again is answered"
+        );
+    }
+
+    // Its record ages past the store's keep, so the next end's sweep removes it.
+    let mut record = meta(&h, a);
+    record.ended_at = Some(1);
+    shared.lock().store.plant_meta(&record).unwrap();
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+    let inner = shared.lock();
+    assert!(
+        inner.store.meta(a).unwrap().is_none(),
+        "the sweep removed its record"
+    );
+    assert!(!inner.run_stops.contains_key(&a));
+    assert!(inner.live.is_empty());
 }

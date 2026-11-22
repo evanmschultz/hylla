@@ -34,6 +34,18 @@
 //! the denial then lifts at the next read. A claim kept waiting by a reading that keeps failing
 //! falls under the same limit.
 //!
+//! Claims that cannot be read (a record that does not parse, or a count that panics) have a time
+//! limit too, the same `waiting_limit_secs`, counted from the first failed read since the service
+//! started. Runs already queued stay queued while they cannot be read; a new submit may fail on
+//! the store's own read until they read again. Every session's hold says since when
+//! ([`Unread`]). The stretch gets one `slot-claims-unread` audit line with the error and one
+//! console line. Once it has lasted the limit, while the slots
+//! say every slot is busy and no run of this service is live, each submit and each queued head is
+//! refused with [`CLAIMS_UNREAD`]: the busy slots may hold ended runs' claims or the old locks'
+//! own holders, and the service cannot tell which. A live run of this service ends by itself, so
+//! it keeps the refusal off. The first good read ends the stretch, with one `slot-claims-read`
+//! audit line, and lifts the refusal.
+//!
 //! When the lost claims reach the number of slots the service may take ([`Slots::count`]),
 //! every ordinary run would wait without end, so each submit and each queued head is refused
 //! with [`ALL_SLOTS_LOST`] instead. When lost and waiting claims together take every slot and
@@ -54,6 +66,43 @@ use super::*;
 
 /// What every session's hold says of the claims the tick frees by itself.
 pub(super) const SLOTS_COME_BACK: &str = "their slots come back by themselves when they end";
+
+/// The denial of a submit, and the end reason of a queued run at the head, once the slot claims
+/// have not been read for the config's `waiting_limit_secs` while the slots say every slot is
+/// busy and no run of this service is live. It names no run: without the records the service
+/// cannot tell ended runs' claims from the old locks' own holders. It lifts at the first good read.
+pub(super) const CLAIMS_UNREAD: &str = "the service could not read its slot claims for its \
+     waiting limit (`waiting_limit_secs`) while every slot was busy and no run of this service \
+     was live, so it cannot tell whether ended runs or holders of the old locks hold them; orch \
+     looks at the console (`held`). Until the claims read again, the old locks (`cargo xtask \
+     heavy-run`) are the route";
+
+/// A stretch in which the slot claims cannot be read: the unix second of its first failed read,
+/// and whether its refusal stands, so the refusal's lines come once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unread {
+    pub(super) since: u64,
+    pub(super) refused: bool,
+}
+
+impl Unread {
+    /// What every session's hold adds while the claims cannot be read: a time, no path or error.
+    pub(super) fn shown(&self, limit_secs: u64) -> String {
+        format!(
+            "the service cannot read its slot claims, unread since unix second {}; runs already \
+             queued stay queued, and a new submit may fail until the claims read again; once \
+             they are unread for {limit_secs}s while every slot is busy and no run of this \
+             service is live, runs are refused",
+            self.since
+        )
+    }
+}
+
+/// Whether `hold` is the slots' own word that every slot is busy, as the lock slots and the
+/// measured slots give it.
+fn all_busy(hold: &Hold) -> bool {
+    hold.reason.starts_with("all ") && hold.reason.ends_with(" slots busy")
+}
 
 /// An episode in which every slot is lost: the runs that hold them, those of them that waited
 /// past the waiting limit, the number of slots and the limit.
@@ -294,11 +343,16 @@ impl Shared {
         pid == pgid && pid_reused && self.processes.group_is_empty(pgid) == Some(false)
     }
 
-    /// The counted claims read at unix second `now`, or none when a record cannot be read or the
-    /// slots do not say their count. A waiting claim at or past the waiting limit is lost.
-    fn claims(&self, inner: &Inner, now: u64) -> Option<Claims> {
-        let count = panic::catch_unwind(AssertUnwindSafe(|| self.slots.count())).ok()??;
-        let runs = inner.store.runs().ok()?;
+    /// The counted claims read at unix second `now`: none when the slots do not say their count,
+    /// and why not when a record cannot be read or the count panics. A waiting claim at or past
+    /// the waiting limit is lost.
+    fn claims(&self, inner: &Inner, now: u64) -> std::result::Result<Option<Claims>, String> {
+        let count = match panic::catch_unwind(AssertUnwindSafe(|| self.slots.count())) {
+            Ok(Some(count)) => count,
+            Ok(None) => return Ok(None),
+            Err(_) => return Err("the slots' count panicked".to_string()),
+        };
+        let runs = inner.store.runs().map_err(|e| format!("{e:#}"))?;
         let limit = self.config.waiting_limit_secs;
         let mut claims = Claims {
             count,
@@ -316,12 +370,123 @@ impl Shared {
                 claims.waiting.push(meta.id);
             }
         }
-        Some(claims)
+        Ok(Some(claims))
+    }
+
+    /// [`Shared::claims`], with the stretch in which they cannot be read kept on `inner`: started,
+    /// audited with its error and told on the console at its first failed read, and ended and
+    /// audited at the first good one.
+    fn read_claims(&self, inner: &mut Inner, now: u64) -> Option<Claims> {
+        match self.claims(inner, now) {
+            Ok(claims) => {
+                if let Some(was) = inner.claims_unread.take() {
+                    self.audit.write(
+                        "slot-claims-read",
+                        json!({
+                            "unread_since": was.since,
+                            "unread_secs": now.saturating_sub(was.since),
+                        }),
+                    );
+                }
+                claims
+            }
+            Err(why) => {
+                if inner.claims_unread.is_none() {
+                    let limit = self.config.waiting_limit_secs;
+                    self.audit.write(
+                        "slot-claims-unread",
+                        json!({
+                            "since": now,
+                            "error": cut_to(&why, AUDIT_DETAIL_MAX),
+                            "waiting_limit_secs": limit,
+                        }),
+                    );
+                    eprintln!(
+                        "heavy: the service cannot read its slot claims: {why}; runs already \
+                         queued stay queued, a new submit may fail until they read again, and \
+                         once the claims are unread for {limit}s while every slot is busy and no \
+                         run of this service is live, every session's runs are denied"
+                    );
+                    inner.claims_unread = Some(Unread {
+                        since: now,
+                        refused: false,
+                    });
+                }
+                None
+            }
+        }
+    }
+
+    /// The fixed reason every submit and every queued head is refused with now:
+    /// [`ALL_SLOTS_LOST`] while every slot is lost, and [`CLAIMS_UNREAD`] while the claims
+    /// cannot be read past the waiting limit, every slot is busy and no run of this service is
+    /// live.
+    pub(super) fn slots_refusal(&self, inner: &mut Inner) -> Option<&'static str> {
+        self.slots_refusal_at(inner, unix_now())
+    }
+
+    /// [`Shared::slots_refusal`] at unix second `now`, which both limits are measured on.
+    pub(super) fn slots_refusal_at(&self, inner: &mut Inner, now: u64) -> Option<&'static str> {
+        if self.all_slots_lost_at(inner, now).is_some() {
+            return Some(ALL_SLOTS_LOST);
+        }
+        self.unread_refusal(inner, now).then_some(CLAIMS_UNREAD)
+    }
+
+    /// [`Shared::slots_refusal`] only while an episode or an unread stretch stands, so a caller
+    /// on a hot path reads the records only then.
+    pub(super) fn still_refused(&self, inner: &mut Inner) -> Option<&'static str> {
+        if inner.all_lost.is_none() && inner.claims_unread.is_none() {
+            return None;
+        }
+        self.slots_refusal(inner)
+    }
+
+    /// Whether a submit is refused with [`CLAIMS_UNREAD`], the claims read again now. It reads
+    /// the records only while an unread stretch stands, so a submit reaches it before its own
+    /// reads of the store.
+    pub(super) fn claims_unread_refused(&self, inner: &mut Inner) -> bool {
+        if inner.claims_unread.is_none() {
+            return false;
+        }
+        let now = unix_now();
+        self.read_claims(inner, now);
+        self.unread_refusal(inner, now)
+    }
+
+    /// Whether the unread stretch, as the last read left it, refuses runs at unix second `now`:
+    /// it has lasted the waiting limit, no run of this service is live, and the slots say every
+    /// slot is busy. The refusal is audited and told on the console once each time it starts.
+    fn unread_refusal(&self, inner: &mut Inner, now: u64) -> bool {
+        let limit = self.config.waiting_limit_secs;
+        let Some(since) = inner.claims_unread.as_ref().map(|unread| unread.since) else {
+            return false;
+        };
+        let refused = now >= since.saturating_add(limit)
+            && inner.live.is_empty()
+            && matches!(self.slots_hold(), Ok(Some(hold)) if all_busy(&hold));
+        let Some(unread) = inner.claims_unread.as_mut() else {
+            return false;
+        };
+        if refused && !unread.refused {
+            self.audit.write(
+                "slot-claims-unread-refused",
+                json!({ "since": since, "waiting_limit_secs": limit }),
+            );
+            eprintln!(
+                "heavy: the slot claims have been unread since unix second {since}, past the \
+                 {limit}s waiting limit, while every slot is busy and no run of this service is \
+                 live; every session's runs are denied until the claims read again"
+            );
+        }
+        unread.refused = refused;
+        refused
     }
 
     /// The episode when every slot is lost now, read from the records, with the audit and the
-    /// console told once when an episode starts or ends. A record that cannot be read, or slots
-    /// that do not say their count, give none and change nothing, so a doubt never refuses a run.
+    /// console told once when an episode starts or ends. Slots that do not say their count give
+    /// none. Claims that cannot be read give none here too, and their stretch is bounded by
+    /// [`Shared::slots_refusal`].
     pub(super) fn all_slots_lost(&self, inner: &mut Inner) -> Option<AllLost> {
         self.all_slots_lost_at(inner, unix_now())
     }
@@ -329,7 +494,7 @@ impl Shared {
     /// [`Shared::all_slots_lost`] at unix second `now`, which the waiting limit is measured on,
     /// so a test passes a moment at the limit and sleeps for none.
     pub(super) fn all_slots_lost_at(&self, inner: &mut Inner, now: u64) -> Option<AllLost> {
-        let claims = self.claims(inner, now)?;
+        let claims = self.read_claims(inner, now)?;
         self.episode(inner, &claims)
     }
 
@@ -391,7 +556,7 @@ impl Shared {
         if !self.frees_leftovers || inner.leftovers.is_empty() {
             return None;
         }
-        let claims = self.claims(inner, now)?;
+        let claims = self.read_claims(inner, now)?;
         if self.episode(inner, &claims).is_some()
             || claims.waiting.is_empty()
             || claims.lost.len() + claims.waiting.len() < claims.count
@@ -406,10 +571,25 @@ impl Shared {
         })
     }
 
-    /// The slots' `hold`, with the wait added to its reason while one stands.
+    /// The slots' `hold`, with the wait added to its reason while one stands, and the unread
+    /// claims while they cannot be read. While the slots say every slot is busy and no run of
+    /// this service is live, the claims are read even when the tick has no candidates, so a read
+    /// that fails there starts its stretch.
     pub(super) fn with_slots_wait(&self, inner: &mut Inner, mut hold: Hold) -> Hold {
-        if let Some(wait) = self.slots_wait(inner) {
+        let now = unix_now();
+        let read_by_wait = self.frees_leftovers && !inner.leftovers.is_empty();
+        if let Some(wait) = self.slots_wait_at(inner, now) {
             hold.reason = format!("{}; {}", hold.reason, wait.shown());
+        } else if !read_by_wait
+            && inner.claims_unread.is_none()
+            && inner.live.is_empty()
+            && all_busy(&hold)
+        {
+            self.read_claims(inner, now);
+        }
+        if let Some(unread) = &inner.claims_unread {
+            let shown = unread.shown(self.config.waiting_limit_secs);
+            hold.reason = format!("{}; {shown}", hold.reason);
         }
         hold
     }

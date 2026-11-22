@@ -954,6 +954,8 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             bound_erred,
             run_stops: HashMap::new(),
             all_lost: None,
+            claims_unread: None,
+            live: BTreeSet::new(),
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -1525,11 +1527,19 @@ struct Inner {
     bound_erred: HashSet<RunId>,
     /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, each
     /// with who asked as its intent line names them, so the same act again asks nothing more and
-    /// the runner's SIGKILL for that cancel is audited as that operator's act.
+    /// the runner's SIGKILL for that cancel is audited as that operator's act. An entry goes when
+    /// the sweep removes its run's record or its orphaned folder, so a run number used again
+    /// never inherits it.
     run_stops: HashMap<RunId, Value>,
     /// The episode in which every slot is lost, while it stands, so its audit line and console
     /// line come once.
     all_lost: Option<lost_slots::AllLost>,
+    /// The stretch in which the slot claims cannot be read, while it stands, so its limit is
+    /// counted from its first failed read and its lines come once.
+    claims_unread: Option<lost_slots::Unread>,
+    /// The ordinary runs handed to the runner whose end this service has not yet taken: a slot one
+    /// of them holds frees by itself when it ends.
+    live: BTreeSet<RunId>,
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -1903,6 +1913,11 @@ impl Shared {
         if let Some(down) = self.scheduler_down() {
             return Ok(self.deny(&fields, down));
         }
+        // Before the run lookup, which reads every record too, so claims unread past their limit
+        // deny with the fixed text rather than the store's error.
+        if self.claims_unread_refused(&mut inner) {
+            return Ok(self.deny(&fields, lost_slots::CLAIMS_UNREAD.into()));
+        }
         // A run whose end went unrecorded has ended for its holder.
         let active = inner
             .store
@@ -1929,8 +1944,8 @@ impl Shared {
         if inner.over_bound_holds(&request.holder) {
             return Ok(self.deny(&fields, OVER_BOUND.into()));
         }
-        if self.all_slots_lost(&mut inner).is_some() {
-            return Ok(self.deny(&fields, ALL_SLOTS_LOST.into()));
+        if let Some(reason) = self.slots_refusal(&mut inner) {
+            return Ok(self.deny(&fields, reason.into()));
         }
         let now = unix_now();
         let spec = RunSpec::from_request(
@@ -2166,15 +2181,15 @@ impl Shared {
             self.cancel_queued(inner, id, OVER_BOUND, None);
             return Head::Next;
         }
-        // Before any hold too: no hold lifts while every slot is lost, so the run ends now rather
-        // than wait without end.
-        if self.still_all_lost(inner).is_some() {
+        // Before any hold too: no hold lifts while every slot is lost, or while claims unread past
+        // their limit leave every slot busy, so the run ends now rather than wait without end.
+        if let Some(reason) = self.still_refused(inner) {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
-                json!({ "id": id.to_string(), "reason": ALL_SLOTS_LOST }),
+                json!({ "id": id.to_string(), "reason": reason }),
             );
-            self.cancel_queued(inner, id, ALL_SLOTS_LOST, None);
+            self.cancel_queued(inner, id, reason, None);
             return Head::Next;
         }
         if self.head_held(inner, id) {
@@ -2370,6 +2385,7 @@ impl Shared {
         }
         inner.pop_head();
         inner.hold = None;
+        inner.live.insert(id);
         let run = StartRun {
             id,
             holder: meta.holder,
@@ -2827,6 +2843,7 @@ impl Shared {
     }
 
     fn end_locked(&self, inner: &mut Inner, id: RunId, end: End) {
+        inner.live.remove(&id);
         self.try_end(inner, id, end);
         self.changed.notify_all();
     }
@@ -2999,6 +3016,9 @@ impl Shared {
     fn sweep(&self, inner: &mut Inner, now: u64) {
         match inner.store.sweep(now, &Limits::default()) {
             Ok(swept) => {
+                for id in swept.runs.iter().chain(&swept.orphans) {
+                    inner.run_stops.remove(id);
+                }
                 if !(swept.outputs.is_empty() && swept.runs.is_empty() && swept.keys.is_empty()) {
                     let outputs: Vec<String> = swept.outputs.iter().map(RunId::to_string).collect();
                     let runs: Vec<String> = swept.runs.iter().map(RunId::to_string).collect();
@@ -3309,8 +3329,8 @@ impl Shared {
         let scheduler = self.scheduler_down();
         let hold = if scheduler.is_some() {
             scheduler.clone()
-        } else if self.still_all_lost(&mut inner).is_some() {
-            Some(ALL_SLOTS_LOST.to_string())
+        } else if let Some(reason) = self.still_refused(&mut inner) {
+            Some(reason.to_string())
         } else if inner.queue.is_empty() {
             match operator_hold {
                 Some(hold) => Some(hold),
