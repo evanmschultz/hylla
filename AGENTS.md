@@ -79,15 +79,32 @@ Developer's order, 2026-11-15 and 2026-11-19.
 
 ## Bad code found on the way: report it, do not fix it alone
 
-Developer's order, 2026-11-15. No bad code stays, even if old.
+Developer's order, 2026-11-15, with his answer of 2026-11-21 on card
+afa0052d-574f-4846-8de2-5a9eafd3f7ca ("B. Big still need to get to me!"). No bad code stays, even
+if old.
 
-- When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, report it
-  to orch and the developer on a card in the same turn: what it is, where, why it is wrong, and
-  how big the fix looks. Go on with your own piece.
+- When you meet an anti-pattern, bad code, a poor test or a wrong structure, old or new, put it on a
+  card in the same turn: what it is, where, why it is wrong, and how big the fix looks. Go on with
+  your own piece.
+- A plain, small fix goes to orch only. Orch has it done then or soon after, when it fits the
+  developer's intent, and notes it on the progress card.
+- A complex or heavy one goes to the developer, with the research and a recommendation: you post
+  the Q card, and orch adds its view there.
 - Do not fix it yourself beyond the module you are already touching, unless orch or the developer
   says so in words.
-- Orch has a plain, small fix that fits the developer's intent done then or soon after, and tells
-  him. A complex or heavy one goes to the developer with the research and a recommendation.
+
+## Nothing is dropped: the queue keeps us honest
+
+Developer's order, 2026-11-21, on card
+q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-19.
+
+- Every open question, owed step and later refinement gets a card and a queue row, through orch,
+  linked to the cards it touches.
+- A question is asked and answered before its work can start. Until then keep moving on the rest,
+  in the order of his priorities.
+- The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
+  grilling in time, with what we learned.
+- Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
 
 ## Talking
 
@@ -141,8 +158,12 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   and changes no other git state. Every other agent uses read-only git.
 - Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
 - A change to docs or rules only needs no gate round: it lands at once, by its own pull request.
+  While a gate round runs it waits for that round to end, because a moved main voids the round.
   In the same turn orch merges main into every worktree and tells every session, with the new
   words.
+- A change to the install script alone (`scripts/stable-install.sh` and its test file) needs no
+  gate round either: it is not core logic. Its own script tests run, a verifier reads it, and it
+  lands by its own pull request. (Developer, 2026-11-21.)
 - Land through a pull request: the local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
   developer's ruling: the local gate on the exact commit stands alone.

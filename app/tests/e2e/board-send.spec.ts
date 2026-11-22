@@ -23,11 +23,11 @@ import {
 } from "./work-writes";
 
 /**
- * WHAT THE PERSON WRITES ON THE BOARD GOES TO WHOM THEY PICK (DL-554), against
+ * WHAT THE PERSON WRITES ON THE BOARD GOES TO WHOM THEY PICK, against
  * the live devserver at every viewport: the "To" row starts at the card's
- * own recipients, Respond and Respond all address exactly whom they say
- * (DL-555 item 3), the requests the screen sends carry exactly those names,
- * and the card says how far each item has got (DL-439 item 7).
+ * own recipients, Respond and Respond all address exactly whom they say,
+ * the requests the screen sends carry exactly those names,
+ * and the card says how far each item has got.
  *
  * The last case runs the product's own `hylla serve --board-channel` as a
  * long-running session against the same work graph: the comment the screen
@@ -129,7 +129,7 @@ async function openCard(page: Page, id: string): Promise<Locator> {
   await opener.click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // These cases write in the box, which the person opens first (DL-605).
+  // These cases write in the box, which the person opens first.
   await openPinnedBox(detail);
   return detail;
 }
@@ -508,7 +508,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     const built = entryById(detail, builtId);
     await built.focus();
     await page.keyboard.press("Tab");
-    // Folded or not as the card opened on its last comment (DL-613).
+    // Folded or not as the card opened on its last comment.
     await expect(
       built.getByRole("button", {
         name: new RegExp(`^(Show|Hide) comment by ${builder}$`),
@@ -989,13 +989,35 @@ test.describe("who the person's writes go to (live devserver)", () => {
       );
       await expect(said).toHaveAttribute("role", "status");
       await picture(page, info, "picker-3-session-removed", form);
-      await form.getByRole("button", { name: "Add recipient" }).click();
-      await expect(
-        page.getByRole("menu").getByRole("menuitemcheckbox", { name: session }),
-      ).toHaveCount(0, { timeout: 30_000 });
-      expect(
-        ((await boardRead(page)) as { sessions?: string[] }).sessions ?? [],
-      ).not.toContain(session);
+      const expectRemoved = async () => {
+        const { sessions } = (await boardRead(page)) as { sessions?: string[] };
+        expect(Array.isArray(sessions)).toBe(true);
+        expect(sessions).not.toContain(session);
+        await form.getByRole("button", { name: "Add recipient" }).click();
+        const menu = page.getByRole("menu");
+        await expect(menu).toBeVisible();
+        const manage = menu.getByRole("menuitem", {
+          name: "Take a session off the list",
+        });
+        if (await manage.count()) {
+          await manage.click();
+          await expect(
+            menu.getByRole("menuitem", { name: "Back to who gets this" }),
+          ).toBeVisible();
+          await expect(
+            menu.getByRole("menuitem", {
+              name: `Take ${session} off the list`,
+              exact: true,
+            }),
+          ).toHaveCount(0);
+        }
+        await page.keyboard.press("Escape");
+        await expect(menu).toHaveCount(0);
+      };
+      await expectRemoved();
+      await page.reload();
+      await page.getByTestId("kanban-new-card-open").click();
+      await expectRemoved();
     } finally {
       serve.stdin?.end();
       serve.kill();
@@ -1009,7 +1031,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
   });
 
   /**
-   * Careless use (DL-576): the list mashed open and shut, a session taken off
+   * Careless use: the list mashed open and shut, a session taken off
    * from a list already out of date, the page reloaded, and the session
    * connecting again. Nothing breaks, the stale press says plainly what
    * happened, and the session is back once it connects.
@@ -1102,6 +1124,10 @@ test.describe("who the person's writes go to (live devserver)", () => {
     ).toBeGreaterThan(info.timeout);
     // The list is open on the session; behind it, the session is taken off.
     await add.click();
+    expect(await listed()).toContain(session);
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: session, exact: true }),
+    ).toHaveCount(0);
     await page
       .getByRole("menu")
       .getByRole("menuitem", { name: "Take a session off the list" })
@@ -1148,10 +1174,39 @@ test.describe("who the person's writes go to (live devserver)", () => {
       await page.keyboard.press("Escape");
     });
 
+    // The menu opens while the name is unheld. Removal must consult the
+    // current holder, not the ownership state when that menu opened.
+    await page.reload();
+    await page.getByTestId("kanban-new-card-open").click();
+    await add.click();
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: session, exact: true }),
+    ).toHaveCount(0);
+    await page
+      .getByRole("menuitem", { name: "Take a session off the list" })
+      .click();
+    const take = page.getByRole("menuitem", {
+      name: `Take ${session} off the list`,
+    });
+    await expect(take).toBeVisible();
+    await connectOnce(async () => {
+      const response = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith("/board_session_remove"),
+      );
+      await take.click();
+      expect((await response).status()).toBe(409);
+      await expect(said).toContainText("is connected now");
+      expect(await listed()).toContain(session);
+    });
+    const conflict =
+      "Failed to load resource: the server responded with a status of 409 (Conflict)";
+    expect(errors.filter((e) => e === conflict)).toHaveLength(1);
     const refusal =
       "Failed to load resource: the server responded with a status of 404 (Not Found)";
     expect(errors.filter((e) => e === refusal)).toHaveLength(1);
-    const others = errors.filter((e) => e !== refusal);
+    const others = errors.filter((e) => e !== refusal && e !== conflict);
     expect(others, others.join("\n")).toHaveLength(0);
   });
 });
