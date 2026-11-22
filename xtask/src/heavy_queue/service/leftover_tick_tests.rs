@@ -21,7 +21,7 @@ use super::console::OUTPUT_HELD;
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
 use crate::heavy_queue::command_runner::OUTPUT_REPLACED;
-use crate::heavy_queue::fixture_runner as fixture;
+use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 
 /// The child the runner records for ada's run, in its own process group.
 pub(super) const PID: i32 = 4242;
@@ -527,18 +527,18 @@ fn only_a_cancel_kept_for_group_live_joins_the_freeable_held_reasons() {
     ] {
         assert!(group_kept(Some(held)), "{held}");
     }
+    // Every other held reason the runners write, alone and after `cancelled; `, keeps its claim
+    // past an empty group.
     let kept_for = |reason: &str| fixture::cancelled_reason(Some(reason));
-    let never = [
-        kept_for(fixture::NO_EOF),
-        kept_for(fixture::NOT_EXITED),
-        kept_for("not-our-child"),
-        kept_for("watch-uncertain"),
-        kept_for("spawn-unrecorded"),
-        kept_for("owner-failed"),
+    let mut never: Vec<String> = HeldReason::ALL
+        .into_iter()
+        .filter(|reason| !matches!(reason, HeldReason::GroupLive | HeldReason::Cancelled))
+        .flat_map(|reason| [reason.text().to_string(), kept_for(reason.text())])
+        .collect();
+    never.extend([
         format!("{CANCELLED_GROUP_LIVE}; more"),
         format!("{}; {}", fixture::GROUP_LIVE, fixture::CANCELLED),
-        fixture::NO_EOF.to_string(),
-    ];
+    ]);
     for held in &never {
         assert!(!group_kept(Some(held.as_str())), "{held}");
     }

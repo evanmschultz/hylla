@@ -1712,6 +1712,33 @@ fn a_winning_cancel_over_a_run_kept_for_a_reason_beyond_its_group_records_the_co
 }
 
 #[test]
+fn every_held_reason_is_in_all_once_with_its_own_text() {
+    // The texts records already carry, so an older record still reads.
+    let texts = [
+        NOT_EXITED,
+        NOT_OUR_CHILD,
+        NO_EOF,
+        GROUP_LIVE,
+        CHILD_UNLOGGED,
+        WATCH_UNCERTAIN,
+        SPAWN_UNRECORDED,
+        CANCELLED,
+        OWNER_FAILED,
+    ];
+    let all: Vec<&str> = HeldReason::ALL.iter().map(|reason| reason.text()).collect();
+    assert_eq!(all, texts);
+    for (place, reason) in HeldReason::ALL.iter().enumerate() {
+        assert_eq!(reason.index(), place, "{reason:?}");
+        assert_eq!(
+            cancelled_reason(Some(reason.text())),
+            format!("{CANCELLED}; {}", reason.text())
+        );
+    }
+    let distinct: BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(distinct.len(), HeldReason::COUNT);
+}
+
+#[test]
 fn a_winning_cancel_over_a_clean_or_group_kept_end_records_what_it_did() {
     // A clean end with its records saved: plain `cancelled`.
     let owned = own_logged(

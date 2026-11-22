@@ -207,7 +207,7 @@ pub const PROBE_LIMIT: Duration = Duration::from_secs(30);
 /// The end of every uncertain error of a bounded child, which [`is_uncertain`] looks for.
 const NO_FILE_REMOVED: &str = "; no file removed";
 
-/// Held reasons, as the end of a run records them.
+/// Held reasons, as the end of a run records them. [`HeldReason::text`] names each one.
 pub const NOT_EXITED: &str = "not-exited";
 pub const NOT_OUR_CHILD: &str = "not-our-child";
 pub const NO_EOF: &str = "no-eof";
@@ -219,18 +219,106 @@ pub const WATCH_UNCERTAIN: &str = "watch-uncertain";
 pub const SPAWN_UNRECORDED: &str = "spawn-unrecorded";
 pub const CANCELLED: &str = "cancelled";
 pub const OWNER_FAILED: &str = "owner-failed";
-/// Every held reason above, so a test can tell that each one has its row.
-pub const HELD_REASONS: &[&str] = &[
-    NOT_EXITED,
-    NOT_OUR_CHILD,
-    NO_EOF,
-    GROUP_LIVE,
-    CHILD_UNLOGGED,
-    WATCH_UNCERTAIN,
-    SPAWN_UNRECORDED,
-    CANCELLED,
-    OWNER_FAILED,
-];
+
+/// Every reason the runners write into a record's `held`, alone or after `cancelled; `. The
+/// texts are the constants above, so an older record still reads.
+///
+/// [`HeldReason::text`], `HeldReason::index` and `HeldReason::next` match every variant
+/// with no wildcard, so a new variant does not compile until each names it. [`HeldReason::ALL`]
+/// is the walk along `next` from the first variant, and the build fails unless that walk meets
+/// each index once, in order, and [`HeldReason::COUNT`] reasons in all; a free const after the
+/// impl evaluates it in every build. A variant `next` never reaches is missing from `ALL`; the
+/// restart table's own match with no wildcard still forces its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldReason {
+    NotExited,
+    NotOurChild,
+    NoEof,
+    GroupLive,
+    ChildUnlogged,
+    WatchUncertain,
+    SpawnUnrecorded,
+    Cancelled,
+    OwnerFailed,
+}
+
+impl HeldReason {
+    /// How many held reasons there are.
+    pub const COUNT: usize = 9;
+    /// Every held reason, in the walk's order.
+    pub const ALL: [Self; Self::COUNT] = Self::walk();
+
+    /// The text a record's `held` carries for this reason.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::NotExited => NOT_EXITED,
+            Self::NotOurChild => NOT_OUR_CHILD,
+            Self::NoEof => NO_EOF,
+            Self::GroupLive => GROUP_LIVE,
+            Self::ChildUnlogged => CHILD_UNLOGGED,
+            Self::WatchUncertain => WATCH_UNCERTAIN,
+            Self::SpawnUnrecorded => SPAWN_UNRECORDED,
+            Self::Cancelled => CANCELLED,
+            Self::OwnerFailed => OWNER_FAILED,
+        }
+    }
+
+    /// This reason's place in [`Self::ALL`].
+    const fn index(self) -> usize {
+        match self {
+            Self::NotExited => 0,
+            Self::NotOurChild => 1,
+            Self::NoEof => 2,
+            Self::GroupLive => 3,
+            Self::ChildUnlogged => 4,
+            Self::WatchUncertain => 5,
+            Self::SpawnUnrecorded => 6,
+            Self::Cancelled => 7,
+            Self::OwnerFailed => 8,
+        }
+    }
+
+    /// The reason after this one in [`Self::ALL`], or `None` after the last.
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::NotExited => Some(Self::NotOurChild),
+            Self::NotOurChild => Some(Self::NoEof),
+            Self::NoEof => Some(Self::GroupLive),
+            Self::GroupLive => Some(Self::ChildUnlogged),
+            Self::ChildUnlogged => Some(Self::WatchUncertain),
+            Self::WatchUncertain => Some(Self::SpawnUnrecorded),
+            Self::SpawnUnrecorded => Some(Self::Cancelled),
+            Self::Cancelled => Some(Self::OwnerFailed),
+            Self::OwnerFailed => None,
+        }
+    }
+
+    /// [`Self::ALL`], walked from the first reason; evaluated at build time, so a walk that skips
+    /// or repeats an index, or meets other than [`Self::COUNT`] reasons, fails the build.
+    const fn walk() -> [Self; Self::COUNT] {
+        let mut all = [Self::NotExited; Self::COUNT];
+        let mut met = 0;
+        let mut next = Some(Self::NotExited);
+        while let Some(reason) = next {
+            assert!(
+                met < Self::COUNT,
+                "the walk meets more than COUNT held reasons"
+            );
+            assert!(reason.index() == met, "a held reason is out of its place");
+            all[met] = reason;
+            met += 1;
+            next = reason.next();
+        }
+        assert!(
+            met == Self::COUNT,
+            "the walk meets fewer than COUNT held reasons"
+        );
+        all
+    }
+}
+
+/// Evaluated in every build, so a broken walk fails the build.
+const _: [HeldReason; HeldReason::COUNT] = HeldReason::ALL;
 
 /// The dispatch checks, as a start error names them.
 pub const CHECK_CARGO_CONFIG: &str = "cargo-config";
