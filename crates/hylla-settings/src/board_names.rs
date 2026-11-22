@@ -1,6 +1,6 @@
 //! Who is on the board, by name: each session that has bound a
 //! `--board-channel` is one identity with its own UUID, and an alias is an
-//! older name that means that identity (DL-438 item 5, DL-619).
+//! older name that means that identity.
 //!
 //! The aliases are one declared `settings` row ([`BOARD_ALIASES_KEY`]),
 //! shipped as seeded, editable data (`seed/board_aliases.json`), never a
@@ -407,8 +407,7 @@ impl SettingsDb {
 
     /// The id `name` writes under: through its alias, the bound session's id,
     /// else the id it wrote under before, else `fresh`, kept from now on, so
-    /// every item a name writes carries one id until the name is removed
-    /// (DL-438 item 5).
+    /// every item a name writes carries one id until the name is removed.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardNames`] for a blank `fresh`;

@@ -1,4 +1,4 @@
-//! One live session per board name (DL-438 item 5): a `hylla serve
+//! One live session per board name: a `hylla serve
 //! --board-channel <name>` holds an OS lock on a file named for its name
 //! while it runs, so a second serve on the same name is refused at start and
 //! the person cannot take a connected session off the board.
