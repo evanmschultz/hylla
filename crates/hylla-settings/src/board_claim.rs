@@ -257,8 +257,8 @@ fn locked_or_taken(
 #[derive(Debug)]
 pub(crate) struct NamesChanging {
     folder: anchored::Folder,
-    // Held, never read; it never says who holds it.
-    _lock: File,
+    // Held; it never says who holds it.
+    lock: File,
 }
 
 /// Takes the admission lock in `dir`, making the folder when absent and
@@ -270,10 +270,7 @@ pub(crate) fn hold_names_changing(dir: &Path) -> Result<NamesChanging, BoardName
     let path = dir.join(ADMISSION_FILE);
     let file = folder.create(ADMISSION_FILE).map_err(io("open", &path))?;
     if lock_bounded(&file, &path, RETRIES)? {
-        Ok(NamesChanging {
-            folder,
-            _lock: file,
-        })
+        Ok(NamesChanging { folder, lock: file })
     } else {
         Err(BoardNameClaimError::NamesChanging { path })
     }
@@ -293,6 +290,19 @@ impl NamesChanging {
     /// Why the path names no folder, or another one.
     pub(crate) fn check(&self) -> std::io::Result<()> {
         self.folder.check()
+    }
+
+    /// Whether a serve holding `file` as `name`'s lock, under this admission lock, holds what
+    /// the path names now: the folder is the one opened, and the name's lock file and the
+    /// admission file there are still the files that were locked. A lock on a file its name no
+    /// longer leads to is one no other reader sees.
+    ///
+    /// # Errors
+    /// Which of the three no longer holds, or could not be read.
+    fn proves(&self, name: &str, file: &File) -> std::io::Result<()> {
+        self.folder.check()?;
+        self.folder.still(&format!("{name}.lock"), file)?;
+        self.folder.still(ADMISSION_FILE, &self.lock)
     }
 
     /// Opens `name`'s lock file in the held folder, making it when absent,
@@ -543,8 +553,9 @@ mod anchored {
     }
 }
 
-/// The board sessions folder by its path, read as the path names it now.
-// Without openat this platform has no folder to hold open, so it reads by path.
+/// The board sessions folder by its path. Without openat this platform has no folder to hold
+/// open, so it cannot prove which folder a path names or which file a name leads to: every
+/// check refuses, and with it every bind and every alias change.
 #[cfg(not(unix))]
 mod anchored {
     use std::ffi::OsString;
@@ -559,11 +570,9 @@ mod anchored {
 
     impl Folder {
         pub(super) fn at(dir: &Path) -> io::Result<Self> {
-            let folder = Self {
+            Ok(Self {
                 path: dir.to_path_buf(),
-            };
-            folder.check()?;
-            Ok(folder)
+            })
         }
 
         pub(super) fn path(&self) -> &Path {
@@ -571,10 +580,9 @@ mod anchored {
         }
 
         pub(super) fn check(&self) -> io::Result<()> {
-            if !std::fs::symlink_metadata(&self.path)?.is_dir() {
-                return Err(io::Error::other("it does not name a folder"));
-            }
-            Ok(())
+            Err(io::Error::other(
+                "this platform cannot prove which folder the path names",
+            ))
         }
 
         pub(super) fn create(&self, leaf: &str) -> io::Result<File> {
@@ -599,7 +607,9 @@ mod anchored {
         }
 
         pub(super) fn still(&self, _leaf: &str, _file: &File) -> io::Result<()> {
-            Ok(())
+            Err(io::Error::other(
+                "this platform cannot prove which file the name leads to",
+            ))
         }
 
         pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
@@ -782,10 +792,11 @@ where
         }
     }
     let path = lock_path(dir, resolved);
-    let owned = dir.to_path_buf();
+    let (owned, name) = (dir.to_path_buf(), resolved.to_owned());
     let (admitted, file) = blocking(dir, move || {
-        // A lock in a folder the path no longer names is one no writer reads.
-        admitted.check().map_err(io("check", &owned))?;
+        // A lock in a folder the path no longer names, or on a file its name no longer leads
+        // to, is one no writer reads.
+        admitted.proves(&name, &file).map_err(io("check", &owned))?;
         say_holder(&mut file, &path)?;
         Ok((admitted, file))
     })
@@ -870,6 +881,32 @@ mod tests {
         ));
         assert_eq!(std::fs::read_dir(&dir).expect("entries").count(), 0);
         both_let_go(&moved, "orch");
+    }
+
+    /// A name's lock file, or the admission file, replaced while a serve is inside its bind
+    /// refuses the bind: the lock it holds is on a file its name no longer leads to. Fails when
+    /// the bind checks only the folder: the bind succeeds and holds no lock a reader sees.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lock_file_replaced_inside_a_serves_bind_refuses_the_bind() {
+        for leaf in ["orch.lock", ADMISSION_FILE] {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let root = tempfile::tempdir().expect("tempdir");
+            let dir = root.path().join("sessions");
+            let inside = {
+                let dir = dir.clone();
+                move || async move {
+                    std::fs::write(dir.join("other"), "").expect("other");
+                    std::fs::rename(dir.join("other"), dir.join(leaf)).expect("replace");
+                }
+            };
+            let bound = claim_living_with(&db, &dir, "orch", "orch", || async {}, inside).await;
+            assert!(
+                matches!(bound, Err(BoardNameClaimError::Io { op: "check", .. })),
+                "{leaf}: {bound:?}"
+            );
+            both_let_go(&dir, "orch");
+        }
     }
 
     /// A lock file replaced or removed after it was opened is not the one
