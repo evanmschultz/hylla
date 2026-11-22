@@ -112,6 +112,12 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
 test-group = 'timing'
 
+# Cursor cost at growing history: it seeds several long histories and reached the 90 s kill beside
+# the board-size budgets on a full gate run.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=head::cursor::tests::one_new_item_costs_the_same_however_many_were_sent_before)'
+test-group = 'timing'
+
 # Session daemon timing: the daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s.
