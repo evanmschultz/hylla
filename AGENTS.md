@@ -105,10 +105,12 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   thing. Links are what a reader clicks and what builds the board's graph.
 - A new card has no parent unless it is truly a part of one piece of work. The board shows
   top-level cards only.
-- An orchestrator session or a verifier asks the developer directly, on its own question card. No
-  session relays another's question or answer. Sessions settle their own work with each other on
-  the piece's card. Go to orch for load, heavy slots, the gate, landing, the order of the queue,
-  and when two sessions' work must be untangled.
+- Every session asks the developer directly, on its own Q card, when the thing needs him. Other
+  work goes to the agents it touches, on the piece's card. Ask orch for the big picture and for
+  architecture. Ask orch also for load, heavy slots, the gate, landing, queue order and untangling
+  two sessions. When that needs the developer, you both bring it: you post the Q card, and orch
+  adds its view there. No session relays another's question. (Developer, 2026-11-21, on card
+  afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -138,8 +140,9 @@ Developer's order, 2026-11-15. No bad code stays, even if old.
   with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
   and changes no other git state. Every other agent uses read-only git.
 - Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
-- A docs or rules edit lands at once, by its own pull request, with no gate round. In the same
-  turn orch merges main into every worktree and tells every session, with the new words.
+- A change to docs or rules only needs no gate round: it lands at once, by its own pull request.
+  In the same turn orch merges main into every worktree and tells every session, with the new
+  words.
 - Land through a pull request: the local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
   developer's ruling: the local gate on the exact commit stands alone.
