@@ -129,6 +129,15 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   two sessions. When that needs the developer, you both bring it: you post the Q card, and orch
   adds its view there. No session relays another's question. (Developer, 2026-11-21, on card
   afa0052d-574f-4846-8de2-5a9eafd3f7ca.)
+- Before you ask him, search the board (mixed search; keyword for a helper). Where the question
+  says where things stand, name the cards the search found, or write "searched for <words>, found
+  none". Check each claim in the question against the code, a log or his own words, or mark it
+  unverified. Orch's view on a session's question follows the same rule. (Developer, 2026-11-21.)
+- A question's text never changes after it is asked. When a fact or a word must change, close it
+  and ask it again, whole, on the same card. To close it, answer it yourself: "Closed by <your
+  name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
+  correct or extend a question by a comment: he cannot read comments beside a question.
+  (Developer, 2026-11-21.)
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -165,6 +174,13 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   While a gate round runs it waits for that round to end, because a moved main voids the round.
   In the same turn orch merges main into every worktree and tells every session, with the new
   words.
+- When the developer says "update AGENTS.md" or "update the constitutions", orch does the steps
+  here without asking him again. The edit is surgical: it changes only what the order names.
+  Before it lands, a new helper with no context of the edit reads each changed file whole and
+  reports anything confusing, contradicting or said twice. When several files change, a workflow
+  with a refuter does that. Orch fixes what the read finds with the smallest change, lands it as
+  the bullet above says, and runs the install. Each session then reads each changed file again,
+  whole, and confirms on the card orch names. (Developer, 2026-11-21.)
 - A change to the install script alone (`scripts/stable-install.sh` and its test file) needs no
   gate round either: it is not core logic. Its own script tests run, a verifier reads it, and it
   lands by its own pull request. (Developer, 2026-11-21.)
