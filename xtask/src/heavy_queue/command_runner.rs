@@ -119,9 +119,11 @@
 //! the checks above, as the output bound does, and the run ends cancelled with [`RUN_LIMITED`] as
 //! its reason. A run that already had its SIGTERM, from the bound or a cancel, gets no second one.
 //!
-//! These are the only places the service sends SIGKILL, one per run at most:
+//! These are the only places the service sends SIGKILL, one per run or operator job at most:
 //! - an accepted cancel, which only an operator's `stop-run` asks for, whatever the limit says;
-//! - the run limit, and only when the config sets one.
+//! - the run limit, and only when the config sets one;
+//! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`]
+//!   (see the operator job module's "A stop").
 //!
 //! Each waits [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit, after it found
 //! that SIGTERM already sent. Then the owner thread, which holds the child and alone reaps it,
@@ -1741,6 +1743,41 @@ fn kill_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillProof
     kill_group_now(proof.pgid).map_err(Signal::KillFailed)?;
     seen.kills += 1;
     Ok(proof)
+}
+
+/// Why [`kill_proven_child`] sent nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum KillWithheld {
+    /// The child's exit was pending, and the read took it from the caller's exit watch: the
+    /// caller reaps the child now.
+    Exited,
+    /// A check of [`prove_leader`] did not hold, or `killpg` failed: why, as the audit says it.
+    Refused(String),
+}
+
+/// [`kill_group`] for an owner outside this runner: the one SIGKILL to the group of its child
+/// `pid`, after the child's one SIGTERM, on the same proof read now through `sys`, the owner's
+/// own exit watch. `recorded` is what the process table showed at the spawn. Only an owner that
+/// alone reaps the child, and has not yet, calls it. The proof it was sent on.
+pub(super) fn kill_proven_child(
+    sys: &mut dyn Sys,
+    pid: i32,
+    recorded: ProcInfo,
+) -> Result<KillProof, KillWithheld> {
+    let w = Watch {
+        pid,
+        identity: Identity::Proven(recorded),
+        recorded: true,
+        watch: Ok(()),
+    };
+    let mut seen = Seen {
+        signals: 1,
+        ..Seen::default()
+    };
+    kill_group(sys, &w, &mut seen).map_err(|signal| match signal {
+        Signal::Exited => KillWithheld::Exited,
+        other => KillWithheld::Refused(other.withheld()),
+    })
 }
 
 /// `killpg(pgid, SIGTERM)`.

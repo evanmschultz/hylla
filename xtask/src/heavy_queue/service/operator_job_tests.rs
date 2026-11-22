@@ -8,9 +8,11 @@
 //! restart keeps it while the job's group lives or its marker stands, even once its operator left
 //! the config; every refused requester hears one text; and the job's environment is its
 //! config's alone. At the console: `stop-job`, typed twice, sends a running job one SIGTERM and the
-//! job ends failed whatever its code; a job past its `max_secs` gets the same; a recovered job
-//! gets no stop, and `reconcile` refuses its run in either form; `clear-job` refuses a live job, a
-//! standing marker and an unconfirmed retype, and lifts a hold no evidence can lift only in its
+//! job ends failed whatever its code; a job past its `max_secs` gets the same, and never a
+//! SIGKILL; an operator's `stop-job` act sends a job that ignores its SIGTERM one SIGKILL after
+//! the grace, audited once with the operator's name and reason, and a job that obeys it none; a
+//! recovered job gets no stop from either, and `reconcile` refuses its run in either form;
+//! `clear-job` refuses a live job, a standing marker and an unconfirmed retype, and lifts a hold no evidence can lift only in its
 //! attested form; and a start recorded during a stop still records the job's group. A job waits to
 //! start, holding new admission at once, while an ordinary run is live or an ended one keeps its
 //! slot claim, or while its floor does not hold; it
@@ -50,9 +52,9 @@ use crate::heavy_queue::operator_job::{
     ENDED_BY_EXIT_AND_MARKER, Form, Held, JOB_BUSY, JOB_CLEARED, JOB_DRAINED_TOO_LONG,
     JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE,
     MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase, STOPPED_AT_CONSOLE,
-    STOPPED_AT_MAX_SECS, Spawned, drain_hold,
+    STOPPED_AT_MAX_SECS, STOPPED_BY_OPERATOR, Spawned, TEST_KILL_GRACE_MS, drain_hold,
 };
-use crate::heavy_queue::protocol::CAPACITY_HELD;
+use crate::heavy_queue::protocol::{CAPACITY_HELD, OperatorAction};
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
 
 /// The job's one requester.
@@ -850,6 +852,217 @@ fn stop_job_refuses_a_job_a_restart_found() {
     assert!(starts(&root(&h)) == 1 && job_holds(&h));
     fs::write(root(&h).join("go"), "").unwrap();
     until("the hold's lift", || !job_holds(&h));
+}
+
+/// What the operator's `stop-job` acts in these tests give as their reason.
+const KILL_WHY: &str = "the gate hangs past its SIGTERM";
+
+/// A job that ignores SIGTERM, notes its start once its trap is set, and exits 3 once `go` comes,
+/// waiting at most ten seconds.
+fn ignores_sigterm(root: &Path) -> Vec<String> {
+    sh(&format!(
+        "trap '' TERM; echo start >> '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do \
+         sleep 0.05; i=$((i+1)); done; exit 3",
+        root.join("starts").display(),
+        root.join("go").display()
+    ))
+}
+
+/// Sets the grace before an operator's SIGKILL of `job` to `ms` milliseconds.
+fn kill_grace_ms(job: &mut OperatorJob, ms: u64) {
+    job.env.insert(TEST_KILL_GRACE_MS.into(), ms.to_string());
+}
+
+/// The operator's `stop-job` act on run `id`, with [`KILL_WHY`].
+fn operator_stops(h: &Harness, id: RunId) -> Reply {
+    let op = Op::OperatorAct {
+        credential: h.creds[ORCH].clone(),
+        holder: ORCH.into(),
+        action: OperatorAction::StopJob,
+        id,
+        reason: KILL_WHY.into(),
+    };
+    h.client().call(&op).unwrap()
+}
+
+/// The job's run `id` started, its trap set and its start recorded.
+fn started(h: &Harness) -> RunId {
+    let (job, _) = start(h, "k1");
+    until("the job's start", || starts(&root(h)) == 1);
+    until("the job's start record", || meta(h, job).pgid.is_some());
+    job
+}
+
+/// The control of the job this service runs now.
+fn job_control(h: &Harness) -> Arc<JobControl> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let control = shared.lock().job_control.clone();
+    control.expect("the job's identity is proven").1
+}
+
+#[test]
+fn an_operators_stop_job_kills_a_job_that_ignores_sigterm_once_after_the_grace() {
+    let h = harness_job(ignores_sigterm, false, |_, job| kill_grace_ms(job, 200));
+    let job = started(&h);
+    let asked = Instant::now();
+    match operator_stops(&h, job) {
+        Reply::Acted { text, .. } => assert_eq!(text, format!("{job}: sent its group one SIGTERM")),
+        other => panic!("not acted: {other:?}"),
+    }
+    match h.wait(ORCH, job) {
+        Reply::End {
+            state: State::Failed,
+            code: Some(code),
+            reason: Some(reason),
+            ..
+        } => {
+            assert_eq!(code, 128 + libc::SIGKILL);
+            assert_eq!(reason, STOPPED_BY_OPERATOR);
+        }
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert!(
+        asked.elapsed() >= Duration::from_millis(200),
+        "the SIGKILL came before its grace"
+    );
+    let record = meta(&h, job);
+    let (pgid, start) = (record.pgid.unwrap(), record.child_start_time.unwrap());
+    let kills = audit_lines(&h, "job-kill");
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    let kill = &kills[0];
+    assert_eq!(kill["id"], job.to_string());
+    assert_eq!(kill["outcome"], "sigkill-sent");
+    assert_eq!(
+        (kill["pid"].clone(), kill["pgid"].clone()),
+        (pgid.into(), pgid.into())
+    );
+    assert_eq!(kill["recorded_start"], start);
+    assert_eq!(kill["start_now"], start);
+    assert_eq!(kill["ppid"], std::process::id());
+    assert_eq!(kill["reaped"], false);
+    assert_eq!(kill["by"], format!("operator:{ORCH}"));
+    assert_eq!(kill["reason"], KILL_WHY);
+    assert_eq!(outcomes(&h, "job-stop", job), ["sigterm-sent"]);
+    let evidence = audit_lines(&h, "job-stop-evidence");
+    assert_eq!(evidence[0]["sigkill_armed"], true, "{evidence:?}");
+    assert_eq!(evidence[0]["sigkill_grace_ms"], 200);
+}
+
+#[test]
+fn an_operators_stop_job_of_a_job_that_obeys_sigterm_sends_no_sigkill() {
+    // Long past the SIGTERM's effect, so the reap comes first.
+    let h = harness_job(gated, false, |_, job| kill_grace_ms(job, 10_000));
+    let job = started(&h);
+    assert!(matches!(operator_stops(&h, job), Reply::Acted { .. }));
+    match h.wait(ORCH, job) {
+        Reply::End {
+            state: State::Failed,
+            code: Some(code),
+            reason: Some(reason),
+            ..
+        } => {
+            assert_eq!(code, 128 + libc::SIGTERM);
+            assert_eq!(reason, STOPPED_BY_OPERATOR);
+        }
+        other => panic!("the job's end: {other:?}"),
+    }
+    // The job's thread tries the SIGKILL only before the reap, and the reap is done.
+    assert!(audit_lines(&h, "job-kill").is_empty());
+    assert_eq!(outcomes(&h, "job-stop", job), ["sigterm-sent"]);
+}
+
+#[test]
+fn the_max_secs_stop_of_a_job_that_ignores_sigterm_never_sends_a_sigkill() {
+    let h = harness_job(ignores_sigterm, false, |_, job| {
+        job.max_secs = Some(1);
+        kill_grace_ms(job, 200);
+    });
+    let job = started(&h);
+    until("the max_secs stop", || {
+        outcomes(&h, "job-stop", job) == ["sigterm-sent"]
+    });
+    let intent = audit_lines(&h, "job-stop-intent");
+    assert_eq!(intent[0]["by"], "max-secs", "{intent:?}");
+    // Only an operator's stop arms the SIGKILL, so none can come.
+    let control = job_control(&h);
+    assert!(!control.kill_armed());
+    assert!(!control.reaped(), "the job outlived its SIGTERM");
+    fs::write(root(&h).join("go"), "").unwrap();
+    match h.wait(ORCH, job) {
+        Reply::End {
+            state: State::Failed,
+            code: Some(code),
+            reason: Some(reason),
+            ..
+        } => {
+            assert_eq!(code, 3, "it ended by itself");
+            assert_eq!(reason, STOPPED_AT_MAX_SECS);
+        }
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert!(audit_lines(&h, "job-kill").is_empty());
+}
+
+#[test]
+fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it() {
+    let h = harness_job(ignores_sigterm, false, |_, job| {
+        job.max_secs = Some(1);
+        kill_grace_ms(job, 200);
+    });
+    let job = started(&h);
+    until("the max_secs stop", || {
+        outcomes(&h, "job-stop", job) == ["sigterm-sent"]
+    });
+    let asked = Instant::now();
+    match operator_stops(&h, job) {
+        Reply::Acted { text, .. } => {
+            assert!(text.contains("already sent, by the max-secs"), "{text}");
+            assert!(
+                text.contains("one SIGKILL follows after the grace"),
+                "{text}"
+            );
+        }
+        other => panic!("not acted: {other:?}"),
+    }
+    match h.wait(ORCH, job) {
+        Reply::End {
+            state: State::Failed,
+            code: Some(code),
+            reason: Some(reason),
+            ..
+        } => {
+            assert_eq!(code, 128 + libc::SIGKILL);
+            assert_eq!(reason, STOPPED_AT_MAX_SECS);
+        }
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert!(
+        asked.elapsed() >= Duration::from_millis(200),
+        "the SIGKILL came before its grace"
+    );
+    let kills = audit_lines(&h, "job-kill");
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    assert_eq!(kills[0]["outcome"], "sigkill-sent");
+    assert_eq!(kills[0]["by"], format!("operator:{ORCH}"));
+    assert_eq!(kills[0]["reason"], KILL_WHY);
+}
+
+#[test]
+fn an_operators_stop_job_of_a_job_a_restart_left_sends_nothing() {
+    let mut h = harness_job(ignores_sigterm, false, |_, job| kill_grace_ms(job, 200));
+    let job = restarted_while_it_runs(&mut h);
+    let pgid = meta(&h, job).pgid.unwrap();
+    let why = denial(operator_stops(&h, job));
+    assert!(
+        why.contains(&format!("group {pgid} is not proven")),
+        "{why}"
+    );
+    assert_eq!(outcomes(&h, "job-stop", job), ["refused"]);
+    assert!(audit_lines(&h, "job-kill").is_empty());
+    assert!(starts(&root(&h)) == 1 && job_holds(&h));
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    assert!(audit_lines(&h, "job-kill").is_empty());
 }
 
 #[test]

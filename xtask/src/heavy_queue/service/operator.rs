@@ -15,8 +15,10 @@
 //! `clear-job` cancels a job that waits to start or lifts a kept hold once its evidence is in, and
 //! `clear-job <run id> attest` lifts one on the operator's word when no evidence can come. Each is
 //! typed twice and audits its intent, its evidence and its outcome. An operator's act over the
-//! socket (`super::operator_act`) runs the same three through the same functions here. No
-//! requester reaches them.
+//! socket (`super::operator_act`) runs the same three through the same functions here. An
+//! operator's `stop-job` also arms the one SIGKILL the module doc of [`operator_job`] describes,
+//! which the job's thread sends after the grace and audits in one `job-kill` line. No requester
+//! reaches them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -29,8 +31,8 @@ use crate::heavy_queue::command_runner;
 use crate::heavy_queue::fixture_runner::process_start_time;
 use crate::heavy_queue::lock_slots::{GIB, volume_free_bytes};
 use crate::heavy_queue::operator_job::{
-    self, Active, Form, Group, Held, JobControl, JobEnd, OperatorJob, Output, Phase, Prepared,
-    Spawned, Stop, StopBy,
+    self, Active, Form, Group, Held, JobControl, JobEnd, Kill, OperatorJob, Output, Phase,
+    Prepared, Spawned, Stop, StopBy,
 };
 use crate::heavy_queue::store::Leftover;
 
@@ -994,6 +996,11 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
                     shared.audit_stop(id, intent, stop, None);
                 }
             },
+            |kill| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.audit_kill(id, kill);
+                }
+            },
         );
         // A program that never started leaves the service still held here.
         let shared = held.borrow_mut().take().or_else(|| weak.upgrade());
@@ -1029,10 +1036,18 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
 pub(super) enum Stopped {
     /// The one SIGTERM was sent now.
     Sent,
-    /// The one SIGTERM was sent before, by this; nothing was sent now.
-    Already(StopBy),
+    /// The one SIGTERM was sent before; nothing was sent now.
+    Already(Repeat),
     /// Nothing was sent, with why.
     Refused(String),
+}
+
+/// A stop that found the job's one SIGTERM sent before.
+pub(super) struct Repeat {
+    /// Who sent the SIGTERM.
+    pub(super) by: StopBy,
+    /// Whether the job's one SIGKILL waits for its grace.
+    pub(super) kill_armed: bool,
 }
 
 /// A clear of an operator job that went ahead: the console's line, and whether it changed
@@ -1046,10 +1061,17 @@ pub(super) struct Cleared {
 pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
     match stopped {
         Stopped::Sent => format!("{id}: sent its group one SIGTERM"),
-        Stopped::Already(by) => format!(
-            "{id}: one SIGTERM was already sent, by the {}; nothing more was sent",
-            by.word()
-        ),
+        Stopped::Already(Repeat { by, kill_armed }) => {
+            let kill = if *kill_armed {
+                "; one SIGKILL follows after the grace if it is still this service's unreaped child"
+            } else {
+                ""
+            };
+            format!(
+                "{id}: one SIGTERM was already sent, by the {}; no second SIGTERM was sent{kill}",
+                by.word()
+            )
+        }
         Stopped::Refused(why) => format!("{id}: refused, nothing sent: {why}"),
     }
 }
@@ -1120,6 +1142,31 @@ impl Shared {
         );
     }
 
+    /// The one `job-kill` audit line of the job thread's try at the SIGKILL an operator's stop of
+    /// run `id` armed: the proof it was sent on, read with the program unreaped, or why its checks
+    /// sent nothing; and the act that armed it, with the operator's name and whole reason.
+    fn audit_kill(&self, id: RunId, kill: &Kill) {
+        let fields = match &kill.sent {
+            Ok(proof) => json!({
+                "id": id.to_string(),
+                "outcome": "sigkill-sent",
+                "pid": proof.pid,
+                "pgid": proof.pgid,
+                "recorded_start": proof.recorded_start,
+                "start_now": proof.start_now,
+                "ppid": proof.ppid,
+                "reaped": false,
+            }),
+            Err(why) => json!({
+                "id": id.to_string(),
+                "outcome": "refused",
+                "why": cut_to(why, AUDIT_DETAIL_MAX),
+            }),
+        };
+        self.audit
+            .write("job-kill", with(&fields, kill.asker.clone()));
+    }
+
     /// What the console shows before it asks for the run id again: the job and its group, or why
     /// no stop is offered.
     pub(super) fn stop_preview(&self, id: RunId) -> String {
@@ -1134,11 +1181,19 @@ impl Shared {
     }
 
     /// Sends the running operator job `id`'s group its one SIGTERM for `actor`, or says why not.
-    /// It takes the service's lock, then the job's, and audits after it lets both go.
+    /// An operator's act also arms the job's one SIGKILL after the grace, once the program has had
+    /// its one SIGTERM ([`JobControl::terminate_for_operator`]). It takes the service's lock, then
+    /// the job's, and audits after it lets both go.
     pub(super) fn stop_job_by(&self, id: RunId, actor: Actor<'_>) -> Stopped {
         let inner = self.lock();
         let (stop, control) = match stop_plan(&inner, id) {
-            Ok((_, control)) => (control.terminate(actor.stop_by()), Some(control)),
+            Ok((_, control)) => {
+                let stop = match actor {
+                    Actor::Operator(_) => control.terminate_for_operator(actor.intent(json!({}))),
+                    Actor::Console => control.terminate(actor.stop_by()),
+                };
+                (stop, Some(control))
+            }
             Err(why) => (Stop::refused(why), None),
         };
         drop(inner);
@@ -1148,9 +1203,10 @@ impl Shared {
             .filter(|_| stop.sent.is_err() && !stop.tried);
         let intent = actor.intent(json!({ "confirmed": true }));
         self.audit_stop(id, intent, &stop, already);
+        let kill_armed = stop.evidence["sigkill_armed"] == true;
         match (stop.sent, already) {
             (Ok(()), _) => Stopped::Sent,
-            (Err(_), Some(by)) => Stopped::Already(by),
+            (Err(_), Some(by)) => Stopped::Already(Repeat { by, kill_armed }),
             (Err(why), None) => Stopped::Refused(why),
         }
     }

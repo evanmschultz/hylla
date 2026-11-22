@@ -29,9 +29,11 @@
 //! any holder, for a holder the service's config names in `[operators]`
 //! ([`xtask::heavy_queue::protocol::Op::OperatorAct`]). The actions are the service console's own
 //! commands, through its same checks: `clear-job` and `clear-job-attest`, `reconcile` and
-//! `reconcile-attest`, `stop-job`; and `cancel-run`, which ends a queued run cancelled, and
-//! `stop-run`, which asks the runner to end a running one with its one SIGTERM, and with one
-//! SIGKILL after its grace if the run is still the service's own unreaped child. The reason is
+//! `reconcile-attest`, `stop-job`, which sends a running operator job its one SIGTERM, and one
+//! SIGKILL after its grace if its program is still the service's own unreaped child; and
+//! `cancel-run`, which ends a queued run cancelled, and `stop-run`, which asks the runner to end
+//! a running one with its one SIGTERM, and with one SIGKILL after its grace if the run is still
+//! the service's own unreaped child. The reason is
 //! required, 1 to 500 bytes with no control character; the service audits it whole and notices the
 //! act to the operator. It prints the console's line for the act and exits 0 when the act changed
 //! something or found it already done; a refusal prints the line as a denial and exits 77, and
