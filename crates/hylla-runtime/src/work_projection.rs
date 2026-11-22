@@ -196,6 +196,12 @@ impl WorkProjection {
 
     /// Follows `rx` until `done` fires, then drains the durable log for this run.
     ///
+    /// `done` carries whether the drive may have started its run. A fresh projection of a drive
+    /// that did not start it skips the drain: from the start of the log it would replay the
+    /// moves earlier drives already placed. A continuing projection always drains, since it
+    /// reads only what came after the log it continued from, such as a refused resume's own
+    /// gate answer. A dropped sender drains.
+    ///
     /// A lagged receiver re-reads the durable log from the last applied event rather than skip
     /// what the channel overwrote; the log is written before broadcast, so it holds every event
     /// the channel lost. Returns the number of events the channel reported lost, all recovered.
@@ -206,9 +212,10 @@ impl WorkProjection {
         &mut self,
         emitter: &EventEmitter,
         mut rx: broadcast::Receiver<Event>,
-        mut done: oneshot::Receiver<()>,
+        mut done: oneshot::Receiver<bool>,
     ) -> Result<u64, ProjectionError> {
         let mut lagged = 0u64;
+        let mut drain = true;
         loop {
             tokio::select! {
                 // Live events first, so a finished run still projects in arrival order.
@@ -222,10 +229,15 @@ impl WorkProjection {
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 // A dropped sender means the run is over too; either way the log is final.
-                _ = &mut done => break,
+                ended = &mut done => {
+                    drain = ended.unwrap_or(true) || self.continuing;
+                    break;
+                }
             }
         }
-        self.catch_up(emitter).await?;
+        if drain {
+            self.catch_up(emitter).await?;
+        }
         Ok(lagged)
     }
 
