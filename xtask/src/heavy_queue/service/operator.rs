@@ -1247,6 +1247,9 @@ impl Shared {
     /// go ahead, and for an attested one, what the process table shows of the job's group.
     pub(super) fn clear_preview(&self, id: RunId, attest: bool) -> Vec<String> {
         let inner = self.lock();
+        if self.job_already_cleared(&inner, id) {
+            return vec![format!("run {id}: {ALREADY_CLEARED}")];
+        }
         let mut lines = vec![match assess_clear(&inner, id, attest) {
             Ok(Clear::Pending) => {
                 format!("run {id}: it has not started; a clear cancels it and lifts the hold")
@@ -1376,16 +1379,21 @@ impl Shared {
     }
 
     /// Whether operator job run `id` holds nothing any more: it is not the job the service keeps,
-    /// and its record ended and is recorded free.
+    /// and its record ended and is recorded free. A free, ended record with no slot and no lock
+    /// line whose holder is no holder counts as a job's run too: its operator may have left the
+    /// config, and such a record holds nothing, so a repeated clear says so.
     fn job_already_cleared(&self, inner: &Inner, id: RunId) -> bool {
         if matches!(&inner.operator, Some(active) if active.id == id) {
             return false;
         }
         match inner.store.meta(id) {
             Ok(Some(meta)) => {
+                let slotless = meta.slot.is_none()
+                    && meta.lock_line.is_none()
+                    && !self.config.holders.contains_key(&meta.holder);
                 meta.state.is_finished()
                     && meta.lock_released_at.is_some()
-                    && self.operator_run(inner, &meta)
+                    && (slotless || self.operator_run(inner, &meta))
             }
             _ => false,
         }

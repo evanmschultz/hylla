@@ -29,9 +29,10 @@
 //! - `argv`: the program, then its arguments. The program is `cargo`, which means the config's
 //!   own `cargo`, or an absolute path.
 //! - `env`: fixed values the job's environment gets. `PATH` is never one: it comes from the
-//!   config's `path`.
+//!   config's `path`. Nor is [`JOB_MARKER_ENV`]: it comes from `marker`.
 //! - `marker`: optional. A file the job itself writes while it works. Its absence is part of the
-//!   job's end.
+//!   job's end. The job's program gets its path in [`JOB_MARKER_ENV`], so the program can check
+//!   that the file it writes is the one the service watches.
 //! - `marker_wait_secs`: optional, [`DEFAULT_MARKER_WAIT_SECS`] unless set, at most
 //!   [`MARKER_WAIT_MAX_SECS`]: how long the service waits for the marker to go once the program
 //!   has exited, and how long it waits for output a process of the job holds open to close.
@@ -113,11 +114,11 @@
 //! the job's writes. The file's size is bounded as a run's is (see the module doc of
 //! [`super::command_runner`]): once it passes the bound, the job is stopped (below). The file is
 //! made new with mode 0600: that keeps other users out, not other sessions, which all run as this
-//! one user. The
-//! environment is the operator's own, as `run_env = "operator"` builds it ([`JobEnv::new`]): the
-//! [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the config, then the job's
-//! fixed values. The job never goes through the queue's runner, the
-//! cargo-only check of `heavy serve` or the submit check: it takes no measured slot, and neither
+//! one user. The environment is the operator's own, as `run_env = "operator"` builds it
+//! ([`JobEnv::new`]): the [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the
+//! config, then the job's fixed values, then [`JOB_MARKER_ENV`] when the job declares a marker.
+//! The job never goes through the queue's runner, the cargo-only check of `heavy serve` or the
+//! submit check: it takes no measured slot, and neither
 //! the gate's marker nor the measured limits hold it, since it is the gate. The service does no
 //! git and never changes the job's folder; it only starts the program there.
 //!
@@ -300,6 +301,10 @@ use super::fixture_runner::{Event, Kqueue, ProcInfo, RealSys, Sys};
 use super::request::{BASE_ENV, JobEnv, OPERATOR_ENV, Request, valid_holder};
 #[cfg(unix)]
 use super::store::RunId;
+
+/// The environment variable that carries a job's declared `marker` path to its program, set only
+/// when the job declares one. The gate's e2e job compares it with the mark it writes.
+pub const JOB_MARKER_ENV: &str = "HEAVY_JOB_MARKER";
 
 /// The one denial of a request for a job that does not exist, by a name outside its requesters,
 /// or with another requester's credential.
@@ -517,6 +522,12 @@ impl OperatorJob {
         // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
         let mut env = JobEnv::new(config, &request, self.cwd.clone(), service_env).env;
         env.extend(self.env.clone());
+        if let Some(marker) = &self.marker {
+            env.insert(
+                JOB_MARKER_ENV.to_string(),
+                marker.to_string_lossy().into_owned(),
+            );
+        }
         Prepared {
             program,
             args: args.to_vec(),
@@ -645,6 +656,12 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
             if key == "PATH" {
                 return Err(format!(
                     "sets PATH in `{table}.env`; a job's PATH is the config's `path`"
+                ));
+            }
+            if key == JOB_MARKER_ENV {
+                return Err(format!(
+                    "sets {JOB_MARKER_ENV} in `{table}.env`; the service sets it from \
+                     `{table}.marker`"
                 ));
             }
             if value.contains('\0') {
@@ -1995,6 +2012,11 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         for (line, says) in [
             ("PATH = \"/bin\"", "sets PATH"),
             ("lower = \"x\"", "not [A-Z_][A-Z0-9_]*"),
+            (
+                "HEAVY_JOB_MARKER = \"/x\"",
+                "sets HEAVY_JOB_MARKER in `operator_jobs.gate.env`; the service sets it from \
+                 `operator_jobs.gate.marker`",
+            ),
         ] {
             let env = format!("[operator_jobs.gate.env]\n{line}\n");
             let text = with("[operator_jobs.gate.env]\n", &env);
@@ -2028,11 +2050,16 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         let want = [
             "CARGO_TARGET_DIR",
             "CASCADE_SCRATCH_ROOT",
+            JOB_MARKER_ENV,
             "HOME",
             "LANG",
             "PATH",
         ];
         assert_eq!(keys, want);
+        assert_eq!(
+            prepared.env[JOB_MARKER_ENV],
+            "/Volumes/HyllaGate/gate-e2e-running"
+        );
         assert_eq!(
             prepared.marker_wait,
             Duration::from_secs(DEFAULT_MARKER_WAIT_SECS)
