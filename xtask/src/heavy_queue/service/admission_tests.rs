@@ -7,7 +7,8 @@
 //! holder whose run ended ok is queued fresh and runs. A run whose admitted
 //! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
 //! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
-//! head's claim and denies later submits. A run whose jobs cap or environment changes between its
+//! head's claim and denies later submits. A slot take that panics leaves a claim with no slot,
+//! which the next start names once. A run whose jobs cap or environment changes between its
 //! submit and its turn is refused at dispatch with no slot taken, with one ended notice. A dispatch
 //! read that blocks lets other sessions list and read results, and a head that leaves the queue
 //! or a stop that comes while its read blocks starts nothing. A fact the reader cannot read, at
@@ -2687,4 +2688,61 @@ fn a_head_cancelled_while_its_read_blocks_starts_nothing_and_the_next_run_starts
             ..
         }
     ));
+}
+
+#[test]
+fn a_claim_whose_take_panicked_is_named_once_by_the_next_start() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().panic_take_once = true;
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Cancelled,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .meta(a)
+        .unwrap()
+        .unwrap();
+    assert!(
+        recorded.slot.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    let held = recorded.held.clone().expect("the claim keeps a reason");
+
+    h.restart();
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    let named = format!("{a} ");
+    let naming: Vec<&String> = lines.iter().filter(|line| line.contains(&named)).collect();
+    assert_eq!(naming.len(), 1, "{lines:?}");
+    let line = naming[0];
+    assert!(
+        line.starts_with(&format!(
+            "heavy: {a} (ada) ended cancelled and keeps a claim whose slot is not known (slot \
+             unknown): "
+        )),
+        "{line}"
+    );
+    assert!(line.contains(&held), "{line}");
+    assert!(
+        line.ends_with("; no command at the console frees it now; held at the console says why"),
+        "{line}"
+    );
+    let shown = super::reconcile_tests::console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("{a} ada cancelled slot unknown")),
+        "{shown}"
+    );
 }

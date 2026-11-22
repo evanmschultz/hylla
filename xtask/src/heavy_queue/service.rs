@@ -231,11 +231,12 @@ const OVER_BOUND: &str = "an earlier run of this holder has output past the boun
      its slot; this holder's runs are refused until that slot is freed";
 /// The denial of a submit, and the end reason of a queued run that reaches the head, while every
 /// slot is held by a claim no end freed; the `all-slots-lost` audit line names those runs. It
-/// lifts the moment one of them is freed.
+/// lifts the moment one of them is freed. The plain reconcile frees such a claim on its proof; the
+/// attested one frees, on the operator's word, one whose proof never was recorded.
 const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven, and no clock \
-     frees them; orch frees them with an operator act (`heavy operator reconcile <id>` or \
-     `heavy operator reconcile-attest <id>`). Until then, the old locks (`cargo xtask heavy-run`) \
-     are the route";
+     frees them; orch frees them with an operator act (`heavy operator reconcile <id> --holder \
+     <operator> --reason <text>`, or `reconcile-attest` in its place). Until then, the old locks \
+     (`cargo xtask heavy-run`) are the route";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;
@@ -884,7 +885,9 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
         runs: &over_bound,
         bound: output_max,
     };
-    let mut leftover_lines = leftover_lines(&config, &leftovers, frees_leftovers, &past);
+    let unslotted = held_without_slot(&store, &leftovers);
+    let mut leftover_lines =
+        leftover_lines(&config, &leftovers, &unslotted, frees_leftovers, &past);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     store.sweep(now, &Limits::default())?;
@@ -977,14 +980,44 @@ impl Past<'_> {
     }
 }
 
+/// The held reason of each leftover in `leftovers` whose record names no slot but keeps its claim
+/// with a reason, such as an admission whose take panicked or came back uncertain. A record that
+/// cannot be read again keeps its line, with the read's error as its reason.
+fn held_without_slot(
+    store: &Store,
+    leftovers: &[super::store::Leftover],
+) -> BTreeMap<RunId, String> {
+    leftovers
+        .iter()
+        .filter(|left| left.slot.is_none())
+        .filter_map(|left| {
+            let meta = match store.meta(left.id) {
+                Ok(meta) => meta?,
+                Err(err) => {
+                    return Some((
+                        left.id,
+                        format!("its record could not be read again: {err}"),
+                    ));
+                }
+            };
+            if !meta.lock_open() {
+                return None;
+            }
+            Some((left.id, meta.held?))
+        })
+        .collect()
+}
+
 /// The start's line for each ordinary run in `leftovers` that may keep a slot: one whose record
-/// names its slot, or one found admitting, whose lock may stand before its record names it. An
+/// names its slot, one found admitting, whose lock may stand before its record names it, or one
+/// in `unslotted`, which keeps a claim with that reason though its record names no slot. An
 /// operator job's run takes no slot, so it has none. Each line names, from the run's record, what
 /// at the console frees it, and, when `frees`, that the scheduler frees it on its own on the same
 /// proof; a run in `past` adds that its output is past the bound.
 fn leftover_lines(
     config: &Config,
     leftovers: &[super::store::Leftover],
+    unslotted: &BTreeMap<RunId, String>,
     frees: bool,
     past: &Past<'_>,
 ) -> Vec<String> {
@@ -1006,6 +1039,17 @@ fn leftover_lines(
                      nothing, and may keep a slot its record does not name; reconcile {id} at \
                      the console finds and frees it{by_itself}"
                 ));
+            } else if let Some(held) = unslotted.get(&id)
+                && config.holders.contains_key(holder)
+            {
+                // No proof names its lock, so neither a reconcile nor the tick frees it.
+                let held = cut_to(held, AUDIT_DETAIL_MAX);
+                let line = format!(
+                    "heavy: {id} ({holder}) ended {was} and keeps a claim whose slot is not \
+                     known (slot unknown): {held}; no command at the console frees it now; held \
+                     at the console says why"
+                );
+                lines.push(line + &past.named(id));
             }
             continue;
         };
