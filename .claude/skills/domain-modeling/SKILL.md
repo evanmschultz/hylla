@@ -65,7 +65,7 @@ whose rejection is not obvious.
 Put the decision to the developer as a full-form question (shared rule "ask once with a clear
 decision"). On his yes, make a ruling card: title `ruling: <decision>`, body one to three
 sentences (context, decision, why) with his words quoted. Add rejected options or consequences
-only when a reader needs them. Ask orch to give it a DL number. If it replaces an earlier ruling,
-the entry names that DL number.
+only when a reader needs them. Record the ruling on its card and link the developer's answer. If
+it replaces an earlier ruling, the card links that ruling.
 
 Adapted from "domain-modeling" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.

@@ -17,8 +17,8 @@ One card is the parent of the whole grilling: the map card when the grilling bel
 otherwise one `GRILLING: <the plan>` card in Discussions. Search the board first; use an existing
 parent if one holds this plan. Under it, make one sub-card per group of connected questions, in
 Running. A group holds about five questions at most; split a bigger one. No other card holds a
-question. Make no "settled" card and no card of your own readings. Without the question tool, send
-the group to orch, as the shared rule says.
+question. Make no "settled" card and no card of your own readings. Without the question tool, give
+the group to the session that started you, as the shared rule says.
 
 **grilling: every question is a board question.**
 Ask each question with the question tool on its group's sub-card, never as text in a card's body.

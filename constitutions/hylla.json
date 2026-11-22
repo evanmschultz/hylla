@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "24dc5adbf17c91047a3d4c044d17372d262f5aca104c73909ff203c9ab6c88d0",
+  "digest": "99dd0b4c11787d1d0ee517910f11c80c5c5e11b8d439d0c7814d273cd0a307b2",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -50,7 +50,7 @@
         {
           "id": "shared-keep-owned-work-in-its-true-state",
           "title": "shared: keep owned work in its true state",
-          "body": "Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nNo agent sits idle behind a block. Tell orch the exact block at once. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”.",
+          "body": "Every agreed step, finding or promise becomes a card with a named owner in the same turn. The newest order and actual work determine its state. Running means active work; Ready means specified and startable; Backlog means owed but not ready; a blocked piece stays in its column, and its queue row is blocked and names what it waits on; Done records completed purpose and proof; Deferred requires a post-MVP ruling. Move state in the same turn as the event.\n\nNo agent sits idle behind a block. Tell orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.\n\nArchive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.\n\nArchive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite the developer's title/body without approval; comment instead.\n\nSource: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”.",
           "source": "card constitution-shared-state-draft"
         },
         {
@@ -86,7 +86,7 @@
         {
           "id": "shared-require-scoped-approval-for-outward-or-destructive-acts",
           "title": "shared: require scoped approval for outward or destructive acts",
-          "body": "Ask before outward or destructive action unless a current explicit standing authorization covers that exact scope. Inspect ownership and prerequisites. Permission for one event is not a blanket waiver.\n\nAsk unresolved developer-only forks immediately; only dependent work waits. A temporary stopgap is a visible warning/error with owner, code, question and removal path, never silent behaviour.",
+          "body": "Ask the developer before an outward or destructive act, on your own Q card, unless a current explicit standing authorization covers that exact scope. Inspect ownership and prerequisites. Permission for one event is not a blanket waiver.\n\nAsk unresolved developer-only forks immediately; only dependent work waits. A temporary stopgap is a visible warning/error with owner, code, question and removal path, never silent behaviour.",
           "source": "card constitution-shared-approval-draft"
         },
         {
@@ -261,6 +261,12 @@
           "title": "Orch: run work as workflows",
           "body": "Run meaningful work as a Claude Code workflow, as AGENTS.md says. Orch runs the gate, landing and its own git itself.\n\nSource: developer, 2026-11-15.",
           "source": "card q-clean-up-13-of-14-2026-11-15"
+        },
+        {
+          "id": "orch-answer-sessions-and-join-their-asks",
+          "title": "Orch: answer sessions and join their asks",
+          "body": "Answer a session's big-picture or architecture question on the piece's card. When it needs the developer, add your view to the session's Q card. Do not open a second one.\n\nSource: developer, 2026-11-21, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca (\"checking with you (orch) for big picture clarification that doesn’t need me or things like architecture and if it does need me, you both bring it to me\").",
+          "source": "card afa0052d-574f-4846-8de2-5a9eafd3f7ca"
         }
       ]
     },
@@ -334,7 +340,7 @@
         {
           "id": "researcher-stay-read-only",
           "title": "Researcher: stay read-only",
-          "body": "A researcher or verifier changes no file, git state, app or user data. On the board you write only your own report, findings and comments. A research task never grants cleanup or delete authority.",
+          "body": "A researcher or verifier changes no file, git state, app or user data. On the board you write only your own report, findings, comments and Q cards. A research task never grants cleanup or delete authority.",
           "source": "shared rule “read-only work never waits for load”"
         },
         {
@@ -575,7 +581,7 @@
         {
           "id": "test-report-skips-and-measurement-limits-honestly",
           "title": "test: report skips and measurement limits honestly",
-          "body": "Unable to run means SKIP, not PASS. Required real prerequisites fail when missing. Report actual counts, logs and omitted coverage. Report binary size without a size veto; unused or duplicate dependencies require recorded reasons.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04), a rare-edge test is turned off only as a declared skip with the reason \"turn back on and fix once the feature is built; card <key>\": Rust `#[ignore = \"…\"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. It counts as SKIP, never PASS. Some tiers fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL fail a skip. There, stop and tell orch; never bypass the tier. Never turn off a foundation test or a test of normal core behaviour. Never hide an unlikely race by raising a timeout. Run the mapped tier and show the gate stays green.\n\nSource: quality correctness/size; gate prerequisite and skipped-tier rules.",
+          "body": "Unable to run means SKIP, not PASS. Required real prerequisites fail when missing. Report actual counts, logs and omitted coverage. Report binary size without a size veto; unused or duplicate dependencies require recorded reasons.\n\nUntil MVP (card order-mvp-edge-cases-never-block-2026-11-04), a rare-edge test is turned off only as a declared skip with the reason \"turn back on and fix once the feature is built; card <key>\": Rust `#[ignore = \"…\"]`, Playwright `test.fixme`/`test.skip` with that reason, vitest `it.skip` with that comment. It counts as SKIP, never PASS. Some tiers fail every skip: the real-app suites run `#[ignore]` tests on purpose (`--run-ignored only`) and fail a skipped spec, and tool suites under REQUIRE_REAL fail a skip. There, stop and tell orch; never bypass the tier. If the fix needs a cut, you and orch bring it to the developer on your Q card. Never turn off a foundation test or a test of normal core behaviour. Never hide an unlikely race by raising a timeout. Run the mapped tier and show the gate stays green.\n\nSource: quality correctness/size; gate prerequisite and skipped-tier rules.",
           "source": "card skill-test-skip-draft"
         }
       ]
