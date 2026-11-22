@@ -34,7 +34,8 @@ signal.
 - If it moves code between crates, or splits or merges a crate, it is a move: a separate small
   piece, agreed with orch, read by a verifier, with no behaviour change, proven by the unchanged
   tests. Any deepening after it is a second piece. Never one commit.
-- If it changes the crate map, it is a proposal: orch takes it to the developer, who rules the map.
+- If it changes the crate map, it is a proposal: the session and orch bring it to the developer
+  together. The session posts the Q card, orch adds its view. He rules the map.
 - Logic goes toward the core daemon, never into a client crate (`hylla-cli`, `hylla-mcp`,
   `hylla-fe-api`, the app's or the phone's Rust).
 - If it goes against a DL ruling, list it only when the friction is real, and mark it: "goes
