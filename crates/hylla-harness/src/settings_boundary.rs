@@ -72,7 +72,7 @@ use serde_json::Value;
 use crate::profile::HarnessProfile;
 
 /// Serializes a [`HarnessProfile`] to the `serde_json::Value` shape `hylla-settings` persists
-/// into its harness-tuple table row(s) (INV-204's declared tuple).
+/// into its harness-tuple table row(s) (the declared tuple).
 ///
 /// Pure typed serde — no I/O, no env read, no validation side effect. Callers that need a
 /// structurally-valid row should call
@@ -194,7 +194,7 @@ mod tests {
     /// never reach the persisted `settings.db` row. `to_settings_json` is THE
     /// persist path (`hylla-settings` writes exactly this `Value`); `env` is
     /// `#[serde(skip)]`, so the secret cannot be serialized. Also asserts no
-    /// `env` object is present at all (INV-205: names persist, values never do).
+    /// `env` object is present at all (names persist, values never do).
     #[test]
     fn to_settings_json_never_carries_a_resolved_secret_env_value() {
         const SECRET: &str = "sk-ant-persist-path-secret";

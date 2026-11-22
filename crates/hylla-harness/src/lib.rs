@@ -1,4 +1,4 @@
-//! Headless harness runner (INV-200): profile, rundir, spawn, adapters,
+//! Headless harness runner: profile, rundir, spawn, adapters,
 //! parse, gate. The shipped default profiles are hylla-settings' `seed/harness_profiles.json`.
 //!
 //! ## Settings boundary (unit H8)
@@ -62,5 +62,9 @@ pub use rundir::{
 };
 pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
-pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};
-pub use workflow::{AgentRoute, WorkflowAgentSpawner, WorkflowSpawnError};
+pub use spawn::{
+    ChildFate, LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest, TracedRun,
+};
+pub use workflow::{
+    AgentRoute, AgentRunEnd, PreparedAgentRun, WorkflowAgentSpawner, WorkflowSpawnError,
+};

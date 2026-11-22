@@ -1,6 +1,6 @@
 //! lagom gatekeeper seam — the per-spawn mint → persist → refire
-//! lifecycle over lagom's narrow-only projection engine (INV-201's seal plus
-//! pinned-argument policy; INV-202's removal from the advertised set).
+//! lifecycle over lagom's narrow-only projection engine (a seal plus
+//! pinned-argument policy; removal from the advertised set).
 //!
 //! Every harness spawn gets an EPHEMERAL sealed MCP projection: a sealed
 //! integrator `base` policy (the ceiling the route names, resolved from
@@ -8,7 +8,7 @@
 //! [`lagom_core::mint`] into a [`MintRecord`]. The record is persisted to
 //! `<rundir>/lagom/mint.json` so the run is **refirable** — [`refire`]
 //! reproduces the exact projection byte-for-byte even after the stored ceiling
-//! changes (SPEC §8.2). The seeded `.mcp.json` entry references ONLY that
+//! changes. The seeded `.mcp.json` entry references ONLY that
 //! per-run minted record, so a spawn can never inherit a wider surface than the
 //! one minted for it.
 //!
@@ -18,8 +18,8 @@
 //! the gate seam is testable with zero I/O beyond the run-dir writes.
 //!
 //! **Narrow-only, two ways.** (1) [`mint_gate`] surfaces any *widening* overlay
-//! as a typed [`GateError::Widen`] (lagom's `merge` IS the sandbox enforcement,
-//! SPEC §5.2). (2) [`verify_narrows`] is a defense-in-depth pre-serve check: it
+//! as a typed [`GateError::Widen`] (lagom's `merge` IS the sandbox enforcement).
+//! (2) [`verify_narrows`] is a defense-in-depth pre-serve check: it
 //! projects both policies against the live upstream `tools/list` and asserts the
 //! minted surface is a subset of the base surface, catching any widening a
 //! hand-built [`MintRecord`] might smuggle past the merge gate.
@@ -80,7 +80,7 @@ pub enum GateError {
     ArchiveReachBatch { tool: &'static str },
     /// The overlay attempted to *widen* the sealed base (re-keep a dropped tool,
     /// loosen a constraint, unpin an arg). This IS the sandbox enforcement —
-    /// widening is rejected at mint time (SPEC §5.2). Wraps lagom's
+    /// widening is rejected at mint time. Wraps lagom's
     /// [`lagom_core::MergeError`].
     #[error("overlay widens sealed base policy: {0}")]
     Widen(#[from] lagom_core::MergeError),
@@ -230,7 +230,7 @@ pub enum GateError {
 
     /// The live upstream schema drifted from the compiled authority overlay: a
     /// pinned arg vanished or changed type. Wraps lagom's [`validate`] drift
-    /// findings (never a silent forward of a broken pin, SPEC §5.3).
+    /// findings (never a silent forward of a broken pin).
     #[error("authority overlay drifts from live upstream schema: {0}")]
     SchemaDrift(String),
 
@@ -571,10 +571,10 @@ pub struct MintedGate {
 }
 
 /// Mint an ephemeral projection for one spawn: narrow `base` by an optional
-/// `overlay`, recording provenance for refire (SPEC §8.1-8.2).
+/// `overlay`, recording provenance for refire.
 ///
 /// A *widening* overlay is rejected as [`GateError::Widen`] — the sandbox
-/// enforcement (SPEC §5.2). Deterministic: identical inputs mint a
+/// enforcement. Deterministic: identical inputs mint a
 /// byte-identical [`MintRecord`], the precondition [`refire`] relies on.
 pub fn mint_gate(
     run_id: impl Into<String>,
@@ -586,7 +586,7 @@ pub fn mint_gate(
 }
 
 /// Persist a [`MintRecord`] to `<rundir>/lagom/mint.json` (created + fsynced),
-/// returning its path (SPEC §8.2).
+/// returning its path.
 ///
 /// `run` is a [`SeededRunDir`] by type-state, so `lagom/` provably exists (unit
 /// H2) — this never races a half-created tree. Written pretty for auditability;
@@ -656,8 +656,7 @@ pub async fn persist_mint(
     Ok(path)
 }
 
-/// Load a [`MintRecord`] persisted by [`persist_mint`] (the refire input,
-/// SPEC §8.2).
+/// Load a [`MintRecord`] persisted by [`persist_mint`] (the refire input).
 pub async fn load_mint(path: impl AsRef<Utf8Path>) -> Result<MintRecord, GateError> {
     let path = path.as_ref();
     let bytes = tokio::fs::read(path.as_std_path())
@@ -673,8 +672,7 @@ pub async fn load_mint(path: impl AsRef<Utf8Path>) -> Result<MintRecord, GateErr
 }
 
 /// Assert the minted policy's projected surface is a SUBSET of the base's —
-/// narrow-only, checked against the live upstream `tools/list` (SPEC §5.2,
-/// §5.3).
+/// narrow-only, checked against the live upstream `tools/list`.
 ///
 /// Defense-in-depth beyond [`mint_gate`]'s merge gate: projects `base` and
 /// `minted` against the same probed `upstream` surface and errors
@@ -705,10 +703,10 @@ pub fn verify_narrows(
 
 /// Build the `.mcp.json` `mcpServers` seed for a minted spawn: a single entry
 /// keyed by `server_name` launching `program lagom-gate refire --record
-/// <mint.json> -- <upstream>` (INV-201).
+/// <mint.json> -- <upstream>`.
 ///
 /// **Refire, not a re-mint.** Only a replay of the persisted [`MintRecord`]
-/// reproduces the minted projection byte-for-byte (SPEC §8.2). The trailing
+/// reproduces the minted projection byte-for-byte. The trailing
 /// upstream is the record's own, so the entry reads as what it launches; the
 /// gate refuses any other.
 ///
@@ -876,7 +874,7 @@ const UPSTREAM_AUTHORITY_FLAGS: [&str; 8] = [
 /// The snapshot ceiling a mint pins a spawn to. `@LATEST` is a CALLER-resolved
 /// placeholder: [`Self::Latest`] reaching [`compile_authority_overlay`] is
 /// fail-loud [`GateError::UnresolvedLatest`] — a mint pins a CONCRETE snapshot
-/// only (a live head in a mint would defeat the pin, SPEC §3.1.3).
+/// only (a live head in a mint would defeat the pin).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotPin {
     /// A concrete ingest-count snapshot — the ONLY form a mint accepts.
@@ -906,8 +904,8 @@ pub struct SpawnScope {
     pub card: Option<CardScope>,
     /// The ONE node the spawn may write, and the claim it writes under. `Some`
     /// pins `node_id` and `caller_id` on every kept tool declaring them at the top
-    /// level, so a one-node agent can neither see nor change either (DL-387
-    /// item 1). `None` pins neither: a read tool's `node_id` is then the agent's
+    /// level, so a one-node agent can neither see nor change either.
+    /// `None` pins neither: a read tool's `node_id` is then the agent's
     /// to choose.
     pub node: Option<NodeScope>,
     /// The route the spawn runs under. `Some` pins `spawn_agent_type` and
@@ -2854,7 +2852,7 @@ mod tests {
     }
 
     /// ACCEPTANCE: mint → persist → refire roundtrip yields a byte-identical
-    /// `ResolvedPolicy` (SPEC §8.2).
+    /// `ResolvedPolicy`.
     #[tokio::test]
     async fn mint_persist_refire_roundtrip_is_byte_identical() {
         let (_tmp, run) = seeded().await;
@@ -3607,7 +3605,7 @@ mod tests {
         }
     }
 
-    /// DL-387 item 1: a node-bound scope pins `node_id` and `caller_id` on the
+    /// A node-bound scope pins `node_id` and `caller_id` on the
     /// submit tool, lagom then hides both and overwrites whatever the agent sends,
     /// and the pins survive the free-text refusal as admitted scope identity.
     #[tokio::test]
