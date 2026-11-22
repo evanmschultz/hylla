@@ -61,14 +61,29 @@ struct Plan {
 }
 
 impl Service {
-    /// Runs the operator console on this process's standard input until the input ends or the
-    /// operator quits; the service keeps serving meanwhile and after. The serving process calls it
-    /// once [`super::start`] returns. An input that is not a terminal turns the console off at
-    /// once.
-    pub fn console_on_stdin(&self) -> io::Result<()> {
+    /// Blocks on this process's standard input until the operator stops the service; the service
+    /// keeps serving meanwhile. The serving process calls it once [`super::start`] returns, and
+    /// stops the service when it returns. See [`Self::until_stopped`].
+    pub fn until_stopped_on_stdin(&self) -> io::Result<()> {
         let stdin = io::stdin();
         let terminal = input_is_terminal(&stdin);
-        self.console(stdin.lock(), &mut io::stdout(), terminal)
+        self.until_stopped(stdin.lock(), &mut io::stdout(), terminal)
+    }
+
+    /// Returns when the operator stops the service. At a terminal that is the console's end:
+    /// `quit`, or the end of the input; nothing is read after it. An input that is not a
+    /// terminal drives no console, so its end is the stop.
+    pub(crate) fn until_stopped(
+        &self,
+        mut input: impl BufRead,
+        output: &mut impl Write,
+        terminal: bool,
+    ) -> io::Result<()> {
+        self.console(&mut input, output, terminal)?;
+        if !terminal {
+            io::copy(&mut input, &mut io::sink())?;
+        }
+        Ok(())
     }
 
     /// The console on `input`, answering on `output`; off when `terminal` says `input` is not a

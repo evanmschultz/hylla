@@ -49,7 +49,7 @@
 //! uncertain spawn. An outcome that cannot be recorded, or a release that fails, keeps the claim.
 //!
 //! An operator frees a held slot only through the service's own console
-//! ([`Service::console_on_stdin`]), never over the socket.
+//! ([`Service::until_stopped_on_stdin`]), never over the socket.
 //!
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock

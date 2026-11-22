@@ -32,6 +32,18 @@ fn console_on(h: &Harness, lines: &str, terminal: bool) -> String {
     String::from_utf8(out).unwrap()
 }
 
+/// Where the input stood when the service was told to stop, with what the console wrote.
+fn stopped_at(h: &Harness, lines: &str, terminal: bool) -> (u64, String) {
+    let mut input = Cursor::new(lines.as_bytes().to_vec());
+    let mut out = Vec::new();
+    h.service
+        .as_ref()
+        .unwrap()
+        .until_stopped(&mut input, &mut out, terminal)
+        .unwrap();
+    (input.position(), String::from_utf8(out).unwrap())
+}
+
 /// A reconcile of `id`, confirmed by typing the id again.
 fn reconcile(h: &Harness, id: RunId) -> String {
     console(h, &format!("reconcile {id}\n{id}\n"))
@@ -379,6 +391,31 @@ fn a_release_whose_record_failed_is_recorded_on_retry_and_a_replacement_lock_is_
     assert_eq!(outcome.len(), 1, "{outcome:?}");
     assert_eq!(outcome[0]["outcome"], "released", "{outcome:?}");
     assert_eq!(outcome[0]["freed_now"], false, "{outcome:?}");
+}
+
+#[test]
+fn quit_at_a_terminal_stops_the_service_with_no_further_read() {
+    let h = Harness::start(&["ada"]);
+    let (read, out) = stopped_at(&h, "quit\nheld\n", true);
+    assert_eq!(read, 5, "nothing after quit was read");
+    assert!(!out.contains("scheduler:"), "held never ran: {out}");
+    let off = events(&h, "console-off");
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert_eq!(off[0]["reason"], "the operator quit", "{off:?}");
+}
+
+#[test]
+fn an_input_that_is_not_a_terminal_stops_the_service_only_at_its_end() {
+    let h = Harness::start(&["ada"]);
+    let lines = "quit\nheld\n";
+    let (read, out) = stopped_at(&h, lines, false);
+    assert_eq!(
+        read,
+        u64::try_from(lines.len()).unwrap(),
+        "the input was read to its end"
+    );
+    assert!(out.is_empty(), "no console ran: {out}");
+    assert!(events(&h, "console-on").is_empty());
 }
 
 #[test]

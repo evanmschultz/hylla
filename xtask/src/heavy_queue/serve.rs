@@ -16,7 +16,6 @@
 //! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
 //! redirected input.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -197,12 +196,9 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         eprintln!("heavy: serve: the issuer was set twice");
         return exit::ERROR;
     }
-    if let Err(e) = service.console_on_stdin() {
-        eprintln!("heavy: serve: the console failed: {e}");
+    if let Err(e) = service.until_stopped_on_stdin() {
+        eprintln!("heavy: serve: reading the input failed: {e}");
     }
-    // A console that is off returns at once: then the service serves until its input ends.
-    let mut rest = Vec::new();
-    let _ = std::io::stdin().lock().read_to_end(&mut rest);
     eprintln!(
         "heavy: stopping; a run still going keeps its slot and is reported at the next start"
     );
