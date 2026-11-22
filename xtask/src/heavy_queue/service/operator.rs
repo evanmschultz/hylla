@@ -1,6 +1,7 @@
 //! The service's side of operator jobs ([`operator_job`]): the request, the wait to start, the
-//! start on a thread of its own, the end, the hold every session's admission gets while a job
-//! waits, runs or its marker stands, and what a restart keeps of that hold.
+//! start on a thread of its own, the end, the hold every session's admission gets while a strict
+//! job waits, runs or its marker stands, or while a beside job's marker stands, and what a restart
+//! keeps of that hold.
 //!
 //! A job takes no slot, so no slot lock, lock line or slot evidence is ever written for it. Its
 //! run moves queued, admitting, spawning and running in the store as a run does, so a restart finds
@@ -24,8 +25,8 @@ use crate::heavy_queue::command_runner;
 use crate::heavy_queue::fixture_runner::process_start_time;
 use crate::heavy_queue::lock_slots::{GIB, volume_free_bytes};
 use crate::heavy_queue::operator_job::{
-    self, Active, Group, Held, JobControl, JobEnd, OperatorJob, Output, Phase, Prepared, Spawned,
-    Stop, StopBy,
+    self, Active, Form, Group, Held, JobControl, JobEnd, OperatorJob, Output, Phase, Prepared,
+    Spawned, Stop, StopBy,
 };
 use crate::heavy_queue::store::Leftover;
 
@@ -45,9 +46,9 @@ impl Shared {
     /// credential's own, is no operator or is not among the job's requesters, and a job that does
     /// not exist, all hear [`operator_job::NO_SUCH_JOB`]; only the audit says which. The same key
     /// is the same run. An accepted job is recorded queued and waits to start
-    /// ([`Shared::start_pending_job`]); from then on every session's admission is held. While a
-    /// job waits, runs or its hold is kept, or its marker stands, a request is refused, never
-    /// queued.
+    /// ([`Shared::start_pending_job`]); from then on every session's admission is held, or for a
+    /// beside job only while its marker stands. While a job waits, runs or its hold is kept, or
+    /// its marker stands, a request is refused, never queued.
     pub(super) fn submit_job(
         self: &Arc<Self>,
         credential: &Credential,
@@ -183,16 +184,23 @@ impl Shared {
             .meta(id)?
             .ok_or_else(|| anyhow!("run {id} has no meta after its submit"))?;
         self.submitted_notice(inner, &meta, now);
-        // Held from this moment, so no new run is admitted while the job waits to start.
+        // Held from this moment, so no new run is admitted while a strict job waits to start.
         let waits = self.job_waits(inner, id, declared);
+        let form = declared.form();
         self.audit.write(
             "operator-job-accepted",
-            json!({ "id": id.to_string(), "operator_job": job, "waits": waits }),
+            json!({
+                "id": id.to_string(),
+                "operator_job": job,
+                "waits": waits,
+                "form": form.word(),
+            }),
         );
         inner.operator = Some(Active {
             id,
             job: job.to_string(),
             phase: Phase::Pending { waits },
+            form,
         });
         self.changed.notify_all();
         Ok(Reply::Submitted {
@@ -210,11 +218,12 @@ impl Shared {
             id,
             job,
             phase: Phase::Pending { .. },
+            form,
         }) = &inner.operator
         else {
             return;
         };
-        let (id, job) = (*id, job.clone());
+        let (id, job, form) = (*id, job.clone(), form.clone());
         if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
@@ -245,9 +254,11 @@ impl Shared {
                 inner
                     .store
                     .set_state(id, State::Admitting, Change::default(), now)?;
-                inner
-                    .store
-                    .set_state(id, State::Spawning, Change::default(), now)?;
+                let spawning = Change {
+                    beside: matches!(form, Form::Beside(_)),
+                    ..Change::default()
+                };
+                inner.store.set_state(id, State::Spawning, spawning, now)?;
                 Ok(meta)
             });
         let meta = match recorded {
@@ -258,16 +269,19 @@ impl Shared {
                 return;
             }
         };
+        let word = form.word();
         inner.operator = Some(Active {
             id,
             job: job.clone(),
             phase: Phase::Live,
+            form,
         });
         self.audit.write(
             "operator-job-starting",
             json!({
                 "id": id.to_string(),
                 "operator_job": job,
+                "form": word,
                 "cwd": declared.cwd.to_string_lossy(),
                 "argv": declared.argv,
                 "env_keys": declared.env.keys().collect::<Vec<_>>(),
@@ -311,8 +325,8 @@ impl Shared {
     }
 
     /// What the operator job run `id`, which waits to start, still waits on, or `None` when
-    /// nothing: its marker, a run's start in flight, every other run that is live or holds a slot
-    /// claim, and its floor.
+    /// nothing: its marker, then, for a strict job only, a run's start in flight and every other
+    /// run that is live or holds a slot claim, and last its floor.
     fn job_waits(&self, inner: &Inner, id: RunId, declared: &OperatorJob) -> Option<String> {
         let mut waits = Vec::new();
         if let Some(marker) = &declared.marker
@@ -320,6 +334,18 @@ impl Shared {
         {
             waits.push(format!("its marker {} stands", marker.display()));
         }
+        if declared.form() == Form::Strict {
+            self.ordinary_waits(inner, id, &mut waits);
+        }
+        if let Some(floor) = floor_wait(declared) {
+            waits.push(floor);
+        }
+        (!waits.is_empty()).then(|| waits.join("; "))
+    }
+
+    /// Adds to `waits` what keeps a strict job, run `id`, from starting beside ordinary runs: a
+    /// run's start in flight, and every other run that is live or holds a slot claim.
+    fn ordinary_waits(&self, inner: &Inner, id: RunId, waits: &mut Vec<String>) {
         // The service's lock, then the start mark, as the scheduler takes them.
         if self
             .starting
@@ -343,10 +369,6 @@ impl Shared {
             }
             Err(e) => waits.push(format!("the runs cannot be read: {e:#}")),
         }
-        if let Some(floor) = floor_wait(declared) {
-            waits.push(floor);
-        }
-        (!waits.is_empty()).then(|| waits.join("; "))
     }
 
     /// Ends the operator job run `id`, which waits to start, cancelled with `reason`, and lifts its
@@ -493,10 +515,15 @@ impl Shared {
         // A late end, as after a panic on the job's thread, never touches another job's hold.
         let theirs = matches!(&inner.operator, Some(active) if active.id != id);
         if !theirs {
+            let form = match &inner.operator {
+                Some(active) => active.form.clone(),
+                None => self.job_form(job),
+            };
             inner.operator = held.map(|held| Active {
                 id,
                 job: job.to_string(),
                 phase: Phase::Held(held),
+                form,
             });
         }
         let recorded = self.record_job_end(inner, id, state, code, reason, kept.clone());
@@ -524,6 +551,14 @@ impl Shared {
         if *mark == Some(id) {
             *mark = None;
         }
+    }
+
+    /// The form job `job` has, strict when it is not configured.
+    fn job_form(&self, job: &str) -> Form {
+        self.config
+            .operator_jobs
+            .get(job)
+            .map_or(Form::Strict, OperatorJob::form)
     }
 
     /// The marker job `job` declares, if it is configured and declares one.
@@ -652,6 +687,7 @@ impl Shared {
             id,
             job,
             phase: Phase::Held(held),
+            ..
         }) = &inner.operator
         else {
             return;
@@ -676,11 +712,21 @@ impl Shared {
         }
     }
 
-    /// The hold an operator job puts on every session's admission, if one does now.
+    /// The hold an operator job puts on every session's admission, if one does now: a strict job
+    /// from its request until its hold lifts, with [`operator_job::JOB_RUNS`]; a beside job only
+    /// while its marker stands, with [`operator_job::JOB_MARKER_HOLDS`]. The scheduler and the list
+    /// ask this before the slots' hold, so when the marker is also the gate's, this text wins.
     pub(super) fn operator_hold(&self, inner: &mut Inner) -> Option<Hold> {
         self.refresh_operator(inner);
         let active = inner.operator.as_ref()?;
-        Some(Hold::with_detail(operator_job::JOB_RUNS, active.detail()))
+        let reason = match &active.form {
+            Form::Strict => operator_job::JOB_RUNS,
+            Form::Beside(_) => operator_job::JOB_MARKER_HOLDS,
+        };
+        active
+            .form
+            .holds_admission()
+            .then(|| Hold::with_detail(reason, active.detail()))
     }
 }
 
@@ -975,8 +1021,8 @@ impl Shared {
         );
     }
 
-    /// The console's `held` lines for the operator job that holds admission, if one does: its
-    /// hold, and whether a stop or a clear is offered.
+    /// The console's `held` lines for the operator job the service keeps, if one: its hold, its
+    /// form, and whether a stop or a clear is offered.
     pub(super) fn operator_lines(&self, inner: &Inner) -> Vec<String> {
         let Some(active) = &inner.operator else {
             return vec!["operator job: none holds admission".to_string()];
@@ -997,6 +1043,7 @@ impl Shared {
         let (job, detail) = (&active.job, active.detail());
         vec![
             format!("operator job {job} run {id}: {detail}"),
+            format!("  form: {}", active.form.describe()),
             format!("  stop-job: {}", offered(stop)),
             format!("  clear-job: {}", offered(clear)),
             format!("  clear-job attest: {}", offered(attest)),
@@ -1246,8 +1293,16 @@ pub(super) fn pending_job(inner: &Inner) -> Option<RunId> {
     }
 }
 
-/// Whether run `meta` keeps an operator job from starting: it is admitted and its end is not yet
-/// heard, or its record still holds a slot claim, whatever its state.
+/// What the requester of the operator job that waits to start sees of it, by the job's form.
+pub(super) fn pending_waits(inner: &Inner) -> &'static str {
+    inner
+        .operator
+        .as_ref()
+        .map_or(operator_job::JOB_WAITS, |active| active.form.waits())
+}
+
+/// Whether run `meta` keeps a strict operator job from starting: it is admitted and its end is
+/// not yet heard, or its record still holds a slot claim, whatever its state.
 fn run_is_live(inner: &Inner, meta: &Meta) -> bool {
     let claim = meta.lock_open() || (meta.slot.is_some() && meta.lock_released_at.is_none());
     let admitted = matches!(
@@ -1284,8 +1339,11 @@ fn floor_wait(declared: &OperatorJob) -> Option<String> {
 /// The job is the configured one whose folder and argv the run recorded. A slotless run found
 /// spawning or running whose holder is neither a holder nor an operator counts as an operator
 /// job's run too, so an operator taken out of the config keeps the hold of a job it left running.
-/// Every such run is audited. One hold is
-/// kept, the first found; one job runs at a time, so a second is not expected.
+/// The hold is beside only when the run's record says it started beside and the matched job is
+/// beside in the config now, the same config its marker comes from; any other run holds strictly,
+/// so a config changed since the start never releases a run that started strict. Every such run
+/// is audited. One hold is kept, the first found; one job runs at a time, so a second is not
+/// expected.
 pub(super) fn recovered(
     config: &Config,
     store: &mut Store,
@@ -1324,6 +1382,11 @@ pub(super) fn recovered(
             },
             output_open: false,
         };
+        let started_beside = meta.as_ref().is_some_and(|meta| meta.beside);
+        let form = match job {
+            Some((_, declared)) if started_beside => declared.form(),
+            _ => Form::Strict,
+        };
         let lifts = held.lifts(command_runner::group_is_empty);
         let freed = lifts && store.mark_released(left.id, now).is_ok();
         let holds = !freed && kept.is_none();
@@ -1337,6 +1400,7 @@ pub(super) fn recovered(
                 "interrupted": left.interrupted.as_str(),
                 "pgid": left.pgid,
                 "waits_on": held.waits_on(),
+                "form": form.word(),
                 "held": holds,
                 "freed": freed,
             }),
@@ -1346,6 +1410,7 @@ pub(super) fn recovered(
                 id: left.id,
                 job: name,
                 phase: Phase::Held(held),
+                form,
             });
         }
     }

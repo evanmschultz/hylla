@@ -30,6 +30,7 @@ use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
 use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
 use super::measured_slots::{Limits, MeasuredSlots};
+use super::operator_job::Form;
 use super::protocol::{self, exit};
 use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
 use super::store::RunId;
@@ -153,13 +154,24 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
         }
     }
     for (name, job) in &config.operator_jobs {
-        lines.push(format!(
-            "heavy: operator job {name}: requesters {}; takes no slot, waits to start until no \
-             ordinary run is live and its floor, if it declares one, holds, and holds every \
-             session's admission from its request until its hold lifts (its end, its marker gone \
-             and its output closed)",
-            job.requesters.join(", ")
-        ));
+        let requesters = job.requesters.join(", ");
+        lines.push(match job.form() {
+            Form::Strict => format!(
+                "heavy: operator job {name} (strict): requesters {requesters}; takes no slot and \
+                 is not counted in the run limit, waits to start until no ordinary run is live \
+                 and its floor, if it declares one, holds, and holds every session's admission \
+                 from its request until its hold lifts (its end, its marker gone and its output \
+                 closed)"
+            ),
+            Form::Beside(marker) => format!(
+                "heavy: operator job {name} (beside): requesters {requesters}; takes no slot and \
+                 is not counted in the run limit, waits to start only for its marker to go and its \
+                 floor, if it declares one, to hold, never for ordinary runs; ordinary runs go on \
+                 beside it, each judged by the checks above, and wait only while its marker {} \
+                 stands",
+                marker.display()
+            ),
+        });
     }
     if !config.operator_jobs.is_empty() {
         lines.push(

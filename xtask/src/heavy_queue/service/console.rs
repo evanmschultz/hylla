@@ -24,9 +24,10 @@
 //! no cold recovery is described here, because the service cannot itself establish a new
 //! execution boundary.
 //!
-//! An operator job ([`super::operator_job`]) holds admission with no slot, so `held` lists it
-//! first, and two commands reach it, each confirmed by typing the run id again and audited in
-//! three lines. `stop-job <run id>` sends a job this service runs its one SIGTERM.
+//! An operator job ([`crate::heavy_queue::operator_job`]) holds admission with no slot, so
+//! `held` lists it first, with its form, and two commands reach it, each confirmed by typing the
+//! run id again and audited in three lines. `stop-job <run id>` sends a job this service runs its
+//! one SIGTERM.
 //! `clear-job <run id>` lifts a kept hold once its evidence is in. `clear-job <run id> attest`
 //! lifts it on the operator's word, for a hold no evidence can lift: a group never recorded, or
 //! one whose number the kernel gave to new processes. Both clears refuse while this service's

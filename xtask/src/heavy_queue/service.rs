@@ -98,9 +98,10 @@
 //!
 //! An operator job ([`super::operator_job`]) is no queued run: the service starts it itself on a
 //! thread of its own, with no slot, no runner and no submit check, through the same store, outbox
-//! and audit as a run, once no ordinary run is live. While one waits to start, runs, or its marker
-//! still stands, every session's admission is held with one fixed reason, and a second job is
-//! refused, never queued.
+//! and audit as a run. A strict job starts once no ordinary run is live, and while it waits to
+//! start, runs, or its marker still stands, every session's admission is held with one fixed
+//! reason. A beside job starts with ordinary runs live, and holds their admission, with another
+//! fixed reason, only while its marker stands. A second job is refused, never queued.
 //!
 //! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
 //! service with stand-ins and no real job starts.
@@ -124,7 +125,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
-use super::operator_job::{self, Active, JobControl};
+use super::operator_job::{Active, JobControl};
 use super::outbox::{
     ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
 };
@@ -1008,7 +1009,7 @@ struct Inner {
     /// The broken notices files already reported to the audit log.
     broken_seen: HashSet<PathBuf>,
     /// The operator job that waits to start, runs, or whose hold is kept past its end; while it is
-    /// set, every session's admission is held and no other job starts.
+    /// set, no other job starts, and every session's admission is held as its form says.
     operator: Option<Active>,
     /// The operator job run whose thread in this service still owns its end: until its end is
     /// recorded and, for output a process of the job holds open, until that output's bound passes.
@@ -1618,8 +1619,9 @@ impl Shared {
         }))
     }
 
-    /// Whether an operator job or the slots' hold keeps head `id` waiting. A hold check that
-    /// panics stops the scheduler, which holds the head too.
+    /// Whether an operator job or the slots' hold keeps head `id` waiting. The job's hold is asked
+    /// first, so its text is the one shown when both hold. A hold check that panics stops the
+    /// scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
         if let Some(hold) = self.operator_hold(inner) {
             self.set_hold(inner, id, hold);
@@ -2470,7 +2472,7 @@ impl Shared {
                     Some(0) => inner.hold.clone(),
                     Some(ahead) => Some(format!("queued behind {ahead} runs")),
                     None if operator::pending_job(&inner) == Some(id) => {
-                        Some(operator_job::JOB_WAITS.to_string())
+                        Some(operator::pending_waits(&inner).to_string())
                     }
                     None => None,
                 };
@@ -2591,7 +2593,7 @@ impl Shared {
         );
         for row in &mut queued {
             if Some(row.id) == pending {
-                row.reason = Some(operator_job::JOB_WAITS.to_string());
+                row.reason = Some(operator::pending_waits(&inner).to_string());
             }
         }
         // A run whose end went unrecorded and that keeps no claim holds no capacity, so it shows

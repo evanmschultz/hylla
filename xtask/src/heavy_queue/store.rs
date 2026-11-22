@@ -268,6 +268,11 @@ pub struct Meta {
     /// rewritten, so an older record keeps showing only its known fixed texts.
     #[serde(default)]
     pub texts: u32,
+    /// The run is an operator job started beside ordinary runs. A restart holds a leftover job
+    /// beside only with this record, so doubt holds strictly. It is left out when false, so a
+    /// meta of any other run keeps the fields it had.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beside: bool,
 }
 
 impl Meta {
@@ -301,6 +306,7 @@ impl Meta {
             acked: false,
             output_removed_at: None,
             texts: TEXTS,
+            beside: false,
         }
     }
 
@@ -458,6 +464,8 @@ pub struct Change {
     pub held: Option<String>,
     /// See [`Meta::evidence`].
     pub evidence: Option<SlotEvidence>,
+    /// Records the run as started beside: see [`Meta::beside`]. False leaves the record as it is.
+    pub beside: bool,
 }
 
 impl Change {
@@ -472,6 +480,7 @@ impl Change {
             reason,
             held,
             evidence,
+            beside,
         } = self;
         if slot.is_some() {
             meta.slot = slot;
@@ -499,6 +508,9 @@ impl Change {
         }
         if evidence.is_some() {
             meta.evidence = evidence;
+        }
+        if beside {
+            meta.beside = true;
         }
     }
 }

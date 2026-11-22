@@ -40,6 +40,10 @@
 //!   the volume that holds `floor_volume` has less than `floor_gib` GiB free, or its free space
 //!   cannot be read. With neither set, no free space is checked before the start.
 //! - `requesters`: the operators who may start the job.
+//! - `beside`: optional, false unless set. A job with `beside = true` lets ordinary runs go on
+//!   beside it, and holds them only while its marker stands (below). It needs a `marker`: with
+//!   none it would never hold an ordinary run, so the config refuses it. A job that never needs the
+//!   machine alone needs no operator job's hold at all.
 //!
 //! Operator jobs exist only under `run_env = "operator"`. A sealed config refuses both tables by
 //! name.
@@ -55,11 +59,13 @@
 //!
 //! # The wait to start
 //!
-//! A request the service accepts is recorded queued, and from that moment every session's
-//! admission is held. The job starts on a scheduler tick, and only once no ordinary run is live:
-//! none is admitted and not yet ended, none whose end is recorded still holds a slot claim, and no
-//! run's start is in flight. Its marker must be gone and its floor, if it declares one, must
-//! hold. Until then its requester's list and wait show it queued with [`JOB_WAITS`]. A job that
+//! A request the service accepts is recorded queued. For a strict job, from that moment every
+//! session's admission is held. A strict job starts on a scheduler tick, and only once no
+//! ordinary run is live: none is admitted and not yet ended, none whose end is recorded still
+//! holds a slot claim, and no run's start is in flight. Its marker must be gone and its floor, if
+//! it declares one, must hold. Until then its requester's list and wait show it queued with
+//! [`JOB_WAITS`]. A beside job holds no admission while it waits and does not wait for ordinary
+//! runs: only its marker and its floor, and its requester sees [`JOB_WAITS_BESIDE`]. A job that
 //! waits leaves the wait only by its start, by the console's `clear-job`, which cancels it with
 //! [`JOB_CLEARED`], or by the scheduler's stop, which cancels it as it cancels a queued run. A
 //! restart cancels it as a queued run, so its requester asks again. Nothing starts once the
@@ -78,9 +84,27 @@
 //! the gate's marker nor the measured limits hold it, since it is the gate. The service does no
 //! git and never changes the job's folder; it only starts the program there.
 //!
-//! While a job waits to start, runs, or its hold is kept past its end (below), every session's
-//! admission is held with [`JOB_RUNS`]; the audit's `held` line names the job. A request while
-//! the job's marker already stands is refused too, as [`JOB_BUSY`] says.
+//! While a strict job waits to start, runs, or its hold is kept past its end (below), every
+//! session's admission is held with [`JOB_RUNS`]; the audit's `held` line names the job. A
+//! request while the job's marker already stands is refused too, as [`JOB_BUSY`] says.
+//!
+//! # A beside job
+//!
+//! A job with `beside = true` holds ordinary admission only while its marker stands, with
+//! [`JOB_MARKER_HOLDS`], from its request until its hold lifts. Otherwise ordinary runs are
+//! admitted beside it, and the slots' own checks (load, memory, disk, the gate's marker, the run
+//! limit) judge each one as ever; the job's own load is part of what they measure. The job still
+//! takes no slot and is not counted in the run limit. Everything else is as for any job: one at a
+//! time, a second request refused while it waits, runs or keeps its hold, and a kept hold still
+//! needs its evidence or the console's clear before the job can be asked for again; only the
+//! marker of that kept hold holds ordinary runs. When its marker is also the config's
+//! `gate_marker`, both would hold: the operator job's hold is asked first, so
+//! [`JOB_MARKER_HOLDS`] is the text every session sees.
+//!
+//! A beside job's run records at its start that it was started beside. A restart holds a leftover
+//! beside only when that record says so and the configured job its folder and argv match is
+//! beside now; its marker is the one the kept hold watches. Any other leftover holds strictly, so
+//! a config changed between the start and the restart never releases a run that started strict.
 //!
 //! # The end
 //!
@@ -175,16 +199,23 @@ use super::store::RunId;
 /// The one denial of a request for a job that does not exist, by a name outside its requesters,
 /// or with another requester's credential.
 pub const NO_SUCH_JOB: &str = "no such operator job for this requester";
-/// The denial of a request while an operator job waits to start, runs or holds admission, or its
+/// The denial of a request while an operator job waits to start, runs or keeps its hold, or its
 /// marker still stands.
-pub const JOB_BUSY: &str = "an operator job waits, runs or holds admission, or its marker still stands; a second job is \
-     never queued";
-/// What every session's admission is held with while an operator job waits, runs or keeps its
-/// hold.
+pub const JOB_BUSY: &str = "an operator job waits, runs or keeps its hold, or its marker still \
+     stands; a second job is never queued";
+/// What every session's admission is held with while a strict operator job waits, runs or keeps
+/// its hold.
 pub const JOB_RUNS: &str = "an operator job runs";
-/// What a job's requester sees of its job while it waits to start.
+/// What every session's admission is held with while a beside operator job's marker stands. It
+/// names no job, as no answer to a session tells which jobs exist; the audit's `held` line does.
+pub const JOB_MARKER_HOLDS: &str =
+    "an operator job's marker stands; ordinary runs wait until it goes";
+/// What a strict job's requester sees of its job while it waits to start.
 pub const JOB_WAITS: &str =
     "the operator job waits to start; the operator's audit log has the detail";
+/// What a beside job's requester sees of its job while it waits to start.
+pub const JOB_WAITS_BESIDE: &str = "the operator job waits to start, with ordinary runs going on \
+     beside it; the operator's audit log has the detail";
 /// The end reason of a job cancelled at the service's console before it started.
 pub const JOB_CLEARED: &str = "cancelled at the service's console before it started";
 /// The end reason of a job whose program exited and whose marker, if it declares one, is gone.
@@ -242,6 +273,8 @@ pub struct OperatorJob {
     #[serde(default)]
     pub floor_gib: Option<u64>,
     pub requesters: Vec<String>,
+    #[serde(default)]
+    pub beside: bool,
 }
 
 fn default_marker_wait_secs() -> u64 {
@@ -263,6 +296,15 @@ pub struct Prepared {
 }
 
 impl OperatorJob {
+    /// How this job holds ordinary admission. A beside job with no marker, which the config
+    /// refuses, is strict, so doubt holds.
+    pub fn form(&self) -> Form {
+        match (&self.marker, self.beside) {
+            (Some(marker), true) => Form::Beside(marker.clone()),
+            _ => Form::Strict,
+        }
+    }
+
     /// What starts this job for `requester` under `key`, in a service whose own environment is
     /// `service_env`. Only the [`BASE_ENV`] and [`OPERATOR_ENV`] keys are taken from it.
     pub fn prepare(
@@ -408,6 +450,13 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
         if let Some(marker) = &job.marker {
             check_path(&format!("{table}.marker"), marker)?;
         }
+        if job.beside && job.marker.is_none() {
+            return Err(format!(
+                "has `{table}.beside` with no `{table}.marker`: a beside job holds ordinary runs \
+                 only while its marker stands, so with none it would never hold them; name the \
+                 marker the job writes while it needs the machine alone, or leave out `beside`"
+            ));
+        }
         if job.marker_wait_secs > MARKER_WAIT_MAX_SECS {
             return Err(format!(
                 "has `{table}.marker_wait_secs` {}, over the {MARKER_WAIT_MAX_SECS} allowed",
@@ -472,6 +521,66 @@ pub struct Active {
     pub id: RunId,
     pub job: String,
     pub phase: Phase,
+    /// How the job holds ordinary admission.
+    pub form: Form,
+}
+
+/// How an operator job holds ordinary admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Form {
+    /// Every ordinary run waits from the job's request until its hold lifts, and the job starts
+    /// only once no ordinary run is live.
+    Strict,
+    /// Ordinary runs go on beside the job and wait only while this marker stands.
+    Beside(PathBuf),
+}
+
+impl Form {
+    /// The word the audit and the console name this form by.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Beside(_) => "beside",
+        }
+    }
+
+    /// What the job's requester sees while it waits to start.
+    pub fn waits(&self) -> &'static str {
+        match self {
+            Self::Strict => JOB_WAITS,
+            Self::Beside(_) => JOB_WAITS_BESIDE,
+        }
+    }
+
+    /// Whether the job holds ordinary admission now, while the service keeps it.
+    pub fn holds_admission(&self) -> bool {
+        match self {
+            Self::Strict => true,
+            Self::Beside(marker) => marker_stands(marker),
+        }
+    }
+
+    /// The form in words, for the console.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Strict => {
+                "strict: every ordinary run waits while the job waits, runs or keeps its hold"
+                    .to_string()
+            }
+            Self::Beside(marker) => {
+                let now = if marker_stands(marker) {
+                    "it stands now"
+                } else {
+                    "it is absent now"
+                };
+                format!(
+                    "beside: ordinary runs go on beside it and wait only while its marker {} \
+                     stands; {now}",
+                    marker.display()
+                )
+            }
+        }
+    }
 }
 
 /// What an operator job's hold on admission waits on.
@@ -561,7 +670,7 @@ impl Active {
     /// What only the operator's audit keeps of this job's hold.
     pub fn detail(&self) -> String {
         let (job, id) = (&self.job, self.id);
-        match &self.phase {
+        let detail = match &self.phase {
             Phase::Pending { waits: None } => {
                 format!("operator job {job} (run {id}) waits to start")
             }
@@ -569,9 +678,22 @@ impl Active {
                 format!("operator job {job} (run {id}) waits to start: {waits}")
             }
             Phase::Live => format!("operator job {job} (run {id}) runs"),
-            Phase::Held(held) => format!(
-                "operator job {job} (run {id}) holds admission until {}",
-                held.waits_on()
+            Phase::Held(held) => match &self.form {
+                Form::Strict => format!(
+                    "operator job {job} (run {id}) holds admission until {}",
+                    held.waits_on()
+                ),
+                Form::Beside(_) => format!(
+                    "operator job {job} (run {id}) keeps its hold until {}",
+                    held.waits_on()
+                ),
+            },
+        };
+        match &self.form {
+            Form::Strict => detail,
+            Form::Beside(marker) => format!(
+                "{detail}; beside: ordinary runs wait only while its marker {} stands",
+                marker.display()
             ),
         }
     }
@@ -1108,6 +1230,35 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(config.assignment("orch"), Some(&config.operators["orch"]));
         assert_eq!(config.assignment("ada"), Some(&config.notices["ada"]));
         assert_eq!(config.assignment("nobody"), None);
+    }
+
+    #[test]
+    fn beside_with_no_marker_is_refused() {
+        // The leading newline keeps the top-level `gate_marker` line out of the replacement.
+        let job_marker = "\nmarker = \"/Volumes/HyllaGate/gate-e2e-running\"";
+        let text = with(job_marker, "\nbeside = true");
+        let err = Config::parse(&text).unwrap_err();
+        assert!(
+            err.contains("operator_jobs.gate.beside") && err.contains("never hold"),
+            "{err}"
+        );
+        let text = with(job_marker, "\nbeside = false");
+        let config = Config::parse(&text);
+        assert!(config.is_ok(), "a strict job needs no marker: {config:?}");
+    }
+
+    #[test]
+    fn beside_false_and_beside_absent_are_the_same_strict_job() {
+        let absent = Config::parse(&operator_text()).unwrap();
+        let line = "requesters = [\"orch\"]\nbeside = false";
+        let off = Config::parse(&with(r#"requesters = ["orch"]"#, line)).unwrap();
+        assert_eq!(off.operator_jobs["gate"], absent.operator_jobs["gate"]);
+        assert!(!absent.operator_jobs["gate"].beside);
+        assert_eq!(absent.operator_jobs["gate"].form(), Form::Strict);
+        let line = "requesters = [\"orch\"]\nbeside = true";
+        let on = Config::parse(&with(r#"requesters = ["orch"]"#, line)).unwrap();
+        let marker = PathBuf::from("/Volumes/HyllaGate/gate-e2e-running");
+        assert_eq!(on.operator_jobs["gate"].form(), Form::Beside(marker));
     }
 
     #[test]

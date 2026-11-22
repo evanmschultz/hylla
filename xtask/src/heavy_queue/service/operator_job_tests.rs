@@ -15,6 +15,10 @@
 //! ordinary run is live or an ended one keeps its slot claim, or while its floor does not hold; it
 //! shows queued with its fixed text in list and wait, refuses a second request, and is cancelled
 //! by `clear-job`, by the scheduler's stop and by a restart; nothing starts once a stop has begun.
+//! A beside job starts while an ordinary run is live and lets ordinary runs go on beside it; only
+//! its standing marker holds them, while it runs, after its end and after a restart, and a hold it
+//! keeps for another reason still refuses its next request. No request can make a job beside, and
+//! a job started strict holds strictly after a restart whose config made it beside.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -24,9 +28,9 @@ use super::reconcile_tests::console;
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::operator_job::{
-    ENDED_BY_EXIT_AND_MARKER, JOB_BUSY, JOB_CLEARED, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITS,
-    MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase, STOPPED_AT_CONSOLE,
-    STOPPED_AT_MAX_SECS, Spawned,
+    ENDED_BY_EXIT_AND_MARKER, Form, JOB_BUSY, JOB_CLEARED, JOB_MARKER_HOLDS, JOB_NOT_STARTED,
+    JOB_RUNS, JOB_WAITS, JOB_WAITS_BESIDE, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob,
+    Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, Spawned,
 };
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -129,6 +133,7 @@ fn harness_job(
             floor_volume: None,
             floor_gib: None,
             requesters: vec![ORCH.into()],
+            beside: false,
         };
         edit(root, &mut job);
         config.operator_jobs.insert(JOB.into(), job);
@@ -1128,4 +1133,228 @@ fn nothing_starts_once_a_stop_has_begun() {
     assert_eq!(meta(&h, job).state, State::Queued);
     assert_eq!(starts(&root(&h)), 0);
     assert!(audit_lines(&h, "operator-job-starting").is_empty());
+}
+
+/// A service whose one operator job is a beside job that runs `argv`, with its marker, as `edit`
+/// changes it further.
+fn beside(argv: impl FnOnce(&Path) -> Vec<String>, edit: impl FnOnce(&mut OperatorJob)) -> Harness {
+    harness_job(argv, true, |_, job| {
+        job.beside = true;
+        edit(job);
+    })
+}
+
+/// The job's marker, which the beside tests make and remove by hand.
+fn marker(h: &Harness) -> PathBuf {
+    root(h).join("job-marker")
+}
+
+/// Whether `who`'s list shows the beside job's marker hold.
+fn held_by_the_marker(h: &Harness, who: &str) -> bool {
+    h.list_as(who).hold.as_deref() == Some(JOB_MARKER_HOLDS)
+}
+
+#[test]
+fn no_request_can_make_a_job_beside() {
+    let line = format!("{SUBMIT_JOB},\"beside\":true}}");
+    assert!(protocol::parse::<Op>(&line).is_err(), "{line}");
+}
+
+#[test]
+fn a_beside_job_starts_while_an_ordinary_run_is_live() {
+    let h = beside(exits_3, |_| {});
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    let job = accepted(&h, "k1");
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    assert_eq!(starts(&root(&h)), 1);
+    assert!(!meta(&h, run).state.is_finished(), "the run still runs");
+    let lines = audit_lines(&h, "operator-job-accepted");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["form"], "beside");
+    assert!(lines[0]["waits"].is_null(), "{lines:?}");
+    let starting = audit_lines(&h, "operator-job-starting");
+    assert_eq!(starting.len(), 1, "{starting:?}");
+    assert_eq!(starting[0]["form"], "beside");
+    h.runner.finish(run);
+    assert!(matches!(
+        h.wait("ada", run),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_beside_job_that_waits_shows_its_own_text_and_holds_no_ordinary_run() {
+    let h = harness_job(exits_3, true, |root, job| {
+        job.beside = true;
+        job.floor_volume = Some(root.to_path_buf());
+        job.floor_gib = Some(u64::MAX);
+    });
+    let job = accepted(&h, "k1");
+    assert!(job_waits(&h));
+    let view = h.list_as(ORCH);
+    let rows: Vec<(RunId, Option<&str>)> = view
+        .queued
+        .iter()
+        .map(|row| (row.id, row.reason.as_deref()))
+        .collect();
+    assert_eq!(rows, [(job, Some(JOB_WAITS_BESIDE))], "{view:?}");
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(job_waits(&h));
+    h.runner.finish(run);
+    let out = console(&h, &format!("clear-job {job}\n{job}\n"));
+    assert!(out.contains("cancelled, and the hold lifted"), "{out}");
+    assert_eq!(starts(&root(&h)), 0);
+}
+
+#[test]
+fn while_a_beside_job_runs_with_no_marker_an_ordinary_run_is_admitted() {
+    let h = beside(gated, |_| {});
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    until("the job's start record", || meta(&h, job).pgid.is_some());
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert_eq!(meta(&h, job).state, State::Running);
+    assert!(job_holds(&h));
+    let out = console(&h, "held\n");
+    assert!(out.contains("operator job gate run"), "{out}");
+    assert!(out.contains("form: beside"), "{out}");
+    assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_beside_jobs_marker_holds_ordinary_runs_only_while_it_stands() {
+    let h = beside(gated, |_| {});
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    fs::write(marker(&h), "").unwrap();
+    let run = h.submit("ada", "k1");
+    until("the marker's hold", || held_by_the_marker(&h, "ada"));
+    assert!(h.runner.starts().is_empty());
+    let held: Vec<Value> = audit_lines(&h, "held")
+        .into_iter()
+        .filter(|line| line["reason"] == JOB_MARKER_HOLDS)
+        .collect();
+    assert!(!held.is_empty(), "no held line");
+    let detail = held[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("operator job gate") && detail.contains("beside"),
+        "{detail}"
+    );
+    fs::remove_file(marker(&h)).unwrap();
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert!(!meta(&h, job).state.is_finished(), "the job still runs");
+    assert_eq!(starts(&root(&h)), 1);
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End { code: Some(3), .. }
+    ));
+    h.runner.finish(run);
+}
+
+#[test]
+fn after_a_beside_job_ends_its_standing_marker_holds_ordinary_runs() {
+    let h = beside(leaves_its_marker, |_| {});
+    let (job, _) = start(&h, "k1");
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, MARKER_STANDS),
+        other => panic!("the job's end: {other:?}"),
+    }
+    let run = h.submit("ada", "k1");
+    until("the marker's hold", || held_by_the_marker(&h, "ada"));
+    assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
+    assert!(h.runner.starts().is_empty());
+    fs::remove_file(marker(&h)).unwrap();
+    assert_eq!(h.wait_starts(1), vec![run]);
+    until("the hold's lift", || !job_holds(&h));
+    h.runner.finish(run);
+}
+
+#[test]
+fn output_held_open_after_a_beside_job_ends_refuses_its_next_request_and_holds_no_run() {
+    // A bound past the moment `go` comes, so the output closes within it.
+    let h = beside(leaves_its_output_open, |job| job.marker_wait_secs = 10);
+    let (job, _) = start(&h, "k1");
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, OUTPUT_OPEN),
+        other => panic!("the job's end: {other:?}"),
+    }
+    assert!(job_holds(&h));
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
+    let out = console(&h, "held\n");
+    assert!(out.contains("its output closes"), "{out}");
+    assert!(out.contains("form: beside"), "{out}");
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    h.runner.finish(run);
+}
+
+#[test]
+fn after_a_restart_a_live_beside_job_holds_ordinary_runs_only_while_its_marker_stands() {
+    let mut h = beside(gated, |_| {});
+    let job = restarted_while_it_runs(&mut h);
+    assert!(meta(&h, job).beside, "the start records the form");
+    assert_eq!(active(&h).unwrap().form, Form::Beside(marker(&h)));
+    let leftover = audit_lines(&h, "operator-job-leftover");
+    assert_eq!(leftover.len(), 1, "{leftover:?}");
+    assert_eq!(leftover[0]["form"], "beside");
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    fs::write(marker(&h), "").unwrap();
+    let second = h.submit("bo", "k1");
+    until("the marker's hold", || held_by_the_marker(&h, "bo"));
+    assert_eq!(h.runner.starts(), vec![run]);
+    fs::remove_file(marker(&h)).unwrap();
+    assert_eq!(h.wait_starts(2), vec![run, second]);
+    assert!(job_holds(&h), "the job's group still lives");
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+    h.runner.finish(second);
+}
+
+#[test]
+fn a_job_started_strict_holds_strictly_after_a_restart_whose_config_made_it_beside() {
+    let mut h = harness(gated, true);
+    let (job, _) = start(&h, "k1");
+    until("the job's start", || starts(&root(&h)) == 1);
+    until("the job's start record", || meta(&h, job).pgid.is_some());
+    assert!(!meta(&h, job).beside);
+    h.config.operator_jobs.get_mut(JOB).unwrap().beside = true;
+    h.restart();
+    until("the job's hold", || job_holds(&h));
+    assert_eq!(active(&h).unwrap().form, Form::Strict);
+    let leftover = audit_lines(&h, "operator-job-leftover");
+    assert_eq!(leftover.len(), 1, "{leftover:?}");
+    assert_eq!(leftover[0]["form"], "strict");
+    let run = h.submit("ada", "k1");
+    until("the strict hold", || held_by_the_job(&h));
+    assert!(h.runner.starts().is_empty());
+    fs::write(root(&h).join("go"), "").unwrap();
+    assert_eq!(h.wait_starts(1), vec![run]);
+    h.runner.finish(run);
 }
