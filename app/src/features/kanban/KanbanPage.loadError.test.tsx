@@ -145,9 +145,7 @@ describe("KanbanPage on a phone the computer removed", () => {
     }
   });
 
-  // A shown card takes the page edge to edge, so the saved line above it
-  // keeps the board's own side room rather than sitting on the screen's edge.
-  it("with a card open over a saved board, the saved line keeps the board's side room", async () => {
+  it("opening a saved card moves its saved status into the scrolling card body", async () => {
     unreachable();
     keepBoardCopiesIn({
       load: async () => ({
@@ -162,16 +160,14 @@ describe("KanbanPage on a phone the computer removed", () => {
         setLinkRemoved(true);
       });
       render(<KanbanPage />);
-      const onBoard = await screen.findByTestId("kanban-stale");
-      expect(onBoard.className).not.toMatch(/\bpx-4\b/);
+      const savedText = (await screen.findByTestId("kanban-stale")).textContent;
       fireEvent.click(
         await screen.findByRole("button", { name: /^Open Release name/ }),
       );
-      await screen.findByTestId("kanban-card-body");
-      const overCard = screen.getByTestId("kanban-stale");
-      expect(overCard.className.split(/\s+/)).toEqual(
-        expect.arrayContaining(["px-4", "@min-[48rem]:px-6"]),
-      );
+      const body = await screen.findByTestId("kanban-card-body");
+      const saved = screen.getByTestId("kanban-stale");
+      expect(body.contains(saved)).toBe(true);
+      expect(saved.textContent).toBe(savedText);
     } finally {
       keepBoardCopiesIn(null);
     }

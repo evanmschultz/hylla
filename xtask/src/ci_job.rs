@@ -100,9 +100,9 @@ const CARGO_DENY: Tool = Tool {
 /// with one judges something other than CI does.
 const CARGO_SHEAR: Tool = Tool {
     what: "cargo-shear",
-    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
-    hint: "install cargo-shear 1.14.0: \
-           cargo install --locked cargo-shear --version =1.14.0",
+    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.1"),
+    hint: "install cargo-shear 1.14.1: \
+           cargo install --locked cargo-shear --version =1.14.1",
 };
 
 /// The retained guard suites need one interpreter version for reproducible local checks.

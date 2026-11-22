@@ -981,6 +981,22 @@ export default function KanbanPage({
     ) : null;
   // Which columns are hidden is said in the Columns list itself, so the
   // button carries no count that would widen the header past one line.
+  const savedStatus =
+    stale && board !== null ? (
+      <p
+        role="status"
+        data-testid="kanban-stale"
+        className="text-small text-muted-foreground"
+      >
+        {removed
+          ? `Saved ${savedLabel(savedAt)}.`
+          : boardError === null && !linkDown
+            ? "Updating from your computer…"
+            : linkDown
+              ? `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`
+              : `Saved ${savedLabel(savedAt)}. The board could not be read from your computer, so this may be out of date.`}
+      </p>
+    ) : null;
   const columnsButton =
     board !== null && !away ? (
       <Button
@@ -1222,21 +1238,7 @@ export default function KanbanPage({
         {/* A board saved on this device, or kept while the link is lost or a
           read fails, is said to be the saved one until it matches the
           computer's again. */}
-        {stale && board !== null && (
-          <p
-            role="status"
-            data-testid="kanban-stale"
-            className={`text-small text-muted-foreground ${cardShown ? CARD_LINE_ROOM : ""}`}
-          >
-            {removed
-              ? `Saved ${savedLabel(savedAt)}.`
-              : boardError === null && !linkDown
-                ? "Updating from your computer…"
-                : linkDown
-                  ? `Saved ${savedLabel(savedAt)}. Not connected to your computer, so this may be out of date.`
-                  : `Saved ${savedLabel(savedAt)}. The board could not be read from your computer, so this may be out of date.`}
-          </p>
-        )}
+        {!cardShown && savedStatus}
         {/* The owner's keeping could not be honoured: said, so a board missing
           when away later is never a surprise. */}
         {keepProblem !== null && (
@@ -1504,6 +1506,7 @@ export default function KanbanPage({
           reads={reads}
           misses={misses}
           boardError={boardError}
+          savedStatus={savedStatus}
           loadFailed={boardDown}
           feedFailed={feedDown}
           writesOff={writesOff}
