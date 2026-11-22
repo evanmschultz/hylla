@@ -102,6 +102,9 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
             config.floor_gib,
             config.gate_marker.display()
         ),
+        "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
+         more runs can start than the limit above"
+            .into(),
         "heavy: LIMIT: holders are bound by this config alone; no board row is read".into(),
         "heavy: LIMIT: a secret file names its holder to any process of this user; no process \
          tree is checked"
@@ -110,12 +113,24 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
          this keeps honest sessions in order"
             .into(),
     ];
-    lines.push(match config.run_env {
-        RunEnv::Sealed => "heavy: runs are sealed: no repository job qualifies yet".into(),
-        RunEnv::Operator => "heavy: LIMIT: runs are NOT sealed (run_env = \"operator\"): each \
-                             uses the operator's home, Cargo home and network"
-            .into(),
-    });
+    match config.run_env {
+        RunEnv::Sealed => {
+            lines.push("heavy: runs are sealed: no repository job qualifies yet".into());
+        }
+        RunEnv::Operator => {
+            lines.push(
+                "heavy: LIMIT: runs are NOT sealed (run_env = \"operator\"): each uses the \
+                 operator's home, Cargo home and network"
+                    .into(),
+            );
+            lines.push(format!(
+                "heavy: LIMIT: only the path {} is fixed, not the code behind it: this user \
+                 can write that file, and rustup picks the toolchain from settings this \
+                 service does not read",
+                config.cargo.display()
+            ));
+        }
+    }
     for holder in config.holders.keys() {
         if let Some(path) = issuer.credential_path(holder) {
             lines.push(format!(
