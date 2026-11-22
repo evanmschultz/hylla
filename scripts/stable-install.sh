@@ -1000,6 +1000,57 @@ compatible_sources() {
   git -C "$INSTALL_SCRIPTS/.." diff --quiet --no-ext-diff --ignore-submodules=none "$a" "$b" -- . ':(exclude)docs/**' ':(exclude)AGENTS.md' ':(exclude)CLAUDE.md' ':(exclude)app/src/**/*.css'
 }
 
+# A private, fixed-name journal points only to directories derived from this install's UUID.
+# An old component exists in its staging directory iff its atomic move completed.
+transaction_paths() {
+  TX_APP="${APP%/*}/.hylla-update-$INSTALL_ID"
+  TX_CLI="${CLI%/*}/.hylla-cli-update-$INSTALL_ID"
+  TX_RECORD="$BACKUPS_REAL/.hylla-update-$INSTALL_ID"
+  JOURNAL="$BACKUPS_REAL/.install-pending"
+}
+
+restore_component() {
+  local dir=$1 live=$2
+  test ! -L "$dir" && test -d "$dir" || return 1
+  if present "$dir/old"; then
+    if present "$live"; then
+      ! present "$dir/rejected" && mv -- "$live" "$dir/rejected" || return 1
+    fi
+    mv -- "$dir/old" "$live" || return 1
+  fi
+}
+
+recover_transaction() {
+  local record id mode had extra
+  test -f "$JOURNAL" && ! test -L "$JOURNAL" || return 1
+  record=$(<"$JOURNAL") || return 1
+  read -r id mode had extra <<< "$record"
+  [[ $id =~ $ID_RE ]] && [[ $mode =~ ^(both|cli|app)$ ]] && [[ $had =~ ^[01]$ ]] && test "$record" = "$id $mode $had" || return 1
+  INSTALL_ID=$id; transaction_paths
+  if test "$mode" != cli; then
+    app_runs && return 1
+    restore_component "$TX_APP" "$APP" || return 1
+  fi
+  if test "$mode" != app; then restore_component "$TX_CLI" "$CLI" || return 1; fi
+  restore_component "$TX_RECORD" "$BACKUPS_REAL/installed-release.json" || return 1
+  if test "$had" = 0 && ! present "$TX_RECORD/new" && present "$BACKUPS_REAL/installed-release.json"; then
+    mv -- "$BACKUPS_REAL/installed-release.json" "$TX_RECORD/rejected" || return 1
+  fi
+  rm -- "$JOURNAL" || return 1
+  discard_transaction_dirs
+}
+
+discard_transaction_dirs() {
+  # Private directories were created exclusively before the pending record was published.
+  rm -rf -- "$TX_RECORD" "$TX_APP" "$TX_CLI"
+}
+
+publish_component() {
+  local dir=$1 live=$2
+  if present "$live"; then mv -- "$live" "$dir/old" || return 1; fi
+  mv -- "$dir/new" "$live"
+}
+
 install_main() {
   local swap_ok=0 plan=both cli_change=1 mac_change=1
   local incoming src ios cli_hash mac_hash bundle_hash old_cli_src old_mac_src installed old_receipt='' prior verified
@@ -1023,6 +1074,15 @@ install_main() {
     say "ABORT: $WHY; nothing done"
     echo "$WHY" >&2
     exit 7
+  fi
+  JOURNAL="$BACKUPS_REAL/.install-pending"
+  if present "$JOURNAL"; then
+    lock_take || exit 7
+    local recovery_mode
+    read -r _ recovery_mode _ < "$JOURNAL" || exit 6
+    recover_transaction || { say 'Recovery incomplete; old files and pending record retained'; exit 6; }
+    if test "$recovery_mode" != cli; then open -g "$APP" || exit 8; fi
+    say 'Previous release recovered; retry this install separately'; exit 6
   fi
   INSTALL_ID="$(uuidgen 2>/dev/null)"
   if ! [[ $INSTALL_ID =~ $ID_RE ]]; then say "ABORT: cannot make an install id; nothing done"; exit 2; fi
@@ -1180,41 +1240,28 @@ install_main() {
     reopen
     exit 5
   fi
-  cp -p "$CLI" "$PREV/hylla" || { say "ABORT: cannot keep old program"; reopen; exit 5; }
-  if test "$plan" = cli; then
-    ditto "$APP" "$PREV/Hylla.app" || { say 'Cannot preserve rollback app'; exit 5; }
-  else
-    mv "$APP" "$PREV/Hylla.app" || { say "ABORT: cannot move old app"; reopen; exit 5; }
-  fi
-  if test "$plan" != cli && ! ditto "$NEW_APP" "$APP"; then
-    say "SWAP FAILED copying the new app; putting the old one back"
-    rm -rf "$APP"
-    mv "$PREV/Hylla.app" "$APP" || say "RESTORE FAILED: the old app is in $PREV/Hylla.app; move it back by hand"
-    reopen
-    exit 6
-  fi
-  local stage
-  if test "$plan" = app || { stage=$(mktemp "${CLI}.new.XXXXXXXX") && cp -p "$NEW_CLI" "$stage" && mv -f "$stage" "$CLI"; }; then
-    say "selected parts swapped: $plan"
-    # The swap passed: the new app and the new program are both in place.
-    if publish_complete "$PREV" "$INSTALL_ID"; then
-      swap_ok=1
-    else
-      say "cannot mark $PREV complete; no clean-up this time"
-    fi
-  else
-    test -z "${stage:-}" || rm -f -- "$stage"
-    if test "$plan" != cli; then
-      mv "$APP" "$PREV/failed-new.app" && mv "$PREV/Hylla.app" "$APP" || { say 'RESTORE FAILED: inspect rollback pair'; exit 6; }
-    fi
-    say 'Program swap failed'; reopen; exit 6
-  fi
-  verified=$(release_receipt "$src" "$CLI" "$APP" "$ios" | receipt_parts /dev/stdin) && test "$verified" = "$incoming" || { say 'Installed bytes failed verification; rollback retained'; exit 6; }
+  cp -p "$CLI" "$PREV/hylla" && ditto "$APP" "$PREV/Hylla.app" || { reopen; exit 5; }
+  local had=0 stage_app=$APP stage_cli=$CLI
+  if present "$installed"; then cp -p "$installed" "$PREV/installed-release.json" || { reopen; exit 5; }; had=1; fi
+  transaction_paths
+  mkdir -m 700 -- "$TX_RECORD" "$TX_APP" "$TX_CLI" || { reopen; exit 5; }
+  if test "$plan" != cli; then stage_app="$TX_APP/new"; ditto "$NEW_APP" "$stage_app" || { discard_transaction_dirs; reopen; exit 5; }; fi
+  if test "$plan" != app; then stage_cli="$TX_CLI/new"; cp -p "$NEW_CLI" "$stage_cli" || { discard_transaction_dirs; reopen; exit 5; }; fi
+  verify_incoming "$4" "$stage_cli" "$stage_app" && test "$(receipt_parts "$4")" = "$incoming" || { discard_transaction_dirs; reopen; exit 5; }
   test "$plan" = app || old_cli_src=$src
   test "$plan" = cli || old_mac_src=$src
-  stage=$(mktemp "$BACKUPS_REAL/.installed-release.XXXXXXXX") || exit 6
-  if ! printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$stage" || ! mv -f -- "$stage" "$installed"; then
-    rm -f -- "$stage"; say 'Failed to publish installed receipt'; exit 6
+  printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$TX_RECORD/new" || { discard_transaction_dirs; reopen; exit 5; }
+  printf '%s %s %s\n' "$INSTALL_ID" "$plan" "$had" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { discard_transaction_dirs; reopen; exit 5; }
+  if { test "$plan" = cli || publish_component "$TX_APP" "$APP"; } &&
+     { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
+     verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
+     publish_complete "$PREV" "$INSTALL_ID" && rm -- "$JOURNAL"; then
+    swap_ok=1
+    discard_transaction_dirs
+  else
+    say 'Publication incomplete; restoring the prior release'
+    recover_transaction && reopen
+    exit 6
   fi
   reopen
   sleep 5

@@ -899,7 +899,7 @@ t_g_cleanup_only_after_swap_pass() (
   # shellcheck disable=SC2016
   published="$(grep -nF 'publish_complete "$PREV" "$INSTALL_ID"' "$SCRIPT" | cut -d: -f1)"
   # Locate the actual replacement, not a human-readable log message.
-  swapped="$(grep -nF 'mv -f "$stage" "$CLI"' "$SCRIPT" | cut -d: -f1)"
+  swapped="$(grep -nF 'publish_component "$TX_CLI" "$CLI"' "$SCRIPT" | cut -d: -f1)"
   test "$pass" -lt "$call" && test "$call" -lt "$done_line" || fail "the call is not inside the SWAP PASS branch"
   test "$swapped" -lt "$published" && test "$published" -lt "$ok_line" || fail "swap_ok is set before the swap passed"
   test "$ok_line" -lt "$pass" || fail "swap_ok is set after SWAP PASS"
@@ -1852,6 +1852,29 @@ with socket.socket(socket.AF_UNIX) as server:
   date() { if test "${2:-}" = '+%Y%m%dT%H%M%SZ'; then printf '%s\n' "$S2"; else command date "$@"; fi; }
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || fail 'resource-only install'
   test "$(stat -f %i "$CLI")" = "$cli_inode" && test "$(<"$APP/Contents/Resources/update")" = 'resource only' || fail 'resource-only result'
+)
+
+# Materialize each possible interruption between renames, including the receipt publication.
+t_recover_every_publication_boundary() (
+  setup
+  local step i n live dir
+  app_runs() { return 1; }
+  for step in 0 1 2 3 4 5 6; do
+    local root="$CASE/crash-$step"; mkdir -p "$root/app" "$root/cli" "$root/backup" || fail mkdir
+    APP="$root/app/Hylla.app"; CLI="$root/cli/hylla"; BACKUPS_REAL="$root/backup"; INSTALL_ID=$ID1
+    transaction_paths; mkdir "$TX_APP" "$TX_CLI" "$TX_RECORD" || fail staging
+    printf '%s both 1\n' "$INSTALL_ID" > "$JOURNAL"
+    i=0
+    for n in app cli receipt; do
+      case $n in app) live=$APP; dir=$TX_APP;; cli) live=$CLI; dir=$TX_CLI;; receipt) live=$BACKUPS_REAL/installed-release.json; dir=$TX_RECORD;; esac
+      printf 'old-%s' "$n" > "$live"; printf 'new-%s' "$n" > "$dir/new"
+      i=$((i+1)); if (( step >= i )); then mv "$live" "$dir/old" || fail move; fi
+      i=$((i+1)); if (( step >= i )); then mv "$dir/new" "$live" || fail publish; fi
+    done
+    recover_transaction || fail "recovery at boundary $step"
+    test "$(<"$APP")" = old-app && test "$(<"$CLI")" = old-cli && test "$(<"$BACKUPS_REAL/installed-release.json")" = old-receipt || fail "mixed state at $step"
+    want_gone "$JOURNAL"
+  done
 )
 
 FAILS=0
