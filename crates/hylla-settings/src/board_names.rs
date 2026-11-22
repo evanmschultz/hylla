@@ -288,6 +288,20 @@ fn row_in(tx: &Transaction, key: &str) -> Result<Option<Json>, SettingsError> {
         .transpose()
 }
 
+/// The board's names as the stored aliases row says them, read in `tx`; no alias when the row
+/// is absent. It knows no identity: what a spelling means needs only the aliases.
+///
+/// # Errors
+/// [`SettingsError::CorruptRow`] as [`SettingsDb::board_aliases`] refuses the row; driver
+/// failures.
+pub(crate) fn alias_names_in(tx: &Transaction) -> Result<BoardNames, SettingsError> {
+    let aliases = row_in(tx, BOARD_ALIASES_KEY)?
+        .map(parsed_aliases)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(BoardNames::new(aliases, Vec::new()))
+}
+
 /// The names of every bound identity, read in `tx`.
 fn identity_names_in(tx: &Transaction) -> Result<Vec<String>, SettingsError> {
     tx.query(
@@ -1239,6 +1253,9 @@ mod tests {
         let (db, type_id) = crate::board_claim::testing::store_with_type().await;
         let sessions = tempfile::tempdir().expect("sessions");
         let dir = sessions.path();
+        // Saved first: a record save reads the aliases, and refuses a row it cannot read.
+        let record =
+            crate::board_claim::testing::held_by_record(&db, &type_id, "aaaaaa", "y").await;
         let corrupt = serde_json::json!({"aliases": 42});
         db.setting_set(BOARD_ALIASES_KEY, &corrupt)
             .await
@@ -1252,8 +1269,6 @@ mod tests {
         let row = db.setting_get(BOARD_ALIASES_KEY).await.expect("read");
         assert_eq!(row.map(|e| e.value), Some(corrupt.clone()));
         drop(serve);
-        let record =
-            crate::board_claim::testing::held_by_record(&db, &type_id, "aaaaaa", "y").await;
         match db.board_aliases_set(dir, &fine).await {
             Err(SettingsError::BoardNameHeld { name, .. }) => assert_eq!(name, "y"),
             other => panic!("expected BoardNameHeld for y, got {other:?}"),
