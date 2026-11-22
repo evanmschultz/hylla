@@ -22,9 +22,9 @@
 //! The holder line names the wrapper (this process) and its start time, and, once it started, the
 //! program with its start time and process group ([`HolderLine`]). The program runs in a process
 //! group of its own. So a wrapper that is stopped, by a kill or a closed terminal, leaves the
-//! program running, and the slot stays held until the program's work ends. When this wrapper's
-//! group has the terminal, the program's group takes it for the run, so keyboard input and Ctrl-C
-//! reach the program and terminal settings do not stop it; the wrapper takes it back after.
+//! program running, and the slot stays held until the program's work ends. The program's stdin
+//! is empty: a background group that reads the terminal is stopped, and its wrapper would wait
+//! for ever.
 //!
 //! Before a run reports a slot held, it judges the hold. The work is proven ended only
 //! when the wrapper is gone or its pid has another start time, the program's process group has no
@@ -51,7 +51,7 @@ use std::fs;
 use std::hash::BuildHasher;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -124,13 +124,13 @@ setting on this machine, which the printed lock paths show; the tool cannot dete
   --status         print whether each slot is held and by whom; exits 0 and changes nothing
 
 Without --wait, two held slots refuse the run with exit code 75 and print each holder. The
-program inherits stdin, stdout, stderr and the environment. The exit code is the program's
-own; a program killed by a signal gives 128 plus the signal number.
+program inherits stdout, stderr and the environment. Its stdin is empty: a program under
+heavy-run cannot read the terminal or a pipe. The exit code is the program's own; a program
+killed by a signal gives 128 plus the signal number.
 
-The program runs in a process group of its own. When this wrapper has the terminal, the
-program's group takes it for the run, so keyboard input and Ctrl-C reach the program; the
-wrapper takes it back when the program ends. If this wrapper is stopped (a kill, a closed
-terminal), the program goes on and its slot stays held until it ends; --status shows it.
+The program runs in a process group of its own, so Ctrl-C at a terminal stops this wrapper
+and not the program. If this wrapper is stopped (Ctrl-C, a kill, a closed terminal), the
+program goes on and its slot stays held until it ends; --status shows it.
 
 The slot this run took is released when the program ends, fails or cannot start, and only
 while its holder still reads the line this run wrote. Otherwise nothing is removed and a
@@ -196,8 +196,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             let mut sleep = || std::thread::sleep(POLL);
             let pause: &mut dyn FnMut() = &mut sleep;
             let pause = wait.then_some(pause);
-            let terminal = owns_terminal();
-            let outcome = heavy_run(&dirs, &holder, pause, &command, &RealProcTable, terminal)?;
+            let outcome = heavy_run(&dirs, &holder, pause, &command, &RealProcTable)?;
             Ok(match outcome {
                 Outcome::Ran { code, .. } => code,
                 Outcome::Refused { .. } => REFUSED,
@@ -1059,77 +1058,15 @@ fn take_any(dirs: &[PathBuf], name: &str, wrapper_start: Option<u64>) -> Result<
 }
 
 /// The command for `program` in a new process group of its own, whose id is its pid. So the
-/// group's members are the run's processes and none of the wrapper's. With `terminal`, the
-/// program's group takes the terminal on stdin before the program starts: a background group
-/// that reads the terminal or changes its settings is stopped, and its wrapper would wait for
-/// ever.
-fn own_group(program: &str, args: &[String], terminal: bool) -> Command {
+/// group's members are the run's processes and none of the wrapper's. Its stdin is empty: a
+/// background group that reads the terminal is stopped, and its wrapper would wait for ever.
+fn own_group(program: &str, args: &[String]) -> Command {
     let mut command = Command::new(program);
-    command.args(args);
+    command.args(args).stdin(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    take_terminal(&mut command, terminal);
     command
 }
-
-/// Whether stdin is a terminal whose foreground group is this process's group, so the program
-/// may take it from this wrapper. Only macOS hands the terminal over.
-#[cfg(target_os = "macos")]
-fn owns_terminal() -> bool {
-    // SAFETY: isatty, tcgetpgrp and getpgrp take plain integers and only read.
-    unsafe {
-        libc::isatty(libc::STDIN_FILENO) == 1
-            && libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp()
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn owns_terminal() -> bool {
-    false
-}
-
-/// With `terminal`, has the child make its own group the terminal's foreground group between
-/// fork and exec, so no program code runs before it has the terminal. The child is already the
-/// leader of its group then. A failed handover leaves the program in the background.
-#[cfg(target_os = "macos")]
-fn take_terminal(command: &mut Command, terminal: bool) {
-    if !terminal {
-        return;
-    }
-    let hand_over = || -> std::io::Result<()> {
-        // SAFETY: this runs in the child between fork and exec and calls only async-signal-safe
-        // functions with plain values. A background group must ignore SIGTTOU to set the
-        // terminal's group; the old action is restored before exec. No signal is sent.
-        unsafe {
-            let old = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-            libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpid());
-            libc::signal(libc::SIGTTOU, old);
-        }
-        Ok(())
-    };
-    // SAFETY: the closure allocates nothing, takes no lock and calls only async-signal-safe
-    // functions, as the child of a fork must.
-    unsafe { std::os::unix::process::CommandExt::pre_exec(command, hand_over) };
-}
-
-#[cfg(not(target_os = "macos"))]
-fn take_terminal(_command: &mut Command, _terminal: bool) {}
-
-/// Makes this process's group the terminal's foreground group again once the program that took
-/// it ended or failed to start. A background group must ignore SIGTTOU to do so; the old action
-/// is restored at once. No signal is sent.
-#[cfg(target_os = "macos")]
-fn take_back_terminal() {
-    // SAFETY: signal, tcsetpgrp and getpgrp take plain values and touch no memory of ours.
-    unsafe {
-        let old = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-        libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
-        libc::signal(libc::SIGTTOU, old);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn take_back_terminal() {}
 
 /// Runs `command` (a program and its arguments) while holding one slot of `dirs` for `name`.
 ///
@@ -1137,8 +1074,7 @@ fn take_back_terminal() {}
 /// `table` first, and a hold proven ended is freed and taken. Then the run is refused, or with
 /// `wait` calls it between tries until a slot is free and takes whichever frees first; each
 /// slot's holder is printed once. The program runs in its own process group, and the holder line
-/// names it once it started. With `terminal`, the program's group has the terminal while it
-/// runs (see `owns_terminal`). Only the slot taken is released, after the program ends or
+/// names it once it started. Only the slot taken is released, after the program ends or
 /// fails to start. When the program started but its end cannot be observed, the slot is kept
 /// and the error names the program's process id.
 pub fn heavy_run(
@@ -1147,7 +1083,6 @@ pub fn heavy_run(
     mut wait: Option<&mut dyn FnMut()>,
     command: &[String],
     table: &dyn ProcTable,
-    terminal: bool,
 ) -> Result<Outcome> {
     let [program, args @ ..] = command else {
         bail!("no program to run\n{USAGE}");
@@ -1197,11 +1132,7 @@ pub fn heavy_run(
         "heavy-run: the program runs in its own process group; if this wrapper is stopped, the \
          run goes on and holds the slot until it ends; see it with cargo xtask heavy-run --status"
     );
-    let spawned = own_group(program, args, terminal).spawn();
-    if terminal && spawned.is_err() {
-        take_back_terminal();
-    }
-    let mut child = match spawned {
+    let mut child = match own_group(program, args).spawn() {
         Ok(child) => child,
         Err(e) => {
             if let Some(w) = lock.release().warning(dir) {
@@ -1226,11 +1157,7 @@ pub fn heavy_run(
             dir.display()
         );
     }
-    let waited = child.wait();
-    if terminal {
-        take_back_terminal();
-    }
-    let status = match waited {
+    let status = match child.wait() {
         Ok(status) => status,
         Err(e) => return Err(end_unobserved(lock, program, pid, e)),
     };
@@ -1272,17 +1199,6 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::mpsc;
     use std::thread;
-
-    /// [`super::heavy_run`] with no terminal to hand over, as every test runs.
-    fn heavy_run(
-        dirs: &[PathBuf],
-        name: &str,
-        wait: Option<&mut dyn FnMut()>,
-        command: &[String],
-        table: &dyn ProcTable,
-    ) -> Result<Outcome> {
-        super::heavy_run(dirs, name, wait, command, table, false)
-    }
 
     /// `sh -c <script>` with `args` as `$1`, `$2`, ...
     fn sh(script: &str, args: &[&Path]) -> Vec<String> {
@@ -2266,11 +2182,22 @@ printf 'someone else\n' > "$1/holder""#;
         );
     }
 
+    #[test]
+    fn the_program_reads_an_empty_stdin() {
+        let (_d, dirs) = volume();
+        let script = "read line && exit 9; exit 0";
+        let outcome = heavy_run(&dirs, "me", None, &sh(script, &[]), &Fake::alive()).unwrap();
+        assert!(
+            matches!(outcome, Outcome::Ran { code: 0, .. }),
+            "a read of stdin ends at once with nothing read: {outcome:?}"
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_program_runs_in_its_own_process_group() {
         let table = RealProcTable;
-        let mut command = own_group("sh", &["-c".to_owned(), "read line".to_owned()], false);
+        let mut command = own_group("sh", &["-c".to_owned(), "read line".to_owned()]);
         let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
         let pid = child.id();
         let members = table.group_members(pid);
