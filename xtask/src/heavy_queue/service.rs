@@ -17,7 +17,8 @@
 //! authority ([`grants_match`]), may wait on the run, cancel it while it is still queued, read
 //! its result, see it in a list, or look at, claim or settle its notices; a list counts other
 //! runs and names none of them. Another session's run, and a run submitted under another grant,
-//! get the same denial as a run that does not exist. A submit whose key names its own session's
+//! get the same denial as a run that does not exist. Only an operator's act (below) reaches
+//! another session's run. A submit whose key names its own session's
 //! run under a retired grant is denied with a fixed text and starts nothing; the run itself goes
 //! on. A submit the run counter cannot number safely is denied. A counter restored at or past
 //! every number already given out resumes numbering safely, and a restart renews the store
@@ -48,8 +49,15 @@
 //! admitted. That proof is distinct from a runner never invoked (a failed admission) and from an
 //! uncertain spawn. An outcome that cannot be recorded, or a release that fails, keeps the claim.
 //!
-//! An operator frees a held slot only through the service's own console
-//! ([`Service::until_stopped_on_stdin`]), never over the socket.
+//! An operator frees a held slot through the service's own console
+//! ([`Service::until_stopped_on_stdin`]), or as a holder the config's `[operators]` names, over
+//! the socket (`operator_act`): the console's commands, through the same functions and checks,
+//! with a required reason in place of typing the run id again, plus the cancel of any holder's
+//! queued run and the runner's cancel of a running one. Every act is audited and noticed to that
+//! operator. No other requester can free, cancel or stop another's work. The scheduler frees a
+//! leftover claim on its own, on each tick, only on the console's plain proof that the run's child
+//! is gone or that it started nothing (`leftovers`); every other held claim waits for the console
+//! or an operator's act.
 //!
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
@@ -106,7 +114,7 @@
 //! Slots, the facts a submit check reads, the runner and the process table the console reads are
 //! traits, so tests drive the whole service with stand-ins and no real job starts.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -141,7 +149,9 @@ use super::store::{
 
 mod console;
 pub use console::input_is_terminal;
+mod leftovers;
 mod operator;
+mod operator_act;
 mod requester_text;
 
 /// The socket, inside `state_dir`.
@@ -170,6 +180,8 @@ pub const DISPATCH_REFUSED: &str = "refused at dispatch";
 const CANCELLED: &str = "cancelled";
 /// The end reason of a queued run its own session cancelled before it started.
 const CANCELLED_QUEUED: &str = "cancelled by its submitter while queued; it never started";
+/// The end reason of a queued run an operator's `cancel-run` act ended.
+const CANCELLED_BY_OPERATOR: &str = "cancelled by an operator while queued; it never started";
 /// The end reason of a run whose admission failed; the `admission-failed` audit line keeps why.
 const ADMISSION_FAILED: &str = "admission failed: the operator's audit log has the detail";
 /// What a run's end reason adds when the store could not record that end; the `end-unrecorded`
@@ -602,7 +614,13 @@ impl Drop for Service {
 /// Opens the store and the outbox together (taking `serve.lock`, then `outbox.lock`), records the
 /// notices a crash may have left unrecorded, reports any notices file set apart, removes the run
 /// folders no open claim keeps, and makes the state a service runs on. It starts no thread.
-fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared>> {
+/// `frees_leftovers` says whether the scheduler frees a leftover claim on its own once its plain
+/// proof holds.
+fn open_shared(
+    parts: Parts,
+    processes: Arc<dyn Processes>,
+    frees_leftovers: bool,
+) -> Result<Arc<Shared>> {
     let Parts {
         config,
         runner,
@@ -658,7 +676,12 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared
     }
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
-    let mut leftover_lines = leftover_lines(&config, &leftovers);
+    let mut leftover_lines = leftover_lines(&config, &leftovers, frees_leftovers);
+    let leftover_ids: BTreeSet<RunId> = leftovers
+        .iter()
+        .filter(|left| !config.operators.contains_key(&left.holder))
+        .map(|left| left.id)
+        .collect();
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     store.sweep(now, &Limits::default())?;
@@ -695,6 +718,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared
         grant_check,
         processes,
         leftover_lines,
+        frees_leftovers,
         peer_uid: peer_uid.unwrap_or_else(effective_uid),
         status_every,
         starting: Mutex::new(None),
@@ -713,6 +737,9 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared
             operator: recovered_job,
             job_thread: None,
             job_control: None,
+            leftovers: leftover_ids,
+            leftover_erred: HashSet::new(),
+            run_stops: HashSet::new(),
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -725,8 +752,18 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>) -> Result<Arc<Shared
 /// The start's line for each ordinary run in `leftovers` that may keep a slot: one whose record
 /// names its slot, or one found admitting, whose lock may stand before its record names it. An
 /// operator job's run takes no slot, so it has none. Each line names, from the run's record, what
-/// at the console frees it.
-fn leftover_lines(config: &Config, leftovers: &[super::store::Leftover]) -> Vec<String> {
+/// at the console frees it, and, when `frees`, that the scheduler frees it on its own on the same
+/// proof.
+fn leftover_lines(
+    config: &Config,
+    leftovers: &[super::store::Leftover],
+    frees: bool,
+) -> Vec<String> {
+    let by_itself = if frees {
+        "; the scheduler also frees it on its own on that proof"
+    } else {
+        ""
+    };
     let mut lines = Vec::new();
     for left in leftovers {
         if config.operators.contains_key(&left.holder) {
@@ -738,7 +775,7 @@ fn leftover_lines(config: &Config, leftovers: &[super::store::Leftover]) -> Vec<
                 lines.push(format!(
                     "heavy: {id} ({holder}) was found admitting by a restart, so it started \
                      nothing, and may keep a slot its record does not name; reconcile {id} at \
-                     the console finds and frees it"
+                     the console finds and frees it{by_itself}"
                 ));
             }
             continue;
@@ -751,12 +788,20 @@ fn leftover_lines(config: &Config, leftovers: &[super::store::Leftover]) -> Vec<
         lines.push(match was {
             State::Admitting => format!(
                 "heavy: {id} ({holder}) was found admitting by a restart, so it started nothing, \
-                 and keeps slot {slot}; reconcile {id} at the console frees it"
+                 and keeps slot {slot}; reconcile {id} at the console frees it{by_itself}"
             ),
-            State::Spawning | State::Running if spawned => format!(
-                "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; \
-                 reconcile {id} at the console frees it once its group has ended"
-            ),
+            State::Spawning | State::Running if spawned => {
+                // The tick frees only a record that names its exact slot and lock line.
+                let by_itself = if left.lock_line.is_some() {
+                    by_itself
+                } else {
+                    ""
+                };
+                format!(
+                    "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; \
+                     reconcile {id} at the console frees it once its group has ended{by_itself}"
+                )
+            }
             State::Spawning | State::Running => format!(
                 "heavy: {id} ({holder}) was found {was} by a restart and keeps slot {slot}; no \
                  spawn was recorded, so only reconcile {id} attest at the console frees it, on \
@@ -862,13 +907,18 @@ fn stop_scheduler(
 /// notices a crash may have left unrecorded, reports any notices file set apart, binds the socket
 /// owner-only, and starts the scheduler and the accept loop.
 pub fn start(parts: Parts) -> Result<Service> {
-    start_reading(parts, Arc::new(ProcessTable))
+    start_reading(parts, Arc::new(ProcessTable), true)
 }
 
-/// Starts as [`start`] does, with `processes` as the process table the console reads, so a test
-/// can stand in for it.
-pub(crate) fn start_reading(parts: Parts, processes: Arc<dyn Processes>) -> Result<Service> {
-    let shared = open_shared(parts, processes)?;
+/// Starts as [`start`] does, with `processes` as the process table the console and the
+/// scheduler read, so a test can stand in for it. `frees_leftovers` says whether the scheduler
+/// frees a leftover claim on its own; a test of the console's own reconcile turns it off.
+pub(crate) fn start_reading(
+    parts: Parts,
+    processes: Arc<dyn Processes>,
+    frees_leftovers: bool,
+) -> Result<Service> {
+    let shared = open_shared(parts, processes, frees_leftovers)?;
     let socket = shared.config.state_dir.join(SOCKET_FILE);
     // This service holds serve.lock, so a socket file here is a dead service's.
     match fs::remove_file(&socket) {
@@ -922,7 +972,7 @@ pub struct PrivateService {
 /// Opens the state as [`start`] does, then starts the scheduler; nothing is bound and no listener
 /// runs.
 pub fn start_private(parts: Parts) -> Result<PrivateService> {
-    let shared = open_shared(parts, Arc::new(ProcessTable))?;
+    let shared = open_shared(parts, Arc::new(ProcessTable), true)?;
     let scheduler = spawn_scheduler(&shared)?;
     shared.audit.write(
         "serving",
@@ -1073,6 +1123,8 @@ struct Shared {
     processes: Arc<dyn Processes>,
     /// What [`Service::leftover_lines`] gives.
     leftover_lines: Vec<String>,
+    /// The scheduler frees a leftover claim on its own once its plain proof holds.
+    frees_leftovers: bool,
     peer_uid: u32,
     status_every: Duration,
     /// The run the scheduler is admitting or handing to the runner, and what its completion saw
@@ -1123,6 +1175,16 @@ struct Inner {
     job_thread: Option<RunId>,
     /// The one stop of the operator job run whose program this service runs, once spawned.
     job_control: Option<(RunId, Arc<JobControl>)>,
+    /// The runs whose record may still hold a slot claim the scheduler could free on its own: a
+    /// restart's ordinary leftovers and each run whose end kept its slot. Each tick reads only
+    /// these, and a run leaves once it is freed or its record shows another kind.
+    leftovers: BTreeSet<RunId>,
+    /// The candidates whose check has already failed once, so the audit names a failure once per
+    /// run, never once per tick.
+    leftover_erred: HashSet<RunId>,
+    /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, so the
+    /// same act again asks nothing more.
+    run_stops: HashSet<RunId>,
 }
 
 /// An end its client hears though the store could not record it.
@@ -2470,6 +2532,9 @@ impl Shared {
                 }
             }
         }
+        if meta.lock_open() {
+            inner.leftovers.insert(id);
+        }
         self.record_end(inner, &meta, now);
     }
 
@@ -2653,36 +2718,45 @@ impl Shared {
             "session": principal.session_id,
         });
         if operator::pending_job(inner) == Some(id) {
-            let reason =
-                format!("run {id} is an operator job; only the service's console can cancel it");
+            let reason = format!(
+                "run {id} is an operator job; only the service's console or an operator's \
+                 clear-job act can cancel it"
+            );
             return self.deny(&fields, reason);
         }
         // A cancel this op already made answers its end again, recorded or not.
-        let repeat = match inner.unrecorded.get(&id) {
-            Some(end) => {
-                let ours = end
-                    .reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with(CANCELLED_QUEUED));
-                (end.state == State::Cancelled && ours).then(|| end.reply(&meta))
-            }
-            None => {
-                let ours = meta.reason.as_deref() == Some(CANCELLED_QUEUED);
-                (meta.state == State::Cancelled && ours).then(|| end_reply(&meta))
-            }
-        };
-        if let Some(reply) = repeat {
+        if let Some(reply) = cancelled_end(inner, &meta, CANCELLED_QUEUED) {
             self.audit.write("cancel-repeated", fields);
             return reply;
         }
+        let audit = || self.audit.write("cancel-queued", fields.clone());
+        match self.cancel_if_queued(inner, &meta, CANCELLED_QUEUED, audit) {
+            Some(reply) => reply,
+            None => {
+                let reason = format!("run {id} is not queued; only a queued run can be cancelled");
+                self.deny(&fields, reason)
+            }
+        }
+    }
+
+    /// Ends run `meta`, while this service still queues it, cancelled with `reason`, once `audit`
+    /// has written its line, and gives its end as a wait hears it. `None` when it is not queued
+    /// here; then nothing changed.
+    fn cancel_if_queued(
+        &self,
+        inner: &mut Inner,
+        meta: &Meta,
+        reason: &str,
+        audit: impl FnOnce(),
+    ) -> Option<Reply> {
+        let id = meta.id;
         let queued = meta.state == State::Queued && !inner.unrecorded.contains_key(&id);
         if !(queued && inner.remove_queued(id)) {
-            let reason = format!("run {id} is not queued; only a queued run can be cancelled");
-            return self.deny(&fields, reason);
+            return None;
         }
-        self.audit.write("cancel-queued", fields);
-        self.cancel_queued(inner, id, CANCELLED_QUEUED, None);
-        match inner.store.meta(id) {
+        audit();
+        self.cancel_queued(inner, id, reason, None);
+        Some(match inner.store.meta(id) {
             Ok(Some(meta)) => match inner.unrecorded.get(&id) {
                 Some(end) => end.reply(&meta),
                 None => end_reply(&meta),
@@ -2691,7 +2765,7 @@ impl Shared {
                 reason: NO_SUCH_RUN.into(),
             },
             Err(e) => self.error_reply("cancel", &e),
-        }
+        })
     }
 
     /// The run's row once it has finished, for the session that submitted it. The record's slot,
@@ -3018,6 +3092,8 @@ fn schedule(shared: &Arc<Shared>) {
         // Each tick, so a job's marker that goes lifts its hold with no run queued, and a job
         // that waits to start starts once nothing it waits on remains.
         shared.refresh_operator(&mut inner);
+        // Before the job's look, so a leftover freed now lets a job that waits on it start.
+        shared.free_leftovers(&mut inner);
         shared.start_pending_job(&mut inner);
         let (guard, admitted) = shared.admit_head(inner);
         inner = guard;
@@ -3358,8 +3434,38 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                 shared.report(event, &principal, ClientReport::Uncertain { reason })
             }
         }
+        Op::OperatorAct {
+            credential,
+            holder,
+            action,
+            id,
+            reason,
+        } => {
+            let ask = operator_act::Ask {
+                credential: &credential,
+                holder: &holder,
+                action,
+                id,
+                reason: &reason,
+            };
+            shared.operator_act(&ask, conn)
+        }
     };
     conn.send(&reply)
+}
+
+/// Run `meta`'s end when a cancel with `reason` already ended it, recorded or not.
+fn cancelled_end(inner: &Inner, meta: &Meta, reason: &str) -> Option<Reply> {
+    match inner.unrecorded.get(&meta.id) {
+        Some(end) => {
+            let ours = end.reason.as_deref().is_some_and(|r| r.starts_with(reason));
+            (end.state == State::Cancelled && ours).then(|| end.reply(meta))
+        }
+        None => {
+            let ours = meta.reason.as_deref() == Some(reason);
+            (meta.state == State::Cancelled && ours).then(|| end_reply(meta))
+        }
+    }
 }
 
 /// Whether `principal` may see run `meta`: its session submitted the run under a grant of the
@@ -3590,6 +3696,15 @@ mod restart_reconcile_tests;
 // A session's cancel of its own queued run, over the admission tests' harness.
 #[cfg(test)]
 mod cancel_tests;
+
+// The scheduler's own free of a leftover claim, over the admission tests' harness.
+#[cfg(test)]
+mod leftover_tick_tests;
+
+// An operator's acts over the socket, over the admission tests' harness and the operator job
+// tests' setups.
+#[cfg(test)]
+mod operator_act_tests;
 
 #[cfg(test)]
 mod tests {

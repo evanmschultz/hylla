@@ -109,6 +109,21 @@ pub enum Op {
     },
     /// The credential's own session's runs, and only a count of every other session's.
     List { credential: Credential },
+    /// An operator's act on run `id`: the same command the service's console has, through the
+    /// same checks, with `reason` in place of typing the run id twice. Only a holder in the
+    /// config's `[operators]` may ask, for any run of any holder; every other requester hears one
+    /// fixed denial that names no run or job. The reply is [`Reply::Acted`] for an act that
+    /// changed something or found it already done, and a denial for a refusal, each with the
+    /// console's own line. A service older than this op refuses it as a request it cannot parse.
+    OperatorAct {
+        credential: Credential,
+        /// Must be the credential's own holder, and an operator.
+        holder: String,
+        action: OperatorAction,
+        id: RunId,
+        /// Why the operator acts: 1 to 500 bytes, not blank, no control character.
+        reason: String,
+    },
     /// The pending, claimed or uncertain notices of the holder's runs the credential's session
     /// submitted, as they stand. A look marks nothing.
     Notices {
@@ -196,9 +211,68 @@ pub enum Reply {
         event: EventId,
         delivery: Delivery,
     },
+    /// An operator's act changed something, or found it already done; `text` is the console's
+    /// line for it.
+    Acted {
+        id: RunId,
+        text: String,
+    },
     Error {
         message: String,
     },
+}
+
+/// What an operator's act ([`Op::OperatorAct`]) does. Each is the service's console command of
+/// the same name, through the same checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OperatorAction {
+    /// Cancels an operator job that waits to start, or lifts its kept hold on its evidence.
+    ClearJob,
+    /// The attested form of `clear-job`: lifts the hold on the operator's word.
+    ClearJobAttest,
+    /// Ends a queued ordinary run of any holder cancelled; it has no process.
+    CancelRun,
+    /// Frees an ended run's kept slot on its recorded proof.
+    Reconcile,
+    /// The attested form of `reconcile`, for a run a restart found live.
+    ReconcileAttest,
+    /// Sends the running operator job's group the service's one SIGTERM.
+    StopJob,
+    /// Asks the runner to end a running ordinary run; the runner sends its group one SIGTERM
+    /// under its own identity checks.
+    StopRun,
+}
+
+impl OperatorAction {
+    /// Every action, in the order the client's usage names them.
+    pub const ALL: [OperatorAction; 7] = [
+        Self::ClearJob,
+        Self::ClearJobAttest,
+        Self::CancelRun,
+        Self::Reconcile,
+        Self::ReconcileAttest,
+        Self::StopJob,
+        Self::StopRun,
+    ];
+
+    /// The word the client takes, the audit writes and a notice names.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::ClearJob => "clear-job",
+            Self::ClearJobAttest => "clear-job-attest",
+            Self::CancelRun => "cancel-run",
+            Self::Reconcile => "reconcile",
+            Self::ReconcileAttest => "reconcile-attest",
+            Self::StopJob => "stop-job",
+            Self::StopRun => "stop-run",
+        }
+    }
+
+    /// The action `word` names, if one does.
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.word() == word)
+    }
 }
 
 /// The queue as one session sees it: its own runs as rows, every other session's as counts.
@@ -591,6 +665,37 @@ mod tests {
         );
         let extra = r#"{"op":"cancel","credential":"opaque","holder":"ada","id":3,"x":1}"#;
         assert!(parse::<Op>(extra).is_err(), "a cancel takes no other field");
+    }
+
+    #[test]
+    fn an_operator_act_round_trips_and_takes_no_other_field() {
+        let act = r#"{"op":"operator-act","credential":"opaque","holder":"orch","action":"stop-run","id":7,"reason":"hung"}"#;
+        assert_eq!(
+            parse::<Op>(act).unwrap(),
+            Op::OperatorAct {
+                credential: Credential::new("opaque"),
+                holder: "orch".into(),
+                action: OperatorAction::StopRun,
+                id: RunId(7),
+                reason: "hung".into(),
+            }
+        );
+        let extra = act.replace(r#""reason":"hung""#, r#""reason":"hung","force":true"#);
+        assert!(parse::<Op>(&extra).is_err(), "an act takes no other field");
+        let unknown = act.replace("stop-run", "kill-run");
+        assert!(parse::<Op>(&unknown).is_err(), "no other action exists");
+        for action in OperatorAction::ALL {
+            assert_eq!(OperatorAction::from_word(action.word()), Some(action));
+            let line = serde_json::to_string(&action).unwrap();
+            assert_eq!(line, format!("{:?}", action.word()));
+        }
+        assert_eq!(
+            exit_code(&Reply::Acted {
+                id: RunId(7),
+                text: "r7: done".into()
+            }),
+            0
+        );
     }
 
     #[test]

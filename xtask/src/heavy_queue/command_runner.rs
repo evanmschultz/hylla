@@ -5,41 +5,72 @@
 //!
 //! [`Admitted::command`](super::request::Admitted::command) carries the program, its
 //! arguments, its working directory and its whole cleared environment. The runner adds stdin
-//! null and stdout and stderr on one pipe, and spawns the child as the leader of a new session,
-//! and so of a new process group, with no controlling terminal. A reader thread appends that pipe
-//! to the run's output file, created mode 0600 (other users are kept out; every session is this
-//! same user, so any session can read it), and keeps at most the runner's output cap
-//! ([`OUTPUT_MAX`] unless [`CommandRunner::with_output_max`] sets another): past it, the file
-//! gets one [`OUTPUT_CUT`] line, and the rest is read and dropped, so the child never blocks on a
-//! full pipe. No sandbox profile applies: the job runs as the service's user.
+//! null, gives the child the run's output file itself as its stdout and stderr, and spawns the
+//! child as the leader of a new session, and so of a new process group, with no controlling
+//! terminal. No sandbox profile applies: the job runs as the service's user.
+//!
+//! The service opens the output file before the spawn, to append, and creates it new with mode
+//! 0600 (other users are kept out; every session is this same user, so any session can read it).
+//! A file or a symlink that already stands at that path is refused, never used: each run's folder
+//! is new, so anything found there is not this run's. The service never reads the child's output,
+//! so a stopped or dead service cannot break a write of the child.
+//!
+//! No cap applies while a run lives: the file grows as the child writes. The store's sweep
+//! removes finished outputs past its total once their slot is free. The output of a live run, or
+//! of a run whose slot is still held, is never removed, so nothing bounds it while a process
+//! still writes there. A disk that fills while a run lives fails that run; the admission's
+//! free-disk floor is the only guard.
+//!
+//! # Who still holds the output
+//!
+//! Two pieces of evidence say that no process still holds what the run's child inherited. The
+//! slot is freed only when both do.
+//!
+//! The held pipe: beside its output, the child holds the write end of a spare pipe, on a
+//! descriptor at or above [`HELD_FD_FLOOR`], and what it starts inherits it unless it closes it.
+//! Nothing ever writes to that pipe. A watch thread of the service reads its other end until end
+//! of file. A pipe nobody writes to cannot fail a write, so the service's stop never reaches the
+//! child through it. The pipe is made close-on-exec; the child clears that flag on its own copy
+//! between the fork and the exec, and the service closes its copy of the write end right after
+//! the spawn, so only the child's side holds it. The floor lies above the single-digit numbers a
+//! shell step redirects (`5>/dev/null`, `exec 4>file`), so such a step does not drop it.
+//!
+//! The output's lock: before the spawn the service takes a shared `flock` on the output file's
+//! open description, which the child gets as its stdout and stderr, and then closes its own
+//! copies. A BSD lock lasts while any descriptor of that description is open, in any process.
+//! Once the held pipe reaches end of file, the service opens the file again and asks for an
+//! exclusive lock without waiting ([`HeldOutput::is_free`]). It is granted only when no
+//! descriptor of the child's description is left. So a process that closes every descriptor
+//! above 2 but keeps its stdout or stderr, as a child of Python's `subprocess` does by default,
+//! still keeps the slot held. A path that is gone, or that names another file, counts as held.
 //!
 //! The checks that make nothing outside the runner's own memory run first: the program is an
 //! absolute path to an executable regular file, the working directory is a folder, the kqueue can
-//! be made, `SIGCHLD` leaves our children to us, and the pipe can be made. A failure of any of them
-//! is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]); the run's
-//! completion is let go before `start` returns. From the output file on, a failure is uncertain
-//! ([`StartError::Uncertain`]), and so is a spawn error from the OS: a file or a thread may exist.
-//! Before `start` returns, the child's pid, process group and start time, as the process table
-//! gives them, are recorded through [`Completion::spawned`]. The run is live for a cancel before
-//! that record, so a cancel never misses a run the store already holds.
+//! be made, `SIGCHLD` leaves our children to us, and the held pipe can be made. A failure of any
+//! of them is a start whose spawn was not attempted ([`StartError::SpawnNotAttempted`]); the
+//! run's completion is let go before `start` returns. From the output file on, a failure is
+//! uncertain ([`StartError::Uncertain`]), and so is a spawn error from the OS: a file or a
+//! thread may exist. Before `start` returns, the child's pid, process group and start time, as
+//! the process table gives them, are recorded through [`Completion::spawned`]. The run is live
+//! for a cancel before that record, so a cancel never misses a run the store already holds.
 //!
 //! The spawn goes through [`Admitted::command`](super::request::Admitted::command), which is std's
 //! spawn. std leaves a child every descriptor that lacks close-on-exec, and on macOS a new pipe
-//! gets close-on-exec only in a second step. So this runner makes each pipe and spawns each child
-//! under one lock for the whole process, and no run of it inherits another run's pipe. A spawn
-//! elsewhere in the process that falls between those two steps can still inherit a pipe. Such a
-//! leak can only keep a slot held (`no-eof`); it never frees one early.
+//! gets close-on-exec only in a second step. So this runner makes each held pipe and spawns each
+//! child under one lock for the whole process, and no run of it inherits another run's held pipe.
+//! A spawn elsewhere in the process that falls between those two steps can still inherit one.
+//! Such a leak can only keep a slot held (`no-eof`); it never frees one early.
 //!
 //! # The end
 //!
 //! One owner thread per run waits on the run's kqueue for the child's exit and reaps it with its
 //! own `waitpid`. Then, for at most the group bound ([`GROUP_BOUND`] unless
 //! [`CommandRunner::with_group_bound`] sets another), it reads the run's process group through
-//! `proc_listpgrppids` every [`GROUP_POLL`] and waits for end of file on the output pipe. The slot
-//! is freed only when the child was reaped, a listing of its group read empty, and the output
+//! `proc_listpgrppids` every [`GROUP_POLL`] and waits for end of file on the held pipe. The slot
+//! is freed only when the child was reaped, a listing of its group read empty, and the held pipe
 //! reached end of file. A group with a member left at the bound ends the run with its own exit
-//! code, but the slot stays held (`group-live`); an output still open at the bound does the same
-//! (`no-eof`). A death by signal reports 128 plus the signal, as a shell does.
+//! code, but the slot stays held (`group-live`); a held pipe still open at the bound does the
+//! same (`no-eof`). A death by signal reports 128 plus the signal, as a shell does.
 //!
 //! # Cancel
 //!
@@ -56,37 +87,41 @@
 //!
 //! # What this proves, and what it does not
 //!
-//! The evidence covers only processes that stay in the run's process group or keep its output
-//! pipe open. A background process a script forgot, or a child that still holds the output, keeps
-//! the slot held. That fits a cargo build, whose processes stay in the group.
+//! The evidence covers only processes that stay in the run's process group or keep a descriptor
+//! of the held pipe or of the run's output open. A background process a script forgot, or a
+//! process that left the group but still holds either of them, keeps the slot held. That fits a
+//! cargo build, whose processes stay in the group.
 //!
-//! Honest tools can leave the group and close the output, and then nothing here sees them, so the
-//! slot is freed while they still run. Known cases: a Node program that starts children with
-//! `detached: true` (Playwright starts its browsers and its web server that way), coreutils
-//! `timeout`, a shell with job control on (`set -m`), a daemon that calls `setsid` and closes its
-//! output, and an app opened through launchd (`open`), which launchd starts outside the group.
-//! A run of such a tool is released on evidence that does not cover all its work. Each run leads
-//! a session of its own, but nothing scans that session: the scan is still the process group.
-//! Whether such runs keep their slot, or are scanned and released by their session, is a ruling
-//! still owed.
+//! Honest tools can leave the group and close or replace all they inherited, stdout and stderr
+//! among them, and then nothing here sees them, so the slot is freed while they still run. Known
+//! cases: a Node program that starts children with `detached: true` and stdio not inherited
+//! (Playwright starts its browsers and its web server detached), a daemon that calls `setsid`
+//! and points every descriptor elsewhere, and an app opened through launchd (`open`), which
+//! launchd starts outside the group. A run of such a tool is released on evidence that does
+//! not cover all its work. Each run leads a session of its own, but nothing scans that session:
+//! the scan is still the process group. Whether such runs keep their slot, or are scanned and
+//! released by their session, is a ruling still owed.
 //!
 //! It is no defence against a hostile process of the same user either: such a process can leave
-//! the group, close its output, signal the job or trace it. A run whose exit watch or kqueue fails
-//! (other than ESRCH) blocks its owner in `waitpid`, so a cancel cannot signal it; the slot stays
-//! held either way.
+//! the group, close the held pipe, drop the output's lock with `flock` on its own stdout, signal
+//! the job or trace it. A run whose exit watch or kqueue
+//! fails (other than ESRCH) blocks its owner in `waitpid`, so a cancel cannot signal it; the slot
+//! stays held either way.
 //!
-//! An output reader whose pipe never closes runs on after its run has ended, and is counted
-//! ([`CommandRunner::detached_readers`]). It keeps appending, up to the cap, to the run's output
-//! file; if the store has swept that file, the disk it uses comes back only when the pipe closes.
+//! A watch whose held pipe never closes runs on after its run has ended, and is counted
+//! ([`CommandRunner::detached_readers`]). It copies no output: the processes that still hold the
+//! pipe write straight to the run's output file. If the store has swept that file, the disk it
+//! uses comes back only when they close it.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -107,32 +142,28 @@ use super::store::RunId;
 pub const GROUP_BOUND: Duration = Duration::from_secs(10);
 /// How often an owner reads the group while it waits.
 pub const GROUP_POLL: Duration = Duration::from_millis(20);
-/// The most bytes of one run's output its file keeps. The store sweeps finished outputs past its
-/// own total; this cap keeps one loud run from filling that total alone.
-pub const OUTPUT_MAX: u64 = 256 * 1024 * 1024;
-/// The line written once, after the kept bytes, when a run's output passes the cap.
-pub const OUTPUT_CUT: &str =
-    "\n[heavy queue: output cut at the cap; the rest was read and dropped]\n";
 /// How many pids the first group listing holds; a full buffer is read again four times larger.
 const SCAN_START: usize = 64;
 const SCAN_RETRIES: usize = 3;
 /// The start of every reason a start refuses before anything is made.
 const NOT_STARTED: &str = "spawn not attempted";
-/// How long a start whose spawn failed waits for its output reader to see end of file before it
-/// counts the reader as detached and returns.
-const READER_BOUND: Duration = Duration::from_secs(1);
+/// The lowest descriptor the held pipe's write end may take: above the single-digit numbers a
+/// shell step redirects.
+const HELD_FD_FLOOR: i32 = 64;
+/// How long a start whose spawn failed waits for its held-pipe watch to see end of file before it
+/// counts the watch as detached and returns.
+const WATCH_BOUND: Duration = Duration::from_secs(1);
 
-/// Held from a run's pipe to its spawn, across every runner in the process, so no child of this
-/// runner inherits another run's pipe before close-on-exec is set on it.
+/// Held from a run's held pipe to its spawn, across every runner in the process, so no child of
+/// this runner inherits another run's held pipe before close-on-exec is set on it.
 static SPAWNING: Mutex<()> = Mutex::new(());
 
 /// Runs each admitted run's own command; see the module doc.
 pub struct CommandRunner {
     group_bound: Duration,
-    output_max: u64,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
     owners: Mutex<Vec<JoinHandle<()>>>,
-    /// Output readers left running because their pipe never closed.
+    /// Held-pipe watches left running because their pipe never closed.
     detached: Arc<AtomicUsize>,
     /// Runs that ended without proof that nothing of theirs still runs.
     unproven: Arc<AtomicUsize>,
@@ -146,11 +177,10 @@ impl Default for CommandRunner {
 }
 
 impl CommandRunner {
-    /// A runner with the [`GROUP_BOUND`] and the [`OUTPUT_MAX`] cap.
+    /// A runner with the [`GROUP_BOUND`].
     pub fn new() -> Self {
         Self {
             group_bound: GROUP_BOUND,
-            output_max: OUTPUT_MAX,
             live: Arc::default(),
             owners: Mutex::default(),
             detached: Arc::default(),
@@ -159,15 +189,10 @@ impl CommandRunner {
         }
     }
 
-    /// How long each owner waits after the reap for the group to empty and the output to close.
+    /// How long each owner waits after the reap for the group to empty and the held pipe to
+    /// close.
     pub fn with_group_bound(mut self, bound: Duration) -> Self {
         self.group_bound = bound;
-        self
-    }
-
-    /// The most bytes of one run's output its file keeps.
-    pub fn with_output_max(mut self, max: u64) -> Self {
-        self.output_max = max;
         self
     }
 
@@ -182,7 +207,7 @@ impl CommandRunner {
         self.unproven.load(Ordering::SeqCst)
     }
 
-    /// How many output readers still run because their pipe never closed.
+    /// How many held-pipe watches still run because their pipe never closed.
     pub fn detached_readers(&self) -> usize {
         self.detached.load(Ordering::SeqCst)
     }
@@ -219,7 +244,7 @@ impl CommandRunner {
         Ok(())
     }
 
-    /// Every error up to the pipe affirms no spawn was attempted: none of those steps starts a
+    /// Every error up to the held pipe affirms no spawn was attempted: none of those steps starts a
     /// process or makes a file, and what they made is dropped on return, `report` with it. Every
     /// later error is uncertain.
     fn launch(&self, run: StartRun, report: Box<dyn Report>) -> Result<(), StartError> {
@@ -242,45 +267,42 @@ impl CommandRunner {
             return Err(StartError::SpawnNotAttempted(format!("{NOT_STARTED}: {e}")));
         }
         let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let (pipe, writer) = io::pipe().map_err(|e| {
-            StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot make a pipe: {e}"))
+        let HeldPipe { read, write } = HeldPipe::new().map_err(|e| {
+            StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot make the held pipe: {e}"))
         })?;
-        let err_writer = writer.try_clone().map_err(|e| {
-            StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot copy the pipe: {e}"))
-        })?;
+        // From here a folder, a file or a thread may exist, so every failure is uncertain.
+        let out = open_output(&output)?;
+        let err_out = out
+            .try_clone()
+            .map_err(|e| format!("cannot copy the output file: {e}"))?;
+        let held_output = HeldOutput::lock(&output, &out)
+            .map_err(|e| format!("cannot lock the output file: {e}"))?;
         let mut cmd = admitted.command();
-        cmd.stdin(Stdio::null()).stdout(writer).stderr(err_writer);
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err_out);
         // A session of its own: the child leads a new process group, as the group scan needs,
         // and has no controlling terminal, so /dev/tty and the job-control signals of the
         // service's terminal do not reach it.
         own_session(&mut cmd);
-        // From here a folder, a file or a thread may exist, so every failure is uncertain.
-        if let Some(dir) = output.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-        }
-        let out = File::options()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&output)
-            .map_err(|e| format!("cannot open {}: {e}", output.display()))?;
+        hold_in_child(&mut cmd, write.as_fd());
         let (ended, output_end) = mpsc::channel();
-        // Started before the child, so a full pipe never blocks it.
-        let reader = spawn_reader(pipe, out, self.output_max, ended)
-            .map_err(|e| format!("cannot start the output reader: {e}"))?;
+        let reader = spawn_held_watch(read, ended)
+            .map_err(|e| format!("cannot start the held-pipe watch: {e}"))?;
         let spawned = cmd.spawn();
-        // The command holds our copies of the pipe's write end. Dropped here, only the child's
-        // remain, so the reader sees end of file once the child's side closes.
+        // The command holds our copies of the output file, and its pre-exec step names the held
+        // pipe's write end, so it goes first. Once our copies are closed, only the child's
+        // remain: the watch sees end of file, and the output's lock is free, once every holder
+        // of them is gone.
         drop(cmd);
+        drop(write);
         drop(spawning);
         // A spawn error stays uncertain: it is the OS's report, not a proof this runner holds, and
-        // the output file and the reader already exist.
+        // the output file and the watch already exist.
         let child = match spawned {
             Ok(child) => child,
             Err(e) => {
-                // No write end of ours is left, so the reader should reach end of file at once. A
+                // No write end of ours is left, so the watch should reach end of file at once. A
                 // copy some other spawn inherited would keep it open, so the wait is bounded.
-                match output_end.recv_timeout(READER_BOUND) {
+                match output_end.recv_timeout(WATCH_BOUND) {
                     Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                         let _ = reader.join();
                     }
@@ -336,6 +358,7 @@ impl CommandRunner {
             report,
             output_end,
             reader,
+            output: held_output,
             group_bound: self.group_bound,
             live: Arc::clone(&self.live),
             detached: Arc::clone(&self.detached),
@@ -398,10 +421,12 @@ impl Runner for CommandRunner {
 /// operator job ([`super::operator_job::run_to_end`]).
 pub(super) struct Logged {
     pub(super) child: Child,
-    /// Appends the child's merged output to its file, up to the cap.
-    pub(super) reader: JoinHandle<()>,
-    /// Hears the bytes kept once the output reaches end of file, or the reader's read error.
-    pub(super) output_end: mpsc::Receiver<io::Result<u64>>,
+    /// Reads the held pipe until end of file; see the module doc.
+    pub(super) watch: JoinHandle<()>,
+    /// Hears `Ok` once the held pipe reaches end of file, or the watch's read error.
+    pub(super) held_end: mpsc::Receiver<io::Result<()>>,
+    /// The output's lock; see the module doc.
+    pub(super) output: HeldOutput,
 }
 
 /// Makes `cmd`'s child lead a new session: a new process group whose id is its pid, with no
@@ -420,38 +445,167 @@ pub(super) fn own_session(cmd: &mut Command) {
     }
 }
 
-/// Spawns `cmd` with stdin null, in a session of its own (see [`own_session`]), and its stdout
-/// and stderr on one pipe whose reader appends to `out`, keeping at most `max` bytes, as
-/// [`CommandRunner`] starts a run. The pipe and the spawn happen under [`SPAWNING`], so neither
-/// this child nor a run of the runner inherits the other's pipe. The caller reaps the child. An
-/// error means no child is left: std reaps a child whose exec failed before it reports the error.
-pub(super) fn spawn_logged(mut cmd: Command, out: File, max: u64) -> Result<Logged, String> {
+/// The spare pipe whose write end only the child keeps, on a descriptor at or above
+/// [`HELD_FD_FLOOR`]; nothing writes to it. Both ends are close-on-exec in this process.
+struct HeldPipe {
+    read: io::PipeReader,
+    write: OwnedFd,
+}
+
+impl HeldPipe {
+    fn new() -> io::Result<Self> {
+        let (read, write) = io::pipe()?;
+        let made = OwnedFd::from(write);
+        // Always moved to the floor: a low number could be one the child's own stdio replaces,
+        // or one a shell step in the run redirects.
+        // SAFETY: `fcntl` with F_DUPFD_CLOEXEC reads only the descriptor it is given, which
+        // `made` owns and keeps open for the call.
+        let moved = unsafe { libc::fcntl(made.as_raw_fd(), libc::F_DUPFD_CLOEXEC, HELD_FD_FLOOR) };
+        if moved == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `moved` is a new descriptor that nothing else owns.
+        let write = unsafe { OwnedFd::from_raw_fd(moved) };
+        Ok(Self { read, write })
+    }
+}
+
+/// Makes `cmd`'s child keep `write`, the held pipe's write end, across its exec, at the same
+/// descriptor number it has here. That number is open in this process while the spawn runs, so
+/// it is never one std uses in the child; the caller drops `cmd` before it closes `write`.
+fn hold_in_child(cmd: &mut Command, write: BorrowedFd<'_>) {
+    let fd = write.as_raw_fd();
+    // SAFETY: `fcntl` is async-signal-safe and the closure touches nothing else, so it is sound
+    // between the fork and the exec. It changes only the flags of the child's own copy of `fd`.
+    unsafe {
+        cmd.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags == -1 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The output's lock: a shared `flock` on the open description of a run's output file, taken
+/// before the spawn; see the module doc. It names the file it locked, so a probe of another file
+/// at that path says held.
+#[derive(Debug)]
+pub(super) struct HeldOutput {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl HeldOutput {
+    /// Takes the shared lock on `out`, the output file opened at `path` that the child gets as
+    /// its stdout and stderr.
+    fn lock(path: &Path, out: &File) -> io::Result<Self> {
+        let meta = out.metadata()?;
+        // SAFETY: `flock` reads only the descriptor it is given, which `out` keeps open for the
+        // call.
+        if unsafe { libc::flock(out.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    /// Whether no descriptor of the locked description is open in any process: an exclusive lock
+    /// on a new open of the same file is granted at once. A path that cannot be opened without
+    /// following a symlink, or that names another file, says held. The probe's own lock goes
+    /// with its descriptor on return.
+    pub(super) fn is_free(&self) -> bool {
+        let Ok(file) = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)
+        else {
+            return false;
+        };
+        let same = file
+            .metadata()
+            .is_ok_and(|meta| meta.dev() == self.dev && meta.ino() == self.ino);
+        // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
+        // call.
+        same && unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+    }
+
+    /// Reads [`Self::is_free`] every [`GROUP_POLL`] until it holds or `deadline` passes.
+    pub(super) fn free_by(&self, deadline: Instant) -> bool {
+        loop {
+            if self.is_free() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            thread::sleep(left.min(GROUP_POLL));
+        }
+    }
+}
+
+/// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.
+/// A file or a symlink that already stands there is refused: it is not this run's.
+pub(super) fn open_output(output: &Path) -> Result<File, String> {
+    if let Some(dir) = output.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    File::options()
+        .create_new(true)
+        .append(true)
+        .mode(0o600)
+        .open(output)
+        .map_err(|e| format!("cannot open {}: {e}", output.display()))
+}
+
+/// Spawns `cmd` with stdin null, in a session of its own (see [`own_session`]), with `out`, the
+/// output file opened at `path`, as its stdout and stderr under the output's lock, and the held
+/// pipe's write end kept, as [`CommandRunner`] starts a run.
+/// The held pipe and the spawn happen under [`SPAWNING`], so neither this child nor a run of the
+/// runner inherits the other's held pipe. The caller reaps the child. An error means no child is
+/// left: std reaps a child whose exec failed before it reports the error.
+pub(super) fn spawn_logged(mut cmd: Command, out: File, path: &Path) -> Result<Logged, String> {
     let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-    let (pipe, writer) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
-    let err_writer = writer
+    let HeldPipe { read, write } = match HeldPipe::new() {
+        Ok(held) => held,
+        Err(e) => return Err(format!("cannot make the held pipe: {e}")),
+    };
+    let err_out = out
         .try_clone()
-        .map_err(|e| format!("cannot copy the pipe: {e}"))?;
+        .map_err(|e| format!("cannot copy the output file: {e}"))?;
+    let output =
+        HeldOutput::lock(path, &out).map_err(|e| format!("cannot lock the output file: {e}"))?;
     own_session(&mut cmd);
-    cmd.stdin(Stdio::null()).stdout(writer).stderr(err_writer);
-    let (ended, output_end) = mpsc::channel();
-    let reader = spawn_reader(pipe, out, max, ended)
-        .map_err(|e| format!("cannot start the output reader: {e}"))?;
+    hold_in_child(&mut cmd, write.as_fd());
+    cmd.stdin(Stdio::null()).stdout(out).stderr(err_out);
+    let (ended, held_end) = mpsc::channel();
+    let watch = spawn_held_watch(read, ended)
+        .map_err(|e| format!("cannot start the held-pipe watch: {e}"))?;
     let spawned = cmd.spawn();
-    // Our copies of the pipe's write end go with the command, so only the child's remain.
+    // The command goes before our write end, so only the child's copies of the output file and
+    // of the write end remain.
     drop(cmd);
+    drop(write);
     drop(spawning);
     match spawned {
         Ok(child) => Ok(Logged {
             child,
-            reader,
-            output_end,
+            watch,
+            held_end,
+            output,
         }),
         Err(e) => {
             if matches!(
-                output_end.recv_timeout(READER_BOUND),
+                held_end.recv_timeout(WATCH_BOUND),
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected)
             ) {
-                let _ = reader.join();
+                let _ = watch.join();
             }
             Err(format!("spawn-error: {e}"))
         }
@@ -489,41 +643,24 @@ fn check_cwd(cwd: &Path) -> Result<(), StartError> {
     )))
 }
 
-/// Appends the merged output to `out`, keeping at most `max` bytes and then one [`OUTPUT_CUT`]
-/// line, and reads on to end of file, so the child never blocks on a full pipe. `ended` hears the
-/// bytes kept once end of file comes, or the read error that stopped the reader.
-fn spawn_reader(
+/// Reads the held pipe until end of file, which `ended` then hears, or until a read error, which
+/// `ended` hears instead. Nothing of ours writes to the pipe; a byte a process wrote anyway is
+/// dropped.
+fn spawn_held_watch(
     mut pipe: io::PipeReader,
-    mut out: File,
-    max: u64,
-    ended: mpsc::Sender<io::Result<u64>>,
+    ended: mpsc::Sender<io::Result<()>>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
-        .name("hq-command-output".into())
+        .name("hq-command-held".into())
         .spawn(move || {
-            let mut buf = [0u8; 16 * 1024];
-            let mut kept: u64 = 0;
-            let mut writing = true;
+            let mut buf = [0u8; 512];
             loop {
                 match pipe.read(&mut buf) {
                     Ok(0) => {
-                        let _ = ended.send(Ok(kept));
+                        let _ = ended.send(Ok(()));
                         return;
                     }
-                    Ok(n) => {
-                        if !writing {
-                            continue;
-                        }
-                        let room = max.saturating_sub(kept);
-                        let take = usize::try_from(room).map_or(n, |room| n.min(room));
-                        // A failed write stops the copy, never the draining.
-                        writing = out.write_all(&buf[..take]).is_ok();
-                        kept = kept.saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
-                        if writing && take < n {
-                            writing = false;
-                            let _ = out.write_all(OUTPUT_CUT.as_bytes());
-                        }
-                    }
+                    Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     // No end of file is claimed, so the run keeps its slot.
                     Err(e) => {
@@ -553,9 +690,9 @@ struct Seen {
 struct Ended {
     end: Final,
     /// Why the run's own evidence keeps the slot, whether or not a cancel won; `None` only for a
-    /// run reaped with an empty group and a closed output.
+    /// run reaped with an empty group and a closed held pipe.
     held: Option<&'static str>,
-    /// The output reader has stopped, at end of file or on a read error, so it can be joined.
+    /// The held-pipe watch has stopped, at end of file or on a read error, so it can be joined.
     reader_done: bool,
     signals: u32,
 }
@@ -566,8 +703,9 @@ struct OwnerTask {
     sys: RealSys,
     watch: Watch,
     report: Box<dyn Report>,
-    output_end: mpsc::Receiver<io::Result<u64>>,
+    output_end: mpsc::Receiver<io::Result<()>>,
     reader: JoinHandle<()>,
+    output: HeldOutput,
     group_bound: Duration,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
     detached: Arc<AtomicUsize>,
@@ -583,6 +721,7 @@ impl OwnerTask {
                 &mut self.sys,
                 &self.watch,
                 &self.output_end,
+                &self.output,
                 self.group_bound,
                 &noted,
             )
@@ -604,7 +743,8 @@ impl OwnerTask {
         if ended.reader_done || self.reader.is_finished() {
             let _ = self.reader.join();
         } else {
-            // The pipe is still open somewhere, so its reader cannot end; it is counted instead.
+            // The held pipe is still open somewhere, so its watch cannot end; it is counted
+            // instead.
             self.detached.fetch_add(1, Ordering::SeqCst);
         }
         if ended.held.is_some() {
@@ -621,14 +761,15 @@ impl OwnerTask {
 }
 
 /// Owns one run from its spawn to its end: waits for the exit, signals the group at most once
-/// and only for an accepted cancel, reaps, waits for the group to empty and the output to close,
-/// and says how the run ends.
+/// and only for an accepted cancel, reaps, waits for the group to empty and for no process to hold
+/// the output, and says how the run ends.
 /// `noted` gets the exit code as soon as the reap gives it, so an owner that panics after still
 /// reports it.
 fn own(
     sys: &mut dyn Sys,
     w: &Watch,
-    output_end: &mpsc::Receiver<io::Result<u64>>,
+    output_end: &mpsc::Receiver<io::Result<()>>,
+    output: &HeldOutput,
     group_bound: Duration,
     noted: &Cell<Option<i32>>,
 ) -> Ended {
@@ -660,7 +801,7 @@ fn own(
         Identity::Proven(info) if waited.is_ok() => Some(info.pgid),
         Identity::Proven(_) | Identity::Mismatch | Identity::Unreadable => None,
     };
-    let (eof, reader_done, group_empty) = settle(sys, pgid, output_end, group_bound);
+    let (eof, reader_done, group_empty) = settle(sys, pgid, output_end, output, group_bound);
     let completed = completion(w, waited.is_ok(), code, uncertain, eof, group_empty);
     // Taken after all the evidence, so a cancel accepted at any moment before decides the end.
     let end = if sys.decision().settle() {
@@ -689,37 +830,39 @@ fn exit_code(wait: Wait) -> Option<i32> {
     }
 }
 
-/// Waits up to `bound` for the output's end of file and, when `pgid` is known, for a listing of
-/// the group that reads empty, reading the group every [`GROUP_POLL`]. Whether end of file came,
-/// whether the reader has stopped, and whether the last listing read empty. It reads only and
-/// sends no signal.
+/// Waits up to `bound` for no process to hold the output: the held pipe's end of file, then the
+/// output's lock free. When `pgid` is known it also waits for a listing of the group that reads
+/// empty, reading the group every [`GROUP_POLL`]. Whether no process holds the output, whether
+/// the watch has stopped, and whether the last listing read empty. It sends no signal.
 fn settle(
     sys: &mut dyn Sys,
     pgid: Option<i32>,
-    output_end: &mpsc::Receiver<io::Result<u64>>,
+    output_end: &mpsc::Receiver<io::Result<()>>,
+    output: &HeldOutput,
     bound: Duration,
 ) -> (bool, bool, bool) {
     let deadline = Instant::now() + bound;
-    let mut eof = false;
+    let mut closed = false;
     let mut reading = true;
     loop {
-        if reading && !eof {
+        if reading && !closed {
             let left = deadline.saturating_duration_since(Instant::now());
             match output_end.recv_timeout(left.min(GROUP_POLL)) {
-                Ok(Ok(_)) => eof = true,
+                Ok(Ok(_)) => closed = true,
                 Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => reading = false,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
+        let eof = closed && output.is_free();
         let empty = pgid.is_some_and(|pgid| group_empty(sys, pgid) == Some(true));
         if eof && (empty || pgid.is_none()) {
             return (eof, true, empty);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return (eof, eof || !reading, empty);
+            return (eof, closed || !reading, empty);
         }
-        if eof || !reading {
+        if closed || !reading {
             thread::sleep(left.min(GROUP_POLL));
         }
     }
@@ -1045,23 +1188,22 @@ mod tests {
     #[test]
     fn spawn_logged_gives_the_child_a_session_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
-        let out = File::create(dir.path().join("out")).unwrap();
         let mut cmd = Command::new(SH);
         cmd.args(["-c", "sleep 12"])
             .env_clear()
             .env("PATH", "/usr/bin:/bin");
+        let path = dir.path().join("out");
+        let out = File::create(&path).unwrap();
         let Logged {
-            mut child,
-            reader,
-            output_end: _,
-        } = spawn_logged(cmd, out, OUTPUT_MAX).unwrap();
+            mut child, watch, ..
+        } = spawn_logged(cmd, out, &path).unwrap();
         let pid = i32::try_from(child.id()).unwrap();
         // SAFETY: `getsid` and `getpgid` only read the process table.
         let (session, pgid, ours) =
             unsafe { (libc::getsid(pid), libc::getpgid(pid), libc::getsid(0)) };
         terminate_group(pid).unwrap();
         child.wait().unwrap();
-        reader.join().unwrap();
+        watch.join().unwrap();
         assert_eq!(session, pid, "the child leads its session");
         assert_eq!(pgid, pid, "and its group");
         assert_ne!(session, ours, "which is not the test's session");
@@ -1176,14 +1318,141 @@ mod tests {
     }
 
     #[test]
-    fn output_over_the_cap_is_cut_and_the_rest_drained() {
+    fn an_output_file_or_symlink_that_already_stands_is_never_used() {
         let dir = tempfile::tempdir().unwrap();
-        let runner = CommandRunner::new().with_output_max(10);
-        let started = start(&runner, &dir, "printf 0123456789abcdef; printf more");
+        let output = dir.path().join("run").join("output.log");
+        fs::create_dir_all(output.parent().unwrap()).unwrap();
+        let target = dir.path().join("elsewhere");
+        let stands: [&dyn Fn(); 2] = [&|| fs::write(&output, "kept").unwrap(), &|| {
+            std::os::unix::fs::symlink(&target, &output).unwrap()
+        }];
+        for make in stands {
+            make();
+            let runner = CommandRunner::new();
+            let started = start(&runner, &dir, "echo written");
+            assert!(
+                matches!(started.result, Err(StartError::Uncertain(_))),
+                "{:?}",
+                started.result
+            );
+            assert!(started.spawned.lock().unwrap().is_none(), "nothing ran");
+            runner.join_owners(PATIENCE).unwrap();
+            assert!(!target.exists(), "the symlink was not followed");
+            if fs::symlink_metadata(&output).unwrap().is_file() {
+                assert_eq!(fs::read_to_string(&output).unwrap(), "kept");
+            }
+            fs::remove_file(&output).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_child_writes_straight_to_its_file_and_lives_on_once_its_runner_value_is_gone() {
+        // The runner has no Drop of its own, so its owner thread and watch run on after the drop.
+        // What fails without the change is the `direct` check: the child's stdout and stderr are
+        // the file itself. A stop of the whole service is the restart integration test's.
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        // It says whether its stdout and stderr are the file itself, then writes a line every
+        // 50 ms, for at most 20 seconds; the test ends it long before.
+        let script = "if [ -f /dev/fd/1 ] && [ -f /dev/fd/2 ]; then echo direct; fi; i=0; \
+                      while [ $i -lt 400 ]; do echo tick $i; sleep 0.05; i=$((i+1)); done";
+        let started = start(&runner, &dir, script);
         started.result.as_ref().unwrap();
-        assert_eq!(started.end(), (Final::Released(0), None));
-        assert_eq!(started.output(), format!("0123456789{OUTPUT_CUT}"));
-        finish(&runner, &started);
+        let (pid, pgid, _) = started.spawned.lock().unwrap().unwrap();
+        let len = || fs::metadata(&started.output).map_or(0, |meta| meta.len());
+        let deadline = Instant::now() + PATIENCE;
+        while !started.output().contains("tick 1\n") {
+            assert!(Instant::now() < deadline, "the child never wrote");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = started.output();
+        assert!(output.starts_with("direct\n"), "{output:?}");
+        drop(runner);
+        let before = len();
+        let deadline = Instant::now() + PATIENCE;
+        while len() <= before {
+            assert!(Instant::now() < deadline, "the output stopped growing");
+            thread::sleep(Duration::from_millis(20));
+        }
+        // SAFETY: `kill` with signal 0 sends nothing; the child is unreaped, so its pid is its own.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the child is alive");
+        terminate_group(pgid).unwrap();
+        assert_eq!(started.end(), (Final::Released(128 + libc::SIGTERM), None));
+        wait_group_empty(pgid);
+    }
+
+    #[test]
+    fn a_process_that_leaves_the_group_but_keeps_its_descriptors_holds_the_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        // The grandchild leads a session of its own, so it leaves the run's group, and keeps every
+        // descriptor it inherited. The child waits until the grandchild has left, then exits.
+        let script = format!(
+            "/usr/bin/perl -MPOSIX -e 'setsid() or die; open(my $f, \">\", $ARGV[0]) or die; \
+             close $f; sleep 30' '{ready}' & echo $! > '{pid}'; i=0; \
+             while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            ready = ready.display(),
+            pid = pid_file.display(),
+        );
+        let bound = Duration::from_millis(500);
+        let runner = CommandRunner::new().with_group_bound(bound);
+        let started = start(&runner, &dir, &script);
+        started.result.as_ref().unwrap();
+        let ended = started.end();
+        let left: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: `getpgid` only reads the process table.
+        let left_group = unsafe { libc::getpgid(left) };
+        terminate_group(left).unwrap();
+        assert_eq!(left_group, left, "the grandchild leads a group of its own");
+        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        runner.join_owners(PATIENCE).unwrap();
+        assert_eq!(runner.unproven_ends(), 1);
+        assert_eq!(runner.detached_readers(), 1, "its watch runs on");
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_process_that_leaves_the_group_and_keeps_only_its_stdio_holds_the_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        // The grandchild leads a session of its own and closes every descriptor above 2, the held
+        // pipe among them, as a child of a spawner that closes those does. Its stdout and stderr
+        // are still the run's output. The child waits until the grandchild has closed them.
+        let script = format!(
+            "/usr/bin/perl -MPOSIX -e 'setsid() or die; POSIX::close($_) for 3..1023; \
+             open(my $f, \">\", $ARGV[0]) or die; close $f; sleep 30' '{ready}' & \
+             echo $! > '{pid}'; i=0; \
+             while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            ready = ready.display(),
+            pid = pid_file.display(),
+        );
+        let bound = Duration::from_millis(500);
+        let runner = CommandRunner::new().with_group_bound(bound);
+        let started = start(&runner, &dir, &script);
+        started.result.as_ref().unwrap();
+        let ended = started.end();
+        let left: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: `getpgid` only reads the process table.
+        let left_group = unsafe { libc::getpgid(left) };
+        terminate_group(left).unwrap();
+        assert_eq!(left_group, left, "the grandchild leads a group of its own");
+        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        runner.join_owners(PATIENCE).unwrap();
+        assert_eq!(runner.unproven_ends(), 1);
+        assert_eq!(runner.detached_readers(), 0, "the held pipe closed");
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
     }
 
     #[test]
@@ -1227,7 +1496,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_the_os_refuses_is_uncertain_and_its_reader_is_joined() {
+    fn a_spawn_the_os_refuses_is_uncertain_and_its_watch_is_joined() {
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new();
         // An executable script whose interpreter does not exist, so the exec itself fails.
@@ -1246,7 +1515,7 @@ mod tests {
         assert_eq!(
             runner.detached_readers(),
             0,
-            "the reader ended and was joined"
+            "the watch ended and was joined"
         );
         runner.join_owners(PATIENCE).unwrap();
     }

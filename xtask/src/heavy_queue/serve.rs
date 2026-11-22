@@ -182,6 +182,15 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
                 .into(),
         );
     }
+    if !config.operators.is_empty() {
+        lines.push(
+            "heavy: LIMIT: an operator can clear, cancel, reconcile and stop over the socket \
+             (heavy operator); the service cannot tell the operator from another process of this \
+             user that reads the operator's secret file; every use is in the audit, and every act \
+             that changed something is also in a notice to that operator"
+                .into(),
+        );
+    }
     lines
 }
 

@@ -70,22 +70,31 @@
 //! [`JOB_WAITS`]. A beside job holds no admission while it waits and does not wait for ordinary
 //! runs: only its marker and its floor, and its requester sees [`JOB_WAITS_BESIDE`]. A job that
 //! waits leaves the wait only by its start, by the console's `clear-job`, which cancels it with
-//! [`JOB_CLEARED`], by the scheduler's stop, which cancels it as it cancels a queued run, or by
-//! its `max_wait_secs`. A strict job that waits holds every session, so it may not wait forever:
-//! once `max_wait_secs` have passed since its request, the scheduler's next look that still finds
-//! something to wait on cancels it with [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold
-//! lifts and ordinary admission goes on. Its requester's wait ends with that reason, and the
-//! audit's `operator-job-cancelled` line says `max-wait`. The same limit holds for a beside job.
+//! [`JOB_CLEARED`], by an operator's `clear-job` act over the socket, which cancels it with
+//! [`JOB_CLEARED_BY_OPERATOR`], by the scheduler's stop, which cancels it as it cancels a queued
+//! run, or by its `max_wait_secs`. A strict job that waits holds every session, so it may not
+//! wait forever on what no run will end: its `max_wait_secs` count only while nothing it waits on
+//! is a live ordinary run (one recorded running and not yet ended), as when it waits only on
+//! leftover records, a run still starting, its standing marker or its floor. While it waits on a
+//! live run, that run drains: nothing new is admitted, the limit's clock stands still, every
+//! session's hold reads [`drain_hold`] with how many live runs are left, and the console's `held`
+//! names them. A hung ordinary run there is ended by the operator's `stop-run`. Once the counted time reaches the limit, the scheduler's
+//! next look that finds something to wait on and no live run cancels the job with
+//! [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold lifts and ordinary admission goes on.
+//! Its requester's wait ends with that reason, and the audit's `operator-job-cancelled` line says
+//! `max-wait`. The same limit holds for a beside job, which never drains.
 //! A restart cancels it as a queued run, so its requester asks again. Nothing starts once the
 //! service's stop has begun, and the stop names a start already under way, as it names an
-//! ordinary run's. No requester can cancel a job.
+//! ordinary run's. No requester can cancel a job; only an operator's act can.
 //!
 //! # The start
 //!
 //! The service starts the job itself, as its own child, in a session of its own, which leads its
-//! own process group and has no controlling terminal, with stdin null and stdout and stderr on the
-//! run's output file, capped as the command runner caps a run's output. The file is mode 0600:
-//! that keeps other users out, not other sessions, which all run as this one user. The
+//! own process group and has no controlling terminal, with stdin null and the run's output file
+//! itself as its stdout and stderr, and the held pipe the command runner gives a run beside it. The
+//! service opens the file before the spawn and never reads it, so a stopped service cannot break
+//! the job's writes; no cap applies while the job lives. The file is made new with mode 0600: that
+//! keeps other users out, not other sessions, which all run as this one user. The
 //! environment is the operator's own, as `run_env = "operator"` builds it ([`JobEnv::new`]): the
 //! [`BASE_ENV`] and [`OPERATOR_ENV`] keys the service has, `PATH` from the config, then the job's
 //! fixed values. The job never goes through the queue's runner, the
@@ -94,7 +103,8 @@
 //! git and never changes the job's folder; it only starts the program there.
 //!
 //! While a strict job waits to start, runs, or its hold is kept past its end (below), every
-//! session's admission is held with [`JOB_RUNS`]; the audit's `held` line names the job. A
+//! session's admission is held with [`JOB_RUNS`], or with [`drain_hold`] while the job waits on
+//! live runs to end; the audit's `held` line names the job. A
 //! request while the job's marker already stands is refused too, as [`JOB_BUSY`] says.
 //!
 //! # A beside job
@@ -119,9 +129,11 @@
 //! # The end
 //!
 //! The job ends when its program is reaped, with the program's own exit code (128 plus the signal
-//! for a death by signal). The service then waits up to two seconds for the job's output to reach
-//! end of file and, when the job declares a marker, reads the marker every [`MARKER_POLL`] for at
-//! most `marker_wait_secs`. When the output closed and the marker is gone, the run's record and
+//! for a death by signal). The service then waits up to two seconds for the job's held pipe to
+//! reach end of file and for its output file's lock to be free, which together say no process
+//! holds what the job inherited (see the module doc of [`super::command_runner`]), and,
+//! when the job declares a marker, reads the marker every [`MARKER_POLL`] for at most
+//! `marker_wait_secs`. When the held pipe closed and the marker is gone, the run's record and
 //! its audit line say [`ENDED_BY_EXIT_AND_MARKER`], and the hold lifts.
 //!
 //! Otherwise the run ends with its code, or with none, and the hold stays, recorded on the run,
@@ -129,10 +141,11 @@
 //!
 //! - A marker that still stands: [`MARKER_STANDS`]. The scheduler reads the marker again each
 //!   tick.
-//! - Output that a process of the job still holds open: [`OUTPUT_OPEN`]. The job's thread waits
-//!   on for end of file. Once `marker_wait_secs` more pass, the hold also waits for the job's
-//!   process group to read empty, and the console's attested clear is open. If the output's
-//!   reader fails instead, the hold waits for the job's process group to read empty.
+//! - A held pipe or an output file that a process of the job still holds open: [`OUTPUT_OPEN`].
+//!   The job's thread waits on for both to close. Once `marker_wait_secs` more pass, the hold
+//!   also waits for the job's process group to read empty, and the console's attested clear is
+//!   open. If the held pipe's watch fails instead, the hold waits for the job's process group to
+//!   read empty.
 //! - A wait that failed, or a panic on the job's thread: [`JOB_END_UNKNOWN`]. The hold waits for
 //!   the job's process group to read empty and its marker to go.
 //!
@@ -143,7 +156,8 @@
 //! # A stop
 //!
 //! A job's program gets at most one signal: one SIGTERM to the group it leads, from the console's
-//! `stop-job`, typed twice, or by itself once the job's `max_secs` pass. No SIGKILL is offered.
+//! `stop-job`, typed twice, from an operator's `stop-job` act over the socket, or by itself once
+//! the job's `max_secs` pass. No SIGKILL is offered.
 //! The SIGTERM is sent only while the program is unreaped and the process table still shows it as
 //! this service's child, leading its own group, with the start time read at the spawn. The job's
 //! thread watches the exit through kqueue and reaps the child only under the same lock a stop
@@ -151,9 +165,10 @@
 //! kqueue watch cannot be set up or fails, the thread polls for the exit under that lock instead,
 //! so the stop and `max_secs` still apply. A program whose identity the process table did not
 //! show at the spawn gets no stop: its `max_secs` is audited as a refused stop. A stopped
-//! job ends failed, whatever its code, with [`STOPPED_AT_CONSOLE`] or [`STOPPED_AT_MAX_SECS`], and
-//! its marker and output holds apply as for any end. The SIGTERM reaches only the processes still
-//! in the group. No requester can stop a job.
+//! job ends failed, whatever its code, with [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`] or
+//! [`STOPPED_AT_MAX_SECS`], and its marker and output holds apply as for any end. The SIGTERM
+//! reaches only the processes still in the group. No requester can stop a job; only the console
+//! and an operator's act can.
 //!
 //! # A restart
 //!
@@ -176,9 +191,9 @@
 //!
 //! # What this does not prove
 //!
-//! The end is the program's exit, its output's end of file and the marker. It is not a
-//! process-group proof: a child that leaves the group, closes its output and does not hold the
-//! marker is not seen. This keeps
+//! The end is the program's exit, its held pipe's end of file, its output's lock and the marker.
+//! It is not a process-group proof: a child that leaves the group, closes or replaces all it
+//! inherited, stdout and stderr among them, and does not hold the marker is not seen. This keeps
 //! honest agents in order. A hostile process of the same user can still do all of this: read any
 //! requester's secret file and start a job as that requester; make or remove a marker, so the
 //! hold lifts early or stays; write the job's folder or the operator's Cargo home, so the job runs
@@ -188,8 +203,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
-#[cfg(target_os = "macos")]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -223,6 +236,17 @@ pub const JOB_RUNS: &str = "an operator job runs";
 /// names no job, as no answer to a session tells which jobs exist; the audit's `held` line does.
 pub const JOB_MARKER_HOLDS: &str =
     "an operator job's marker stands; new ordinary runs wait until it goes";
+/// What follows [`JOB_RUNS`] in every session's hold while a strict job waits on live ordinary runs
+/// to end before it starts; the number of those runs follows it.
+pub const JOB_DRAINS: &str =
+    "it waits to start while the live runs drain, and nothing new is admitted; live runs left:";
+
+/// Every session's hold while a strict job waits on `live` live ordinary runs to end. It names no
+/// run, as no answer to a session names another session's runs; the console's `held` does.
+pub fn drain_hold(live: usize) -> String {
+    format!("{JOB_RUNS}; {JOB_DRAINS} {live}")
+}
+
 /// What a strict job's requester sees of its job while it waits to start.
 pub const JOB_WAITS: &str =
     "the operator job waits to start; the operator's audit log has the detail";
@@ -231,6 +255,8 @@ pub const JOB_WAITS_BESIDE: &str = "the operator job waits to start, with ordina
      beside it; the operator's audit log has the detail";
 /// The end reason of a job cancelled at the service's console before it started.
 pub const JOB_CLEARED: &str = "cancelled at the service's console before it started";
+/// The end reason of a job cancelled by an operator's `clear-job` act before it started.
+pub const JOB_CLEARED_BY_OPERATOR: &str = "cancelled by an operator's act before it started";
 /// The head of the end reason of a job that waited to start past its `max_wait_secs`; what it
 /// waited on follows after `: `.
 pub const JOB_WAITED_TOO_LONG: &str = "the operator job waited to start past its max_wait_secs, so it was cancelled and its hold \
@@ -245,7 +271,8 @@ pub const ENDED_BY_EXIT_AND_MARKER: &str =
 /// The end reason of a job whose program exited but whose marker still stood at the bound.
 pub const MARKER_STANDS: &str = "ended by exit code; its marker still stands, so admission stays \
      held until it goes; not a process-group proof";
-/// The end reason of a job whose program exited but whose output did not reach end of file.
+/// The end reason of a job whose program exited but whose held pipe or output file a process still
+/// held.
 pub const OUTPUT_OPEN: &str = "ended by exit code; its output did not close, so admission stays \
      held until no process of the job holds it; not a process-group proof";
 /// The end reason of a job whose program did not start; the audit line keeps why.
@@ -268,6 +295,9 @@ pub const STOPPED_AT_CONSOLE: &str =
 /// The end reason of a job stopped once its `max_secs` passed.
 pub const STOPPED_AT_MAX_SECS: &str =
     "stopped by one SIGTERM at its max_secs; not a process-group proof";
+/// The end reason of a job stopped by an operator's `stop-job` act over the socket.
+pub const STOPPED_BY_OPERATOR: &str =
+    "stopped by one SIGTERM from an operator's act; not a process-group proof";
 /// What a hold whose job left the config waits on, as its marker is not known.
 const MARKER_UNKNOWN: &str =
     "the operator's attested clear, as the job left the config and its marker is not known";
@@ -633,6 +663,14 @@ pub enum Phase {
     Pending {
         waits: Option<String>,
         accepted: Instant,
+        /// The live ordinary runs a strict job waited on at the last look: admitted and not yet
+        /// ended. While any is, nothing new is admitted and the wait limit does not count.
+        drains: Vec<RunId>,
+        /// The last look, on the monotonic clock.
+        looked: Instant,
+        /// How much of the time since `accepted` the limit did not count: each span from a look
+        /// that found a run to drain to the next look.
+        paused: Duration,
     },
     /// The job is being started, or its program runs.
     Live,
@@ -759,14 +797,16 @@ impl Active {
     }
 }
 
-/// Whether the job's output reached end of file once its program was reaped.
+/// Whether, once the job's program was reaped, no process held what it inherited: its held pipe
+/// reached end of file and no descriptor of its output file's description was left open (see
+/// the module doc of [`super::command_runner`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
-    /// It reached end of file.
+    /// Neither is held any more.
     Closed,
-    /// A process of the job still holds it open; [`OutputOpen`] waits for it.
+    /// A process of the job still holds one of them; [`OutputOpen`] waits for it.
     Open,
-    /// Its reader failed, so whether a process still holds it is not known.
+    /// Its watch failed, so whether a process still holds it is not known.
     Unknown,
 }
 
@@ -790,37 +830,62 @@ pub enum JobEnd {
     Unknown { why: String, pgid: Option<i32> },
 }
 
-/// The job's output, still held open by a process of the job after its program was reaped.
+/// The job's held pipe or output file, still held by a process of the job after its program was
+/// reaped. That process writes its output straight to the file; this only waits for it to go.
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 pub struct OutputOpen {
-    reader: std::thread::JoinHandle<()>,
-    ended: std::sync::mpsc::Receiver<std::io::Result<u64>>,
+    /// The held pipe's watch and what it hears, while the pipe has not yet reached end of file.
+    pipe: Option<(
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Receiver<std::io::Result<()>>,
+    )>,
+    output: command_runner::HeldOutput,
 }
 
 #[cfg(target_os = "macos")]
 impl OutputOpen {
-    /// Blocks until the output reaches end of file or its reader stops. True at end of file:
-    /// then no process holds the output any more. Once `bound` passes with neither, it tells
-    /// `overdue` once and waits on.
+    /// Blocks until the held pipe reaches end of file and then the output's lock is free, or until
+    /// the pipe's watch stops. True when both came: then no process holds the held pipe or the
+    /// output file any more. Once `bound` passes without that, it tells `overdue` once and waits
+    /// on. A watch that stops on an error gives false.
     pub fn wait(self, bound: Duration, overdue: impl FnOnce()) -> bool {
         use std::sync::mpsc::RecvTimeoutError;
 
-        let ended = match self.ended.recv_timeout(bound) {
-            Err(RecvTimeoutError::Timeout) => {
-                overdue();
-                self.ended.recv().ok()
+        let deadline = std::time::Instant::now().checked_add(bound);
+        let mut overdue = Some(overdue);
+        if let Some((watch, ended)) = self.pipe {
+            let ended = match ended.recv_timeout(bound) {
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(overdue) = overdue.take() {
+                        overdue();
+                    }
+                    ended.recv().ok()
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+                Ok(ended) => Some(ended),
+            };
+            let _ = watch.join();
+            if !matches!(ended, Some(Ok(()))) {
+                return false;
             }
-            Err(RecvTimeoutError::Disconnected) => None,
-            Ok(ended) => Some(ended),
-        };
-        let _ = self.reader.join();
-        matches!(ended, Some(Ok(_)))
+        }
+        loop {
+            if self.output.is_free() {
+                return true;
+            }
+            if deadline.is_some_and(|at| std::time::Instant::now() >= at)
+                && let Some(overdue) = overdue.take()
+            {
+                overdue();
+            }
+            std::thread::sleep(command_runner::GROUP_POLL);
+        }
     }
 }
 
-/// How long the output reader may take to reach end of file once the program is reaped, so the
-/// output file is whole when the requester hears the end.
+/// How long the processes the job left may take, once the program is reaped, to close what they
+/// inherited, before the end says its output is still open.
 #[cfg(target_os = "macos")]
 const OUTPUT_DRAIN: Duration = Duration::from_secs(2);
 
@@ -831,6 +896,8 @@ pub enum StopBy {
     Console,
     /// The job's own `max_secs`.
     MaxSecs,
+    /// An operator's `stop-job` act over the socket.
+    Operator,
 }
 
 impl StopBy {
@@ -839,6 +906,7 @@ impl StopBy {
         match self {
             Self::Console => "console",
             Self::MaxSecs => "max-secs",
+            Self::Operator => "operator",
         }
     }
 
@@ -847,6 +915,7 @@ impl StopBy {
         match self {
             Self::Console => STOPPED_AT_CONSOLE,
             Self::MaxSecs => STOPPED_AT_MAX_SECS,
+            Self::Operator => STOPPED_BY_OPERATOR,
         }
     }
 }
@@ -1031,9 +1100,9 @@ pub struct Spawned {
 /// thread. `spawned` hears the program right after the spawn. Then this watches for its exit,
 /// sends its one SIGTERM once the job's `max_secs` pass, telling `on_stop` what that stop did,
 /// and reaps it. With no exit watch it polls for the exit instead, with the same stop and reap.
-/// It waits up to two seconds for its output's end of file and, when the job
-/// declares a marker, reads it every [`MARKER_POLL`] for at most the job's bound. Output still
-/// held open comes back with the end, for the caller to wait on.
+/// It waits up to two seconds for its held pipe's end of file and its output's lock free and,
+/// when the job declares a marker, reads it every [`MARKER_POLL`] for at most the job's bound.
+/// Output still held open comes back with the end, for the caller to wait on.
 #[cfg(target_os = "macos")]
 pub fn run_to_end(
     job: &Prepared,
@@ -1045,9 +1114,9 @@ pub fn run_to_end(
     use std::process::Command;
     use std::sync::mpsc::RecvTimeoutError;
 
-    use super::command_runner::{Logged, OUTPUT_MAX};
+    use super::command_runner::Logged;
 
-    let out = match open_output(output) {
+    let out = match command_runner::open_output(output) {
         Ok(out) => out,
         Err(why) => return (JobEnd::NotStarted(why), None),
     };
@@ -1066,9 +1135,10 @@ pub fn run_to_end(
         .current_dir(&job.cwd);
     let Logged {
         mut child,
-        reader,
-        output_end,
-    } = match command_runner::spawn_logged(command, out, OUTPUT_MAX) {
+        watch,
+        held_end,
+        output: held_output,
+    } = match command_runner::spawn_logged(command, out, output) {
         Ok(logged) => logged,
         Err(why) => return (JobEnd::NotStarted(why), None),
     };
@@ -1109,20 +1179,30 @@ pub fn run_to_end(
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
     let stopped = control.as_ref().and_then(|c| c.signalled());
-    // A process the job left behind may hold the output open; then the hold waits for it.
-    let (output, open) = match output_end.recv_timeout(OUTPUT_DRAIN) {
-        Ok(Ok(_)) => {
-            let _ = reader.join();
-            (Output::Closed, None)
+    // A process the job left behind may hold the held pipe or the output file open; then the
+    // hold waits for it.
+    let drained_by = std::time::Instant::now() + OUTPUT_DRAIN;
+    let (output, open) = match held_end.recv_timeout(OUTPUT_DRAIN) {
+        Ok(Ok(())) => {
+            let _ = watch.join();
+            if held_output.free_by(drained_by) {
+                (Output::Closed, None)
+            } else {
+                let open = OutputOpen {
+                    pipe: None,
+                    output: held_output,
+                };
+                (Output::Open, Some(open))
+            }
         }
         Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
-            let _ = reader.join();
+            let _ = watch.join();
             (Output::Unknown, None)
         }
         Err(RecvTimeoutError::Timeout) => {
             let open = OutputOpen {
-                reader,
-                ended: output_end,
+                pipe: Some((watch, held_end)),
+                output: held_output,
             };
             (Output::Open, Some(open))
         }
@@ -1220,20 +1300,6 @@ fn marker_gone_within(marker: &Path, bound: Duration) -> bool {
         }
         std::thread::sleep(MARKER_POLL);
     }
-}
-
-/// The run's output file, opened to append; its folder is the run's own in the store.
-#[cfg(target_os = "macos")]
-fn open_output(output: &Path) -> Result<fs::File, String> {
-    if let Some(dir) = output.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    }
-    fs::File::options()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(output)
-        .map_err(|e| format!("cannot open {}: {e}", output.display()))
 }
 
 #[cfg(test)]
@@ -1667,6 +1733,37 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 stopped: Some(StopBy::Console),
             };
             assert_eq!(end, want);
+        }
+
+        #[test]
+        fn a_job_writes_straight_to_its_output_file() {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("out");
+            // It says whether its stdout and stderr are the file itself.
+            let script = "if [ -f /dev/fd/1 ] && [ -f /dev/fd/2 ]; then echo direct; fi; \
+                          echo err >&2";
+            let job = prepared(dir.path(), script, None);
+            match Running::start(job, output.clone()).end() {
+                JobEnd::Exited { code, output, .. } => {
+                    assert_eq!(code, 0);
+                    assert_eq!(output, Output::Closed);
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            assert_eq!(fs::read_to_string(&output).unwrap(), "direct\nerr\n");
+        }
+
+        #[test]
+        fn an_output_file_that_already_stands_starts_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("out");
+            fs::write(&output, "kept").unwrap();
+            let job = prepared(dir.path(), "touch ran", None);
+            let (end, open) = run_to_end(&job, &output, |_| panic!("nothing spawned"), |_| {});
+            assert!(matches!(end, JobEnd::NotStarted(_)), "{end:?}");
+            assert!(open.is_none());
+            assert_eq!(fs::read_to_string(&output).unwrap(), "kept");
+            assert!(!dir.path().join("ran").exists(), "the job never ran");
         }
 
         #[test]

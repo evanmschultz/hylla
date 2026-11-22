@@ -12,8 +12,8 @@
 //! of its holder's current assignment.
 
 use super::{
-    ADMISSION_FAILED, CANCELLED, CANCELLED_QUEUED, DISPATCH_REFUSED, DROPPED, END_UNRECORDED,
-    LOST_START, SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
+    ADMISSION_FAILED, CANCELLED, CANCELLED_BY_OPERATOR, CANCELLED_QUEUED, DISPATCH_REFUSED,
+    DROPPED, END_UNRECORDED, LOST_START, SCHEDULER_DOWN, SPAWN_NOT_ATTEMPTED, START_FAILED,
 };
 use crate::heavy_queue::config::Config;
 use crate::heavy_queue::fixture_runner as fixture;
@@ -27,9 +27,10 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 28] = [
+const FIXED: [&str; 31] = [
     ADMISSION_FAILED,
     CANCELLED,
+    CANCELLED_BY_OPERATOR,
     CANCELLED_QUEUED,
     DROPPED,
     END_UNRECORDED,
@@ -55,7 +56,9 @@ const FIXED: [&str; 28] = [
     operator_job::JOB_END_UNKNOWN,
     operator_job::STOPPED_AT_CONSOLE,
     operator_job::STOPPED_AT_MAX_SECS,
+    operator_job::STOPPED_BY_OPERATOR,
     operator_job::JOB_CLEARED,
+    operator_job::JOB_CLEARED_BY_OPERATOR,
 ];
 
 /// `meta`'s row, with the reason its requester may read.

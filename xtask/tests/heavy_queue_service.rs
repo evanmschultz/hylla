@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
-use xtask::heavy_queue::Config;
 use xtask::heavy_queue::identity::{Credential, Issuer};
 use xtask::heavy_queue::outbox::{Delivery, EventId, EventKind, Record};
 use xtask::heavy_queue::protocol::{
@@ -29,6 +28,7 @@ use xtask::heavy_queue::service::{
     StartRun, TakeError,
 };
 use xtask::heavy_queue::store::{self, RunId, State};
+use xtask::heavy_queue::{Config, RunEnv};
 
 #[path = "support/heavy_issuer.rs"]
 mod heavy_issuer;
@@ -274,7 +274,13 @@ impl FactsReader for FakeFacts {
                 .join(format!("hylla-build-{}", name.to_string_lossy()))
         });
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
-        let service_env = vec![("LANG".to_string(), "C".to_string())];
+        let mut service_env = vec![("LANG".to_string(), "C".to_string())];
+        // An operator run's Cargo home must be known; the fixture runner starts nothing, so no
+        // folder is made there.
+        if config.run_env == RunEnv::Operator {
+            let home = self.main.join("home").display().to_string();
+            service_env.push(("HOME".to_string(), home));
+        }
         let job = checkout
             .clone()
             .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
@@ -324,6 +330,12 @@ struct Harness {
 
 impl Harness {
     fn new(holders: &[&str], slots: usize) -> Self {
+        Self::with_operator(holders, slots, None)
+    }
+
+    /// As [`Harness::new`], and with `operator`, when named, in the config's `[operators]` under
+    /// `run_env = "operator"`, with a credential of its own session.
+    fn with_operator(holders: &[&str], slots: usize, operator: Option<&str>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let disk = root.join("disk");
@@ -346,6 +358,17 @@ impl Harness {
             let session = format!("{holder}-requester");
             creds.insert(holder.to_string(), issuer.issue(&session, holder).unwrap());
         }
+        let (run_env, operator_table) = match operator {
+            Some(name) => {
+                let session = format!("{name}-session");
+                creds.insert(name.to_string(), issuer.issue(&session, name).unwrap());
+                let table = format!(
+                    "[operators.{name}]\nsession = \"{session}\"\ncard = \"card-{name}\"\n"
+                );
+                ("run_env = \"operator\"\n", table)
+            }
+            None => ("", String::new()),
+        };
         let text = format!(
             "disk = \"{disk}\"\n\
              floor_gib = 25\n\
@@ -354,8 +377,8 @@ impl Harness {
              path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
              cargo = \"{root}/no-such-cargo\"\n\
              node_bin = \"{root}/no-such-node-bin\"\n\
-             ci_jobs = [\"lint\"]\n\n\
-             [holders]\n{holder_lines}\n{notice_tables}",
+             ci_jobs = [\"lint\"]\n{run_env}\n\
+             [holders]\n{holder_lines}\n{notice_tables}{operator_table}",
             disk = disk.display(),
             root = root.display(),
         );
@@ -1786,6 +1809,73 @@ fn output_file(h: &Harness) -> PathBuf {
         .join("runs")
         .join("r1")
         .join(store::OUTPUT_FILE)
+}
+
+/// The client's arguments for an operator's cancel-run of `run`, as `holder`, with `reason`.
+fn cancel_run_args<'a>(run: &'a str, holder: &'a str, reason: &'a str) -> [&'a str; 7] {
+    [
+        "operator",
+        "cancel-run",
+        run,
+        "--holder",
+        holder,
+        "--reason",
+        reason,
+    ]
+}
+
+#[test]
+fn heavy_operator_cancel_run_by_an_operator_ends_a_queued_run_and_a_holder_is_refused() {
+    let h = Harness::with_operator(&["ada", "bo"], 1, Some("orch")).start(None);
+    let (a, _, _) = submitted(h.submit("ada", "k1", CHECK, &[]));
+    assert_eq!(h.runner.wait_starts(1), vec![a]);
+    let (b, state, _) = submitted(h.submit("bo", "k1", CHECK, &[]));
+    assert_eq!(state, State::Queued);
+    let ada_dir = tempfile::tempdir().unwrap();
+    let orch_dir = tempfile::tempdir().unwrap();
+    let ada = credential_file(ada_dir.path(), h.cred("ada").expose());
+    let orch = credential_file(orch_dir.path(), h.cred("orch").expose());
+    let run = b.to_string();
+    let reason = "the queue is blocked behind it; freed for the retro";
+    let by_ada = cancel_run_args(&run, "ada", reason);
+    let by_orch = cancel_run_args(&run, "orch", reason);
+
+    let out = heavy_on(&h.socket(), &ada, &by_ada);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(protocol::exit::DENIED), "{stderr}");
+    assert!(
+        stderr.contains("heavy: denied: operator acts are only for an operator"),
+        "{stderr}"
+    );
+    assert!(out.stdout.is_empty());
+    let queued = ids(&h.list_as(&h.cred("bo")).queued);
+    assert_eq!(queued, vec![b], "the run stays queued");
+    assert!(h.audit_events("run-cancel-intent").is_empty());
+
+    let out = heavy_on(&h.socket(), &orch, &by_orch);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end(),
+        format!("{b}: cancelled while queued; it never started")
+    );
+    match h.wait("bo", b, None) {
+        Reply::End {
+            state: State::Cancelled,
+            reason: Some(reason),
+            ..
+        } => assert_eq!(
+            reason,
+            "cancelled by an operator while queued; it never started"
+        ),
+        other => panic!("bo's run: {other:?}"),
+    }
+    let intents = h.audit_events("run-cancel-intent");
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    assert_eq!(intents[0]["by"], "operator:orch");
+    assert_eq!(intents[0]["reason"], reason);
+    h.runner.finish(a, 0);
+    assert_eq!(h.runner.starts(), 1, "the cancelled run never started");
 }
 
 /// Runs the heavy client on `socket` with `args`, as the holder whose credential is `credential`.

@@ -60,6 +60,11 @@ pub(super) struct KeepRunner {
     /// Errors the coming starts return, in order, after any spawn record, each with whether the
     /// start keeps its completion live instead of letting go of it.
     failures: Mutex<VecDeque<(StartError, bool)>>,
+    /// When set, a cancel of a live run is accepted, once, and recorded; the test then ends the
+    /// run. Unset, a cancel is refused as the default runner refuses it.
+    pub(super) cancellable: Mutex<bool>,
+    /// Every cancel accepted, in order.
+    pub(super) cancels: Mutex<Vec<RunId>>,
 }
 
 impl Runner for KeepRunner {
@@ -91,6 +96,21 @@ impl Runner for KeepRunner {
         self.live.lock().unwrap().insert(id, done);
         // Last, so a test that sees the start also sees its spawn record and its live run.
         self.starts.lock().unwrap().push(id);
+        Ok(())
+    }
+
+    fn cancel(&self, id: RunId) -> std::result::Result<(), String> {
+        if !*self.cancellable.lock().unwrap() {
+            return Err(format!("this runner cannot cancel run {id}"));
+        }
+        if !self.is_live(id) {
+            return Err(format!("run {id} is not live here"));
+        }
+        let mut cancels = self.cancels.lock().unwrap();
+        if cancels.contains(&id) {
+            return Err(format!("run {id}: a cancel already won"));
+        }
+        cancels.push(id);
         Ok(())
     }
 }
@@ -133,6 +153,12 @@ impl KeepRunner {
     /// Ends a live run as an accepted cancel whose program exited with `code`.
     pub(super) fn finish_cancelled(&self, id: RunId, code: Option<i32>) {
         self.take(id).cancelled_held(code, "cancelled");
+    }
+
+    /// Ends a live run as an accepted cancel that keeps its slot for `reason`, as the runner
+    /// records a cancel whose own evidence keeps the claim too.
+    pub(super) fn finish_cancelled_held(&self, id: RunId, reason: &str) {
+        self.take(id).cancelled_held(Some(0), reason);
     }
 
     /// Records a child for a live run after its start returned.
@@ -251,7 +277,7 @@ impl Slots for TwoSlots {
 }
 
 /// A process table that is only a map: every group not listed reads empty, every pid not listed
-/// is gone.
+/// is gone, and a group in `unreadable` cannot be read whole.
 #[derive(Default)]
 pub(super) struct FakeProcesses {
     pub(super) state: Mutex<ProcState>,
@@ -263,11 +289,16 @@ pub(super) struct ProcState {
     pub(super) groups: HashMap<i32, Vec<i32>>,
     /// Each live pid's start time.
     pub(super) starts: HashMap<i32, u64>,
+    /// The groups whose listing cannot be read whole.
+    pub(super) unreadable: Vec<i32>,
 }
 
 impl Processes for FakeProcesses {
     fn group_is_empty(&self, pgid: i32) -> Option<bool> {
         let state = self.state.lock().unwrap();
+        if state.unreadable.contains(&pgid) {
+            return None;
+        }
         Some(state.groups.get(&pgid).is_none_or(Vec::is_empty))
     }
 
@@ -436,6 +467,9 @@ pub(super) struct Harness {
     pub(super) gate: Arc<ReadGate>,
     /// How often a waiting client hears a progress line.
     status_every: Duration,
+    /// Whether the scheduler frees a leftover claim on its own. Off unless a test turns it on
+    /// before the service starts, so a test of the console's reconcile drives every free itself.
+    pub(super) leftover_tick: bool,
     _tmp: TempDir,
 }
 
@@ -580,6 +614,7 @@ impl Harness {
             unreadable: Arc::new(Mutex::new(Vec::new())),
             gate: Arc::new(ReadGate::default()),
             status_every: protocol::STATUS_EVERY,
+            leftover_tick: false,
             _tmp: tmp,
         }
     }
@@ -619,6 +654,7 @@ impl Harness {
             match start_reading(
                 self.parts(),
                 Arc::clone(&self.processes) as Arc<dyn Processes>,
+                self.leftover_tick,
             ) {
                 Ok(service) => {
                     self.service = Some(service);

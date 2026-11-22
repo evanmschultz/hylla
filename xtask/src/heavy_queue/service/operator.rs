@@ -9,17 +9,19 @@
 //! list shows the run as holding capacity until the evidence [`Held`] names is in. Only then is
 //! the run's record marked free.
 //!
-//! The console reaches a job too, and nothing over the socket does: `stop-job` sends a running
-//! job's group its one SIGTERM, `clear-job` cancels a job that waits to start or lifts a kept
-//! hold once its evidence is in, and `clear-job <run id> attest` lifts one on the operator's word
-//! when no evidence can come. Each is typed twice and audits its intent, its evidence and its
-//! outcome.
+//! The console reaches a job too: `stop-job` sends a running job's group its one SIGTERM,
+//! `clear-job` cancels a job that waits to start or lifts a kept hold once its evidence is in, and
+//! `clear-job <run id> attest` lifts one on the operator's word when no evidence can come. Each is
+//! typed twice and audits its intent, its evidence and its outcome. An operator's act over the
+//! socket (`super::operator_act`) runs the same three through the same functions here. No
+//! requester reaches them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
+use super::console::Actor;
 use super::*;
 use crate::heavy_queue::command_runner;
 use crate::heavy_queue::fixture_runner::process_start_time;
@@ -185,7 +187,8 @@ impl Shared {
             .ok_or_else(|| anyhow!("run {id} has no meta after its submit"))?;
         self.submitted_notice(inner, &meta, now);
         // Held from this moment, so no new run is admitted while a strict job waits to start.
-        let waits = self.job_waits(inner, id, declared);
+        let (waits, drains) = self.job_waits(inner, id, declared);
+        let accepted = Instant::now();
         let form = declared.form();
         self.audit.write(
             "operator-job-accepted",
@@ -201,7 +204,10 @@ impl Shared {
             job: job.to_string(),
             phase: Phase::Pending {
                 waits,
-                accepted: Instant::now(),
+                accepted,
+                drains,
+                looked: accepted,
+                paused: Duration::ZERO,
             },
             form,
         });
@@ -214,9 +220,11 @@ impl Shared {
     }
 
     /// Starts the operator job that waits to start once nothing it waits on remains, or records
-    /// what it still waits on, or gives up on it once its `max_wait_secs` have passed. The
-    /// scheduler calls it under the service's lock on every tick. Nothing starts once a stop has
-    /// begun or the scheduler has stopped.
+    /// what it still waits on, or gives up on it once its `max_wait_secs` have counted. The limit
+    /// counts only while nothing it waits on is a live ordinary run: a run that drains is no hang
+    /// of the job's, and a hung one is ended by the operator's `stop-run`. The scheduler calls it
+    /// under the service's lock on every tick. Nothing starts once a stop has begun or the
+    /// scheduler has stopped.
     pub(super) fn start_pending_job(self: &Arc<Self>, inner: &mut Inner) {
         self.start_pending_job_at(inner, unix_now(), Instant::now());
     }
@@ -228,13 +236,13 @@ impl Shared {
         let Some(Active {
             id,
             job,
-            phase: Phase::Pending { accepted, .. },
+            phase: Phase::Pending { .. },
             form,
         }) = &inner.operator
         else {
             return;
         };
-        let (id, job, form, accepted) = (*id, job.clone(), form.clone(), *accepted);
+        let (id, job, form) = (*id, job.clone(), form.clone());
         if self.stopping.load(Ordering::SeqCst) || !self.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
@@ -243,17 +251,33 @@ impl Shared {
             self.cancel_pending(inner, id, operator_job::JOB_NOT_STARTED, "service");
             return;
         };
-        let waits = self.job_waits(inner, id, declared);
+        let (waits, drains) = self.job_waits(inner, id, declared);
+        let mut counted = Duration::ZERO;
         if let Some(Active {
-            phase: Phase::Pending { waits: shown, .. },
+            phase:
+                Phase::Pending {
+                    waits: shown,
+                    accepted,
+                    drains: drained,
+                    looked,
+                    paused,
+                },
             ..
         }) = &mut inner.operator
         {
+            // The span since the last look counts only when that look found no run to drain.
+            if !drained.is_empty() {
+                *paused += at.saturating_duration_since(*looked);
+            }
+            *looked = (*looked).max(at);
             shown.clone_from(&waits);
+            drained.clone_from(&drains);
+            counted = at
+                .saturating_duration_since(*accepted)
+                .saturating_sub(*paused);
         }
         if let Some(waits) = waits {
-            let waited = at.saturating_duration_since(accepted);
-            if waited >= Duration::from_secs(declared.max_wait_secs) {
+            if drains.is_empty() && counted >= Duration::from_secs(declared.max_wait_secs) {
                 self.give_up_pending(inner, id, &waits, declared.max_wait_secs);
             }
             return;
@@ -340,26 +364,34 @@ impl Shared {
 
     /// What the operator job run `id`, which waits to start, still waits on, or `None` when
     /// nothing: its marker, then, for a strict job only, a run's start in flight and every other
-    /// run that is live or holds a slot claim, and last its floor.
-    fn job_waits(&self, inner: &Inner, id: RunId, declared: &OperatorJob) -> Option<String> {
+    /// run that is live or holds a slot claim, and last its floor; with the live ordinary runs
+    /// among them, which drain.
+    fn job_waits(
+        &self,
+        inner: &Inner,
+        id: RunId,
+        declared: &OperatorJob,
+    ) -> (Option<String>, Vec<RunId>) {
         let mut waits = Vec::new();
+        let mut drains = Vec::new();
         if let Some(marker) = &declared.marker
             && operator_job::marker_stands(marker)
         {
             waits.push(format!("its marker {} stands", marker.display()));
         }
         if declared.form() == Form::Strict {
-            self.ordinary_waits(inner, id, &mut waits);
+            drains = self.ordinary_waits(inner, id, &mut waits);
         }
         if let Some(floor) = floor_wait(declared) {
             waits.push(floor);
         }
-        (!waits.is_empty()).then(|| waits.join("; "))
+        ((!waits.is_empty()).then(|| waits.join("; ")), drains)
     }
 
     /// Adds to `waits` what keeps a strict job, run `id`, from starting beside ordinary runs: a
-    /// run's start in flight, and every other run that is live or holds a slot claim.
-    fn ordinary_waits(&self, inner: &Inner, id: RunId, waits: &mut Vec<String>) {
+    /// run's start in flight, every other run that is live, and every one that holds a slot claim
+    /// with no live process of its own. Returns the ones recorded running, which drain.
+    fn ordinary_waits(&self, inner: &Inner, id: RunId, waits: &mut Vec<String>) -> Vec<RunId> {
         // The service's lock, then the start mark, as the scheduler takes them.
         if self
             .starting
@@ -369,20 +401,35 @@ impl Shared {
         {
             waits.push("a run's start is in flight".to_string());
         }
-        match inner.store.runs() {
-            Ok(runs) => {
-                let live: Vec<String> = runs
-                    .iter()
-                    .filter(|meta| meta.id != id && run_is_live(inner, meta))
-                    .map(|meta| meta.id.to_string())
-                    .collect();
-                if !live.is_empty() {
-                    let live = live.join(", ");
-                    waits.push(format!("runs {live} are live or hold a slot claim"));
-                }
+        let runs = match inner.store.runs() {
+            Ok(runs) => runs,
+            Err(e) => {
+                waits.push(format!("the runs cannot be read: {e:#}"));
+                return Vec::new();
             }
-            Err(e) => waits.push(format!("the runs cannot be read: {e:#}")),
+        };
+        let (live, claimed): (Vec<&Meta>, Vec<&Meta>) = runs
+            .iter()
+            .filter(|meta| meta.id != id && run_is_live(inner, meta))
+            .partition(|meta| run_drains(inner, meta));
+        let named = |metas: &[&Meta]| {
+            let ids: Vec<String> = metas.iter().map(|meta| meta.id.to_string()).collect();
+            ids.join(", ")
+        };
+        if !live.is_empty() {
+            waits.push(format!(
+                "runs {} are live and drain: nothing new is admitted until they end, and the wait \
+                 limit does not count meanwhile",
+                named(&live)
+            ));
         }
+        if !claimed.is_empty() {
+            waits.push(format!(
+                "runs {} hold a slot claim or are still starting",
+                named(&claimed)
+            ));
+        }
+        live.iter().map(|meta| meta.id).collect()
     }
 
     /// Ends the operator job run `id`, which waits to start, cancelled with `reason`, and lifts its
@@ -747,15 +794,19 @@ impl Shared {
     }
 
     /// The hold an operator job puts on every session's admission, if one does now: a strict job
-    /// from its request until its hold lifts, with [`operator_job::JOB_RUNS`]; a beside job only
+    /// from its request until its hold lifts, with [`operator_job::JOB_RUNS`], or
+    /// [`operator_job::drain_hold`] while it waits on live runs to end; a beside job only
     /// while its marker stands, with [`operator_job::JOB_MARKER_HOLDS`]. The scheduler and the list
     /// ask this before the slots' hold, so when the marker is also the gate's, this text wins.
     pub(super) fn operator_hold(&self, inner: &mut Inner) -> Option<Hold> {
         self.refresh_operator(inner);
         let active = inner.operator.as_ref()?;
-        let reason = match &active.form {
-            Form::Strict => operator_job::JOB_RUNS,
-            Form::Beside(_) => operator_job::JOB_MARKER_HOLDS,
+        let reason = match (&active.form, &active.phase) {
+            (Form::Strict, Phase::Pending { drains, .. }) if !drains.is_empty() => {
+                operator_job::drain_hold(drains.len())
+            }
+            (Form::Strict, _) => operator_job::JOB_RUNS.to_string(),
+            (Form::Beside(_), _) => operator_job::JOB_MARKER_HOLDS.to_string(),
         };
         active
             .form
@@ -805,7 +856,8 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
             },
             |stop| {
                 if let Some(shared) = weak.upgrade() {
-                    shared.audit_stop(id, StopBy::MaxSecs, None, stop);
+                    let intent = json!({ "by": StopBy::MaxSecs.word(), "confirmed": null });
+                    shared.audit_stop(id, intent, stop, None);
                 }
             },
         );
@@ -839,6 +891,46 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
     shared.job_thread_ended(id);
 }
 
+/// What a stop of an operator job came to.
+pub(super) enum Stopped {
+    /// The one SIGTERM was sent now.
+    Sent,
+    /// The one SIGTERM was sent before, by this; nothing was sent now.
+    Already(StopBy),
+    /// Nothing was sent, with why.
+    Refused(String),
+}
+
+/// A clear of an operator job that went ahead: the console's line, and whether it changed
+/// anything.
+pub(super) struct Cleared {
+    pub(super) line: String,
+    pub(super) changed: bool,
+}
+
+/// The console's line for a stop of run `id` that came to `stopped`.
+pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
+    match stopped {
+        Stopped::Sent => format!("{id}: sent its group one SIGTERM"),
+        Stopped::Already(by) => format!(
+            "{id}: one SIGTERM was already sent, by the {}; nothing more was sent",
+            by.word()
+        ),
+        Stopped::Refused(why) => format!("{id}: refused, nothing sent: {why}"),
+    }
+}
+
+/// The console's line for a clear of run `id` that came to `cleared`.
+pub(super) fn clear_line(id: RunId, cleared: &std::result::Result<Cleared, String>) -> String {
+    match cleared {
+        Ok(cleared) => cleared.line.clone(),
+        Err(why) => format!("{id}: refused, nothing changed: {why}"),
+    }
+}
+
+/// What a clear says of a job run whose hold is already lifted and whose record is free.
+const ALREADY_CLEARED: &str = "it holds nothing; its hold is already lifted and its record free";
+
 /// What a confirmed `clear-job` may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Clear {
@@ -861,20 +953,26 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// The three audit lines of one stop of run `id` by `by`: its intent, with whether the
-    /// operator confirmed it when one typed it, what it read, and what it did.
-    pub(super) fn audit_stop(&self, id: RunId, by: StopBy, confirmed: Option<bool>, stop: &Stop) {
+    /// The three audit lines of one stop of run `id`: its `intent` (who stopped it, and whether
+    /// it was confirmed), what it read, and what it did. `already` names who sent the one SIGTERM
+    /// before, when that is why nothing was sent now.
+    pub(super) fn audit_stop(
+        &self,
+        id: RunId,
+        intent: Value,
+        stop: &Stop,
+        already: Option<StopBy>,
+    ) {
         let id = id.to_string();
-        self.audit.write(
-            "job-stop-intent",
-            json!({ "id": id, "by": by.word(), "confirmed": confirmed }),
-        );
+        self.audit
+            .write("job-stop-intent", with(&json!({ "id": id }), intent));
         self.audit.write(
             "job-stop-evidence",
             with(&json!({ "id": id }), stop.evidence.clone()),
         );
         let (outcome, reason) = match &stop.sent {
             Ok(()) => ("sigterm-sent", None),
+            Err(why) if already.is_some() => ("already-sent", Some(why)),
             Err(why) if stop.tried => ("kill-failed", Some(why)),
             Err(why) => ("refused", Some(why)),
         };
@@ -901,17 +999,26 @@ impl Shared {
         }
     }
 
-    /// Sends the running operator job `id`'s group its one SIGTERM, or says why not. It takes the
-    /// service's lock, then the job's, and audits after it lets both go.
-    pub(super) fn stop_job(&self, id: RunId) -> std::result::Result<(), String> {
+    /// Sends the running operator job `id`'s group its one SIGTERM for `actor`, or says why not.
+    /// It takes the service's lock, then the job's, and audits after it lets both go.
+    pub(super) fn stop_job_by(&self, id: RunId, actor: Actor<'_>) -> Stopped {
         let inner = self.lock();
-        let stop = match stop_plan(&inner, id) {
-            Ok((_, control)) => control.terminate(StopBy::Console),
-            Err(why) => Stop::refused(why),
+        let (stop, control) = match stop_plan(&inner, id) {
+            Ok((_, control)) => (control.terminate(actor.stop_by()), Some(control)),
+            Err(why) => (Stop::refused(why), None),
         };
         drop(inner);
-        self.audit_stop(id, StopBy::Console, Some(true), &stop);
-        stop.sent
+        // A stop refused before its signal by a control that has sent its SIGTERM is a repeat.
+        let already = control
+            .and_then(|control| control.signalled())
+            .filter(|_| stop.sent.is_err() && !stop.tried);
+        let intent = actor.intent(json!({ "confirmed": true }));
+        self.audit_stop(id, intent, &stop, already);
+        match (stop.sent, already) {
+            (Ok(()), _) => Stopped::Sent,
+            (Err(_), Some(by)) => Stopped::Already(by),
+            (Err(why), None) => Stopped::Refused(why),
+        }
     }
 
     /// What the console shows before it asks for the run id again: whether a clear of `id` may
@@ -983,25 +1090,38 @@ impl Shared {
         lines
     }
 
-    /// Lifts operator job `id`'s kept hold: on its evidence, or on the operator's word when
-    /// `attest`. A job that waits to start is cancelled instead, in either form. It never removes
-    /// a file and never sends a signal. Runs under the service's lock.
-    pub(super) fn clear_job(&self, id: RunId, attest: bool) -> std::result::Result<String, String> {
+    /// Lifts operator job `id`'s kept hold for `actor`: on its evidence, or on the operator's
+    /// word when `attest`. A job that waits to start is cancelled instead, in either form. A job
+    /// run that holds nothing any more, its record free, is already cleared. It never removes a
+    /// file and never sends a signal. Runs under the service's lock.
+    pub(super) fn clear_job_by(
+        &self,
+        id: RunId,
+        attest: bool,
+        actor: Actor<'_>,
+    ) -> std::result::Result<Cleared, String> {
         let mut guard = self.lock();
         let inner = &mut *guard;
-        self.clear_intent(id, attest, Some(true));
+        self.clear_intent(id, attest, Some(true), actor);
         let evidence = clear_evidence(inner, id);
         self.audit.write(
             "job-clear-evidence",
             with(&json!({ "id": id.to_string() }), evidence),
         );
+        if self.job_already_cleared(inner, id) {
+            self.clear_outcome(id, "already-cleared", ALREADY_CLEARED);
+            return Ok(Cleared {
+                line: format!("{id}: {ALREADY_CLEARED}; nothing changed"),
+                changed: false,
+            });
+        }
         let cleared = match assess_clear(inner, id, attest) {
             Err(why) => {
                 self.clear_outcome(id, "refused", &why);
                 return Err(why);
             }
             Ok(Clear::Pending) => {
-                self.cancel_pending(inner, id, operator_job::JOB_CLEARED, "console");
+                self.cancel_pending(inner, id, actor.job_cleared(), &actor.by());
                 self.clear_outcome(id, "cancelled-pending", "it had not started");
                 format!("{id}: it had not started; cancelled, and the hold lifted")
             }
@@ -1027,21 +1147,42 @@ impl Shared {
             }
         };
         self.changed.notify_all();
-        Ok(cleared)
+        Ok(Cleared {
+            line: cleared,
+            changed: true,
+        })
     }
 
-    /// The first audit line of a clear: the operator asked, and whether the retyped id confirmed
-    /// it.
-    pub(super) fn clear_intent(&self, id: RunId, attest: bool, confirmed: Option<bool>) {
-        self.audit.write(
-            "job-clear-intent",
-            json!({
-                "id": id.to_string(),
-                "by": "console",
-                "attest": attest,
-                "confirmed": confirmed,
-            }),
-        );
+    /// Whether operator job run `id` holds nothing any more: it is not the job the service keeps,
+    /// and its record ended and is recorded free.
+    fn job_already_cleared(&self, inner: &Inner, id: RunId) -> bool {
+        if matches!(&inner.operator, Some(active) if active.id == id) {
+            return false;
+        }
+        match inner.store.meta(id) {
+            Ok(Some(meta)) => {
+                meta.state.is_finished()
+                    && meta.lock_released_at.is_some()
+                    && self.operator_run(inner, &meta)
+            }
+            _ => false,
+        }
+    }
+
+    /// The first audit line of a clear: who asked, and whether the retyped id confirmed it.
+    pub(super) fn clear_intent(
+        &self,
+        id: RunId,
+        attest: bool,
+        confirmed: Option<bool>,
+        actor: Actor<'_>,
+    ) {
+        let fields = json!({
+            "id": id.to_string(),
+            "attest": attest,
+            "confirmed": confirmed,
+        });
+        self.audit.write("job-clear-intent", actor.intent(fields));
     }
 
     fn clear_outcome(&self, id: RunId, outcome: &str, reason: &str) {
@@ -1075,13 +1216,27 @@ impl Shared {
         let clear = assess_clear(inner, id, false).map(|clear| may(clear, "may lift it"));
         let attest = assess_clear(inner, id, true).map(|clear| may(clear, "may clear it"));
         let (job, detail) = (&active.job, active.detail());
-        vec![
+        let mut lines = vec![
             format!("operator job {job} run {id}: {detail}"),
             format!("  form: {}", active.form.describe()),
+        ];
+        if let Phase::Pending { drains, .. } = &active.phase
+            && !drains.is_empty()
+        {
+            let ids: Vec<String> = drains.iter().map(RunId::to_string).collect();
+            lines.push(format!(
+                "  drains: {} live runs: {}; nothing new is admitted and the wait limit does not \
+                 count until they end; the operator's stop-run ends a hung one",
+                drains.len(),
+                ids.join(", ")
+            ));
+        }
+        lines.extend([
             format!("  stop-job: {}", offered(stop)),
             format!("  clear-job: {}", offered(clear)),
             format!("  clear-job attest: {}", offered(attest)),
-        ]
+        ]);
+        lines
     }
 }
 
@@ -1343,6 +1498,14 @@ pub(super) fn pending_waits(inner: &Inner) -> &'static str {
         .operator
         .as_ref()
         .map_or(operator_job::JOB_WAITS, |active| active.form.waits())
+}
+
+/// Whether run `meta`, which keeps a strict operator job from starting, drains: it is recorded
+/// running and its end is not yet heard, so its runner holds a process that ends by itself or by
+/// the operator's `stop-run`. A run still admitting or spawning may have no process yet, and
+/// `stop-run` cannot reach it, so it is waited on with the limit's clock running.
+fn run_drains(inner: &Inner, meta: &Meta) -> bool {
+    meta.state == State::Running && !inner.unrecorded.contains_key(&meta.id)
 }
 
 /// Whether run `meta` keeps a strict operator job from starting: it is admitted and its end is

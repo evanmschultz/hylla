@@ -25,6 +25,19 @@
 //! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and
 //! nothing changes there either.
 //!
+//! `operator <action> <id> --holder <operator> --reason <text>` is an operator's act on any run of
+//! any holder, for a holder the service's config names in `[operators]`
+//! ([`xtask::heavy_queue::protocol::Op::OperatorAct`]). The actions are the service console's own
+//! commands, through its same checks: `clear-job` and `clear-job-attest`, `reconcile` and
+//! `reconcile-attest`, `stop-job`; and `cancel-run`, which ends a queued run cancelled, and
+//! `stop-run`, which asks the runner to end a running one with its one SIGTERM. The reason is
+//! required, 1 to 500 bytes with no control character; the service audits it whole and notices the
+//! act to the operator. It prints the console's line for the act and exits 0 when the act changed
+//! something or found it already done; a refusal prints the line as a denial and exits 77, and
+//! nothing changes. Any other requester is denied (77) with one fixed text. A service older than
+//! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and
+//! nothing changes there.
+//!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
 //! runner's fixed offline job twice, one run after the other, then stops it
@@ -71,7 +84,9 @@ mod cli {
     use xtask::heavy_queue::file_issuer;
     use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
-    use xtask::heavy_queue::protocol::{self, Client, ListView, Op, Reply, RunRow, exit};
+    use xtask::heavy_queue::protocol::{
+        self, Client, ListView, Op, OperatorAction, Reply, RunRow, exit,
+    };
     use xtask::heavy_queue::serve;
     use xtask::heavy_queue::service::SOCKET_FILE;
     use xtask::heavy_queue::store::{self, RunId};
@@ -103,6 +118,10 @@ mod cli {
   notices --holder <h> [--claim]
   notice-ack <event id> --holder <h> --item <board entry id>
   notice-uncertain <event id> --holder <h> --reason <text>
+  operator <action> <id> --holder <operator> --reason <text>
+                                    (an operator's act; action is one of clear-job,
+                                    clear-job-attest, cancel-run, reconcile,
+                                    reconcile-attest, stop-job, stop-run)
 Every command but serve, serve-fixture and accept reads the requester's credential from
 the owner-only file HEAVY_CREDENTIAL_FILE names.";
 
@@ -513,6 +532,37 @@ folder's path (on stderr at the start).";
                 Ok(with_client(&socket, |client| match client.call(&op) {
                     Ok(Reply::NoticeSettled { event, delivery }) => {
                         print_json(&serde_json::json!({ "event": event, "delivery": delivery }));
+                        0
+                    }
+                    Ok(other) => print_other(&other),
+                    Err(e) => client_error(&e),
+                }))
+            }
+            "operator" => {
+                let Some((word, rest)) = rest.split_first() else {
+                    return Err("operator needs an action".into());
+                };
+                let action = OperatorAction::from_word(word).ok_or_else(|| {
+                    let words: Vec<&str> = OperatorAction::ALL.iter().map(|a| a.word()).collect();
+                    format!(
+                        "operator: {word:?} is no action; one of {}",
+                        words.join(", ")
+                    )
+                })?;
+                let (id, flags) = id_and_flags(rest)?;
+                let flags = Flags::parse(flags, &["--holder", "--reason"])?;
+                let holder = flags.holder.ok_or("operator needs --holder")?;
+                let reason = flags.reason.ok_or("operator needs --reason")?;
+                let op = Op::OperatorAct {
+                    credential: credential()?,
+                    holder,
+                    action,
+                    id,
+                    reason,
+                };
+                Ok(with_client(&socket, |client| match client.call(&op) {
+                    Ok(Reply::Acted { text, .. }) => {
+                        println!("{text}");
                         0
                     }
                     Ok(other) => print_other(&other),

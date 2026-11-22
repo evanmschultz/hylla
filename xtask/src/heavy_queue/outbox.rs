@@ -20,6 +20,12 @@
 //! apart: it is listed by [`Outbox::broken`] with its path, left on disk as it is, and every other
 //! run's notices go on.
 //!
+//! An operator's act on a run ([`Outbox::enqueue_act`]) is noticed to that operator, in a file
+//! of its own beside the run's for each of the operator's sessions that acted,
+//! `notices/<epoch>-r<N>-acts-<operator>-<session tag>.json`, which only that session may look
+//! at, claim or settle. The tag is a digest of the session's id, so any id makes a file name. Each act is a notice of its own, and its body
+//! is the fixed-form text the service built for it.
+//!
 //! A notice handed to the submitting session's client is claimed: it is never handed out again,
 //! and only that client's report settles it, as delivered with a confirmed entry id or as
 //! uncertain. A claim whose client never reports, cut off by a restart or left past
@@ -35,6 +41,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{GrantRef, grants_match};
@@ -84,6 +91,8 @@ impl std::error::Error for ReportRefused {}
 pub enum EventKind {
     Submitted,
     Ended,
+    /// An operator's act on the run, noticed to that operator.
+    OperatorAct,
 }
 
 impl EventKind {
@@ -91,6 +100,7 @@ impl EventKind {
         match self {
             EventKind::Submitted => "submitted",
             EventKind::Ended => "ended",
+            EventKind::OperatorAct => "operator-act",
         }
     }
 }
@@ -106,6 +116,16 @@ pub struct EventId(pub String);
 impl EventId {
     pub fn of(epoch: &str, run: RunId, kind: EventKind) -> Self {
         Self(format!("heavy-queue/{epoch}/{run}/{}", kind.as_str()))
+    }
+
+    /// The id of act number `n` on run `run` by session `session` of operator `operator`,
+    /// counted from 1 in that session's acts file of the run.
+    pub fn act(epoch: &str, run: RunId, operator: &str, session: &str, n: usize) -> Self {
+        let kind = EventKind::OperatorAct.as_str();
+        let tag = session_tag(session);
+        Self(format!(
+            "heavy-queue/{epoch}/{run}/{kind}/{operator}/{tag}/{n}"
+        ))
     }
 }
 
@@ -210,6 +230,22 @@ struct RunNotices {
     /// carries it shows a requester a reason its own client reported.
     #[serde(default)]
     texts: u32,
+    /// In an acts file, the operator whose acts on the run it holds, who is its `holder` too;
+    /// `None` in a run's own file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acts_by: Option<String>,
+}
+
+/// One operator act to notice: the run acted on, the operator and the session that asked, and the
+/// fixed-form text the service built for the act.
+pub struct ActNotice<'a> {
+    pub run: RunId,
+    /// The acted run's `submitted_at`, so a reset run counter cannot match the file to a newer run.
+    pub run_submitted_at: u64,
+    pub operator: &'a str,
+    pub session: &'a str,
+    pub grant: Option<&'a GrantRef>,
+    pub body: String,
 }
 
 impl RunNotices {
@@ -353,13 +389,30 @@ impl Outbox {
         self.dir.join(format!("{epoch}-{run}.json"))
     }
 
+    /// The path of an acts file: the acts on run `run` by session `session` of `operator`.
+    fn acts_path(&self, epoch: &str, run: RunId, operator: &str, session: &str) -> PathBuf {
+        let tag = session_tag(session);
+        self.dir
+            .join(format!("{epoch}-{run}-acts-{operator}-{tag}.json"))
+    }
+
+    /// Where `notices` lives: its run's own file, or its operator's acts file.
+    fn path_of(&self, notices: &RunNotices) -> PathBuf {
+        match &notices.acts_by {
+            Some(operator) => {
+                self.acts_path(&notices.epoch, notices.run, operator, &notices.requester)
+            }
+            None => self.path(&notices.epoch, notices.run),
+        }
+    }
+
     fn load(&self, epoch: &str, run: RunId) -> Result<Option<RunNotices>> {
         read_json(&self.path(epoch, run))
     }
 
     /// Writes `notices`, and keeps the file listed as failing until a write of it succeeds.
     fn save(&mut self, notices: &RunNotices) -> Result<()> {
-        let path = self.path(&notices.epoch, notices.run);
+        let path = self.path_of(notices);
         let saved = serde_json::to_vec_pretty(notices)
             .context("cannot encode notices")
             .and_then(|bytes| write_atomic(&path, &bytes));
@@ -413,7 +466,7 @@ impl Outbox {
                 }
             }
             match read_json::<RunNotices>(&path) {
-                Ok(Some(notices)) if path != self.path(&notices.epoch, notices.run) => {
+                Ok(Some(notices)) if path != self.path_of(&notices) => {
                     scan.broken.push(broken(format!(
                         "it holds the notices of {} of epoch {}",
                         notices.run, notices.epoch
@@ -536,6 +589,7 @@ impl Outbox {
             submitted_at: meta.submitted_at,
             events: Vec::new(),
             texts: TEXTS,
+            acts_by: None,
         });
         if notices.holder != meta.holder {
             bail!(
@@ -605,6 +659,89 @@ impl Outbox {
         });
         self.save(&notices)?;
         Ok((id, true))
+    }
+
+    /// Records the notice of one operator act, addressed to the operator's session on its grant's
+    /// card when it asked under a grant, or by the operator's assignment in `config`. Every call
+    /// records a new notice. Its file is the asking session's acts file of the run, so another
+    /// session of the same operator acting on the run gets a file of its own, and only the asking
+    /// session, under a grant of the same authority, may look at, claim or settle it.
+    pub fn enqueue_act(
+        &mut self,
+        config: &Config,
+        act: &ActNotice<'_>,
+        now: u64,
+    ) -> Result<EventId> {
+        let epoch = self.epoch.clone();
+        let path = self.acts_path(&epoch, act.run, act.operator, act.session);
+        let mut notices = read_json::<RunNotices>(&path)?.unwrap_or_else(|| RunNotices {
+            epoch: epoch.clone(),
+            run: act.run,
+            holder: act.operator.to_string(),
+            requester: act.session.to_string(),
+            grant: act.grant.cloned(),
+            submitted_at: act.run_submitted_at,
+            events: Vec::new(),
+            texts: TEXTS,
+            acts_by: Some(act.operator.to_string()),
+        });
+        if !notices.belongs_to(act.operator, act.session, act.grant)
+            || notices.acts_by.as_deref() != Some(act.operator)
+        {
+            bail!(
+                "the acts file of {} for {:?} belongs to another session or grant",
+                act.run,
+                act.operator
+            );
+        }
+        if notices.submitted_at != act.run_submitted_at {
+            bail!(
+                "the acts file of {} belongs to a run submitted at {}, not at {}; the run counter \
+                 was reset",
+                act.run,
+                notices.submitted_at,
+                act.run_submitted_at
+            );
+        }
+        let (to, card) = match act.grant {
+            Some(grant) => (act.session.to_string(), grant.card.clone()),
+            None => {
+                let assignment = config.assignment(act.operator).ok_or_else(|| {
+                    anyhow!(
+                        "operator {:?} has no notice assignment in the config",
+                        act.operator
+                    )
+                })?;
+                (assignment.session.clone(), assignment.card.clone())
+            }
+        };
+        let n = notices.events.len() + 1;
+        let id = EventId::act(&epoch, act.run, act.operator, act.session, n);
+        notices.events.push(Record {
+            event: Event {
+                id: id.clone(),
+                run: act.run,
+                kind: EventKind::OperatorAct,
+                holder: act.operator.to_string(),
+                session: to,
+                card,
+                body: act.body.clone(),
+            },
+            delivery: Delivery::Pending {
+                attempts: 0,
+                next_at: now,
+            },
+            sends: 0,
+            in_flight: false,
+            maybe_sent: false,
+            last_reason: None,
+            claimed: false,
+            reported: false,
+            created_at: now,
+            updated_at: now,
+        });
+        self.save(&notices)?;
+        Ok(id)
     }
 
     /// Every notice in a readable notices file, oldest run first, so a status view shows each one's
@@ -891,7 +1028,7 @@ impl Outbox {
             if !settled {
                 continue;
             }
-            let path = self.path(&notices.epoch, notices.run);
+            let path = self.path_of(&notices);
             let gone = match fs::remove_file(&path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => {
                     Err(anyhow!(e).context(format!("cannot remove {}", path.display())))
@@ -1048,6 +1185,7 @@ pub struct EndShown<'a> {
 pub fn body_of(run: RunId, kind: EventKind, holder: &str, end: Option<EndShown<'_>>) -> String {
     match (kind, end) {
         (EventKind::Submitted, _) => format!("{run} submitted by {holder}"),
+        (EventKind::OperatorAct, _) => format!("{run}: an act of operator {holder}"),
         (EventKind::Ended, None) => format!("{run} ended"),
         (
             EventKind::Ended,
@@ -1084,7 +1222,7 @@ fn stored_body(meta: &Meta, kind: EventKind) -> String {
 /// The event id, the delivery's kind and every count stay as stored.
 fn shown(mut record: Record, notices: &RunNotices) -> Record {
     let event = &mut record.event;
-    event.body = body_of(event.run, event.kind, &notices.holder, None);
+    event.body = body_for(notices, event);
     let reported = record.reported && notices.texts >= TEXTS;
     let readable = |reason: &str| reported || FIXED_REASONS.contains(&reason);
     if let Delivery::Uncertain { reason } | Delivery::Failed { reason } = &mut record.delivery
@@ -1103,8 +1241,29 @@ fn shown(mut record: Record, notices: &RunNotices) -> Record {
 /// and paths there.
 fn sendable(notices: &RunNotices, i: usize) -> Event {
     let mut event = notices.events[i].event.clone();
-    event.body = body_of(event.run, event.kind, &notices.holder, None);
+    event.body = body_for(notices, &event);
     event
+}
+
+/// The body `event` of `notices` is shown and sent with: built from the run's number and the
+/// file's holder, except an act's in an acts file this service made, whose stored body is the
+/// fixed-form text the service built for the act.
+fn body_for(notices: &RunNotices, event: &Event) -> String {
+    let act =
+        event.kind == EventKind::OperatorAct && notices.acts_by.is_some() && notices.texts >= TEXTS;
+    if act {
+        return event.body.clone();
+    }
+    body_of(event.run, event.kind, &notices.holder, None)
+}
+
+/// A short hex digest of session id `session`, which names its acts files.
+fn session_tag(session: &str) -> String {
+    Sha256::digest(session.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Opens `<state_dir>/outbox.lock` and takes an exclusive lock on it without waiting.
@@ -1998,6 +2157,102 @@ mod tests {
             .enqueue(&config(), &other, EventKind::Submitted, T0)
             .unwrap_err();
         assert!(err.to_string().contains("belong to holder"), "{err}");
+    }
+
+    #[test]
+    fn an_operators_acts_are_its_own_notices_each_with_its_body_and_only_its_session_sees_them() {
+        use crate::heavy_queue::config::Assignment;
+
+        let (_dir, mut store, mut outbox) = fresh();
+        let mut config = config();
+        let assignment = Assignment {
+            session: "orch-session".into(),
+            card: "orch-card".into(),
+        };
+        config.operators.insert("orch".into(), assignment);
+        let meta = run(&mut store, "ada", "k1");
+        let own = submitted(&mut outbox, &meta);
+        let act = |body: &str| ActNotice {
+            run: meta.id,
+            run_submitted_at: meta.submitted_at,
+            operator: "orch",
+            session: "orch-requester",
+            grant: None,
+            body: body.into(),
+        };
+        let first = outbox
+            .enqueue_act(&config, &act("stop-run r1: one"), T0)
+            .unwrap();
+        let second = outbox
+            .enqueue_act(&config, &act("reconcile r1: two"), T0)
+            .unwrap();
+        assert_ne!(first, second, "every act is a notice of its own");
+        assert_eq!(
+            first,
+            EventId::act(outbox.epoch(), meta.id, "orch", "orch-requester", 1),
+            "{first}"
+        );
+        assert!(
+            outbox.broken().unwrap().is_empty(),
+            "an acts file is no stray"
+        );
+        let owed = outbox.owed("orch", "orch-requester", None, T0).unwrap();
+        let bodies: Vec<(&str, &str, &str)> = owed
+            .iter()
+            .map(|r| {
+                let event = &r.event;
+                (
+                    event.body.as_str(),
+                    event.session.as_str(),
+                    event.card.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                ("stop-run r1: one", "orch-session", "orch-card"),
+                ("reconcile r1: two", "orch-session", "orch-card"),
+            ]
+        );
+        let holders = outbox.owed("ada", "ada-requester", None, T0).unwrap();
+        let ids: Vec<&EventId> = holders.iter().map(|r| &r.event.id).collect();
+        assert_eq!(ids, [&own], "the run's holder sees only its own notice");
+        let others = outbox.owed("orch", "another-session", None, T0).unwrap();
+        assert!(
+            others.is_empty(),
+            "another session of the operator sees none"
+        );
+        let handed = outbox.hand_out("orch", "orch-requester", None, T0).unwrap();
+        assert_eq!(handed.len(), 2);
+
+        // A later session of the same operator acts on the same run: its notice is recorded in
+        // a file of its own, which only it sees.
+        let later = outbox
+            .enqueue_act(
+                &config,
+                &ActNotice {
+                    session: "another-session",
+                    ..act("clear-job r1: three")
+                },
+                T0,
+            )
+            .unwrap();
+        assert_eq!(
+            later,
+            EventId::act(outbox.epoch(), meta.id, "orch", "another-session", 1)
+        );
+        assert_ne!(later, first);
+        let theirs = outbox.owed("orch", "another-session", None, T0).unwrap();
+        let ids: Vec<&EventId> = theirs.iter().map(|r| &r.event.id).collect();
+        assert_eq!(ids, [&later], "the later session sees only its own act");
+        assert_eq!(theirs[0].event.body, "clear-job r1: three");
+        let mine = outbox.hand_out("orch", "orch-requester", None, T0).unwrap();
+        assert!(
+            mine.is_empty(),
+            "the first session sees nothing new: {mine:?}"
+        );
+        assert!(outbox.broken().unwrap().is_empty());
     }
 
     #[test]
