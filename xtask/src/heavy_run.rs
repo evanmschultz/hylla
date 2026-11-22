@@ -1645,7 +1645,7 @@ mod tests {
         // The program waits, a bounded time, until the run recorded it, so its write is the
         // last one and the release finds it.
         let script = r#"i=0
-until grep -q program= "$1/holder" || [ "$i" -ge 1000 ]; do i=$((i + 1)); sleep 0.01; done
+until grep -q pgid= "$1/holder" || [ "$i" -ge 1000 ]; do i=$((i + 1)); sleep 0.01; done
 printf 'someone else\n' > "$1/holder""#;
         let outcome = heavy_run(&dirs, "me", None, &sh(script, &[dir]), &Fake::alive()).unwrap();
         let release = Release::NotOurs("someone else\n".into());
