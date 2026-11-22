@@ -8,7 +8,7 @@ import { expectInsideScroller } from "./steady";
 /**
  * Files a board card links to, from its panel against the LIVE devserver:
  * thumbnails are the linked file's own bytes from `/attachment`, never a
- * copy, and every file opens where every file in the app opens (DL-456). The
+ * copy, and every file opens where every file in the app opens. The
  * phone app renders this same screen, so every viewport runs it.
  *
  * This page is the board alone, with no file viewer of its own to open in:
@@ -102,9 +102,9 @@ async function openPanel(page: Page, card: FreeCard) {
   await button.click();
   const detail = page.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
-  // A card opens on its comment or Details; its files are folded unless they
-  // are all it holds (DL-613), and a person opens them by their fold.
-  // Every card here has files, so the fold comes, in one state or the other.
+  // The loaded thread decides which section starts open.
+  await expect(detail).toHaveAttribute("data-card-id", card.id);
+  await expect(detail).toHaveAttribute("data-thread-loaded", "true");
   const fold = detail.getByRole("button", {
     name: /^(Show|Hide) linked files$/,
   });
@@ -326,7 +326,7 @@ test.describe("board card linked files (live devserver)", () => {
     await expect(prompt).toHaveAttribute("data-trust-state", "unknown");
     await expect(prompt.getByTestId("file-trust-path")).toHaveText(path);
     expect(path.endsWith(`/fixtures/ask-first/${project}/${file}`)).toBe(true);
-    // What a yes covers: the file's folder, said in full (DL-428 items 1, 4).
+    // What a yes covers: the file's folder, said in full.
     await expect(prompt.getByTestId("file-trust-folder")).toHaveText(folder);
     await expect(prompt.getByTestId("file-trust-inside")).toHaveText("No");
     const facts = prompt.getByTestId("file-trust-facts");
@@ -588,7 +588,7 @@ test("serves pdf.js its data files from the app, and no font file at all", async
   expect((await head("/pdfjs/wasm/openjpeg_nowasm_fallback.js")).type).toBe(
     "text/javascript",
   );
-  // Hylla ships no font files (DL-729 item 1): a PDF that leaves a standard
+  // Hylla ships no font files: a PDF that leaves a standard
   // font out is drawn with the device's own. pdf.js carries the Foxit Type 1
   // fonts and the GPL Liberation Sans; whatever answers at their paths must
   // be neither. A Type 1 font starts with 0x80 0x01, a TrueType one with

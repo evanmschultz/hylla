@@ -100,7 +100,7 @@ fn desktop_shell(socket: &Path, app: &background::Reaped) -> Listed {
     }
 }
 
-/// What an install sends: the one request that quits without asking.
+/// What an install sends: the one request that quits the app from outside.
 fn update_now(data: &Path) -> serde_json::Value {
     let token = std::fs::read_to_string(data.join("app-control.token")).expect("the token");
     let mut stream = UnixStream::connect(data.join("app-control.sock")).expect("connect");
@@ -673,7 +673,7 @@ async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() 
 }
 
 /// What the person sees as an update quits the app, in the real window: the
-/// notice covers it, names who asked (DL-645 item 2), says the terminals keep
+/// notice covers it, names who asked, says the terminals keep
 /// running, and is announced to a screen reader. Raised from the page, so the app stays up to
 /// be looked at; with `HYLLA_REALAPP_SHOT_DIR` set, its pixels are kept there.
 #[tokio::test(flavor = "multi_thread")]
@@ -721,19 +721,79 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
     assert_eq!(seen["covers"], true, "{seen}");
 }
 
-/// An update never drops an unsaved file (DL-645 item 2), in the real
-/// window, asked for on the app's real socket as an install asks:
-/// `app/tests/real-app/update-waits.test.ts`, on an app of its own, which it
-/// ends: the request is held while the file is unsaved, refused on "Not now",
-/// and, asked again and saved, quits the app.
+/// An update never drops unsaved work, in the real window, asked for on the
+/// app's real socket as an install asks. `app/tests/real-app/update-waits.test.ts`
+/// runs on an app of its own, which it ends: a request is held while a draft
+/// could not be kept and refused on "Not now"; with a file unsaved the update
+/// asks nothing, keeps a recovery copy and quits the app. The app then starts
+/// again on the same data dir, home and bundle id, and
+/// `app/tests/real-app/update-waits-after.test.ts` finds the copy in the
+/// store and the file open with it as unsaved changes, the file on disk as it
+/// was.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
-async fn real_app_an_update_waits_for_unsaved_files_and_names_who_asked() {
-    real_app::run_specs_quitting(
-        "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
-        &["tests/real-app/update-waits.test.ts"],
-    )
+async fn real_app_an_update_keeps_an_unsaved_file_and_reopens_it_unsaved() {
+    let test = "real_app_an_update_keeps_an_unsaved_file_and_reopens_it_unsaved";
+    let bin = real_app::wdio_bin(test);
+    let data = tempfile::tempdir().expect("data dir");
+    // One home for both launches, kept past the first: the relaunch restores
+    // the first launch's tabs, and the unsaved file is in this home.
+    let home_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("app's home");
+    let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
+    let made = data.path().join("update-waits.json");
+    let env = [
+        ("HYLLA_REALAPP_DATA_DIR", data.path()),
+        ("HYLLA_REALAPP_UPDATE_WAITS_FILE", made.as_path()),
+    ];
+
+    let first = RealApp::launch_in_home(&bin, data.path(), &home).await;
+    let base = first.base().to_owned();
+    let mut first = first.end().await;
+    let before = real_app::Specs {
+        test,
+        specs: &["tests/real-app/update-waits.test.ts"],
+        bin: &bin,
+        data: data.path(),
+        env: &env,
+        writer: real_app::Writer::None,
+    }
+    .run(&base, &home)
     .await;
+    // The spec's update quits the app through its own exit.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while first.alive() {
+        if Instant::now() > deadline {
+            first.stop();
+            panic!("{test}: the update was to end the app, and it still ran");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    before.check();
+    assert!(
+        made.exists(),
+        "{test}: the first spec wrote nothing to {}",
+        made.display()
+    );
+
+    let second = RealApp::relaunch(&bin, data.path(), first).await;
+    let base = second.base().to_owned();
+    let mut second = second.end().await;
+    let after = real_app::Specs {
+        test,
+        specs: &["tests/real-app/update-waits-after.test.ts"],
+        bin: &bin,
+        data: data.path(),
+        env: &env,
+        writer: real_app::Writer::None,
+    }
+    .run(&base, &home)
+    .await;
+    let gone = (!second.alive()).then(|| second.exit_report());
+    second.stop();
+    if let Some(gone) = gone {
+        panic!("while the specs ran, {gone}");
+    }
+    after.check();
 }
 
 /// The daemon `child` serving `socket`, once it does; on none within 20s,

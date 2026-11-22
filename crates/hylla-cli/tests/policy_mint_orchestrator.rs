@@ -784,7 +784,7 @@ async fn a_pair_tool_call_naming_a_version_pin_is_refused_by_lagom() {
     );
 }
 
-/// DL-358 and DL-359 over the real `hylla serve`, through the gate: `hylla_graph_nav` and
+/// Over the real `hylla serve`, through the gate: `hylla_graph_nav` and
 /// `hylla_query` answer in one call on the pinned branch, and a foreign-branch node never
 /// reaches either answer.
 #[tokio::test(flavor = "multi_thread")]

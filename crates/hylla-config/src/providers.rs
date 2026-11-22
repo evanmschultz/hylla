@@ -81,7 +81,7 @@ pub enum ProviderAuthMode {
 
 /// The variables Hylla itself sets for a process it spawns, each with why a
 /// declaration may never name it. Matched by exact name: a person's own
-/// variable is never refused for sharing the `HYLLA_` prefix (DL-588).
+/// variable is never refused for sharing the `HYLLA_` prefix.
 pub const RESERVED_ENV_NAMES: &[(&str, &str)] = &[(
     crate::data_dir::DATA_DIR_VAR,
     "a run binds it to the state root every server it starts must open, \
@@ -133,7 +133,8 @@ impl fmt::Display for EnvVarNameRefusal {
     }
 }
 
-/// Why a `request_extra` declaration looks like it carries a credential.
+/// Why a `request_extra` or `response_format` declaration looks like it carries
+/// a credential.
 ///
 /// It holds no value from the declaration. A field NAME is kept only after it
 /// matched the closed list of credential field names, so it is a word from
@@ -158,9 +159,10 @@ impl fmt::Display for RequestExtraCredential {
     }
 }
 
-/// Object keys a `request_extra` may not carry. Compared after lowercasing and
-/// removing `-`, `_`, `.` and whitespace, as a whole name, so `max_tokens`
-/// stays allowed.
+/// Object keys that name a credential. A `request_extra` may carry none; a
+/// `response_format` may carry none with a string value. Compared after
+/// lowercasing and removing `-`, `_`, `.` and whitespace, as a whole name, so
+/// `max_tokens` stays allowed.
 const CREDENTIAL_FIELD_NAMES: &[&str] = &[
     "apikey",
     "key",
@@ -583,15 +585,16 @@ impl ProviderSetting {
                 });
             }
         }
-        // Shape only. The wire adapter re-checks when it builds its client and
-        // is the enforcing boundary; this one exists so a settings surface
+        // The wire adapter re-checks the shape when it builds its client and is
+        // the enforcing boundary for it; this check exists so a settings surface
         // refuses at the moment the operator types it, rather than at the first
-        // model call hours later.
+        // model call hours later. The credential screens are enforced here.
         if let Some(declared) = &self.response_format {
             json_object_shape(declared).map_err(|reason| ConfigError::InvalidResponseFormat {
                 provider: provider.as_str().to_owned(),
                 reason,
             })?;
+            screen_response_format(&provider, declared)?;
         }
         if let Some(declared) = &self.request_extra {
             json_object_shape(declared).map_err(|reason| ConfigError::InvalidRequestExtra {
@@ -687,13 +690,49 @@ fn json_object_shape(declared: &str) -> Result<(), String> {
 /// [`ConfigError::CredentialInRequestExtra`], naming the provider and never a
 /// value.
 pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
-    let Ok(parsed) = serde_json::from_str::<ExtraNode>(declared) else {
-        return Ok(());
-    };
-    let refuse = |reason| ConfigError::CredentialInRequestExtra {
-        provider: provider.as_str().to_owned(),
-        reason,
-    };
+    credential_in(declared, ListedNames::Any).map_or(Ok(()), |reason| {
+        Err(ConfigError::CredentialInRequestExtra {
+            provider: provider.as_str().to_owned(),
+            reason,
+        })
+    })
+}
+
+/// Refuses a `response_format` that carries a credential: it is sent to the
+/// provider in the same request body as `request_extra`.
+///
+/// The value rule is [`screen_request_extra`]'s. The name rule is narrower: a
+/// name that names a credential is refused only when its value is a string,
+/// because the field holds the operator's JSON schema and a schema names its
+/// own properties.
+///
+/// # Errors
+/// [`ConfigError::CredentialInResponseFormat`], naming the provider and never a
+/// value.
+fn screen_response_format(provider: &ProviderRef, declared: &str) -> Result<(), ConfigError> {
+    credential_in(declared, ListedNames::HoldingText).map_or(Ok(()), |reason| {
+        Err(ConfigError::CredentialInResponseFormat {
+            provider: provider.as_str().to_owned(),
+            reason,
+        })
+    })
+}
+
+/// Which object keys with a name in [`CREDENTIAL_FIELD_NAMES`] a declaration
+/// may not carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListedNames {
+    /// Every one, whatever its value: `request_extra`.
+    Any,
+    /// Only one whose value is a string: `response_format`, where a schema
+    /// names its own properties and a property's value is an object.
+    HoldingText,
+}
+
+/// The first credential a JSON declaration carries, at any depth. Text that is
+/// not JSON carries none here.
+fn credential_in(declared: &str, names: ListedNames) -> Option<RequestExtraCredential> {
+    let parsed = serde_json::from_str::<ExtraNode>(declared).ok()?;
     // A stack, not recursion, so a deep declaration cannot exhaust the stack.
     // Each entry carries how many string-held JSON levels it sits under.
     let mut pending = vec![(parsed, 0_u8)];
@@ -701,8 +740,12 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
         match node {
             ExtraNode::Object(entries) => {
                 for (name, inner) in entries {
-                    if is_credential_field_name(&name) {
-                        return Err(refuse(RequestExtraCredential::FieldName(name)));
+                    let refused = match names {
+                        ListedNames::Any => true,
+                        ListedNames::HoldingText => matches!(inner, ExtraNode::Text(_)),
+                    };
+                    if refused && is_credential_field_name(&name) {
+                        return Some(RequestExtraCredential::FieldName(name));
                     }
                     pending.push((inner, embedded));
                 }
@@ -717,10 +760,10 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
                         .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
                 };
                 if starts("bearer ") {
-                    return Err(refuse(RequestExtraCredential::BearerValue));
+                    return Some(RequestExtraCredential::BearerValue);
                 }
                 if starts("sk-") {
-                    return Err(refuse(RequestExtraCredential::SkValue));
+                    return Some(RequestExtraCredential::SkValue);
                 }
                 if embedded < MAX_EMBEDDED_JSON_DEPTH
                     && (head.starts_with('{') || head.starts_with('['))
@@ -732,7 +775,7 @@ pub fn screen_request_extra(provider: &ProviderRef, declared: &str) -> Result<()
             ExtraNode::Other => {}
         }
     }
-    Ok(())
+    None
 }
 
 /// Splits a resolved `<provider>/<wire-model>` identifier, fail-loud.
@@ -809,11 +852,14 @@ pub fn resolve_provider(
     let connect_timeout_ms: Resolved<NonZeroU64> =
         cascade.resolve(&format!("{root}.connect_timeout_ms"))?;
 
-    // Resolved before `request_extra`, so a bad declaration of each is reported
-    // in field order.
+    // A config file or env layer gets the same refusals as the settings surface.
+    // `response_format` is resolved and screened before `request_extra`, so a bad
+    // declaration of each is reported in field order.
     let response_format: Option<Resolved<String>> =
         cascade.resolve_optional(&format!("{root}.response_format"))?;
-    // A config file or env layer gets the same refusal as the settings surface.
+    if let Some(declared) = &response_format {
+        screen_response_format(provider, &declared.value)?;
+    }
     let request_extra: Option<Resolved<String>> =
         cascade.resolve_optional(&format!("{root}.request_extra"))?;
     if let Some(declared) = &request_extra {
@@ -1466,6 +1512,125 @@ mod tests {
             );
             assert_renders_no_value(&err, &declared);
         }
+    }
+
+    /// Each plain way a key lands in `response_format`: a credential field
+    /// name beside the declared type, and a `Bearer ` or `sk-` value at depth.
+    fn response_formats_with_a_credential() -> [String; 4] {
+        [
+            format!(
+                r#"{{"type":"json_schema","json_schema":{{"schema":{{"properties":{{"api_key":"{PASTED}"}}}}}}}}"#
+            ),
+            format!(r#"{{"type":"json_object","api_key":"{PASTED}"}}"#),
+            format!(r#"{{"type":"json_object","x":{{"y":"Bearer {PASTED}"}}}}"#),
+            format!(r#"{{"type":"json_object","x":["sk-{PASTED}"]}}"#),
+        ]
+    }
+
+    /// The settings surface refuses a credential in `response_format` as it
+    /// does in `request_extra`, naming the field and no value.
+    #[test]
+    fn a_credential_in_response_format_is_refused_by_the_settings_surface() {
+        for declared in response_formats_with_a_credential() {
+            let mut setting = openrouter();
+            setting.response_format = Some(declared.clone());
+            let err = setting
+                .validate("openrouter")
+                .expect_err("a credential in response_format must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInResponseFormat { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
+            assert!(format!("{err}").contains("response_format"), "{err}");
+            assert_renders_no_value(&err, &declared);
+        }
+    }
+
+    /// The resolve path refuses a credential in `response_format` from a config
+    /// file and from a settings row that never went through `validate`. Text
+    /// that is not JSON passes this screen: the wire adapter refuses it before
+    /// any request.
+    #[test]
+    fn the_resolve_path_refuses_a_credential_in_response_format() {
+        let provider = ProviderRef::parse("p").unwrap();
+        let base = r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#;
+        for declared in response_formats_with_a_credential() {
+            let from_toml = cascade(&format!("{base}response_format = '{declared}'\n"));
+            let err = resolve_provider(&from_toml, &provider)
+                .expect_err("a config file credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInResponseFormat { provider, .. }
+                    if provider == "p"),
+                "{declared}: {err:?}"
+            );
+            assert_renders_no_value(&err, &declared);
+
+            let mut row = openrouter();
+            row.response_format = Some(declared.clone());
+            let mut from_row = Cascade::new();
+            from_row.push(Layer::from_settings_rows(std::iter::once((
+                "providers.openrouter".to_owned(),
+                row.to_layer_pairs("openrouter").expect("projects"),
+            ))));
+            let err = resolve_provider(&from_row, &ProviderRef::parse("openrouter").unwrap())
+                .expect_err("a stored row credential must be refused");
+            assert!(
+                matches!(&err, ConfigError::CredentialInResponseFormat { provider, .. }
+                    if provider == "openrouter"),
+                "{declared}: {err:?}"
+            );
+            assert_renders_no_value(&err, &declared);
+        }
+    }
+
+    /// A JSON schema whose property names are words from the credential list.
+    /// A property's value is an object, never a string.
+    const SCHEMA_WITH_LISTED_NAMES: &str = r#"{"type":"json_schema","json_schema":{"name":"kv","schema":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"},"token":{"type":"array","items":{"type":"string"}},"secret":{"type":"object","properties":{"password":{"type":"string"},"auth":{"type":"boolean"}}}}}}}"#;
+
+    /// `response_format` holds the operator's schema, whose property names are
+    /// their own words: a listed name is refused there only when its value is a
+    /// string. `request_extra` keeps refusing the name whatever its value.
+    #[test]
+    fn a_schema_property_with_a_listed_name_is_accepted_in_response_format() {
+        let mut setting = openrouter();
+        setting.response_format = Some(SCHEMA_WITH_LISTED_NAMES.to_owned());
+        setting
+            .validate("openrouter")
+            .expect("the settings surface accepts the schema");
+
+        let from_toml = cascade(&format!(
+            r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            response_format = '{SCHEMA_WITH_LISTED_NAMES}'
+            "#
+        ));
+        let resolved = resolve_provider(&from_toml, &ProviderRef::parse("p").unwrap())
+            .expect("the resolve path accepts the schema");
+        assert_eq!(
+            resolved.response_format.map(|r| r.value).as_deref(),
+            Some(SCHEMA_WITH_LISTED_NAMES)
+        );
+
+        let mut extra = openrouter();
+        extra.request_extra = Some(SCHEMA_WITH_LISTED_NAMES.to_owned());
+        let err = extra
+            .validate("openrouter")
+            .expect_err("request_extra keeps its rule");
+        assert!(
+            matches!(err, ConfigError::CredentialInRequestExtra { .. }),
+            "{err:?}"
+        );
     }
 
     /// `auth_mode = "none"` emits NO key leaf, so the round trip does not trip
