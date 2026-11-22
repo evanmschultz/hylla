@@ -1296,7 +1296,8 @@ fn group_ended(
 
 /// Refuses, with why, unless no process holds `output`, the output file of run `id`, which a
 /// restart found live: a process that left the run's group keeps the lock the child's stdout
-/// carries while it holds that stdout.
+/// carries while it holds that stdout. A file at the path that its identity file does not show to
+/// be the child's, or one with no identity file beside it, refuses too.
 fn output_released(shared: &Shared, id: RunId, output: &Path) -> std::result::Result<(), String> {
     match shared.processes.output_free(output) {
         Ok(true) => Ok(()),

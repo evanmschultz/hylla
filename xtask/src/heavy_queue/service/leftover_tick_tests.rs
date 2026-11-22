@@ -7,10 +7,11 @@
 //! freed once its group empties, as is a run stopped at its `max_run_secs`, which ends cancelled
 //! with its fixed reason; a run held as no-eof is never freed by the tick; a run a restart left
 //! whose output file a process outside its group still holds is not freed until that process
-//! ends; and a replacement lock on the slot is never removed. A run no owner reads whose output
-//! passes the bound is audited once, named at the start and in `held`, and refuses its holder's
-//! runs, at submit and at the queue's head, until its claim is freed by the tick or a reconcile,
-//! across a restart too; one under the bound changes nothing.
+//! ends, and one whose output file was replaced is never freed by the tick, only by the attested
+//! reconcile; and a replacement lock on the slot is never removed. A run no owner reads whose
+//! output passes the bound is audited once, named at the start and in `held`, and refuses its
+//! holder's runs, at submit and at the queue's head, until its claim is freed by the tick or a
+//! reconcile, across a restart too; one under the bound changes nothing.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use super::admission_tests::{Harness, OutputProbe};
 use super::console::OUTPUT_HELD;
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
+use crate::heavy_queue::command_runner::OUTPUT_REPLACED;
 use crate::heavy_queue::fixture_runner as fixture;
 
 /// The child the runner records for ada's run, in its own process group.
@@ -149,15 +151,11 @@ fn a_restart_left_run_whose_child_is_gone_is_freed_on_the_next_tick_and_its_slot
 pub(super) struct OutputHolder(std::process::Child);
 
 impl OutputHolder {
-    /// Makes the output file at `output`, takes the shared lock on its open and starts the holder
-    /// with that open as its stdout; the test keeps no descriptor of it.
+    /// Makes the output file at `output` with its identity file beside it, as a run's start makes
+    /// them, takes the shared lock on its open and starts the holder with that open as its stdout;
+    /// the test keeps no descriptor of it.
     pub(super) fn start(output: &Path) -> Self {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(output)
-            .unwrap();
+        let file = crate::heavy_queue::command_runner::open_output(output).unwrap();
         // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
         // call.
         assert_eq!(
@@ -246,6 +244,64 @@ fn a_restart_left_run_whose_output_a_process_outside_its_group_holds_is_not_free
     assert_eq!(freed[0]["kind"], "restart-group-ended");
     assert_eq!(freed[0]["evidence"]["output_free"], true);
     assert!(outcomes(&h, a).is_empty(), "no console act");
+    h.runner.finish(b);
+}
+
+/// Puts a new file at `output`, as a removal and a new make would, while what holds the old one
+/// keeps it.
+pub(super) fn replace_output(output: &Path) {
+    fs::remove_file(output).unwrap();
+    fs::write(output, "").unwrap();
+}
+
+#[test]
+fn a_restart_left_run_whose_output_was_replaced_is_never_freed_by_the_tick() {
+    let mut h = ticking();
+    child_lives(&h);
+    let (a, a_line) = lost_run(&mut h, |_| {});
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    // A process that left the group holds the child's file; the path then names a new one.
+    let holder = OutputHolder::start(&output);
+    replace_output(&output);
+    let b = h.submit("bo", "k1");
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    assert_eq!(failed[0]["step"], "refused");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(OUTPUT_REPLACED), "{error}");
+
+    // The holder ends, but the new file says nothing of the old one, so the tick still waits.
+    drop(holder);
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    assert_eq!(h.runner.starts(), vec![a]);
+
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(h.wait_starts(2), vec![a, b], "the attested free admits");
+    assert_eq!(releases(&h), vec![a_line]);
     h.runner.finish(b);
 }
 

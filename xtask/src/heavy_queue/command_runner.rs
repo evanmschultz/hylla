@@ -67,6 +67,9 @@
 //! descriptor of the child's description is left. So a process that closes every descriptor
 //! above 2 but keeps its stdout or stderr, as a child of Python's `subprocess` does by default,
 //! still keeps the slot held. A path that is gone, or that names another file, counts as held.
+//! The output file's device and inode are written beside it before the spawn
+//! ([`store::output_id_path`]), so a service that did not start the run can tell the child's
+//! file from one put at the path later ([`output_free_at`]).
 //!
 //! The checks that make nothing outside the runner's own memory run first: the program is an
 //! absolute path to an executable regular file, the working directory is a folder, the kqueue can
@@ -140,7 +143,7 @@
 //! [`RUN_LIMIT_KILLED`]. Its slot is freed only on the evidence any cancelled run needs.
 //!
 //! Every one of these SIGKILLs goes through one call, a [`SendKill`], and only after its checks
-//! passed. The service uses [`kill_group_now`], the real `killpg`; a test puts a stand-in in its
+//! passed. The service uses [`REAL_KILL`], the real `killpg`; a test puts a stand-in in its
 //! place that sends nothing and counts each send.
 //!
 //! # What this proves, and what it does not
@@ -193,7 +196,7 @@ use super::fixture_runner::{
     Wait, Watch, cancelled_reason, check_children_kept,
 };
 use super::service::{Completion, Runner, StartError, StartRun};
-use super::store::RunId;
+use super::store::{self, RunId};
 
 /// How long an owner waits, after the reap, for the run's process group to empty and its output
 /// to close. A cargo build leaves nothing behind, so a group still live this long after its
@@ -535,8 +538,8 @@ impl CommandRunner {
         Ok(())
     }
 
-    /// Every error up to the held pipe affirms no spawn was attempted: none of those steps starts a
-    /// process or makes a file, and what they made is dropped on return, `report` with it. Every
+    /// Every error up to the output open affirms no spawn was attempted: none of those steps starts
+    /// a process or makes a file, and what they made is dropped on return, `report` with it. Every
     /// later error is uncertain.
     fn launch(&self, run: StartRun, report: Box<dyn RunReport>) -> Result<(), StartError> {
         let StartRun {
@@ -557,12 +560,13 @@ impl CommandRunner {
         if let Err(e) = check_children_kept(&mut sys) {
             return Err(StartError::SpawnNotAttempted(format!("{NOT_STARTED}: {e}")));
         }
-        let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let HeldPipe { read, write } = HeldPipe::new().map_err(|e| {
-            StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot make the held pipe: {e}"))
-        })?;
-        // From here a folder, a file or a thread may exist, so every failure is uncertain.
+        // From here a folder, a file or a thread may exist, so every failure is uncertain. The
+        // output and its identity file are made before the spawn lock, so their syncs hold up no
+        // other start; std opens them close-on-exec, so no child of another start inherits them.
         let out = open_output(&output)?;
+        let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let HeldPipe { read, write } =
+            HeldPipe::new().map_err(|e| format!("cannot make the held pipe: {e}"))?;
         let err_out = out
             .try_clone()
             .map_err(|e| format!("cannot copy the output file: {e}"))?;
@@ -862,14 +866,11 @@ impl HeldOutput {
 
     /// Whether no descriptor of the locked description is open in any process: an exclusive lock
     /// on a new open of the same file is granted at once. A path that cannot be opened without
-    /// following a symlink, or that names another file, says held. The probe's own lock goes
-    /// with its descriptor on return.
+    /// following a symlink, that names no regular file (a FIFO there opens at once and is
+    /// refused), or that names another file, says held. The probe's own lock goes with its
+    /// descriptor on return.
     pub(super) fn is_free(&self) -> bool {
-        let Ok(file) = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)
-        else {
+        let Ok(file) = open_regular(&self.path, File::options().read(true)) else {
             return false;
         };
         let same = file
@@ -925,16 +926,34 @@ fn open_regular(path: &Path, options: &mut fs::OpenOptions) -> io::Result<File> 
     Ok(file)
 }
 
+/// Why the output probe refuses a path that names another file than the run's child got.
+pub(super) const OUTPUT_REPLACED: &str =
+    "the run's output path names another file than the one its child got";
+/// Why the output probe refuses a run whose output has no identity file beside it.
+pub(super) const OUTPUT_ID_MISSING: &str = "the run's output identity file is missing, so the file at its path is not shown to be the \
+     one its child got";
+/// The most bytes an identity file is read for: two decimal numbers, a space and a newline.
+const OUTPUT_ID_MAX: u64 = 64;
+
 /// Whether no process holds a lock on the output file at `path`: an exclusive lock on a new
 /// open of it is granted at once. A run's child keeps the shared lock its service took on its
 /// stdout for as long as any process holds a descriptor of that open, so the lock outlives a
-/// restart of the service. `Ok(false)` when a lock is held; `Err` when the path is gone, is a
-/// symlink or names no regular file, or when the lock cannot be asked for. A gone file is not
-/// free: an unlinked file can still be held. The probe's own lock goes with its descriptor on
-/// return.
+/// restart of the service. The lock is asked for only once the file at the path has the device
+/// and inode its identity file records ([`store::output_id_path`]): a file put at the path later
+/// says nothing of the one the child got. `Ok(false)` when a lock is held; `Err` when the path is
+/// gone, is a symlink or names no regular file, when the identity file is missing, unreadable or
+/// names another file, or when the lock cannot be asked for. A gone file is not free: an unlinked
+/// file can still be held. The probe's own lock goes with its descriptor on return.
 pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     let file = open_regular(path, File::options().read(true))
         .map_err(|e| format!("cannot open the run's output file: {e}"))?;
+    let (dev, ino) = read_output_id(path)?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot read the run's output file: {e}"))?;
+    if meta.dev() != dev || meta.ino() != ino {
+        return Err(OUTPUT_REPLACED.to_string());
+    }
     // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
     // call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -964,18 +983,67 @@ pub(super) fn output_size_at(path: &Path) -> Result<Option<u64>, String> {
         .map_err(|e| format!("cannot read the size of the run's output file: {e}"))
 }
 
+/// The device and inode the identity file beside `output` records, read through an open that
+/// follows no symlink and never waits, only from a regular file.
+fn read_output_id(output: &Path) -> Result<(u64, u64), String> {
+    let path = store::output_id_path(output);
+    let file = match open_regular(&path, File::options().read(true)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(OUTPUT_ID_MISSING.to_string()),
+        Err(e) => return Err(format!("cannot open the run's output identity file: {e}")),
+    };
+    let mut text = String::new();
+    file.take(OUTPUT_ID_MAX)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("cannot read the run's output identity file: {e}"))?;
+    let parsed = text
+        .strip_suffix('\n')
+        .and_then(|line| line.split_once(' '))
+        .and_then(|(dev, ino)| Some((dev.parse().ok()?, ino.parse().ok()?)));
+    parsed.ok_or_else(|| {
+        "the run's output identity file does not hold a device and an inode".to_string()
+    })
+}
+
+/// Writes the device and inode of `out`, the output file just made at `output`, to the identity
+/// file beside it, made new with mode 0600, and syncs the file and its folder, so a later service
+/// reads it whatever happened since.
+fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
+    let meta = out
+        .metadata()
+        .map_err(|e| format!("cannot read the output file: {e}"))?;
+    let path = store::output_id_path(output);
+    let mut file = File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    file.write_all(format!("{} {}\n", meta.dev(), meta.ino()).as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    match output.parent() {
+        Some(dir) => store::sync_dir(dir).map_err(|e| format!("{e:#}")),
+        None => Ok(()),
+    }
+}
+
 /// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.
-/// A file or a symlink that already stands there is refused: it is not this run's.
+/// A file or a symlink that already stands there is refused: it is not this run's. Its identity
+/// file is written and synced before it returns, so before any child can get the file.
 pub(super) fn open_output(output: &Path) -> Result<File, String> {
     if let Some(dir) = output.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     }
-    File::options()
+    let file = File::options()
         .create_new(true)
         .append(true)
         .mode(0o600)
         .open(output)
-        .map_err(|e| format!("cannot open {}: {e}", output.display()))
+        .map_err(|e| format!("cannot open {}: {e}", output.display()))?;
+    write_output_id(output, &file)?;
+    Ok(file)
 }
 
 /// Spawns `cmd` with stdin null, in a session of its own (see [`own_session`]), with `out`, the
@@ -1846,8 +1914,12 @@ pub(super) fn terminate_group(pgid: i32) -> Result<(), i32> {
 /// was sent. A test puts a stand-in in its place to count the sends.
 pub(super) type SendKill = fn(i32) -> Result<(), i32>;
 
-/// `killpg(pgid, SIGKILL)`: the [`SendKill`] the service uses.
-pub(super) fn kill_group_now(pgid: i32) -> Result<(), i32> {
+/// The [`SendKill`] the service uses: the real `killpg`. It is the only way another module
+/// reaches it, and only as the seam's value, so no caller sends the signal past the checks.
+pub(super) const REAL_KILL: SendKill = kill_group_now;
+
+/// `killpg(pgid, SIGKILL)`.
+fn kill_group_now(pgid: i32) -> Result<(), i32> {
     // SAFETY: killpg takes a group id and a signal and no pointers; the caller proved, with the
     // leader unreaped, that the group is the run's own and not ours.
     if unsafe { libc::killpg(pgid, libc::SIGKILL) } == 0 {
@@ -3436,5 +3508,88 @@ mod tests {
             output_free_at(&gone).is_err(),
             "a gone file is not proven free"
         );
+    }
+
+    #[test]
+    fn the_output_identity_is_written_before_the_spawn_and_names_the_output_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let id_path = store::output_id_path(&dir.path().join("run").join("output.log"));
+        // The child prints the identity file, so it stood whole before the child ran.
+        let started = start(&runner, &dir, &format!("cat '{}'", id_path.display()));
+        started.result.as_ref().unwrap();
+        started.end();
+        runner.join_owners(PATIENCE).unwrap();
+        let out = fs::metadata(&started.output).unwrap();
+        let recorded = format!("{} {}\n", out.dev(), out.ino());
+        assert!(
+            started.output().contains(&recorded),
+            "the child read the identity: {}",
+            started.output()
+        );
+        assert_eq!(fs::read_to_string(&id_path).unwrap(), recorded);
+        let id = fs::symlink_metadata(&id_path).unwrap();
+        assert!(id.is_file());
+        assert_eq!(id.permissions().mode() & 0o777, 0o600, "owner only");
+        assert_eq!(output_free_at(&started.output), Ok(true));
+    }
+
+    #[test]
+    fn the_output_probe_refuses_a_replaced_file_and_a_missing_or_damaged_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        // A process still holds the child's file, under the lock, after the path names a new one.
+        // Kept open, the old file keeps its inode, so the new one has another.
+        let old = File::open(&output).unwrap();
+        // SAFETY: `flock` reads only the descriptor it is given, which `old` keeps open.
+        assert_eq!(
+            unsafe { libc::flock(old.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+            0
+        );
+        fs::remove_file(&output).unwrap();
+        fs::write(&output, "").unwrap();
+        assert_eq!(
+            output_free_at(&output),
+            Err(OUTPUT_REPLACED.to_string()),
+            "the new file says nothing of the held one"
+        );
+        drop(old);
+        assert_eq!(
+            output_free_at(&output),
+            Err(OUTPUT_REPLACED.to_string()),
+            "never free on a guess"
+        );
+
+        let id_path = store::output_id_path(&output);
+        fs::remove_file(&id_path).unwrap();
+        assert_eq!(output_free_at(&output), Err(OUTPUT_ID_MISSING.to_string()));
+        fs::write(&id_path, "not numbers\n").unwrap();
+        assert!(
+            output_free_at(&output).is_err_and(|e| e.contains("does not hold a device")),
+            "a damaged identity is not free"
+        );
+    }
+
+    #[test]
+    fn is_free_on_a_fifo_at_the_output_path_says_held_at_once() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (path, held, _end) = held_file(&dir, 0);
+        fs::remove_file(&path).unwrap();
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid C string that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // On a thread, so an open that blocked on the FIFO fails here instead of hanging the test.
+        let (sent, got) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sent.send(held.is_free());
+        });
+        let free = got
+            .recv_timeout(PATIENCE)
+            .expect("is_free blocked on a FIFO");
+        assert!(!free, "a FIFO at the path is not the locked file");
     }
 }

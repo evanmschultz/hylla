@@ -9,13 +9,15 @@
 //! run found admitting started nothing and is freed by the plain form, its lock found by a search
 //! when its record names none, or recorded free when no lock carries its line; a recorded lock
 //! line not in the run's holder form is refused; and while a process outside the run's group
-//! holds its output file, the plain form refuses and the attested form frees.
+//! holds its output file, while that file was replaced at its path, or while its output has no
+//! identity file beside it, the plain form refuses and the attested form frees.
 
 use super::admission_tests::{Harness, OutputProbe};
 use super::console::OUTPUT_HELD;
-use super::leftover_tick_tests::OutputHolder;
+use super::leftover_tick_tests::{OutputHolder, replace_output};
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
+use crate::heavy_queue::command_runner::{OUTPUT_ID_MISSING, OUTPUT_REPLACED};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// The child the runner records for a run, in its own process group.
@@ -560,4 +562,66 @@ fn a_plain_reconcile_refuses_while_a_process_holds_the_output_and_the_attested_f
     assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
     assert_eq!(evidence["evidence"]["output_free"], false, "{evidence}");
     drop(holder);
+}
+
+/// Types the plain reconcile of run `id`, whose output probe fails with `why`, and checks it
+/// refuses with that text and names the attested form, which then frees `line`.
+fn refused_on_the_probe_then_attested(h: &Harness, id: RunId, line: &str, why: &str) {
+    let out = reconcile(h, id);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains(why), "{out}");
+    assert!(out.contains(&format!("reconcile {id} attest")), "{out}");
+    assert!(releases(h).is_empty());
+    assert!(meta(h, id).lock_released_at.is_none());
+    let held = console(h, "held\n");
+    assert!(held.contains(&format!("  output: {why}")), "{held}");
+
+    let out = console(h, &format!("reconcile {id} attest\n{id}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(h), vec![line.to_string()]);
+    assert!(meta(h, id).lock_released_at.is_some());
+    assert_eq!(outcomes(h, id), vec!["refused", "released"]);
+    let evidence = last(h, "reconcile-evidence", id);
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert!(evidence["evidence"]["output_free"].is_null(), "{evidence}");
+}
+
+#[test]
+fn a_plain_reconcile_refuses_a_replaced_output_file_and_the_attested_form_frees() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    // The child and its group are gone; a process that left the group holds the child's file,
+    // and the path then names a new one.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    let holder = OutputHolder::start(&output);
+    replace_output(&output);
+    refused_on_the_probe_then_attested(&h, a, &a_line, OUTPUT_REPLACED);
+    drop(holder);
+}
+
+#[test]
+fn a_plain_reconcile_refuses_an_output_with_no_identity_file_and_the_attested_form_frees() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    // The spawn is recorded, but no identity file stands beside the output; no process holds it.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    fs::write(&output, "").unwrap();
+    assert!(!crate::heavy_queue::store::output_id_path(&output).exists());
+    refused_on_the_probe_then_attested(&h, a, &a_line, OUTPUT_ID_MISSING);
 }

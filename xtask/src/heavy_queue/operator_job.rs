@@ -1263,7 +1263,7 @@ impl JobControl {
             recorded: info,
             grace,
             kq: Arc::clone(kq),
-            send_kill: command_runner::kill_group_now,
+            send_kill: command_runner::REAL_KILL,
             state: Mutex::new(ControlState {
                 sys: Box::new(sys),
                 reaped: false,
