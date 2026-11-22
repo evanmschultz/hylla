@@ -168,20 +168,29 @@ app_observed() { app_state; }
 # Never write the launch token or an untrusted reply to the log.
 ask_app() {
   set +x
-  local token='' reply started=$SECONDS
+  local token=''
   local sock="$DATA/app-control.sock" key="$DATA/app-control.token"
   test ! -L "$sock" && test -S "$sock" && test ! -L "$key" && test -f "$key" || return 1
   { IFS= read -r token < "$key"; } 2>/dev/null || :
   [[ $token =~ ^[0-9a-f]{64}$ ]] || return 1
   say 'Asking the app to save and quit for the update'
-  while (( SECONDS - started < WAIT_LIMIT_S )) && IFS= read -r -t 30 reply; do
-    case "$reply" in
-      '{"waiting":'*) continue ;;
-      '{"ok":true,"pid":'*) return 0 ;;
-      *) return 1 ;;
-    esac
-  done < <(builtin printf '{"action":"update_now","token":"%s","requester":"orch install","notice_ms":10000}\n' "$token" | (cd -- "$DATA" && /usr/bin/nc -U -w 60 app-control.sock) 2>/dev/null)
-  return 1
+  # The foreground reader owns the socket. Its exit closes the connection before
+  # the shell enters the hand-quit fallback, even when the peer never closes.
+  builtin printf '{"action":"update_now","token":"%s","requester":"orch install","notice_ms":10000}\n' "$token" |
+    (cd -- "$DATA" && exec /usr/bin/perl -MIO::Socket::UNIX -MTime::HiRes=alarm,clock_gettime,CLOCK_MONOTONIC -e '
+      local $SIG{ALRM} = sub { exit 1 };
+      my $end = clock_gettime(CLOCK_MONOTONIC) + shift;
+      sub arm { my $left = $end - clock_gettime(CLOCK_MONOTONIC); exit 1 if $left <= 0; alarm($left < 30 ? $left : 30); }
+      arm();
+      my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => "app-control.sock") or exit 1;
+      my $request = <STDIN>; defined $request && print {$s} $request or exit 1;
+      while (defined(my $line = <$s>)) {
+        exit 1 unless $line =~ /\n\z/;
+        if ($line =~ /\A\{"waiting":/) { arm(); next; }
+        exit($line =~ /\A\{"ok":true,"pid":/ ? 0 : 1);
+      }
+      exit 1;
+    ' "$WAIT_LIMIT_S") 2>/dev/null
 }
 
 present() { test -e "$1" || test -L "$1"; }
