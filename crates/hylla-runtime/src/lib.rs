@@ -1308,11 +1308,6 @@ pub mod run {
         gate: &str,
         presented_seed: Option<u64>,
     ) -> Result<(WorkflowDefinition, u64), DeclaredRunError> {
-        // First, as it needs only the run id: a run whose agent's end is unknown is never
-        // resumed, so no gate, definition or binding of it is worth reading.
-        hylla_workflow::refuse_unknown_end(settings, run_id)
-            .await
-            .map_err(RuntimeError::from)?;
         let not_waiting = |state| {
             RuntimeError::from(hylla_workflow::EngineError::GateNotWaiting {
                 run_id: run_id.to_owned(),
@@ -1326,6 +1321,12 @@ pub mod run {
             .ok_or_else(|| not_waiting("absent"))?;
         let definition = load_definition(settings, &row.open.workflow_id).await?;
         check_ancestry(grant, &definition.id)?;
+        // After the grant's reach is proven, so a grant outside this gate's ancestry reads its own
+        // refusal and nothing of the run; before every effect, as a run whose agent's end is
+        // unknown is never resumed.
+        hylla_workflow::refuse_unknown_end(settings, run_id)
+            .await
+            .map_err(RuntimeError::from)?;
         match row.status {
             GateStatus::Waiting => {}
             GateStatus::Answered => return Err(not_waiting("answered").into()),

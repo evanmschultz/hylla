@@ -1474,6 +1474,66 @@ async fn developer_resume_refuses_a_gate_naming_a_workflow_the_run_was_never_adm
     fixture.assert_nothing_minted(RUN_ID).await;
 }
 
+/// The ancestry refusal comes before the unknown-end read: a grant outside the gate
+/// definition's ancestry reads the same refusal on a marked run as on an unmarked one, and
+/// nothing of the marked step or its event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_outside_the_gates_ancestry_learns_nothing_of_an_unknown_end() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture.suspend(RUN_ID).await;
+    // A fresh emitter must not mint into the millisecond the suspending one last used.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let settings = fixture.settings().await;
+    EventEmitter::new(settings.clone(), 16)
+        .emit_caused(
+            EventName::StepFailed,
+            None,
+            Some(RUN_ID.to_owned()),
+            Some(WF_ID.to_owned()),
+            Some("elsewhere".to_owned()),
+            json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
+        )
+        .await
+        .expect("append the marked step_failed");
+    definition(WF_OTHER, "Other", HOUR_MS)
+        .persist(&settings)
+        .await
+        .expect("declare the other workflow");
+    let waiting = settings
+        .gate_get(RUN_ID, GATED)
+        .await
+        .expect("read")
+        .expect("the run's gate")
+        .open
+        .waiting_event;
+    settings
+        .gate_open(&GateOpen {
+            run_id: RUN_ID.to_owned(),
+            step_key: "forged".to_owned(),
+            workflow_id: WF_OTHER.to_owned(),
+            recipient: "developer".to_owned(),
+            timeout_ms: 3_600_000,
+            deadline_ms: i64::MAX,
+            on_expiry: json!("fail"),
+            waiting_event: waiting,
+        })
+        .await
+        .expect("a gate row naming another workflow");
+    drop(settings);
+
+    let host = fixture.host().await;
+    let err = resume_as_developer(&host, RUN_ID, "forged", json!(ANSWER))
+        .await
+        .expect_err("the run was never admitted for that workflow");
+    match &err {
+        DeclaredRunError::Admission(AdmissionError::DefinitionNotInAncestry {
+            requested_definition_id,
+        }) => assert_eq!(requested_definition_id, WF_OTHER),
+        other => panic!("got {other:?}"),
+    }
+    fixture.assert_nothing_minted(RUN_ID).await;
+}
+
 /// A token minted for ANOTHER run never resumes this one, on either resume entry point.
 #[tokio::test(flavor = "multi_thread")]
 async fn capability_resume_refuses_a_token_minted_for_another_run() {
