@@ -11,8 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The schema version this code writes and the only one it reads.
-pub const COMMAND_RUN_SCHEMA_VERSION: u64 = 1;
+/// The schema version written for new runs. Version 1 records have no request key.
+pub const COMMAND_RUN_SCHEMA_VERSION: u64 = 2;
 
 /// Where a command run stands. It is stored as an object: its name, and for Failed its code
 /// (`null` for a signal or a process that never started).
@@ -71,6 +71,9 @@ pub struct CommandRunRecord {
     pub schema_version: u64,
     /// The id Hylla made when the run was asked. It never changes.
     pub run_id: Uuid,
+    /// The caller's retry key, absent for unkeyed asks and records from version 1.
+    #[serde(deserialize_with = "present_or_null")]
+    pub request_key: Option<Uuid>,
     /// The id of the declared run this run is one run of.
     pub declared_run_id: String,
     /// The declared run's name when this run was asked.
@@ -146,15 +149,15 @@ pub enum RecordReadError {
     #[error("the record is not a JSON object")]
     NotAnObject,
     /// The record's schema version is one this code does not read.
-    #[error("the record has schema version {found}, and this reader knows only version 1")]
+    #[error("the record has schema version {found}, and this reader knows versions 1 and 2")]
     UnknownSchemaVersion {
         /// The version the record names.
         found: u64,
     },
-    /// The record does not have the version 1 shape: a field is missing, or it holds a type or
+    /// The record does not have its declared shape: a field is missing, or it holds a type or
     /// a value this reader does not know. No field is named, since only serde's message names
     /// it and that message may quote the record.
-    #[error("the record does not have the version 1 shape: a field is missing or wrong")]
+    #[error("the record does not have its declared shape: a field is missing or wrong")]
     Shape,
     /// The record names a run other than the one its folder is named for.
     #[error("the record names run {found}, not the run its folder is named for")]
@@ -185,14 +188,20 @@ impl CommandRunRecord {
         if let Some(path) = &self.output_path {
             path_text(path, "output_path")?;
         }
-        serde_json::to_value(self).map_err(RecordEncodeError::Json)
+        let mut value = serde_json::to_value(self).map_err(RecordEncodeError::Json)?;
+        if self.schema_version == 1
+            && let Value::Object(fields) = &mut value
+        {
+            fields.remove("request_key");
+        }
+        Ok(value)
     }
 
     /// Reads a stored record. Every field must be present; an optional one may be `null`.
     ///
     /// # Errors
     /// [`RecordReadError::NotAnObject`]; [`RecordReadError::UnknownSchemaVersion`] for any
-    /// version but 1; [`RecordReadError::Shape`] for a missing version or any other missing,
+    /// version other than 1 or 2; [`RecordReadError::Shape`] for a missing version or any other missing,
     /// mistyped or unknown value.
     pub fn from_json(value: &Value) -> Result<Self, RecordReadError> {
         if !value.is_object() {
@@ -201,6 +210,14 @@ impl CommandRunRecord {
         let found = SchemaVersion::deserialize(value)
             .map_err(|_| RecordReadError::Shape)?
             .schema_version;
+        if found == 1 {
+            let mut legacy = value.clone();
+            legacy["request_key"] = Value::Null;
+            if !legacy.get("state").is_some_and(Value::is_object) {
+                return Err(RecordReadError::Shape);
+            }
+            return Self::deserialize(legacy).map_err(|_| RecordReadError::Shape);
+        }
         if found != COMMAND_RUN_SCHEMA_VERSION {
             return Err(RecordReadError::UnknownSchemaVersion { found });
         }
@@ -258,7 +275,8 @@ mod tests {
 
     fn stored_v1() -> CommandRunRecord {
         CommandRunRecord {
-            schema_version: COMMAND_RUN_SCHEMA_VERSION,
+            schema_version: 1,
+            request_key: None,
             run_id: Uuid::parse_str("6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f").expect("a uuid"),
             declared_run_id: "decl-1".to_owned(),
             declared_run_name: "workspace tests".to_owned(),
@@ -384,13 +402,13 @@ mod tests {
     #[test]
     fn an_unknown_schema_version_is_refused() {
         let mut value = parse(STORED_V1);
-        value["schema_version"] = json!(2);
+        value["schema_version"] = json!(3);
         // A newer record may have other fields; the version is still what is named.
         value.as_object_mut().expect("an object").remove("asker");
-        let refused = CommandRunRecord::from_json(&value).expect_err("version 2 is unknown");
+        let refused = CommandRunRecord::from_json(&value).expect_err("version 3 is unknown");
         assert!(matches!(
             refused,
-            RecordReadError::UnknownSchemaVersion { found: 2 }
+            RecordReadError::UnknownSchemaVersion { found: 3 }
         ));
     }
 
