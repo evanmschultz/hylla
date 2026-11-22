@@ -1839,8 +1839,11 @@ with socket.socket(socket.AF_UNIX) as server:
   (ask_app() { rm -- "$CASE/running"; }; open() { return 1; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || rc=$?
   want_rc "$rc" 8
   rc=0
-  (app_state() { return 2; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || rc=$?
+  want_here "$BK/.install-reopen"
+  (app_state() { return 2; }; main --recover) </dev/null || rc=$?
   want_rc "$rc" 8
+  (main --recover) || fail 'reopen-only recovery without release inputs'
+  want_gone "$BK/.install-reopen"; want_here "$CASE/running"
 )
 
 # Materialize each possible interruption between renames, including the receipt publication.
@@ -1860,7 +1863,22 @@ t_recover_every_publication_boundary() (
       i=$((i+1)); if (( step >= i )); then mv "$live" "$dir/old" || fail move; fi
       i=$((i+1)); if (( step >= i )); then mv "$dir/new" "$live" || fail publish; fi
     done
-    recover_transaction || fail "recovery at boundary $step"
+    export HYLLA_STABLE_BACKUPS_DIR="$BACKUPS_REAL"
+    app_state() { test -f "$root/running"; }
+    open() { test "$1" = -g && test "$2" = "$APP" && touch "$root/running"; }
+    sleep() { :; }
+    if test "$step" = 1; then
+      # A child holds the actual directory lock, then exits without its release trap.
+      mkfifo "$root/release" || fail fifo
+      (lock_take || exit 1; trap - EXIT; touch "$root/ready"; read -r _ < "$root/release"; exit 0) &
+      local owner=$! rc=0
+      for ((i=0;i<200;i++)); do test -f "$root/ready" && break; command sleep 0.01; done
+      test -f "$root/ready" || fail 'fixture owner not ready'
+      (main --recover) || rc=$?
+      printf 'end\n' > "$root/release"; wait "$owner" || fail owner
+      want_rc "$rc" 7; want_here "$JOURNAL"; want_gone "$APP"
+    fi
+    (main --recover) || fail "public recovery at boundary $step"
     test "$(<"$APP")" = old-app && test "$(<"$CLI")" = old-cli && test "$(<"$BACKUPS_REAL/installed-release.json")" = old-receipt || fail "mixed state at $step"
     want_gone "$JOURNAL"
   done

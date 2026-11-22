@@ -224,20 +224,15 @@ backups_dir_resolve() {
 # One install or clean-up at a time. The trap removes only a lock this run made.
 lock_take() {
   LOCK_PATH="$BACKUPS_REAL/$LOCK_NAME"
-  if mkdir -- "$LOCK_PATH" 2>/dev/null; then
-    LOCK_MINE=1
-    trap lock_release EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    return 0
+  # Never take over a legacy directory lock. New participants lock the already
+  # existing backup directory inode. The kernel releases ownership on last close.
+  if present "$LOCK_PATH"; then lock_held_why; return 1; fi
+  exec 9< "$BACKUPS_REAL" || { WHY='cannot open backup directory'; return 1; }
+  if ! /usr/bin/perl -MFcntl=:flock -e 'open my $d,"<&=9" or exit 1; my @fd=stat($d); my @p=lstat($ARGV[0]); -d _ && @fd && $fd[0]==$p[0] && $fd[1]==$p[1] && flock($d,LOCK_EX|LOCK_NB) or exit 1' "$BACKUPS_REAL"; then
+    exec 9<&-; WHY='backup directory is locked or its ownership cannot be verified'; return 1
   fi
-  if present "$LOCK_PATH"; then
-    lock_held_why
-  else
-    WHY="cannot make the lock $LOCK_PATH"
-  fi
-  return 1
+  if present "$LOCK_PATH"; then exec 9<&-; lock_held_why; return 1; fi
+  LOCK_MINE=1; trap lock_release EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 }
 
 # Sets WHY for a lock that is there and is not this run's.
@@ -248,7 +243,7 @@ lock_held_why() {
 lock_release() {
   if test "$LOCK_MINE" = 1; then
     LOCK_MINE=0
-    rmdir -- "$LOCK_PATH" 2>/dev/null || true
+    exec 9<&-
   fi
 }
 
@@ -1053,7 +1048,7 @@ recover_transaction() {
   if test "$had" = 0 && ! present "$TX_RECORD/new" && present "$BACKUPS_REAL/installed-release.json"; then
     mv -- "$BACKUPS_REAL/installed-release.json" "$TX_RECORD/rejected" || return 1
   fi
-  rm -- "$JOURNAL" || return 1
+  mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen" || return 1
   discard_transaction_dirs
 }
 
@@ -1066,6 +1061,28 @@ publish_component() {
   local dir=$1 live=$2
   if present "$live"; then mv -- "$live" "$dir/old" || return 1; fi
   mv -- "$dir/new" "$live"
+}
+
+finish_reopen() {
+  local pending="$BACKUPS_REAL/.install-reopen" record id mode had state
+  test -f "$pending" && ! test -L "$pending" || return 6
+  record=$(<"$pending"); read -r id mode had <<< "$record"
+  [[ $id =~ $ID_RE && $mode =~ ^(app|cli|both)$ && $had =~ ^[01]$ ]] && test "$record" = "$id $mode $had" || return 6
+  app_state; state=$?
+  if test "$state" = 1 && test "$mode" != cli; then open -g "$APP" && sleep 5 || return 8; fi
+  app_observed || return 8
+  rm -- "$pending" || return 6
+}
+
+recover_entry() {
+  backups_dir_resolve install || return 2
+  lock_take || { printf '%s\n' "$WHY" >&2; return 7; }
+  JOURNAL="$BACKUPS_REAL/.install-pending"
+  if present "$JOURNAL"; then
+    ! present "$BACKUPS_REAL/.install-reopen" && recover_transaction || return 6
+  fi
+  if present "$BACKUPS_REAL/.install-reopen"; then finish_reopen; return $?; fi
+  return 0
 }
 
 install_main() {
@@ -1093,13 +1110,8 @@ install_main() {
     exit 7
   fi
   JOURNAL="$BACKUPS_REAL/.install-pending"
-  if present "$JOURNAL"; then
-    lock_take || exit 7
-    local recovery_mode
-    read -r _ recovery_mode _ < "$JOURNAL" || exit 6
-    recover_transaction || { say 'Recovery incomplete; old files and pending record retained'; exit 6; }
-    if test "$recovery_mode" != cli; then open -g "$APP" || exit 8; fi
-    say 'Previous release recovered; retry this install separately'; exit 6
+  if present "$JOURNAL" || present "$BACKUPS_REAL/.install-reopen"; then
+    say 'Unfinished install: use --recover (no release inputs needed)'; exit 6
   fi
   INSTALL_ID="$(uuidgen 2>/dev/null)"
   if ! [[ $INSTALL_ID =~ $ID_RE ]]; then say "ABORT: cannot make an install id; nothing done"; exit 2; fi
@@ -1275,7 +1287,7 @@ install_main() {
   if { test "$plan" = cli || publish_component "$TX_APP" "$APP"; } &&
      { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
      verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
-     publish_complete "$PREV" "$INSTALL_ID" && rm -- "$JOURNAL"; then
+     publish_complete "$PREV" "$INSTALL_ID" && mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen"; then
     swap_ok=1
     discard_transaction_dirs
   else
@@ -1283,14 +1295,14 @@ install_main() {
     recover_transaction && reopen
     exit 6
   fi
-  reopen || { say 'SWAP DONE but app reopen failed'; exit 8; }
-  sleep 5
-  if app_observed; then
+  local reopen_rc=0
+  finish_reopen || reopen_rc=$?
+  if test "$reopen_rc" = 0; then
     say "SWAP PASS: new app running; old kept in $PREV"
     say 'Rollback pairs retained; use --clean-only to review and remove older pairs'
   else
-    say "SWAP DONE but the app is not seen running; open it by hand"
-    exit 8
+    say 'Release published; run --recover to finish reopening'
+    exit "$reopen_rc"
   fi
 }
 
@@ -1301,6 +1313,7 @@ usage() {
 
 main() {
   local a clean=0 offer=0
+  if test "${1:-}" = --recover; then test "$#" = 1 || return 64; recover_entry; return $?; fi
   case "${1:-}" in
     --*)
       for a in "$@"; do
