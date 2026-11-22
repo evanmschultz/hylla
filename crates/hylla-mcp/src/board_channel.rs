@@ -176,9 +176,9 @@ pub async fn board_name(
 }
 
 /// Records that a session bound `name`, so anyone on the board can address
-/// it from then on (DL-619); a name bound before keeps its first id (DL-535
-/// item 1). Called once the client has asked to start, so a serve that never
-/// starts leaves no name behind.
+/// it from then on; a name bound before keeps its first id. Called once the
+/// client has asked to start, so a serve that never starts leaves no name
+/// behind.
 ///
 /// # Errors
 /// [`hylla_settings::SettingsError`] for a refused name or a failed write.
@@ -371,9 +371,9 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 }
 
 /// What one scan found waiting for the channel's author, who goes by every
-/// name in `names`: its current name and each alias of it (DL-438 item 5).
+/// name in `names`: its current name and each alias of it.
 /// Nothing on a card in a column that is the person's alone (`private`) goes
-/// out (DL-574 item 3), whoever it names, save the one line saying the card
+/// out, whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
 /// have changed inside. A card is in the column `decided` leaves it in: the
 /// person's decision takes effect when it is recorded, before the board holds it.
@@ -489,14 +489,14 @@ fn due_items(
             card.title.clone().unwrap_or_else(|| card_key.clone())
         };
         // A re-parent line names each parent now, and one in the person's
-        // own columns only as a private card (DL-684 items 2-3).
+        // own columns only as a private card.
         let sees = |id: &NodeId| {
             head.column_of(id)
                 .map_or(true, |column| !hidden_in(id, column.as_deref()))
         };
         let said = item.words(|id| head.line_name(id, sees(id)))?;
         // A card the reader was added to later is their one notice, so it
-        // names who added them (DL-688 item 1).
+        // names who added them.
         let adder = match item.kind {
             WorkNodeKind::Card => added_by(head, &card_id, &me)?,
             _ => None,
@@ -1306,7 +1306,7 @@ impl Watcher {
     /// the session ended. Every other failure is loud.
     ///
     /// A change to the person's columns is sent as a changed tool list, never
-    /// as a message (DL-574 item 5): the tools that take a column name them.
+    /// as a message: the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
         self.columns_changed().await?;
         self.look_for_owed().await;
@@ -2413,7 +2413,10 @@ mod tests {
             assert_eq!(watcher.eligibility_completed, eligibility_completed);
         }
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases::default())
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases::default(),
+            )
             .await
             .expect("repair");
         assert_eq!(watcher.poll().await.expect("retry after repair").len(), 1);
@@ -2441,9 +2444,12 @@ mod tests {
                 settings.clone()
             };
             writer
-                .board_aliases_set(&hylla_settings::BoardAliases {
-                    aliases: [("new-alias".to_owned(), "orchestrator".to_owned())].into(),
-                })
+                .board_aliases_set(
+                    &dir.path().join("board-sessions"),
+                    &hylla_settings::BoardAliases {
+                        aliases: [("new-alias".to_owned(), "orchestrator".to_owned())].into(),
+                    },
+                )
                 .await
                 .expect("alias write");
             assert_eq!(work.high_water().await.expect("after"), written);
@@ -2483,9 +2489,12 @@ mod tests {
         assert!(!first[0].replay, "{first:?}");
 
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("b-old".to_owned(), "b-new".to_owned())].into(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("b-old".to_owned(), "b-new".to_owned())].into(),
+                },
+            )
             .await
             .expect("alias write");
         let second = take(&mut older).await;
@@ -3375,7 +3384,7 @@ mod tests {
     }
 
     /// The person's board changes reach the orchestrator as `board_change`
-    /// events (DL-574 item 4); an agent's change and an entry that says it
+    /// events; an agent's change and an entry that says it
     /// notifies no one never do; a card leaving the person's own column
     /// arrives whole (item 3).
     #[tokio::test]
@@ -3408,7 +3417,7 @@ mod tests {
                     title: "Title c1".to_owned(),
                     column: "drafts".to_owned(),
                     body: "the draft text".to_owned(),
-                    // A draft leaves Drafts only for whom it names (DL-720).
+                    // A draft leaves Drafts only for whom it names.
                     to: names(&["orchestrator"]),
                 },
                 &declared,
@@ -3498,7 +3507,7 @@ mod tests {
     }
 
     /// The person's unsent comment, naming the orchestrator, is the person's
-    /// alone (DL-738 item 1): its channel hears nothing of it, while a comment
+    /// alone: its channel hears nothing of it, while a comment
     /// sent beside it is heard.
     #[tokio::test]
     async fn an_unsent_comment_draft_reaches_no_channel() {
@@ -3577,10 +3586,9 @@ mod tests {
     }
 
     /// A recipient added to a card later is told exactly once, by the card
-    /// itself, naming who added them, and is not sent the change line too
-    /// (DL-688 item 1). Removed, they hear nothing more: not the line, not
-    /// the card again (DL-688 item 2). One added and removed before the next
-    /// look is told nothing.
+    /// itself, naming who added them, and is not sent the change line too.
+    /// Removed, they hear nothing more: not the line, not the card again. One
+    /// added and removed before the next look is told nothing.
     #[tokio::test]
     async fn an_added_recipient_is_told_once_and_a_removed_one_hears_nothing_more() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3862,7 +3870,7 @@ mod tests {
     }
 
     /// Nothing on a card in a column that is the person's alone reaches the
-    /// orchestrator, whoever it names (DL-574 item 3): not the card, not a
+    /// orchestrator, whoever it names: not the card, not a
     /// comment on it, not an edit while it is there. The one line saying the
     /// card went in does, naming the card by its key alone, so a title
     /// changed inside never shows.
@@ -3949,7 +3957,7 @@ mod tests {
     /// A re-parent line reaching the orchestrator names each parent as it is
     /// when sent: a public one by its title then, one in the person's own
     /// columns only as a private card, though it was public when the line
-    /// was written (DL-684 items 2-3).
+    /// was written.
     #[tokio::test]
     async fn a_re_parent_line_names_a_private_parent_only_as_private() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4443,9 +4451,12 @@ mod tests {
         let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
         assert!(!ids(&both.settle("to a name not yet the reader's").await).contains(&by_old.id));
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("old-orch".to_owned(), me.to_owned())].into(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("old-orch".to_owned(), me.to_owned())].into(),
+                },
+            )
             .await
             .expect("alias");
         assert!(ids(&both.settle("an alias").await).contains(&by_old.id));
@@ -5987,8 +5998,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person replaced while the card was in the person's own column
-    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// text the person replaced while the card was in the person's own column:
+    /// the words the person sent are the current ones, and
     /// the reply must be the one an id that never existed gets.
     #[tokio::test]
     async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
@@ -6124,8 +6135,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person wrote while the card was in the person's own column
-    /// (DL-574 item 3), even though the version the answer found was written by
+    /// text the person wrote while the card was in the person's own column,
+    /// even though the version the answer found was written by
     /// a later write that changed no text — a pin here. The write that produced
     /// that version carries no text mark, so the mark that decides is the one
     /// the text's own private write left.

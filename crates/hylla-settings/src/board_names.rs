@@ -1,6 +1,6 @@
 //! Who is on the board, by name: each session that has bound a
 //! `--board-channel` is one identity with its own UUID, and an alias is an
-//! older name that means that identity (DL-438 item 5, DL-619).
+//! older name that means that identity.
 //!
 //! The aliases are one declared `settings` row ([`BOARD_ALIASES_KEY`]),
 //! shipped as seeded, editable data (`seed/board_aliases.json`), never a
@@ -8,14 +8,19 @@
 //! [`BOARD_IDENTITY_KEY_PREFIX`], so two sessions binding at once never
 //! overwrite each other, and a name bound again keeps its first UUID.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::board_claim::{LockSeen, hold_names_changing, lock_names, lock_seen};
+use crate::db::{Query as _, Transaction, TransactionBehavior, Value};
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
-use crate::{SettingsDb, SettingsError};
+use crate::{BOARD_QUEUE_KEY, BoardQueue, SealDriverError, SettingsDb, SettingsError};
 
 /// The `settings` key holding [`BoardAliases`].
 pub const BOARD_ALIASES_KEY: &str = "board.aliases";
@@ -230,6 +235,100 @@ fn identity_of(name: String, key: &str, value: Json) -> Result<BoardIdentity, Se
     })
 }
 
+/// The stored aliases row as a declaration.
+///
+/// # Errors
+/// [`SettingsError::CorruptRow`] for a row that does not parse or that
+/// [`BoardAliases::check`] refuses.
+fn parsed_aliases(value: Json) -> Result<BoardAliases, SettingsError> {
+    let corrupt = |e: &dyn std::fmt::Display| {
+        SettingsError::CorruptRow(format!("settings `{BOARD_ALIASES_KEY}`: {e}"))
+    };
+    let declared: BoardAliases = serde_json::from_value(value).map_err(|e| corrupt(&e))?;
+    declared.check().map_err(|e| corrupt(&e))?;
+    Ok(declared)
+}
+
+/// Every name whose meaning changes from `old` to `new`: each alias added,
+/// removed or retargeted, the names it stood for and stands for, and every
+/// other name of those sessions, under either map.
+fn touched_names(old: &BoardAliases, new: &BoardAliases) -> BTreeSet<String> {
+    let maps = [
+        BoardNames::new(old.clone(), Vec::new()),
+        BoardNames::new(new.clone(), Vec::new()),
+    ];
+    let mut touched = BTreeSet::new();
+    let keys: BTreeSet<&String> = old.aliases.keys().chain(new.aliases.keys()).collect();
+    for key in keys {
+        let (was, is) = (old.aliases.get(key), new.aliases.get(key));
+        if was == is {
+            continue;
+        }
+        for name in [Some(key), was, is].into_iter().flatten() {
+            for map in &maps {
+                touched.extend(map.all_names_of(name));
+            }
+        }
+    }
+    touched
+}
+
+/// The stored value of `key`, read in `tx`; `None` when the row is absent.
+fn row_in(tx: &Transaction, key: &str) -> Result<Option<Json>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT value FROM settings WHERE key = ?1",
+            [Value::Text(key.to_owned())],
+        )
+        .seal()?;
+    rows.next()
+        .map(|row| -> Result<Json, SettingsError> {
+            Ok(serde_json::from_str(&row.get::<String>(0).seal()?)?)
+        })
+        .transpose()
+}
+
+/// The names of every bound identity, read in `tx`.
+fn identity_names_in(tx: &Transaction) -> Result<Vec<String>, SettingsError> {
+    tx.query(
+        "SELECT key FROM settings WHERE substr(key, 1, length(?1)) = ?1",
+        [Value::Text(BOARD_IDENTITY_KEY_PREFIX.to_owned())],
+    )
+    .seal()?
+    .map(|row| -> Result<String, SettingsError> {
+        let key: String = row.get(0).seal()?;
+        Ok(key
+            .strip_prefix(BOARD_IDENTITY_KEY_PREFIX)
+            .unwrap_or(&key)
+            .to_owned())
+    })
+    .collect()
+}
+
+/// The declared queue, read in `tx`; `None` when the row is absent.
+///
+/// # Errors
+/// [`SettingsError::CorruptRow`] as [`SettingsDb::board_queue`] refuses it.
+fn queue_in(tx: &Transaction) -> Result<Option<BoardQueue>, SettingsError> {
+    let Some(value) = row_in(tx, BOARD_QUEUE_KEY)? else {
+        return Ok(None);
+    };
+    let corrupt = |e: &dyn std::fmt::Display| {
+        SettingsError::CorruptRow(format!("settings `{BOARD_QUEUE_KEY}`: {e}"))
+    };
+    let declared: BoardQueue = serde_json::from_value(value).map_err(|e| corrupt(&e))?;
+    declared.check().map_err(|e| corrupt(&e))?;
+    Ok(Some(declared))
+}
+
+/// The names agents that are starting or living hold, read in `tx`.
+fn held_names_in(tx: &Transaction) -> Result<BTreeSet<String>, SettingsError> {
+    tx.query("SELECT name FROM agent_records WHERE holds_name = 1", ())
+        .seal()?
+        .map(|row| row.get::<String>(0).seal())
+        .collect()
+}
+
 impl SettingsDb {
     /// Writes the shipped aliases unless they were seeded before, so a user's
     /// edit or removal survives every later open. Returns the count inserted.
@@ -266,45 +365,162 @@ impl SettingsDb {
         let Some(entry) = self.setting_get(BOARD_ALIASES_KEY).await? else {
             return Ok(BoardAliases::default());
         };
-        let corrupt = |e: &dyn std::fmt::Display| {
-            SettingsError::CorruptRow(format!("settings `{BOARD_ALIASES_KEY}`: {e}"))
-        };
-        let declared: BoardAliases =
-            serde_json::from_value(entry.value).map_err(|e| corrupt(&e))?;
-        declared.check().map_err(|e| corrupt(&e))?;
-        Ok(declared)
+        parsed_aliases(entry.value)
     }
 
     /// Declares the aliases, replacing any earlier declaration. An alias that
     /// is already a bound identity's own name is refused, since that name
     /// would then mean two sessions. So is one making the declared queue's
     /// holder and writer one name, which [`BoardQueue::check`](crate::BoardQueue::check)
-    /// cannot see, and one touching the name the queue writes as. A refused
-    /// declaration writes nothing.
+    /// cannot see, and one touching the name the queue writes as.
+    ///
+    /// A change that alters what a held name means is refused too: every
+    /// name of an alias added, removed or retargeted, under the old map and
+    /// the new, is checked against the agent records that hold names and
+    /// against the serves' locks in `sessions`, the board sessions folder. It
+    /// holds the admission lock there from before that check until its
+    /// commit, so no serve binds in between, and it reads the records in the
+    /// transaction that writes the row. A stored row that does not parse says
+    /// nothing of what any name meant, so its replacement is refused while
+    /// any name at all is held. A refused declaration writes nothing.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardNames`],
-    /// [`SettingsError::InvalidBoardQueue`], a corrupt queue row, serialization,
-    /// timestamp, or driver failures.
-    pub async fn board_aliases_set(&self, aliases: &BoardAliases) -> Result<(), SettingsError> {
+    /// [`SettingsError::InvalidBoardQueue`], [`SettingsError::BoardNameHeld`],
+    /// [`SettingsError::BoardNameOwnershipUnknown`],
+    /// [`SettingsError::BoardNamesBusy`], a corrupt queue row,
+    /// serialization, timestamp, or driver failures.
+    pub async fn board_aliases_set(
+        &self,
+        sessions: &Path,
+        aliases: &BoardAliases,
+    ) -> Result<(), SettingsError> {
+        self.board_aliases_set_with(sessions, aliases, || async {})
+            .await
+    }
+
+    /// [`Self::board_aliases_set`], running `inside` once the admission lock
+    /// is held and before anything is read, so a test can hold a change there.
+    async fn board_aliases_set_with<F, Fut>(
+        &self,
+        sessions: &Path,
+        aliases: &BoardAliases,
+        inside: F,
+    ) -> Result<(), SettingsError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = ()>,
+    {
         aliases.check()?;
-        for identity in self.board_identities().await? {
-            if let Some(to) = aliases.aliases.get(&identity.name) {
-                return Err(SettingsError::InvalidBoardNames {
-                    reason: format!(
-                        "{:?} is a bound session's own name, so it cannot also mean {to:?}",
-                        identity.name
-                    ),
-                });
+        let dir = sessions.to_path_buf();
+        let admitted = tokio::task::spawn_blocking(move || hold_names_changing(&dir))
+            .await
+            .map_err(|e| SettingsError::BoardNamesBusy {
+                reason: format!("the admission lock was not taken: {e}"),
+            })?
+            .map_err(|e| SettingsError::BoardNamesBusy {
+                reason: e.to_string(),
+            })?;
+        inside().await;
+        let before_row = self.setting_get(BOARD_ALIASES_KEY).await?.map(|e| e.value);
+        // A row no reader takes says nothing of what any name meant, so its
+        // repair is checked against every name held at all.
+        let before = before_row.clone().map(parsed_aliases).transpose();
+        let unknown_before = before.is_err();
+        let touched = touched_names(&before.unwrap_or_default().unwrap_or_default(), aliases);
+        let dir = sessions.to_path_buf();
+        let mut names = touched.clone();
+        let seen = tokio::task::spawn_blocking(move || {
+            if unknown_before {
+                let listed =
+                    lock_names(&dir).map_err(|e| SettingsError::BoardNameOwnershipUnknown {
+                        name: "every held name".to_owned(),
+                        reason: format!("could not list {}: {e}", dir.display()),
+                    })?;
+                names.extend(listed);
+            }
+            Ok::<_, SettingsError>(
+                names
+                    .into_iter()
+                    .map(|name| {
+                        let seen = lock_seen(&dir, &name);
+                        (name, seen)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .map_err(|e| SettingsError::BoardNamesBusy {
+            reason: format!("the name locks were not read: {e}"),
+        })??;
+        for (name, seen) in seen {
+            match seen {
+                LockSeen::Free => {}
+                LockSeen::Held => {
+                    return Err(SettingsError::BoardNameHeld {
+                        name,
+                        by: "a running hylla serve",
+                    });
+                }
+                LockSeen::Unknown(reason) => {
+                    return Err(SettingsError::BoardNameOwnershipUnknown { name, reason });
+                }
             }
         }
-        if let Some(queue) = self.board_queue().await? {
-            // A holder and writer that differ as text become one name only through
-            // an alias with the writer on one side, which this refuses.
-            queue.check_aliases(aliases)?;
-        }
-        self.setting_set(BOARD_ALIASES_KEY, &serde_json::to_value(aliases)?)
-            .await
+        let proposed = aliases.clone();
+        let value = serde_json::to_string(aliases)?;
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if row_in(&tx, BOARD_ALIASES_KEY)? != before_row {
+                    return Err(SettingsError::BoardNamesBusy {
+                        reason: "the aliases changed while this change was checked".to_owned(),
+                    });
+                }
+                for name in identity_names_in(&tx)? {
+                    if let Some(to) = proposed.aliases.get(&name) {
+                        return Err(SettingsError::InvalidBoardNames {
+                            reason: format!(
+                                "{name:?} is a bound session's own name, so it cannot also mean \
+                                 {to:?}"
+                            ),
+                        });
+                    }
+                }
+                if let Some(queue) = queue_in(&tx)? {
+                    // A holder and writer that differ as text become one name only
+                    // through an alias with the writer on one side, which this refuses.
+                    queue.check_aliases(&proposed)?;
+                }
+                let held = held_names_in(&tx)?;
+                let hit = if unknown_before {
+                    held.into_iter().next()
+                } else {
+                    touched.into_iter().find(|name| held.contains(name))
+                };
+                if let Some(name) = hit {
+                    return Err(SettingsError::BoardNameHeld {
+                        name,
+                        by: "an agent Hylla started",
+                    });
+                }
+                tx.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
+                     updated_at = excluded.updated_at",
+                    [
+                        Value::Text(BOARD_ALIASES_KEY.to_owned()),
+                        Value::Text(value),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                commit_with_lock_retry(tx)
+            })
+            .await?;
+        drop(admitted);
+        Ok(())
     }
 
     /// Records that a session connected as `name`, stamping it as seen now.
@@ -407,8 +623,7 @@ impl SettingsDb {
 
     /// The id `name` writes under: through its alias, the bound session's id,
     /// else the id it wrote under before, else `fresh`, kept from now on, so
-    /// every item a name writes carries one id until the name is removed
-    /// (DL-438 item 5).
+    /// every item a name writes carries one id until the name is removed.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardNames`] for a blank `fresh`;
@@ -509,6 +724,8 @@ impl SettingsDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     fn aliases(pairs: &[(&str, &str)]) -> BoardAliases {
         BoardAliases {
@@ -523,6 +740,7 @@ mod tests {
     #[tokio::test]
     async fn the_seed_declares_the_shipped_aliases_once() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
         assert_eq!(
             db.board_aliases().await.expect("read"),
             BoardAliases::default()
@@ -533,7 +751,9 @@ mod tests {
         assert_eq!(names.current("hylla-main"), "orch");
         assert_eq!(names.current("planner"), "planner");
         let edited = aliases(&[("orchestrator", "orch")]);
-        db.board_aliases_set(&edited).await.expect("edit");
+        db.board_aliases_set(sessions.path(), &edited)
+            .await
+            .expect("edit");
         db.seed_default_board_aliases().await.expect("reseed");
         assert_eq!(db.board_aliases().await.expect("read"), edited);
     }
@@ -544,6 +764,7 @@ mod tests {
     #[tokio::test]
     async fn an_alias_that_would_make_a_name_mean_two_things_is_refused() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
         db.seed_default_board_aliases().await.expect("seed");
         db.board_identity_bind("planner", "u-planner")
             .await
@@ -556,7 +777,10 @@ mod tests {
             aliases(&[("x", "")]),
             aliases(&[("planner", "orch")]),
         ] {
-            let e = db.board_aliases_set(&bad).await.expect_err("refused");
+            let e = db
+                .board_aliases_set(sessions.path(), &bad)
+                .await
+                .expect_err("refused");
             assert!(
                 matches!(e, SettingsError::InvalidBoardNames { .. }),
                 "{bad:?}: {e:?}"
@@ -571,11 +795,15 @@ mod tests {
     #[tokio::test]
     async fn an_alias_collapsing_the_queues_holder_and_writer_is_refused() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
         db.seed_default_board_aliases().await.expect("seed aliases");
         db.seed_default_board_queue().await.expect("seed queue");
         let before = db.board_aliases().await.expect("read");
         for bad in [aliases(&[("queue", "orch")]), aliases(&[("orch", "queue")])] {
-            let e = db.board_aliases_set(&bad).await.expect_err("refused");
+            let e = db
+                .board_aliases_set(sessions.path(), &bad)
+                .await
+                .expect_err("refused");
             assert!(
                 matches!(e, SettingsError::InvalidBoardQueue { .. }),
                 "{bad:?}: {e:?}"
@@ -583,7 +811,9 @@ mod tests {
             assert_eq!(db.board_aliases().await.expect("read"), before, "{bad:?}");
         }
         let fine = aliases(&[("b-old", "b-new")]);
-        db.board_aliases_set(&fine).await.expect("the control");
+        db.board_aliases_set(sessions.path(), &fine)
+            .await
+            .expect("the control");
         assert_eq!(db.board_aliases().await.expect("read"), fine);
     }
 
@@ -593,11 +823,15 @@ mod tests {
     #[tokio::test]
     async fn an_alias_touching_the_queues_writer_is_refused() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
         db.seed_default_board_queue().await.expect("seed queue");
         let before = db.board_aliases().await.expect("read");
         for (alias, name) in [("b-old", "queue"), ("queue", "b-new")] {
             let bad = aliases(&[(alias, name)]);
-            let e = db.board_aliases_set(&bad).await.expect_err("refused");
+            let e = db
+                .board_aliases_set(sessions.path(), &bad)
+                .await
+                .expect_err("refused");
             assert!(
                 matches!(e, SettingsError::InvalidBoardQueue { .. }),
                 "{bad:?}: {e:?}"
@@ -607,7 +841,9 @@ mod tests {
             assert_eq!(db.board_aliases().await.expect("read"), before, "{bad:?}");
         }
         let fine = aliases(&[("b-old", "b-new")]);
-        db.board_aliases_set(&fine).await.expect("the control");
+        db.board_aliases_set(sessions.path(), &fine)
+            .await
+            .expect("the control");
         assert_eq!(db.board_aliases().await.expect("read"), fine);
     }
 
@@ -615,8 +851,11 @@ mod tests {
     #[tokio::test]
     async fn an_alias_of_the_shipped_writer_with_no_queue_declared_lands() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
         let edited = aliases(&[("b-old", "queue")]);
-        db.board_aliases_set(&edited).await.expect("lands");
+        db.board_aliases_set(sessions.path(), &edited)
+            .await
+            .expect("lands");
         assert_eq!(db.board_aliases().await.expect("read"), edited);
     }
 
@@ -624,8 +863,11 @@ mod tests {
     #[tokio::test]
     async fn an_alias_with_no_queue_declared_has_nothing_to_collapse() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
         let edited = aliases(&[("queue", "orch")]);
-        db.board_aliases_set(&edited).await.expect("lands");
+        db.board_aliases_set(sessions.path(), &edited)
+            .await
+            .expect("lands");
         assert_eq!(db.board_aliases().await.expect("read"), edited);
     }
 
@@ -850,5 +1092,285 @@ mod tests {
             names.identity("developer").is_none(),
             "a writer's id never makes it a bound session"
         );
+    }
+
+    /// The serve's lock on `name` in `dir`, held.
+    fn serve_holds(dir: &Path, name: &str) -> crate::BoardNameClaim {
+        crate::claim_board_name(dir, name).expect("a serve holds it")
+    }
+
+    /// The holders are as they were: the record still holds its name, and
+    /// the serve's lock is still held.
+    async fn holders_unchanged(db: &SettingsDb, dir: &Path, record: &str, serve: &str) {
+        assert!(
+            db.agent_record_holding_name(record)
+                .await
+                .expect("read")
+                .is_some(),
+            "the record still holds {record}"
+        );
+        assert_eq!(
+            lock_seen(dir, serve),
+            LockSeen::Held,
+            "{serve} is still held"
+        );
+    }
+
+    /// With a record holding one name and a serve holding another, an alias
+    /// joining the two is refused whichever side holds which, as is one that
+    /// changes either alone, and the map and both holders stay as they were.
+    /// An unrelated alias lands.
+    #[tokio::test]
+    async fn an_alias_joining_two_held_names_is_refused_either_way() {
+        let (db, type_id) = crate::board_claim::testing::store_with_type().await;
+        let sessions = tempfile::tempdir().expect("sessions");
+        let dir = sessions.path();
+        crate::board_claim::testing::held_by_record(&db, &type_id, "aaaaaa", "a").await;
+        crate::board_claim::testing::held_by_record(&db, &type_id, "bbbbbb", "d").await;
+        let _b = serve_holds(dir, "b");
+        let _c = serve_holds(dir, "c");
+        for (bad, record, serve) in [
+            (aliases(&[("a", "b")]), "a", "b"),
+            (aliases(&[("c", "d")]), "d", "c"),
+            (aliases(&[("a", "z")]), "a", "b"),
+            (aliases(&[("y", "c")]), "d", "c"),
+        ] {
+            let e = db.board_aliases_set(dir, &bad).await.expect_err("refused");
+            assert!(
+                matches!(e, SettingsError::BoardNameHeld { .. }),
+                "{bad:?}: {e:?}"
+            );
+            assert_eq!(
+                db.board_aliases().await.expect("read"),
+                BoardAliases::default()
+            );
+            holders_unchanged(&db, dir, record, serve).await;
+        }
+        let fine = aliases(&[("e-old", "e-new")]);
+        db.board_aliases_set(dir, &fine)
+            .await
+            .expect("an unrelated alias lands while both live");
+        assert_eq!(db.board_aliases().await.expect("read"), fine);
+        holders_unchanged(&db, dir, "a", "b").await;
+    }
+
+    /// An alias removed or retargeted while a serve or a record holds a
+    /// spelling of its session is refused, and the map stays as it was.
+    #[tokio::test]
+    async fn an_alias_under_a_held_spelling_is_neither_removed_nor_retargeted() {
+        let (db, type_id) = crate::board_claim::testing::store_with_type().await;
+        let sessions = tempfile::tempdir().expect("sessions");
+        let dir = sessions.path();
+        let declared = aliases(&[("b-old", "b-new"), ("r-old", "r-new")]);
+        db.board_aliases_set(dir, &declared)
+            .await
+            .expect("aliases while nothing is held");
+        let _held = serve_holds(dir, "b-new");
+        crate::board_claim::testing::held_by_record(&db, &type_id, "aaaaaa", "r-old").await;
+        for bad in [
+            aliases(&[("r-old", "r-new")]),
+            aliases(&[("b-old", "c"), ("r-old", "r-new")]),
+            aliases(&[("b-old", "b-new")]),
+            aliases(&[("b-old", "b-new"), ("r-old", "c")]),
+        ] {
+            let e = db.board_aliases_set(dir, &bad).await.expect_err("refused");
+            assert!(
+                matches!(e, SettingsError::BoardNameHeld { .. }),
+                "{bad:?}: {e:?}"
+            );
+            assert_eq!(db.board_aliases().await.expect("read"), declared, "{bad:?}");
+        }
+    }
+
+    /// A lock that cannot be read is not proven free, so the change is
+    /// refused naming it, and the map stays as it was.
+    #[tokio::test]
+    async fn an_unreadable_lock_refuses_the_change() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
+        std::fs::create_dir(sessions.path().join("x.lock")).expect("a folder where a file goes");
+        let e = db
+            .board_aliases_set(sessions.path(), &aliases(&[("x", "y")]))
+            .await
+            .expect_err("refused");
+        match e {
+            SettingsError::BoardNameOwnershipUnknown { name, .. } => assert_eq!(name, "x"),
+            other => panic!("expected BoardNameOwnershipUnknown, got {other:?}"),
+        }
+        assert_eq!(
+            db.board_aliases().await.expect("read"),
+            BoardAliases::default()
+        );
+    }
+
+    /// While the board's names are being changed for the whole wait, a change
+    /// is refused by name and writes nothing; once they are not, it lands.
+    #[tokio::test]
+    async fn a_change_that_waits_out_its_bound_is_refused_by_name() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
+        let changing = hold_names_changing(sessions.path()).expect("admission");
+        let wanted = aliases(&[("a", "b")]);
+        let e = db
+            .board_aliases_set(sessions.path(), &wanted)
+            .await
+            .expect_err("refused");
+        match &e {
+            SettingsError::BoardNamesBusy { reason } => {
+                assert!(reason.contains("names-changing"), "{reason}");
+            }
+            other => panic!("expected BoardNamesBusy, got {other:?}"),
+        }
+        assert_eq!(
+            db.board_aliases().await.expect("read"),
+            BoardAliases::default()
+        );
+        drop(changing);
+        db.board_aliases_set(sessions.path(), &wanted)
+            .await
+            .expect("lands once the names are not changing");
+    }
+
+    /// A row no reader takes says nothing of what any name meant: its repair
+    /// is refused while a serve or a record holds any name at all, even one
+    /// the new map does not name, and lands once nothing is held.
+    #[tokio::test]
+    async fn a_corrupt_row_is_repaired_only_while_no_name_is_held() {
+        let (db, type_id) = crate::board_claim::testing::store_with_type().await;
+        let sessions = tempfile::tempdir().expect("sessions");
+        let dir = sessions.path();
+        let corrupt = serde_json::json!({"aliases": 42});
+        db.setting_set(BOARD_ALIASES_KEY, &corrupt)
+            .await
+            .expect("raw");
+        let fine = aliases(&[("a", "b")]);
+        let serve = serve_holds(dir, "x");
+        match db.board_aliases_set(dir, &fine).await {
+            Err(SettingsError::BoardNameHeld { name, .. }) => assert_eq!(name, "x"),
+            other => panic!("expected BoardNameHeld for x, got {other:?}"),
+        }
+        let row = db.setting_get(BOARD_ALIASES_KEY).await.expect("read");
+        assert_eq!(row.map(|e| e.value), Some(corrupt.clone()));
+        drop(serve);
+        let record =
+            crate::board_claim::testing::held_by_record(&db, &type_id, "aaaaaa", "y").await;
+        match db.board_aliases_set(dir, &fine).await {
+            Err(SettingsError::BoardNameHeld { name, .. }) => assert_eq!(name, "y"),
+            other => panic!("expected BoardNameHeld for y, got {other:?}"),
+        }
+        let row = db.setting_get(BOARD_ALIASES_KEY).await.expect("read");
+        assert_eq!(row.map(|e| e.value), Some(corrupt));
+        crate::board_claim::testing::end(&db, &record).await;
+        db.board_aliases_set(dir, &fine)
+            .await
+            .expect("repaired once nothing is held");
+        assert_eq!(db.board_aliases().await.expect("read"), fine);
+    }
+
+    /// A change made while a serve is inside its bind, both its locks held,
+    /// is refused by name for want of the admission lock and writes nothing;
+    /// the serve binds. Made once the serve is bound, the same change is
+    /// refused by the serve's name lock.
+    #[tokio::test]
+    async fn a_change_made_inside_a_serves_bind_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
+        let dir = sessions.path().to_path_buf();
+        let wanted = aliases(&[("a", "b")]);
+        let during: Arc<Mutex<Option<Result<(), SettingsError>>>> = Arc::default();
+        let inside = {
+            let (db, dir, wanted) = (db.clone(), dir.clone(), wanted.clone());
+            let during = Arc::clone(&during);
+            move || async move {
+                let changed = db.board_aliases_set(&dir, &wanted).await;
+                *during.lock().await = Some(changed);
+            }
+        };
+        let claim = crate::board_claim::claim_living_with(&db, &dir, "a", "a", || async {}, inside)
+            .await
+            .expect("the serve binds");
+        match during
+            .lock()
+            .await
+            .take()
+            .expect("the change ran inside the bind")
+        {
+            Err(SettingsError::BoardNamesBusy { reason }) => {
+                assert!(reason.contains("names-changing"), "{reason}");
+            }
+            other => panic!("expected BoardNamesBusy, got {other:?}"),
+        }
+        assert_eq!(
+            db.board_aliases().await.expect("read"),
+            BoardAliases::default()
+        );
+        match db.board_aliases_set(&dir, &wanted).await {
+            Err(SettingsError::BoardNameHeld { name, .. }) => assert_eq!(name, "a"),
+            other => panic!("expected BoardNameHeld, got {other:?}"),
+        }
+        assert_eq!(
+            db.board_aliases().await.expect("read"),
+            BoardAliases::default()
+        );
+        assert_eq!(claim.name(), "a");
+        assert_eq!(lock_seen(&dir, "a"), LockSeen::Held);
+    }
+
+    /// A serve that binds while a change is inside its check is refused by
+    /// name for want of the admission lock and holds nothing; the change
+    /// lands. Bound after the change, a serve that read the name before it
+    /// is refused, since the name means another session now.
+    #[tokio::test]
+    async fn a_serve_binding_inside_a_change_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sessions = tempfile::tempdir().expect("sessions");
+        let dir = sessions.path().to_path_buf();
+        let resolved = db
+            .board_names()
+            .await
+            .expect("names")
+            .current("a")
+            .to_owned();
+        let wanted = aliases(&[("a", "b")]);
+        type Bound = Result<crate::BoardNameClaim, crate::BoardNameClaimError>;
+        let during: Arc<Mutex<Option<Bound>>> = Arc::default();
+        let inside = {
+            let (db, dir, resolved) = (db.clone(), dir.clone(), resolved.clone());
+            let during = Arc::clone(&during);
+            move || async move {
+                let bound = crate::claim_living_board_name(&db, &dir, "a", &resolved).await;
+                *during.lock().await = Some(bound);
+            }
+        };
+        db.board_aliases_set_with(&dir, &wanted, inside)
+            .await
+            .expect("the change lands");
+        match during
+            .lock()
+            .await
+            .take()
+            .expect("the serve ran inside the change")
+        {
+            Err(crate::BoardNameClaimError::NamesChanging { path }) => {
+                assert_eq!(
+                    path.file_name(),
+                    Some(std::ffi::OsStr::new("names-changing.gate"))
+                );
+            }
+            other => panic!("expected NamesChanging, got {other:?}"),
+        }
+        assert_eq!(db.board_aliases().await.expect("read"), wanted);
+        match crate::claim_living_board_name(&db, &dir, "a", &resolved).await {
+            Err(crate::BoardNameClaimError::IdentityChanged { given, was, now }) => {
+                assert_eq!(
+                    (given.as_str(), was.as_str(), now.as_str()),
+                    ("a", "a", "b")
+                );
+            }
+            other => panic!("expected IdentityChanged, got {other:?}"),
+        }
+        for name in ["a", "b"] {
+            assert_eq!(lock_seen(&dir, name), LockSeen::Free, "{name}");
+        }
     }
 }
