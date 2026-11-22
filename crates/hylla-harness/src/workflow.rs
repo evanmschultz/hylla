@@ -33,7 +33,9 @@
 //!    returned; only THEN is the rundir GC'd.
 //! 6. **Disposition** — success: terminal text parsed as JSON (else `String`);
 //!    missing text = typed failure (DF-5). Non-success: the promoted child
-//!    `audit_run_id` rides [`AgentSpawnError::FailedAudited`].
+//!    `audit_run_id` rides [`AgentSpawnError::FailedAudited`]. The spawner and
+//!    `spawn_route` give [`AgentSpawnError::EndUnknown`] for a child not proven gone, whatever
+//!    the run returned.
 //!
 //! [`WorkflowAgentSpawner::prepare_route`] stops after step 4 and hands back a
 //! [`PreparedAgentRun`]; [`PreparedAgentRun::run`] does steps 5 and 6 and also says what
@@ -475,7 +477,8 @@ impl AgentSpawner for WorkflowAgentSpawner {
 }
 
 /// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future): prepare it, run it,
-/// and hand back the result alone. See the module docs for the six-step lifecycle.
+/// and hand back its result, read with its child's fate by [`port_result`]. See the module docs
+/// for the six-step lifecycle.
 async fn spawn_one(
     host: SpawnHost,
     route: AgentRoute,
@@ -483,7 +486,24 @@ async fn spawn_one(
     cancel: CancelToken,
 ) -> Result<AgentOutcome, AgentSpawnError> {
     let prepared = prepare_one(host, route, req).await?;
-    prepared.run(cancel, None).await.result
+    port_result(prepared.run(cancel, None).await)
+}
+
+/// The port's result for one run's end. A child whose end is not proven gives
+/// [`AgentSpawnError::EndUnknown`] with the run's own error text, so the caller never starts a
+/// second agent beside it; every other fate gives the result as it is.
+///
+/// An unconfirmed child comes with an engine error, which [`finish`] returns before it promotes
+/// anything, so the `Ok` arm is defensive; it still names the audit run in the text.
+fn port_result(end: AgentRunEnd) -> Result<AgentOutcome, AgentSpawnError> {
+    match (end.fate, end.result) {
+        (ChildFate::Unconfirmed, Err(err)) => Err(AgentSpawnError::EndUnknown(err.to_string())),
+        (ChildFate::Unconfirmed, Ok(outcome)) => Err(AgentSpawnError::EndUnknown(format!(
+            "the run returned (audit {}), but its child was not seen to end",
+            outcome.audit_run_id.as_deref().unwrap_or("none")
+        ))),
+        (ChildFate::LeaderReaped | ChildFate::NeverSpawned, result) => result,
+    }
 }
 
 /// One agent run made ready and not yet started: its own seeded tree, its minted and verified
@@ -513,7 +533,9 @@ struct Promotion {
 /// How one prepared run ended: its result, and what became of its child.
 #[derive(Debug)]
 pub struct AgentRunEnd {
-    /// Exactly what [`WorkflowAgentSpawner::spawn_route`] returns for the same run.
+    /// What [`WorkflowAgentSpawner::spawn_route`] returns for the same run, except that the
+    /// spawner gives [`AgentSpawnError::EndUnknown`] in its place when [`Self::fate`] is
+    /// [`ChildFate::Unconfirmed`].
     pub result: Result<AgentOutcome, AgentSpawnError>,
     /// What the engine says became of the child process. A transcript, promotion, audit or
     /// parse error after the engine returned changes [`Self::result`], never this.
@@ -1283,5 +1305,78 @@ mod tests {
     fn as_spawn_folds_to_spawn_variant() {
         let e = as_spawn(WorkflowSpawnError::UnknownAgentType("x".into()));
         assert!(matches!(e, AgentSpawnError::Spawn(_)), "got {e:?}");
+    }
+
+    fn outcome() -> AgentOutcome {
+        AgentOutcome {
+            output: Value::String("done".into()),
+            audit_run_id: Some("audit-1".into()),
+        }
+    }
+
+    /// A child not proven gone reads as an unknown end, carrying the run's own error. Fails if
+    /// the fold passes the error through as an ordinary, retryable one.
+    #[test]
+    fn an_unconfirmed_child_with_an_error_is_an_unknown_end() {
+        let end = AgentRunEnd {
+            result: Err(AgentSpawnError::Spawn("reap timed out".into())),
+            fate: ChildFate::Unconfirmed,
+        };
+        match port_result(end) {
+            Err(AgentSpawnError::EndUnknown(detail)) => {
+                assert!(detail.contains("reap timed out"), "{detail}");
+            }
+            other => panic!("expected EndUnknown, got {other:?}"),
+        }
+    }
+
+    /// Even a result that reads well is an unknown end while the child is not proven gone.
+    /// Fails if the fold trusts the result over the fate, or drops the run's audit id.
+    #[test]
+    fn an_unconfirmed_child_with_an_outcome_is_an_unknown_end() {
+        let end = AgentRunEnd {
+            result: Ok(outcome()),
+            fate: ChildFate::Unconfirmed,
+        };
+        match port_result(end) {
+            Err(AgentSpawnError::EndUnknown(detail)) => {
+                assert!(detail.contains("audit-1"), "{detail}");
+            }
+            other => panic!("expected EndUnknown, got {other:?}"),
+        }
+    }
+
+    /// A reaped or never-started child leaves the result untouched. Fails if the fold marks
+    /// these ends unknown, or changes their result.
+    #[test]
+    fn a_known_child_fate_keeps_the_result() {
+        for fate in [ChildFate::LeaderReaped, ChildFate::NeverSpawned] {
+            let ok = port_result(AgentRunEnd {
+                result: Ok(outcome()),
+                fate,
+            });
+            assert_eq!(ok.expect("an outcome"), outcome(), "{fate:?}");
+            let err = port_result(AgentRunEnd {
+                result: Err(AgentSpawnError::Spawn("exec failed".into())),
+                fate,
+            });
+            match err {
+                Err(AgentSpawnError::Spawn(m)) => assert_eq!(m, "exec failed", "{fate:?}"),
+                other => panic!("{fate:?}: expected Spawn, got {other:?}"),
+            }
+            let audited = port_result(AgentRunEnd {
+                result: Err(AgentSpawnError::FailedAudited {
+                    detail: "agent failed".into(),
+                    audit_run_id: "audit-2".into(),
+                }),
+                fate,
+            });
+            match audited {
+                Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => {
+                    assert_eq!(audit_run_id, "audit-2", "{fate:?}");
+                }
+                other => panic!("{fate:?}: expected FailedAudited, got {other:?}"),
+            }
+        }
     }
 }

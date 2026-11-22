@@ -437,12 +437,17 @@ pub enum AgentSpawnError {
     /// The spawn itself failed (exec/io) before a terminal disposition.
     #[error("agent spawn error: {0}")]
     Spawn(String),
+    /// The attempt's end is unknown: its process is not proven gone (its wait failed, or the
+    /// bounded reap ran out). Never retried, because a second agent could run beside the first.
+    #[error("agent end unknown, its process is not proven gone: {0}")]
+    EndUnknown(String),
 }
 
 /// The promoted child audit run id carried by a spawn RETURN (success or a
 /// terminal promoted failure), or `None` when nothing was promoted. Single source
 /// the engine consults to emit exactly one [`EventName::AgentPromotedToAudit`] per
-/// returned promotion (AC3) — a `Spawn` error (no run) never promotes.
+/// returned promotion (AC3) — a `Spawn` error (no run) never promotes, and neither does an
+/// unknown end: its child may still run, so the port names no promotion as returned.
 fn returned_audit_run_id(res: &Result<AgentOutcome, AgentSpawnError>) -> Option<&str> {
     match res {
         Ok(o) => o.audit_run_id.as_deref(),
@@ -2327,6 +2332,23 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     .await?;
                 return Ok((result.output, Some(completed)));
             }
+            // Terminal before the cancel check and before any retry: a retry could start a
+            // second agent beside one that may still run, and a cancel does not make the first
+            // one's end known, so this diagnosis outranks a plain cancellation.
+            Err(e @ AgentSpawnError::EndUnknown(_)) => {
+                let detail = e.to_string();
+                ctx.emit(
+                    EventName::StepFailed,
+                    Some(key_str.clone()),
+                    json!({ "attempts": attempt + 1, "error": detail, "end_unknown": true }),
+                )
+                .await?;
+                return Err(StepOrEngine::Step(StepFailure {
+                    step_key: key_str,
+                    attempts: attempt + 1,
+                    detail,
+                }));
+            }
             Err(e) => {
                 // A cancel that raced the spawn surfaces as a spawn `Err`; that
                 // is a CANCELLATION, not a retryable failure — never burn a
@@ -4129,6 +4151,154 @@ mod tests {
             .expect("run");
         assert_eq!(r.status, RunStatus::Completed);
         assert_eq!(attempts.load(Ordering::SeqCst), 2, "one fail + one success");
+    }
+
+    /// Returns an unknown end on every call, firing the run's own cancel token first when
+    /// `cancel_first` is set, and counts its calls.
+    struct EndUnknownSpawner {
+        calls: Arc<AtomicUsize>,
+        cancel_first: bool,
+    }
+
+    impl AgentSpawner for EndUnknownSpawner {
+        async fn spawn(
+            &self,
+            _req: AgentSpawnRequest,
+            cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.cancel_first {
+                cancel.cancel();
+            }
+            Err(AgentSpawnError::EndUnknown(
+                "the bounded reap ran out".into(),
+            ))
+        }
+    }
+
+    /// Runs one step under `EndUnknownSpawner` with two retries left; gives the report, the
+    /// spawner's call count and the run's events.
+    async fn run_end_unknown(run_id: &str, cancel_first: bool) -> (RunReport, usize, Vec<Event>) {
+        let (_tmp, cache) = cache_dir();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let spawner = EndUnknownSpawner {
+            calls: calls.clone(),
+            cancel_first,
+        };
+        let d = def(
+            "wf-end-unknown",
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        let emitter = emitter().await;
+        let engine = Engine::new(
+            spawner,
+            cache,
+            emitter.clone(),
+            2,
+            RetryPolicy {
+                max_retries: 2,
+                base_backoff_ms: 1,
+                max_backoff_ms: 4,
+            },
+        );
+        let report = engine
+            .run(spec(run_id, d), CancelToken::new())
+            .await
+            .expect("run");
+        let evs = emitter
+            .events_after(Some("0"), Some(run_id), None)
+            .await
+            .expect("evs");
+        (report, calls.load(Ordering::SeqCst), evs.items)
+    }
+
+    /// The unknown end fails the step at once, marked as such. Fails if the variant is treated
+    /// as an ordinary error: the spawner is called three times and `step_retrying` appears.
+    #[tokio::test]
+    async fn an_unknown_end_is_never_retried() {
+        let (report, calls, evs) = run_end_unknown("run-end-unknown", false).await;
+        assert_eq!(report.status, RunStatus::Failed);
+        assert_eq!(calls, 1, "one agent only, though two retries were left");
+        assert!(
+            !evs.iter().any(|e| e.name == EventName::StepRetrying),
+            "no retry is scheduled"
+        );
+        let failed = evs
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted");
+        assert_eq!(failed.payload["end_unknown"], json!(true));
+        assert_eq!(failed.payload["attempts"], json!(1));
+        let error = failed.payload["error"].as_str().expect("error text");
+        assert!(error.contains("the bounded reap ran out"), "{error}");
+    }
+
+    /// A cancel that raced the unknown end does not hide it. Fails if the cancel check runs
+    /// first: the run reads `Cancelled` and no `step_failed` carries the mark.
+    #[tokio::test]
+    async fn an_unknown_end_outranks_a_racing_cancel() {
+        let (report, calls, evs) = run_end_unknown("run-end-unknown-cancel", true).await;
+        assert_eq!(calls, 1);
+        assert_eq!(report.status, RunStatus::Failed, "{report:?}");
+        let error = report.error.expect("failure detail");
+        assert!(error.contains("not proven gone"), "{error}");
+        assert!(!evs.iter().any(|e| e.name == EventName::StepRetrying));
+        let failed = evs
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted");
+        assert_eq!(failed.payload["end_unknown"], json!(true));
+    }
+
+    /// Control: an ordinary failure with retries left is retried. Fails if the unknown-end path
+    /// also catches ordinary errors: the spawner is called once and the run fails.
+    #[tokio::test]
+    async fn an_ordinary_failure_is_still_retried() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Fail);
+        let spawns = fake.spawns.clone();
+        let d = def(
+            "wf-retry-count",
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        let emitter = emitter().await;
+        let engine = Engine::new(
+            fake,
+            cache,
+            emitter.clone(),
+            2,
+            RetryPolicy {
+                max_retries: 2,
+                base_backoff_ms: 1,
+                max_backoff_ms: 4,
+            },
+        );
+        let r = engine
+            .run(spec("run-retry-count", d), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Failed);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            3,
+            "one attempt plus two retries"
+        );
+        let evs = emitter
+            .events_after(Some("0"), Some("run-retry-count"), None)
+            .await
+            .expect("evs");
+        let failed = evs
+            .items
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted");
+        assert_eq!(failed.payload.get("end_unknown"), None);
     }
 
     #[tokio::test]
