@@ -241,6 +241,17 @@ pub enum CardKind {
     RunStep,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ScanPause {
+    hits: std::sync::OnceLock<Vec<SearchHit>>,
+    pub(crate) scanned: tokio::sync::Notify,
+    pub(crate) resume: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+mod generation_scan_test;
+
 /// One card a search returned.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardHit {
@@ -429,6 +440,24 @@ fn pin_outrun(error: &WorkError) -> bool {
 
 fn cursor(at: Snapshot, offset: usize) -> String {
     format!("{CURSOR_PREFIX}:{}:{offset}", at.value())
+}
+
+/// A declared meaning leg can be pending without a reader at the model's width.
+#[derive(Clone, Copy)]
+pub(crate) enum Meaning<T> {
+    Ready(T),
+    Pending { comments: bool },
+}
+
+impl<T> Meaning<T> {
+    pub(crate) fn as_ref(&self) -> Meaning<&T> {
+        match self {
+            Self::Ready(vectors) => Meaning::Ready(vectors),
+            Self::Pending { comments } => Meaning::Pending {
+                comments: *comments,
+            },
+        }
+    }
 }
 
 /// How much of the board a search reads.
@@ -943,7 +972,8 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
-        self.search_board_before(req, vectors, settings, None).await
+        self.search_board_before(req, vectors.map(Meaning::Ready), settings, None)
+            .await
     }
 
     /// A keyword search, or one with no query, as
@@ -977,14 +1007,14 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
-        self.stage_search_board(req, vectors, settings, Read::Whole)
+        self.stage_search_board(req, vectors.map(Meaning::Ready), settings, Read::Whole)
             .await
     }
 
     pub(crate) async fn search_board_before(
         &self,
         req: &BoardSearch,
-        vectors: Option<&BoardVectors>,
+        vectors: Option<Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         deadline: Option<SearchDeadline>,
     ) -> Result<BoardSearchPage, WorkError> {
@@ -1002,7 +1032,7 @@ impl WorkGraph {
     async fn stage_search_board(
         &self,
         req: &BoardSearch,
-        vectors: Option<&BoardVectors>,
+        vectors: Option<Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         read: Read,
     ) -> Result<BoardSearchPage, WorkError> {
@@ -1021,7 +1051,7 @@ impl WorkGraph {
     async fn stage_search_board_once(
         &self,
         req: &BoardSearch,
-        vectors: Option<&BoardVectors>,
+        vectors: Option<Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         read: Read,
     ) -> Result<BoardSearchPage, WorkError> {
@@ -1217,6 +1247,45 @@ impl WorkGraph {
         refuse_foreign(&self.artifact, id)
     }
 
+    async fn scan_meaning<'a>(
+        &self,
+        vectors: &'a BoardVectors,
+        text: &str,
+        k: NonZeroU32,
+        rows: usize,
+    ) -> Result<Meaning<(&'a BoardVectors, Vec<SearchHit>)>, WorkError> {
+        let query = vectors.embed_query(text).await?;
+        let hits = hylla_search::vector_search(
+            vectors.graph().storage().as_ref(),
+            &query,
+            k,
+            Some(&self.scope),
+            VectorSearchMode::Exact,
+        )
+        .await?;
+        #[cfg(test)]
+        if let Some(pause) = &self.after_vector_scan {
+            pause.hits.set(hits.clone()).expect("one scan per fixture");
+            pause.scanned.notify_one();
+            pause.resume.notified().await;
+        }
+        let hits = checked_scan(&self.artifact, hits, k, rows)?;
+        if let Some(file) = &vectors.graph().file {
+            let state = file
+                .board_embed_state(&self.scope, 0)
+                .await
+                .map_err(hylla_storage::StorageError::from)?;
+            if let Some(stored) = state.generation.as_deref()
+                && (!state.vectors_valid || vectors.embedder().generation.as_deref() != Some(stored))
+            {
+                return Ok(Meaning::Pending {
+                    comments: vectors.embeds_comments(),
+                });
+            }
+        }
+        Ok(Meaning::Ready((vectors, hits)))
+    }
+
     /// Vector ranking: embeds the query, then scores every vector in this
     /// board's scope exactly, through the corpus vector search. A kept piece
     /// with no vector is counted, never embedded here: in `not_embedded` when
@@ -1226,31 +1295,35 @@ impl WorkGraph {
         &self,
         head: &WorkHead,
         board: &Board,
-        vectors: &BoardVectors,
+        meaning: Meaning<&BoardVectors>,
         text: &str,
         report: &mut BoardSearchReport,
     ) -> Result<Ranked, WorkError> {
-        let store = vectors.graph().storage().as_ref();
-        let query = vectors.embed_query(text).await?;
-        // One slot more than every open row: a scan that fills every slot
-        // would be one that might have more, and it never can.
-        let rows = head.row_count();
-        let k = u32::try_from(rows.saturating_add(1))
-            .ok()
-            .and_then(NonZeroU32::new)
-            .ok_or(WorkError::BoardTooLargeForVectorScan { rows })?;
-        let scan = || async {
-            let hits = hylla_search::vector_search(
-                store,
-                &query,
-                k,
-                Some(&self.scope),
-                VectorSearchMode::Exact,
-            )
-            .await?;
-            checked_scan(&self.artifact, hits, k, rows)
+        let scanned = match meaning {
+            Meaning::Ready(vectors) => {
+                // One slot beyond every open row makes a full scan distinguishable.
+                let rows = head.row_count();
+                let k = u32::try_from(rows.saturating_add(1))
+                    .ok()
+                    .and_then(NonZeroU32::new)
+                    .ok_or(WorkError::BoardTooLargeForVectorScan { rows })?;
+                self.scan_meaning(vectors, text, k, rows).await?
+            }
+            Meaning::Pending { comments } => Meaning::Pending { comments },
         };
-        let hits = scan().await?;
+        let (vectors, hits) = match scanned {
+            Meaning::Ready(pair) => pair,
+            Meaning::Pending { comments } => {
+                report.not_embedded_yet = board
+                    .pieces
+                    .values()
+                    .filter(|piece| {
+                        board.cards[piece.card].kept && piece.embedded(comments).is_some()
+                    })
+                    .count();
+                return Ok(Ranked::default());
+            }
+        };
 
         let comments = vectors.embeds_comments();
         let mut ranked = Ranked::default();

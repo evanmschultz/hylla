@@ -15,13 +15,13 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 
 use futures::TryStreamExt;
-use hylla_model::{Edge, NodeId, Snapshot, VectorSearchMode};
+use hylla_model::{Edge, NodeId, Snapshot};
 use hylla_storage::StorageError;
 
 use super::Narrow;
 use crate::embed::BoardVectors;
 use crate::search::{
-    BoardSearchReport, CardKind, Found, MatchField, MatchReason, MatchVia, Ranked, checked_scan,
+    BoardSearchReport, CardKind, Found, MatchField, MatchReason, MatchVia, Meaning, Ranked,
 };
 use crate::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
 
@@ -49,30 +49,46 @@ impl WorkGraph {
     pub(super) async fn narrow_vector(
         &self,
         narrow: &mut Narrow<'_>,
-        vectors: &BoardVectors,
+        meaning: crate::search::Meaning<&BoardVectors>,
         text: &str,
         report: &mut BoardSearchReport,
     ) -> Result<Ranked, WorkError> {
-        let store = vectors.graph().storage().as_ref();
-        let query = vectors.embed_query(text).await?;
-        // Every vector in scope is returned: a card's nearest piece can be any
-        // of them. With no count of the board's rows read, the slots are the
-        // most the scan can name, so no scan fills them.
-        let k = NonZeroU32::MAX;
-        let hits = hylla_search::vector_search(
-            store,
-            &query,
-            k,
-            Some(&self.scope),
-            VectorSearchMode::Exact,
-        )
-        .await?;
-        let hits = checked_scan(
-            &self.artifact,
-            hits,
-            k,
-            usize::try_from(k.get()).unwrap_or(usize::MAX),
-        )?;
+        let scanned = match meaning {
+            Meaning::Ready(vectors) => {
+                let k = NonZeroU32::MAX;
+                self.scan_meaning(vectors, text, k, usize::try_from(k.get()).unwrap_or(usize::MAX))
+                    .await?
+            }
+            Meaning::Pending { comments } => Meaning::Pending { comments },
+        };
+        let (vectors, hits) = match scanned {
+            Meaning::Ready(pair) => pair,
+            Meaning::Pending { comments } => {
+                let pieces = self.meant_pieces(narrow, comments).await?;
+                let mut comment_ids = Vec::new();
+                for (id, piece) in pieces.meant {
+                    if narrow.board.cards[piece.card].kept {
+                        if piece.field == MatchField::Comment {
+                            comment_ids.push(id);
+                        } else {
+                            report.not_embedded_yet += 1;
+                        }
+                    }
+                }
+                let rows = self.rows_at(&comment_ids, narrow.at).await?;
+                narrow.rows_read += rows.len();
+                for id in comment_ids {
+                    let row = rows.get(&id).ok_or_else(|| StorageError::NodeNotFound {
+                        scope: self.scope.clone(),
+                        id,
+                    })?;
+                    if !crate::decode(row)?.is_board_change() {
+                        report.not_embedded_yet += 1;
+                    }
+                }
+                return Ok(Ranked::default());
+            }
+        };
 
         let comments = vectors.embeds_comments();
         let Pieces { mut meant, known } = self.meant_pieces(narrow, comments).await?;

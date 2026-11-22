@@ -83,8 +83,7 @@ impl Declaration {
         let model = |e: hylla_config::ConfigError| {
             PortError::new(format!("the board model `models.{algo}`: {e}"))
         };
-        let identity =
-            hylla_config::resolve_board_embedding_identity(&cascade, algo).map_err(model)?;
+        let generation = crate::embed::generation(&cascade, algo).map_err(model)?;
         let width = hylla_config::models::resolve_optional_embedding_dim(&cascade, algo)
             .map_err(model)?
             .ok_or_else(|| PortError::new(format!("`models.{algo}` declares no embedding_dim")))?
@@ -92,7 +91,7 @@ impl Declaration {
         Ok(Some(Current {
             algo: algo.to_owned(),
             cascade,
-            generation: identity.declaration_digest(),
+            generation,
             width,
         }))
     }

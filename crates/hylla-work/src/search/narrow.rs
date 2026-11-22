@@ -123,7 +123,7 @@ impl WorkGraph {
         &self,
         req: &BoardSearch,
         query: Option<&BoardQuery>,
-        vectors: Option<&BoardVectors>,
+        vectors: Option<super::Meaning<&BoardVectors>>,
         settings: Option<&SettingsDb>,
         after: Option<(i64, usize)>,
     ) -> Result<BoardSearchPage, WorkError> {

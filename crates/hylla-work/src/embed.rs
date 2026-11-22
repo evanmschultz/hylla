@@ -15,6 +15,14 @@ use hylla_llm::{BoundedEmbedder, EmbedOutcome, GuardConfig, TokenCounter, guard_
 
 use crate::{WorkError, WorkGraph};
 
+/// The generation both the board worker and board search assign to a declaration.
+pub(crate) fn generation(
+    cascade: &Cascade,
+    algo: &str,
+) -> Result<String, hylla_config::ConfigError> {
+    Ok(hylla_config::resolve_board_embedding_identity(cascade, algo)?.declaration_digest())
+}
+
 /// One declared embedding model, ready to embed board text.
 ///
 /// Holds a [`BoundedEmbedder`], so every call is under the provider's declared
@@ -24,6 +32,7 @@ pub struct BoardEmbedder {
     guard: GuardConfig,
     counter: TokenCounter,
     dim: NonZeroU32,
+    pub(crate) generation: Option<String>,
 }
 
 impl BoardEmbedder {
@@ -41,6 +50,7 @@ impl BoardEmbedder {
             guard,
             counter,
             dim,
+            generation: None,
         }
     }
 
@@ -52,12 +62,19 @@ impl BoardEmbedder {
     /// variable's VALUE never enters an error.
     pub fn resolve(cascade: &Cascade, algo: &str) -> Result<Self, ContentRuntimeError> {
         let declared = hylla_ingest::resolve_declared_embedder(cascade, algo)?;
-        Ok(Self::new(
+        let mut embedder = Self::new(
             declared.embedder,
             declared.guard,
             declared.counter,
             declared.dim.value,
-        ))
+        );
+        embedder.generation = Some(generation(cascade, algo).map_err(|source| {
+            ContentRuntimeError::ProviderRouteUnresolved {
+                algo: algo.to_owned(),
+                source: Box::new(source),
+            }
+        })?);
+        Ok(embedder)
     }
 
     /// The width every vector this model returns has.

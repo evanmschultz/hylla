@@ -2950,6 +2950,8 @@ struct ReceiptProjectionFailure {
 
 /// The work graph over one storage handle.
 pub struct WorkGraph {
+    #[cfg(test)]
+    after_vector_scan: Option<search::ScanPause>,
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
     scope: Scope,
@@ -3276,6 +3278,8 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            #[cfg(test)]
+            after_vector_scan: None,
             receipt_projection_failure: Arc::clone(&self.receipt_projection_failure),
             addressed_projection_failure: Arc::clone(&self.addressed_projection_failure),
             board: tokio::sync::Mutex::new(None),
@@ -3351,6 +3355,8 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            #[cfg(test)]
+            after_vector_scan: None,
             receipt_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             addressed_projection_failure: Arc::new(tokio::sync::Mutex::new(None)),
             board: tokio::sync::Mutex::new(None),

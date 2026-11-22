@@ -302,18 +302,41 @@ async fn vectors(
     (algo, min_similarity): (&str, f64),
     embed_comments: bool,
     mode: SearchMode,
-) -> Result<BoardVectors, BoardSearchRefusal> {
+) -> Result<crate::search::Meaning<BoardVectors>, BoardSearchRefusal> {
     let cascade = cascade.ok_or(BoardSearchRefusal::ModelsNotWired)?;
-    let embedder = BoardEmbedder::resolve(cascade, algo)?;
     crate::embed::cosine(min_similarity)?;
+    if let Some(file) = &work.file {
+        // Only the stored generation and validity matter, not the lease clock.
+        let state = file
+            .board_embed_state(&work.scope, 0)
+            .await
+            .map_err(hylla_storage::StorageError::from)
+            .map_err(WorkError::from)?;
+        if let Some(stored) = state.generation {
+            let current_generation = || {
+                crate::embed::generation(cascade, algo).map_err(|source| {
+                    ContentRuntimeError::ProviderRouteUnresolved {
+                        algo: algo.to_owned(),
+                        source: Box::new(source),
+                    }
+                })
+            };
+            if !state.vectors_valid || current_generation()? != stored {
+                return Ok(crate::search::Meaning::Pending {
+                    comments: embed_comments,
+                });
+            }
+        }
+    }
+    let embedder = BoardEmbedder::resolve(cascade, algo)?;
     if work.vector_index_width().await?.is_none() {
         return Err(BoardSearchRefusal::GettingReady { mode });
     }
-    Ok(
+    Ok(crate::search::Meaning::Ready(
         BoardVectors::reading(work, cascade, embedder, min_similarity)
             .await?
             .embedding_comments(embed_comments),
-    )
+    ))
 }
 
 /// Mixed search's weights: the setting's leg weights on the corpus's
@@ -473,7 +496,12 @@ async fn search_board_reading(
         None => setup.await?,
     };
     let page = work
-        .search_board_before(&search, vectors.as_ref(), settings, deadline)
+        .search_board_before(
+            &search,
+            vectors.as_ref().map(crate::search::Meaning::as_ref),
+            settings,
+            deadline,
+        )
         .await?;
     Ok(BoardSearchAnswer {
         at_seq: page.at.value() / hylla_model::Snapshot::SCALE,
