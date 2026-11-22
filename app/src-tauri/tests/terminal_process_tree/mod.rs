@@ -636,25 +636,41 @@ pub async fn check() {
     let mut app_exit = Watched::new(app.app.pid.expect("app pid") as i32);
     app.until_ok("quit guard armed", WAIT,
         "const done = arguments[arguments.length - 1]; done({ok:document.documentElement.dataset.quitGuard==='armed'});").await;
-    app.native_input(
-        &data.path().join("quit.json"),
-        serde_json::json!({"kind":"quit_menu_item"}),
-    )
-    .await;
-    app.until_ok("Quit question", WAIT,
-        "const done = arguments[arguments.length - 1]; done({ok:[...document.querySelectorAll('[role=\"alertdialog\"] button')].some(b=>b.textContent.trim()==='Quit')});").await;
     shot(&app, &shots, "quit-keeps-tree").await;
-    // The app can exit before its WebDriver sends the click's reply.
-    let reply = app.try_run_async_with(
-        "const done = arguments[arguments.length - 1];
-         const quit = [...document.querySelectorAll('[role=\"alertdialog\"] button')].find(b=>b.textContent.trim()==='Quit');
-         if (!quit) { done({ok:false}); return; } quit.click(); done({ok:true});", serde_json::json!([])).await;
-    if let Ok(reply) = reply {
-        assert_eq!(reply["ok"], true, "{reply}");
+    // The menu's Quit ends the app by itself, and its WebDriver with it, so
+    // the send may hear nothing back; the exit below is the proof.
+    let sent = app
+        .try_run_async_with(
+            "const done = arguments[arguments.length - 1];
+         window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
+           { event: 'wdio-native-input', payload: { input: arguments[0], report: arguments[1] } })
+           .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
+            serde_json::json!([
+                {"kind":"quit_menu_item"},
+                data.path().join("quit.json").display().to_string()
+            ]),
+        )
+        .await;
+    if let Ok(sent) = &sent {
+        assert_ne!(sent["ok"], false, "{sent}");
     }
     let deadline = Instant::now() + WAIT;
     while !app_exit.poll() {
-        assert!(Instant::now() < deadline, "confirmed Quit did not exit");
+        // A page on its way out may not answer; only a dialog it shows counts.
+        let dialog = app
+            .try_run_async_with(
+                "const done = arguments[arguments.length - 1];
+             done({asked: !!document.querySelector('[role=\"alertdialog\"]')});",
+                serde_json::json!([]),
+            )
+            .await;
+        if let Ok(dialog) = &dialog {
+            assert_ne!(dialog["asked"], true, "the quit showed a dialog");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the menu's Quit did not end the app; sending said {sent:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // The relaunch removes the first launch's own log before it starts.

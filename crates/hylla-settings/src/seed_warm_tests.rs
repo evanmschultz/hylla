@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Sets every start records keys in, from the shipped files and [`prompts`].
-const RECORDED_SETS: [&str; 11] = [
+const RECORDED_SETS: [&str; 12] = [
     "settings",
     "unit_kind_rules",
     "unit_language_rules",
@@ -22,6 +22,7 @@ const RECORDED_SETS: [&str; 11] = [
     "artifact_types",
     "harness_profiles",
     "agent_routes",
+    "agent_types",
     "workflow_composites",
     "prompt_groups",
     "prompt_templates",
@@ -121,6 +122,9 @@ async fn start(db: &SettingsDb, composite: i64) -> Result<Start, SettingsError> 
     let routes = db.seed_default_agent_routes().await?;
     written += routes.written();
     reports.push(format!("{routes:?}"));
+    let agent_types = db.seed_default_agent_types().await?;
+    written += agent_types.written();
+    reports.push(format!("{agent_types:?}"));
     let counted = [
         db.seed_default_enrichment_claim_policy().await?,
         db.seed_default_notices().await?,

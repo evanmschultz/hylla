@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// Variables `open` must forward: it hands the app launchd's environment, not
 /// this process's, and the app refuses a test launch it cannot recognise.
 /// `HYLLA_LANE__DEV_URL` points a dev build at the front end a run serves: the
-/// gate runs a front-end-only change on main's shared dev build (DL-591).
+/// gate runs a front-end-only change on main's shared dev build.
 const FORWARDED: [&str; 4] = [
     "PATH",
     "NEXTEST",
@@ -80,6 +80,7 @@ pub struct Reaped {
     /// launch starts, and a daemon one of them started may still serve this
     /// launch's terminals.
     handed_daemons: Vec<u32>,
+    quit_fixture: bool,
 }
 
 /// A launch's id, still claimed, handed to the next launch of the same id
@@ -105,6 +106,32 @@ impl HeldId {
 }
 
 impl Reaped {
+    pub fn quit_fixture(&self) -> bool {
+        self.quit_fixture
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn confirm_quit_app_exit(&mut self, stop_first: bool) -> Result<(), String> {
+        let found = self.found.clone().ok_or("app birth identity unavailable")?;
+        if stop_first {
+            self.stop();
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while instance_present(&found.token).map_err(|e| e.to_string())? {
+            if Instant::now() >= deadline {
+                return Err("app exit not confirmed".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    pub fn forget_quit_bundle(&self) {
+        if let Some(id) = self.bundle_id() {
+            forget_bundle_state(&self.home, id);
+        }
+    }
+
     /// The HOME the app was given.
     pub fn home(&self) -> &Path {
         &self.home
@@ -444,6 +471,36 @@ pub fn signal_token(token: &Token, sig: Signal) -> std::io::Result<bool> {
         Signal::Term => libc::SIGTERM,
         Signal::Kill => libc::SIGKILL,
     };
+    probe_or_signal(token, number)
+}
+
+#[cfg(target_os = "macos")]
+pub fn instance_present(token: &Token) -> std::io::Result<bool> {
+    let pid = i32::try_from(token.pid())
+        .ok()
+        .filter(|&p| p > 1)
+        .ok_or_else(|| std::io::Error::other("invalid launch pid"))?;
+    if let Some(now) = token_of(token.pid()) {
+        // Credentials can change within one lifetime. The kernel's pidversion
+        // distinguishes two lifetimes at this pid without signalling either.
+        return Ok(now.0[7] == token.0[7]);
+    }
+    // A denied task-name read does not prove exit. Signal zero via kill only
+    // queries the pid; ESRCH here proves the original instance cannot remain.
+    if unsafe { libc::kill(pid, 0) } == -1 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(false);
+        }
+        return Err(err);
+    }
+    Err(std::io::Error::other(
+        "pid exists but its instance identity is unreadable",
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn probe_or_signal(token: &Token, number: i32) -> std::io::Result<bool> {
     let mut token = *token;
     // SAFETY: `token` is a whole audit token on this stack, which the call
     // only reads.
@@ -767,6 +824,15 @@ pub fn forward_native_policy(
     }
 }
 
+pub fn require_launch_executable(id: &str, pid: u32, actual: &Path, expected: &Path) {
+    assert!(
+        actual == expected,
+        "{id} is listed as pid {pid}, which runs {}, not this launch's {}; refusing",
+        actual.display(),
+        expected.display()
+    );
+}
+
 impl Drop for Reaped {
     fn drop(&mut self) {
         // Best effort throughout: a drop cannot fail.
@@ -784,7 +850,7 @@ impl Drop for Reaped {
                 ),
             };
         }
-        if let Some((wrapper, id)) = &self.wrapper {
+        if let Some((wrapper, id)) = self.wrapper.as_ref().filter(|_| !self.quit_fixture) {
             // The app's terminal-session daemon outlives the app by design.
             // Only this launch's own daemons are ended: those its app (or an
             // earlier launch that handed it the id) logged, and the one that
@@ -1591,7 +1657,19 @@ fn launch_with(
         ),
     };
     // Never this launch's app: a pid the system still lists for a moment.
-    let ended_procs = end_leftover(dir, &id);
+    let quit_fixture = env
+        .iter()
+        .any(|(key, value)| *key == "HYLLA_WDIO_QUIT_FIXTURE" && value == "1");
+    let ended_procs = if quit_fixture {
+        // A shared wrapper path cannot prove a leftover belongs to this launch.
+        assert!(
+            app_pids(&id).is_empty(),
+            "quit fixture id occupied; refusing launch"
+        );
+        Vec::new()
+    } else {
+        end_leftover(dir, &id)
+    };
     let ended_here: Vec<u32> = ended_procs.iter().map(|ended| ended.pid).collect();
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let wrapper = wrap_in(&canon, dir, &id);
@@ -1672,6 +1750,7 @@ fn launch_with(
         launched,
         claim: Some(claim),
         handed_daemons,
+        quit_fixture,
     };
     let deadline = Instant::now() + FIRST_START;
     loop {
@@ -1686,13 +1765,7 @@ fn launch_with(
                 Ok(Some(own)) => {
                     // Another test's app sits in the shared folder too: only
                     // this launch's own wrapper program is this launch's app.
-                    assert!(
-                        own.exe == wrapper_keys.exe,
-                        "{id} is listed as pid {pid}, which runs {}, not this launch's {}; \
-                         refusing",
-                        own.exe.display(),
-                        wrapper_keys.exe.display()
-                    );
+                    require_launch_executable(&id, pid, &own.exe, &wrapper_keys.exe);
                     app.pid = Some(pid);
                     app.parker = keep_parked(own.clone(), &id, &out, made_log);
                     app.found = Some(own);
@@ -2035,6 +2108,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         launched,
         claim: None,
         handed_daemons: Vec::new(),
+        quit_fixture: false,
     }
 }
 
