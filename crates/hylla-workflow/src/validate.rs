@@ -5,14 +5,15 @@
 //! records (never a string-matched blob) so a FE/MCP editor can pin each error
 //! to its location. Enforced classes: id-uniqueness, edge-endpoint resolution,
 //! acyclicity *outside loop bodies*, selector resolution, mandatory
-//! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], and no blank
-//! half in an agent step's prompt key.
+//! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], no blank
+//! half in an agent step's prompt key or an `agent_of_type` step's task key, and no
+//! blank agent type.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::def::{Edge, Gate, GateExpiry, Graph, Node, WorkflowDefinition};
+use crate::def::{Edge, Gate, GateExpiry, Graph, Node, PromptKey, WorkflowDefinition};
 use crate::engine::effective_edges;
 use crate::selector::resolves;
 
@@ -78,10 +79,16 @@ pub enum ValidationCode {
     /// AC2). A missing default = a run with no matching arm dead-ends; a non-last
     /// or duplicate default = silently-unreachable arms after it. Fail-loud.
     ConditionalDefaultArm,
-    /// An `agent` step's prompt key has a blank half. No registry row can carry
-    /// a blank coordinate, so the step could only ever fail at render time;
-    /// refused here where the editor can pin it to the step.
+    /// An `agent` step's prompt key, or an `agent_of_type` step's task key, has a
+    /// blank half. No registry row can carry a blank coordinate, so the step could
+    /// only ever fail at render time; refused here where the editor can pin it to
+    /// the step.
     PromptKeyBlank,
+    /// An `agent_of_type` step names a blank agent type: there is nothing to start.
+    AgentTypeBlank,
+    /// A subscription's `activate` or a gate's `on_expiry` names a step of kind
+    /// `agent_of_type`. Only an `agent` step can be a dormant handler.
+    AgentOfTypeNotAHandler,
     /// An `agent` step's `for_each` leaves a tool or the bound argument blank:
     /// the fan-out would call, or pin, nothing.
     ForEachBlank,
@@ -270,6 +277,17 @@ fn check_subscriptions(def: &WorkflowDefinition, errs: &mut Vec<ValidationError>
             );
             continue;
         };
+        if matches!(node, Node::AgentOfType { .. }) {
+            refuse(
+                ValidationCode::AgentOfTypeNotAHandler,
+                format!(
+                    "subscription {:?} activates {:?}, a step of kind agent_of_type; only an \
+                     agent step can be activated by a subscription",
+                    sub.id, sub.activate
+                ),
+            );
+            continue;
+        }
         let Node::Agent { gate, inputs, .. } = node else {
             refuse(
                 ValidationCode::SubscriptionTargetInvalid,
@@ -456,22 +474,22 @@ fn walk<'a>(
                         ),
                     });
                 }
-                for (half, value) in [
-                    ("group", &prompt.group),
-                    ("node_type", &prompt.node_type),
-                    ("action", &prompt.action),
-                ] {
-                    if value.trim().is_empty() {
-                        errs.push(ValidationError {
-                            code: ValidationCode::PromptKeyBlank,
-                            path: format!("{npath}/prompt/{half}"),
-                            message: format!(
-                                "agent step {:?} declares a blank prompt {half}",
-                                n.id()
-                            ),
-                        });
-                    }
+                check_key_halves(n.id(), "agent", "prompt", prompt, &npath, errs);
+            }
+            Node::AgentOfType {
+                agent_type, task, ..
+            } => {
+                if agent_type.trim().is_empty() {
+                    errs.push(ValidationError {
+                        code: ValidationCode::AgentTypeBlank,
+                        path: format!("{npath}/agent_type"),
+                        message: format!(
+                            "agent_of_type step {:?} declares a blank agent_type",
+                            n.id()
+                        ),
+                    });
                 }
+                check_key_halves(n.id(), "agent_of_type", "task", task, &npath, errs);
             }
             Node::Loop {
                 body,
@@ -591,6 +609,32 @@ fn walk<'a>(
     seqs.pop();
 }
 
+/// Refuses a blank half of the prompt key `key` that step `step` (of `kind`) declares
+/// under `field`. No registry row carries a blank coordinate, so the key could only fail
+/// when it renders.
+fn check_key_halves(
+    step: &str,
+    kind: &str,
+    field: &str,
+    key: &PromptKey,
+    npath: &str,
+    errs: &mut Vec<ValidationError>,
+) {
+    for (half, value) in [
+        ("group", &key.group),
+        ("node_type", &key.node_type),
+        ("action", &key.action),
+    ] {
+        if value.trim().is_empty() {
+            errs.push(ValidationError {
+                code: ValidationCode::PromptKeyBlank,
+                path: format!("{npath}/{field}/{half}"),
+                message: format!("{kind} step {step:?} declares a blank {field} {half}"),
+            });
+        }
+    }
+}
+
 /// Refuses a gate on step `gated` (declared in scope `g`) whose recipient,
 /// timeout or expiry action is absent, or whose expiry target cannot serve as a
 /// dormant handler. Each refusal names the step and the field.
@@ -649,6 +693,17 @@ fn check_gate(gated: &str, gate: &Gate, g: &Graph, npath: &str, errs: &mut Vec<V
         );
         return;
     };
+    if matches!(node, Node::AgentOfType { .. }) {
+        refuse(
+            ValidationCode::AgentOfTypeNotAHandler,
+            "on_expiry",
+            format!(
+                "gate on step {gated:?} names on_expiry step {target:?}, a step of kind \
+                 agent_of_type; only an agent step can stand in for the recipient"
+            ),
+        );
+        return;
+    }
     let Node::Agent {
         gate: target_gate,
         inputs,
@@ -1056,6 +1111,143 @@ mod tests {
         assert_eq!(codes(&errs), vec![ValidationCode::ForEachRetryOverflow]);
         assert_eq!(errs[0].path, "graph/nodes/a/for_each/retry/max_retries");
         assert!(errs[0].message.contains("\"a\""), "{}", errs[0].message);
+    }
+
+    fn agent_of_type(id: &str, agent_type: &str, task: PromptKey) -> Node {
+        Node::AgentOfType {
+            id: id.into(),
+            agent_type: agent_type.into(),
+            task,
+            inputs: Inputs::new(),
+        }
+    }
+
+    /// Control: a valid `agent_of_type` step inside a pipeline, reading the step
+    /// before it, passes validation.
+    #[test]
+    fn a_valid_agent_of_type_step_in_a_pipeline_passes() {
+        let mut build = agent_of_type("build", "builder", PromptKey::new("g", "builder", "go"));
+        if let Some(inputs) = build.inputs_mut() {
+            inputs.insert(
+                "plan".into(),
+                Selector {
+                    step: "plan".into(),
+                    field: None,
+                },
+            );
+        }
+        let d = def(Graph {
+            nodes: vec![Node::Pipeline {
+                id: "p".into(),
+                body: Graph {
+                    nodes: vec![agent("plan"), build],
+                    edges: vec![],
+                },
+            }],
+            edges: vec![],
+        });
+        assert_eq!(validate(&d), Ok(()));
+    }
+
+    /// An `agent_of_type` step's input selectors are checked like an agent's: one
+    /// naming a step that does not exist is refused.
+    #[test]
+    fn rejects_an_agent_of_type_input_naming_no_step() {
+        let mut build = agent_of_type("build", "builder", PromptKey::new("g", "builder", "go"));
+        if let Some(inputs) = build.inputs_mut() {
+            inputs.insert(
+                "plan".into(),
+                Selector {
+                    step: "nowhere".into(),
+                    field: None,
+                },
+            );
+        }
+        let d = def(Graph {
+            nodes: vec![agent("plan"), build],
+            edges: vec![],
+        });
+        let errs = validate(&d).expect_err("must refuse");
+        let unresolved = errs
+            .iter()
+            .find(|e| e.code == ValidationCode::SelectorUnresolved)
+            .unwrap_or_else(|| panic!("{errs:?}"));
+        assert_eq!(unresolved.path, "graph/nodes/build/inputs/plan");
+    }
+
+    /// A blank agent type, and a blank half of the task key, are each refused at
+    /// the step, by name.
+    #[test]
+    fn rejects_a_blank_agent_type_and_a_blank_task_half_naming_the_step() {
+        let d = def(Graph {
+            nodes: vec![agent_of_type("b", " ", PromptKey::new("g", "t", "act"))],
+            edges: vec![],
+        });
+        let errs = validate(&d).unwrap_err();
+        assert_eq!(codes(&errs), vec![ValidationCode::AgentTypeBlank]);
+        assert_eq!(errs[0].path, "graph/nodes/b/agent_type");
+        assert!(errs[0].message.contains("\"b\""), "{}", errs[0].message);
+
+        for (half, key) in [
+            ("group", PromptKey::new("", "t", "act")),
+            ("node_type", PromptKey::new("g", " ", "act")),
+            ("action", PromptKey::new("g", "t", "")),
+        ] {
+            let d = def(Graph {
+                nodes: vec![agent_of_type("b", "builder", key)],
+                edges: vec![],
+            });
+            let errs = validate(&d).unwrap_err();
+            assert_eq!(codes(&errs), vec![ValidationCode::PromptKeyBlank], "{half}");
+            assert_eq!(errs[0].path, format!("graph/nodes/b/task/{half}"));
+            assert!(errs[0].message.contains("\"b\""), "{}", errs[0].message);
+        }
+    }
+
+    /// An `agent_of_type` step cannot be a subscription's dormant handler: refused
+    /// with its own code, naming the subscription and the step.
+    #[test]
+    fn rejects_an_agent_of_type_step_as_a_subscription_target() {
+        let mut d = def(Graph {
+            nodes: vec![
+                agent("a"),
+                agent_of_type("h", "builder", PromptKey::new("g", "t", "act")),
+            ],
+            edges: vec![],
+        });
+        d.subscriptions = vec![crate::def::Subscription {
+            id: "s".into(),
+            on: vec!["run_started".into()],
+            activate: "h".into(),
+        }];
+        let errs = validate(&d).expect_err("must refuse");
+        assert_eq!(codes(&errs), vec![ValidationCode::AgentOfTypeNotAHandler]);
+        assert_eq!(errs[0].path, "subscriptions/0");
+        let msg = &errs[0].message;
+        assert!(msg.contains("\"s\"") && msg.contains("\"h\""), "{msg}");
+        assert!(msg.contains("agent_of_type"), "{msg}");
+    }
+
+    /// An `agent_of_type` step cannot be a gate's expiry handler: refused with its
+    /// own code at the gate's `on_expiry`, naming the gated step and the target.
+    #[test]
+    fn rejects_an_agent_of_type_step_as_an_expiry_handler() {
+        let d = def(Graph {
+            nodes: vec![
+                gated(full_gate(GateExpiry::Step("fallback".into()))),
+                agent_of_type("fallback", "builder", PromptKey::new("g", "t", "act")),
+            ],
+            edges: vec![],
+        });
+        let errs = validate(&d).expect_err("must refuse");
+        assert_eq!(codes(&errs), vec![ValidationCode::AgentOfTypeNotAHandler]);
+        assert_eq!(errs[0].path, "graph/nodes/ask/gate/on_expiry");
+        let msg = &errs[0].message;
+        assert!(
+            msg.contains("\"ask\"") && msg.contains("\"fallback\""),
+            "{msg}"
+        );
+        assert!(msg.contains("agent_of_type"), "{msg}");
     }
 
     fn def(graph: Graph) -> WorkflowDefinition {

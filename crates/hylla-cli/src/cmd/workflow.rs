@@ -142,7 +142,7 @@ pub struct WorkflowRunReport {
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
 /// UNVERIFIED against the serialized body, so a naive read would hand the caller
 /// a declaration whose envelope and content disagree. Composite references
-/// (`judge`, `fusion`, a user's own) lower to the five primitives there, so a
+/// (`judge`, `fusion`, a user's own) lower to the executable node kinds there, so a
 /// stored declaration naming an undeclared composite fails loud with nothing
 /// spawned. The typed
 /// [`hylla_workflow::WorkflowPersistError`] survives the `anyhow` context, so a
@@ -219,6 +219,13 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
         .await
         .context("seed the shipped default harness profiles and agent routes")?;
     for row in &seeded.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
+    let agent_types = db
+        .seed_default_agent_types()
+        .await
+        .context("seed the shipped agent types")?;
+    for row in &agent_types.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
     let definition = WorkflowDefinition::load_stored(&db, &id)

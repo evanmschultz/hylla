@@ -23,9 +23,9 @@ use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Arm, CancelToken,
-    DEFINITION_SCHEMA_VERSION, Edge, Engine, EngineError, EventEmitter, Gate, GateExpiry, Graph,
-    Inputs, Node, PromptKey, RetryPolicy, RunSpec, RunStatus, Selector, StepCache,
-    WorkflowDefinition,
+    DEFINITION_SCHEMA_VERSION, Edge, Engine, EngineError, EventEmitter, EventName, Gate,
+    GateExpiry, Graph, Inputs, Node, PromptKey, RetryPolicy, RunSpec, RunStatus, Selector,
+    StepCache, WorkflowDefinition,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1345,6 +1345,67 @@ async fn developer_resume_refuses_a_gate_that_is_not_waiting() {
     );
 }
 
+/// A run with a step whose agent's end is unknown is resumed neither by the developer nor by a
+/// capability: both are refused by name before anything is minted, and the waiting gate stays
+/// as it was. Fails without the refusal in `resumable`: the developer resume mints a child
+/// admission before the engine refuses the drive, so `assert_nothing_minted` fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_of_a_run_with_an_unknown_end_is_refused_before_anything_is_minted() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let token = fixture.suspend(RUN_ID).await;
+    // A fresh emitter must not mint into the millisecond the suspending one last used.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let settings = fixture.settings().await;
+    let marked = EventEmitter::new(settings.clone(), 16)
+        .emit_caused(
+            EventName::StepFailed,
+            None,
+            Some(RUN_ID.to_owned()),
+            Some(WF_ID.to_owned()),
+            Some("elsewhere".to_owned()),
+            json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
+        )
+        .await
+        .expect("append the marked step_failed");
+    let gate_before = settings
+        .gate_get(RUN_ID, GATED)
+        .await
+        .expect("read the gate");
+    assert_eq!(
+        gate_before.as_ref().map(|g| g.status),
+        Some(hylla_settings::GateStatus::Waiting)
+    );
+
+    let host = fixture.host().await;
+    let developer = resume_as_developer(&host, RUN_ID, GATED, json!(ANSWER))
+        .await
+        .expect_err("the developer resume is refused");
+    let capability = resume_declared(&host, &token, RUN_ID, GATED, json!(ANSWER), HOOK_SEED)
+        .await
+        .expect_err("the capability resume is refused");
+    for err in [&developer, &capability] {
+        assert!(
+            matches!(
+                engine_refusal(err),
+                EngineError::EndUnknown { run_id, step_key, event }
+                    if run_id == RUN_ID
+                        && step_key.as_deref() == Some("elsewhere")
+                        && *event == marked.id.0
+            ),
+            "{err:?}"
+        );
+    }
+    fixture.assert_nothing_minted(RUN_ID).await;
+    assert_eq!(
+        settings
+            .gate_get(RUN_ID, GATED)
+            .await
+            .expect("read the gate"),
+        gate_before,
+        "the waiting gate is untouched"
+    );
+}
+
 /// Past its declared deadline the gate belongs to its expiry action, not to a late answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn developer_resume_refuses_an_expired_gate() {
@@ -1374,6 +1435,66 @@ async fn developer_resume_refuses_a_gate_naming_a_workflow_the_run_was_never_adm
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
     let settings = fixture.settings().await;
+    definition(WF_OTHER, "Other", HOUR_MS)
+        .persist(&settings)
+        .await
+        .expect("declare the other workflow");
+    let waiting = settings
+        .gate_get(RUN_ID, GATED)
+        .await
+        .expect("read")
+        .expect("the run's gate")
+        .open
+        .waiting_event;
+    settings
+        .gate_open(&GateOpen {
+            run_id: RUN_ID.to_owned(),
+            step_key: "forged".to_owned(),
+            workflow_id: WF_OTHER.to_owned(),
+            recipient: "developer".to_owned(),
+            timeout_ms: 3_600_000,
+            deadline_ms: i64::MAX,
+            on_expiry: json!("fail"),
+            waiting_event: waiting,
+        })
+        .await
+        .expect("a gate row naming another workflow");
+    drop(settings);
+
+    let host = fixture.host().await;
+    let err = resume_as_developer(&host, RUN_ID, "forged", json!(ANSWER))
+        .await
+        .expect_err("the run was never admitted for that workflow");
+    match &err {
+        DeclaredRunError::Admission(AdmissionError::DefinitionNotInAncestry {
+            requested_definition_id,
+        }) => assert_eq!(requested_definition_id, WF_OTHER),
+        other => panic!("got {other:?}"),
+    }
+    fixture.assert_nothing_minted(RUN_ID).await;
+}
+
+/// The ancestry refusal comes before the unknown-end read: a grant outside the gate
+/// definition's ancestry reads the same refusal on a marked run as on an unmarked one, and
+/// nothing of the marked step or its event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_outside_the_gates_ancestry_learns_nothing_of_an_unknown_end() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    fixture.suspend(RUN_ID).await;
+    // A fresh emitter must not mint into the millisecond the suspending one last used.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let settings = fixture.settings().await;
+    EventEmitter::new(settings.clone(), 16)
+        .emit_caused(
+            EventName::StepFailed,
+            None,
+            Some(RUN_ID.to_owned()),
+            Some(WF_ID.to_owned()),
+            Some("elsewhere".to_owned()),
+            json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
+        )
+        .await
+        .expect("append the marked step_failed");
     definition(WF_OTHER, "Other", HOUR_MS)
         .persist(&settings)
         .await
@@ -1640,4 +1761,55 @@ async fn developer_resume_refuses_a_run_that_was_never_admitted() {
         other => panic!("got {other:?}"),
     }
     assert!(fixture.lineage("run-never-admitted").await.is_empty());
+}
+
+/// How many times a route's upstream server was started under the fixture.
+fn upstream_start_count(fixture: &Fixture) -> usize {
+    match std::fs::read_to_string(upstream_starts(fixture.tmp.path())) {
+        Ok(starts) => starts.lines().count(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => panic!("read the upstream start log: {err}"),
+    }
+}
+
+/// A run whose agent's end is unknown is refused by `run_declared` with the typed refusal, and
+/// before anything is composed: no route probe starts an upstream server for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redrive_of_a_run_with_an_unknown_end_starts_no_route_probe() {
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let token = fixture.suspend(RUN_ID).await;
+    let probed = upstream_start_count(&fixture);
+    assert!(probed > 0, "CONTROL: the first drive probed its route");
+    // A fresh emitter must not mint into the millisecond the suspending one last used.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    EventEmitter::new(fixture.settings().await, 16)
+        .emit_caused(
+            EventName::StepFailed,
+            None,
+            Some(RUN_ID.to_owned()),
+            Some(WF_ID.to_owned()),
+            Some("elsewhere".to_owned()),
+            json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
+        )
+        .await
+        .expect("append the marked step_failed");
+
+    let host = fixture.host().await;
+    let err = run_declared(&host, &token, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, HOOK_SEED)
+        .await
+        .expect_err("a run whose agent's end is unknown is never driven again");
+    match engine_refusal(&err) {
+        EngineError::EndUnknown {
+            run_id, step_key, ..
+        } => {
+            assert_eq!(run_id, RUN_ID);
+            assert_eq!(step_key.as_deref(), Some("elsewhere"));
+        }
+        other => panic!("got {other:?}"),
+    }
+    assert_eq!(
+        upstream_start_count(&fixture),
+        probed,
+        "a refused drive started an upstream server for its route"
+    );
 }

@@ -859,3 +859,69 @@ describe("explicit terminal close", () => {
     session.disposeSession(id);
   });
 });
+
+describe("a file with unsaved changes closed on purpose", () => {
+  const PATH = "/w/notes.txt";
+  const file: Tab = {
+    id: 5,
+    kind: "editor",
+    title: "notes.txt",
+    spaceId: "default",
+    path: PATH,
+    dirty: true,
+    preview: false,
+  };
+
+  /** The file open with a recovery copy kept, as a quit or a pause leaves it. */
+  async function kept() {
+    const { DeviceDrafts } = await import("@/lib/deviceDrafts");
+    const { installDeviceDrafts } = await import("@/lib/fieldDraft");
+    const { MemoryRecoveryStore } = await import(
+      "@/lib/fieldDraft.test-support"
+    );
+    const drafts = await import("@/modules/editor/lib/drafts");
+    const recovery = new MemoryRecoveryStore();
+    recovery.epoch = 1;
+    installDeviceDrafts(DeviceDrafts.loaded(recovery, 1));
+    drafts.writeDraft(PATH, "kept edit");
+    const disposeTab = vi.fn();
+    const hook = renderHook(() =>
+      useTabCloseGuards({ tabs: [file, otherTab], disposeTab }),
+    );
+    return {
+      ...hook,
+      disposeTab,
+      copy: () => drafts.readDraft(PATH)?.content ?? null,
+      uninstall: () => installDeviceDrafts(null),
+    };
+  }
+
+  it("keeps no recovery copy once the close question is answered", async () => {
+    const g = await kept();
+    try {
+      await act(async () => g.result.current.handleClose(5));
+      expect(g.result.current.pendingCloseTab).toBe(5);
+      // Asked, not answered: the copy is still the only one.
+      expect(g.copy()).toBe("kept edit");
+      act(() => g.result.current.confirmClose());
+      expect(g.copy()).toBeNull();
+      expect(g.disposeTab).toHaveBeenCalledExactlyOnceWith(5);
+    } finally {
+      g.uninstall();
+    }
+  });
+
+  it("keeps no recovery copy once a file deleted from disk is closed", async () => {
+    const g = await kept();
+    try {
+      act(() => g.result.current.handlePathDeleted(PATH));
+      expect(g.result.current.pendingDeleteTabs).toEqual([5]);
+      expect(g.copy()).toBe("kept edit");
+      act(() => g.result.current.confirmDeleteClose());
+      expect(g.copy()).toBeNull();
+      expect(g.disposeTab).toHaveBeenCalledExactlyOnceWith(5);
+    } finally {
+      g.uninstall();
+    }
+  });
+});

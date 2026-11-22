@@ -1,4 +1,4 @@
-//! The artifact-type registry (DL-383 item 3): what an ingest says its
+//! The artifact-type registry: what an ingest says its
 //! artifact IS, which kinds that covers, which prompt sets serve it, and the
 //! prompt set a user declared for it.
 //!
@@ -7,7 +7,7 @@
 //! ingest; the per-type prompt set is read only by a surface that shows it,
 //! pre-filled and visible.
 //!
-//! A type also declares its break points (DL-395 item 3): the splitter and the
+//! A type also declares its break points: the splitter and the
 //! size its content is cut at. Every write path requires them; a row without
 //! them is one an older release wrote, and it reads back as `split: None` so
 //! an ingest can refuse it by name rather than guess.
@@ -1174,7 +1174,7 @@ mod tests {
         ));
     }
 
-    /// Every shipped type declares its break points (DL-395 item 3).
+    /// Every shipped type declares its break points.
     #[tokio::test]
     async fn every_shipped_type_declares_a_splitter_and_size() {
         let db = seeded().await;

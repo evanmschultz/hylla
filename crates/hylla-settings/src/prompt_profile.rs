@@ -1,5 +1,5 @@
 //! The `prompt_profiles` repo: a PROFILE is a named, ordered list of prompt
-//! COMPONENTS (DL-378 item 3), and a component is a `prompt_groups` row.
+//! COMPONENTS, and a component is a `prompt_groups` row.
 //!
 //! Every name is the user's, keyed through [`ProfileName`]. A profile may name
 //! only components that exist, and a component a profile names cannot be
@@ -9,7 +9,7 @@
 //!
 //! The list is stored exactly as declared. Two components that would each give
 //! the profile a body for the same kind and action are refused at create and
-//! update, naming both (DL-383 item 2), so a profile is never WRITTEN holding
+//! update, naming both, so a profile is never WRITTEN holding
 //! two answers to one lookup. A body written into a component a stored profile
 //! already names is checked against that profile the same way, so the clash
 //! cannot arrive from the body side either.
@@ -148,7 +148,7 @@ pub enum PromptProfileError {
         component: ProfileName,
     },
     /// Two or more of the listed components hold a body for the same kind and
-    /// action (DL-383 item 2).
+    /// action.
     #[error("{}", overlap_message(name, overlaps))]
     OverlappingBodies {
         /// The profile being written.
@@ -833,7 +833,7 @@ mod tests {
         }
     }
 
-    /// DL-383 item 2: a profile whose components would give one kind two bodies
+    /// A profile whose components would give one kind two bodies
     /// is refused at create, naming both components in the profile's order, and
     /// nothing is stored. Removing the clash lets the SAME create through.
     #[tokio::test]
@@ -941,7 +941,7 @@ mod tests {
         assert_eq!(db.profile_get(&name("p")).await.expect("get"), kept);
     }
 
-    /// DL-383 item 2 from the body side: a body written into a component a
+    /// From the body side: a body written into a component a
     /// stored profile names, where another of that profile's components
     /// already holds a body for the same kind and action, is refused naming
     /// the profile and both components, and nothing is written. Controls: the
@@ -1061,7 +1061,7 @@ mod tests {
         }]
     }
 
-    /// DL-383 item 2 over the shipped layer, from the body side: a body added to
+    /// Over the shipped layer, from the body side: a body added to
     /// a component AFTER a profile joins it with a shipped component holding a
     /// body for the same kind is refused, naming the profile and both
     /// components, and nothing is written. Removing the clash lets the SAME
@@ -1162,7 +1162,7 @@ mod tests {
         .expect("with the clash gone the same write is allowed");
     }
 
-    /// DL-383 item 2 over the shipped layer, from the profile side: a profile
+    /// Over the shipped layer, from the profile side: a profile
     /// joining a user's row with a shipped body for the same kind is refused,
     /// naming both in the profile's order, and nothing is stored. A shipped body
     /// the user DELETED no longer stands, so once it is gone the same create is

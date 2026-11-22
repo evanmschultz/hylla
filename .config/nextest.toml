@@ -91,6 +91,27 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=board_search_narrow) & test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)'
 test-group = 'timing'
 
+# Big-board cost measures: each seeds a board of hundreds or thousands of cards in SQLite and then
+# measures a read. Two seeds beside each other on a full gate run take the seed alone past the 90 s
+# kill (88 s measured, against 13 s alone); card
+# slow-three-board-channel-measure-tests-time-out-at-90-s-when-the-machine-is-at-its-edge-2026-11-22.
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(=board_channel::tests::answered_question_event_batch_cost_is_measured)
+    | test(=board_channel::tests::question_words_measure::interleaved_question_words_refresh_sample)
+    | test(=board_channel::tests::recipient_first_poll_is_bounded_on_large_sqlite_board)
+    | test(=tools::card::queue_tests::the_queue_tools_read_what_they_name_on_a_big_board)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & test(=work_board::scale::phone_check_measure::a_board_check_and_a_card_open_read_only_what_changed)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
+test-group = 'timing'
+
 # Session daemon timing: the daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s.

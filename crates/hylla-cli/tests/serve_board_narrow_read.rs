@@ -1,4 +1,4 @@
-//! Integration test: the narrow board reads (DL-679 item 3), through the real
+//! Integration test: the narrow board reads, through the real
 //! binary over stdio on a real `work.db`.
 //!
 //! A child card with a thread reads alone: one entry by its id, the card
