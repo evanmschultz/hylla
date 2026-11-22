@@ -230,6 +230,60 @@ impl SettingsDb {
         .await?;
         rows.map(|row| row_to_event(&row)).collect()
     }
+
+    /// The first event (lowest id) of `run_id` named `name` whose payload holds the JSON
+    /// boolean `true` at its top-level `key`, or `None`.
+    ///
+    /// Only the boolean counts: a string `"true"` or an integer `1` is not the mark, so a
+    /// payload a writer spelled loosely cannot pass for one. The key is matched through
+    /// `json_each` as a bound value, never as a JSON path, so no key can name a nested field.
+    /// The `(run_id, id)` index serves the run filter and the order.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+    /// reconstruction, or driver failures.
+    pub async fn event_first_marked(
+        &self,
+        run_id: &str,
+        name: &str,
+        key: &str,
+    ) -> Result<Option<MarkedEvent>, SettingsError> {
+        let params = vec![
+            Value::Text(run_id.to_string()),
+            Value::Text(name.to_string()),
+            Value::Text(key.to_string()),
+        ];
+        let mut rows = query_rows_with_lock_retry(
+            || {
+                self.conn().query(
+                    "SELECT id, step_key FROM workflow_events \
+                     WHERE run_id = ?1 AND name = ?2 \
+                     AND EXISTS (SELECT 1 FROM json_each(payload) \
+                                 WHERE key = ?3 AND type = 'true') \
+                     ORDER BY id LIMIT 1",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        match rows.next() {
+            Some(row) => Ok(Some(MarkedEvent {
+                event_id: row.get(0).seal()?,
+                step_key: row.get(1).seal()?,
+            })),
+            None => Ok(None),
+        }
+    }
+}
+
+/// One event found by [`SettingsDb::event_first_marked`]: its id and the step it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedEvent {
+    /// The event's id.
+    pub event_id: String,
+    /// The step the event targets, when it targets one.
+    pub step_key: Option<String>,
 }
 
 /// The full-column projection [`row_to_event`] decodes, positionally.
@@ -499,6 +553,79 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    /// Appends one event of run `run` named `name` with `payload` at step `step`.
+    async fn append_marked(db: &SettingsDb, id: &str, run: &str, name: &str, payload: Json) {
+        db.event_append(&EventRow {
+            step_key: Some(format!("step-{id}")),
+            payload,
+            ..row(id, run, name)
+        })
+        .await
+        .expect("append");
+    }
+
+    /// Only the JSON boolean `true` at the key marks a row: absent, `false`, the string
+    /// `"true"` and the integer `1` do not, and another run's or another name's mark is
+    /// not this run's.
+    #[tokio::test]
+    async fn event_first_marked_finds_only_the_boolean_mark_of_this_run_and_name() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let key = "end_unknown";
+        append_marked(&db, "a", "r", "step_failed", json!({ "error": "x" })).await;
+        append_marked(&db, "b", "r", "step_failed", json!({ key: false })).await;
+        append_marked(&db, "c", "r", "step_failed", json!({ key: "true" })).await;
+        append_marked(&db, "d", "r", "step_failed", json!({ key: 1 })).await;
+        append_marked(&db, "e", "other", "step_failed", json!({ key: true })).await;
+        append_marked(&db, "f", "r", "step_completed", json!({ key: true })).await;
+        append_marked(
+            &db,
+            "g",
+            "r",
+            "step_failed",
+            json!({ "nested": { key: true } }),
+        )
+        .await;
+        assert_eq!(
+            db.event_first_marked("r", "step_failed", key)
+                .await
+                .expect("read"),
+            None,
+            "no row of run r named step_failed holds the boolean mark at the top level"
+        );
+
+        append_marked(
+            &db,
+            "h",
+            "r",
+            "step_failed",
+            json!({ "attempts": 1, key: true }),
+        )
+        .await;
+        assert_eq!(
+            db.event_first_marked("r", "step_failed", key)
+                .await
+                .expect("read"),
+            Some(MarkedEvent {
+                event_id: "h".into(),
+                step_key: Some("step-h".into()),
+            })
+        );
+    }
+
+    /// Of two marked rows the earliest by id answers, not the first appended.
+    #[tokio::test]
+    async fn event_first_marked_returns_the_earliest_of_two() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        append_marked(&db, "c", "r", "step_failed", json!({ "end_unknown": true })).await;
+        append_marked(&db, "b", "r", "step_failed", json!({ "end_unknown": true })).await;
+        let found = db
+            .event_first_marked("r", "step_failed", "end_unknown")
+            .await
+            .expect("read")
+            .expect("a marked row");
+        assert_eq!(found.event_id, "b");
     }
 
     /// Append + full-log replay from `"0"` returns every row in id order.
