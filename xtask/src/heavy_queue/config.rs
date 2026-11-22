@@ -1,20 +1,23 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
-//! Every key but the three `fixture_*` keys and `git_common_dir` is required and no other key is
-//! allowed. Every path is absolute with no `..` part: a relative path would mean a different place
-//! to each reader, so it is refused, never resolved. No path lies in a `.cargo` or `.rustup`
-//! folder: those are a Cargo or rustup home, most often the operator's, whose binaries, proxies and
-//! config neither the service nor its jobs may use. Two exceptions hold. `fixture_rustc` may
-//! name a binary inside one installed toolchain, `.rustup/toolchains/<name>/`: that compiler
-//! distribution is a read-only tool input, not personal state, and only its exact configured path
-//! is used. Under `run_env = "operator"` the `cargo` program and the `PATH` folders may lie in
-//! a Cargo or rustup home, since such a run uses the operator's own.
+//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits, `run_env`
+//! and the operator tables (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is
+//! required and no other key is allowed. Every path is absolute with no `..` part: a relative
+//! path would mean a different place to each reader, so it is refused, never resolved. No path lies
+//! in a `.cargo` or `.rustup` folder: those are a Cargo or rustup home, most often the operator's,
+//! whose binaries, proxies and config neither the service nor its jobs may use. Two exceptions
+//! hold. `fixture_rustc` may name a binary inside one installed toolchain,
+//! `.rustup/toolchains/<name>/`: that compiler distribution is a read-only tool input, not personal
+//! state, and only its exact configured path is used. Under `run_env = "operator"` the `cargo`
+//! program and the `PATH` folders may lie in a Cargo or rustup home, since such a run uses the
+//! operator's own.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::operator_job::{self, OperatorJob};
 use super::request::{valid_holder, valid_key};
 
 /// The config file, relative to the main checkout.
@@ -79,6 +82,15 @@ pub struct Config {
     /// What a run's environment is: sealed unless the operator's config says otherwise.
     #[serde(default)]
     pub run_env: RunEnv,
+    /// Each operator's notice destination. An operator is a requester of operator jobs that gets
+    /// a secret file as a holder does but is bound to no worktree; a name is a holder or an
+    /// operator, never both. Only under `run_env = "operator"`.
+    #[serde(default)]
+    pub operators: BTreeMap<String, Assignment>,
+    /// The jobs the operator's config declares whole, by name. Only under
+    /// `run_env = "operator"`.
+    #[serde(default)]
+    pub operator_jobs: BTreeMap<String, OperatorJob>,
 }
 
 /// The run count a config that names none gets.
@@ -140,6 +152,12 @@ impl Config {
     pub(super) fn checked(self) -> Result<Self, String> {
         self.validate()?;
         Ok(self)
+    }
+
+    /// Where the notices of `name`'s runs go: a holder's `[notices]` assignment or an operator's
+    /// `[operators]` one.
+    pub fn assignment(&self, name: &str) -> Option<&Assignment> {
+        self.notices.get(name).or_else(|| self.operators.get(name))
     }
 
     /// Checks the cargo program or a `PATH` folder. A sealed run uses no Cargo or rustup home, so
@@ -251,28 +269,34 @@ impl Config {
                     "has a notice assignment for {holder:?}, which is not a holder"
                 ));
             }
-            if !valid_holder(&assignment.session) {
-                return Err(format!(
-                    "has `notices.{holder}.session` {:?}, which is not 1 to 64 of [A-Za-z0-9._-] \
-                     starting with no '-'",
-                    assignment.session
-                ));
-            }
-            if !valid_key(&assignment.card) || assignment.card.starts_with('-') {
-                return Err(format!(
-                    "has `notices.{holder}.card` {:?}, which is not 1 to 128 of [A-Za-z0-9._-] \
-                     starting with no '-'",
-                    assignment.card
-                ));
-            }
+            check_assignment(&format!("notices.{holder}"), assignment)?;
         }
         if let Some(holder) = self.holders.keys().find(|h| !self.notices.contains_key(*h)) {
             return Err(format!(
                 "has no notice assignment for the holder {holder:?}"
             ));
         }
-        Ok(())
+        operator_job::validate(self)
     }
+}
+
+/// Checks the notice destination at `key` (`notices.<holder>` or `operators.<name>`): a session
+/// and a card, each a plain word.
+pub(super) fn check_assignment(key: &str, assignment: &Assignment) -> Result<(), String> {
+    if !valid_holder(&assignment.session) {
+        return Err(format!(
+            "has `{key}.session` {:?}, which is not 1 to 64 of [A-Za-z0-9._-] starting with no \
+             '-'",
+            assignment.session
+        ));
+    }
+    if !valid_key(&assignment.card) || assignment.card.starts_with('-') {
+        return Err(format!(
+            "has `{key}.card` {:?}, which is not 1 to 128 of [A-Za-z0-9._-] starting with no '-'",
+            assignment.card
+        ));
+    }
+    Ok(())
 }
 
 /// The folder names of a Cargo or rustup home, which no configured path may pass through.
@@ -325,7 +349,7 @@ pub(super) fn check_tool_path(key: &str, path: &Path) -> Result<(), String> {
     check_path_with(key, path, personal_tool_state_in)
 }
 
-fn check_path_with(
+pub(super) fn check_path_with(
     key: &str,
     path: &Path,
     home_in: fn(&Path) -> Option<&'static str>,
@@ -360,7 +384,7 @@ pub fn valid_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn valid_job_name(name: &str) -> bool {
+pub(super) fn valid_job_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && name

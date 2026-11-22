@@ -1,16 +1,20 @@
-//! An issuer that hands each configured holder's session one secret through an owner-only file.
+//! An issuer that hands each configured holder's and operator's session one secret through an
+//! owner-only file.
 //!
-//! [`FileIssuer::create`] draws 32 random bytes for each holder in the config, writes them as hex
-//! to `<state_dir>/grants/<holder>/credential`, and keeps only each secret's SHA-256 digest in
-//! memory, bound to that holder's session and its notice card. The client reads the file a
-//! session names in `HEAVY_CREDENTIAL_FILE` ([`read_credential_file`]). Dropping the issuer
-//! removes the grants folder on a clean exit. A service that is killed, crashes or aborts on a
-//! panic leaves the files behind; the next service's [`FileIssuer::create`] removes them first.
+//! [`FileIssuer::create`] draws 32 random bytes for each holder and each operator in the config,
+//! writes them as hex to `<state_dir>/grants/<name>/credential`, and keeps only each secret's
+//! SHA-256 digest in memory, bound to that name's session and its notice card. An operator is bound
+//! to no worktree; its grant names the operator job kind, and only operator jobs take it. The
+//! client reads the file a session names in `HEAVY_CREDENTIAL_FILE` ([`read_credential_file`]).
+//! Dropping the issuer removes the grants folder on a clean exit. A service that is killed,
+//! crashes or aborts on a panic leaves the files behind; the next service's
+//! [`FileIssuer::create`] removes them first.
 //!
 //! What this guards, plainly: the folders are 0700 and each file 0600, so another user cannot read
-//! a secret. Every process of the service's own user can: it can read any holder's file and
-//! present it. This keeps honest agents in order, each presenting its own holder's secret; it is
-//! no defence against a hostile process of the same user.
+//! a secret. Every process of the service's own user can: it can read any holder's or operator's
+//! file and present it, and so start an operator job as that operator. This keeps honest agents
+//! in order, each presenting its own secret; it is no defence against a hostile process of the
+//! same user.
 
 use std::fmt;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -21,7 +25,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use super::config::Config;
+use super::config::{Assignment, Config};
 use super::identity::{Credential, GrantRef, Issuer, Principal, Refused};
 use super::store::{private_dir, random_hex, sync_dir};
 
@@ -33,8 +37,10 @@ pub const CREDENTIAL_FILE: &str = "credential";
 pub const CREDENTIAL_MAX_BYTES: u64 = 256;
 /// The random bytes in one secret; the file holds them as lowercase hex.
 const SECRET_BYTES: usize = 32;
-/// The job every grant this issuer binds names: the declared job the queue runs.
+/// The job a holder's grant names: the declared job the queue runs.
 const DECLARED_JOB: &str = "declared";
+/// The job an operator's grant names: the operator jobs its config lists it for.
+const OPERATOR_JOB: &str = "operator";
 /// The one text a credential this issuer did not issue is refused with.
 const NOT_ISSUED: &str = "the file issuer never issued it";
 
@@ -54,9 +60,10 @@ pub struct FileIssuer {
 }
 
 impl FileIssuer {
-    /// Writes one new secret for each holder in `config.holders` and returns the issuer that
-    /// accepts them. A grants folder an earlier service left is removed first, but only when it is
-    /// a real folder owned by this user; a link or anything else there is refused and left alone.
+    /// Writes one new secret for each holder in `config.holders` and each operator in
+    /// `config.operators`, and returns the issuer that accepts them. A grants folder an earlier
+    /// service left is removed first, but only when it is a real folder owned by this user; a link
+    /// or anything else there is refused and left alone.
     /// A failure part way removes what this call made.
     ///
     /// Call it only while this service holds its state folder's exclusive open (`owned::open`):
@@ -76,44 +83,55 @@ impl FileIssuer {
         let mut issuer = FileIssuer {
             grants_dir,
             made,
-            grants: Vec::with_capacity(config.holders.len()),
+            grants: Vec::with_capacity(config.holders.len() + config.operators.len()),
         };
         for holder in config.holders.keys() {
             let assignment = config
                 .notices
                 .get(holder)
                 .ok_or_else(|| anyhow!("the holder {holder:?} has no notice assignment"))?;
-            let folder = issuer.grants_dir.join(holder);
-            make_private_dir(&folder)?;
-            let digest = write_secret(&folder.join(CREDENTIAL_FILE))?;
-            sync_dir(&folder)?;
-            issuer.grants.push(Grant {
-                digest,
-                principal: Principal {
-                    session_id: assignment.session.clone(),
-                    holder: holder.clone(),
-                    grant: Some(GrantRef {
-                        assignment_id: format!("{}.{holder}", assignment.card),
-                        assignee: assignment.session.clone(),
-                        generation: 0,
-                        job: DECLARED_JOB.into(),
-                        card: assignment.card.clone(),
-                    }),
-                },
-            });
+            issuer.issue(holder, assignment, DECLARED_JOB)?;
+        }
+        // The config refuses a name that is both, so no operator's folder is a holder's.
+        for (operator, assignment) in &config.operators {
+            issuer.issue(operator, assignment, OPERATOR_JOB)?;
         }
         sync_dir(&issuer.grants_dir)?;
         sync_dir(&config.state_dir)?;
         Ok(issuer)
     }
 
-    /// The folder that holds every holder's folder.
+    /// Writes `name`'s secret in a folder of its own and keeps its digest, bound to `assignment`
+    /// and a grant for `job`.
+    fn issue(&mut self, name: &str, assignment: &Assignment, job: &str) -> Result<()> {
+        let folder = self.grants_dir.join(name);
+        make_private_dir(&folder)?;
+        let digest = write_secret(&folder.join(CREDENTIAL_FILE))?;
+        sync_dir(&folder)?;
+        self.grants.push(Grant {
+            digest,
+            principal: Principal {
+                session_id: assignment.session.clone(),
+                holder: name.to_string(),
+                grant: Some(GrantRef {
+                    assignment_id: format!("{}.{name}", assignment.card),
+                    assignee: assignment.session.clone(),
+                    generation: 0,
+                    job: job.into(),
+                    card: assignment.card.clone(),
+                }),
+            },
+        });
+        Ok(())
+    }
+
+    /// The folder that holds every holder's and operator's folder.
     pub fn grants_dir(&self) -> &Path {
         &self.grants_dir
     }
 
-    /// The credential file of `holder`, the path its session's `HEAVY_CREDENTIAL_FILE` names;
-    /// `None` for a holder this issuer wrote no secret for.
+    /// The credential file of `holder`, a holder or an operator, the path its session's
+    /// `HEAVY_CREDENTIAL_FILE` names; `None` for a name this issuer wrote no secret for.
     pub fn credential_path(&self, holder: &str) -> Option<PathBuf> {
         self.grants
             .iter()
@@ -388,6 +406,30 @@ mod tests {
         let bo = issuer.verify(&secret(&issuer, "bo")).unwrap();
         assert_eq!(bo.session_id, "bo-session");
         assert_eq!(bo.holder, "bo");
+    }
+
+    #[test]
+    fn an_operator_gets_a_secret_bound_to_no_worktree() {
+        let dir = TempDir::new().unwrap();
+        let mut config = config(&dir);
+        config.run_env = crate::heavy_queue::config::RunEnv::Operator;
+        config.operators.insert(
+            "orch".into(),
+            Assignment {
+                session: "orch-session".into(),
+                card: "orch-card".into(),
+            },
+        );
+        let issuer = FileIssuer::create(&config.checked().unwrap()).unwrap();
+        assert_eq!(mode(&issuer.credential_path("orch").unwrap()), 0o600);
+        let principal = issuer.verify(&secret(&issuer, "orch")).unwrap();
+        assert_eq!(principal.session_id, "orch-session");
+        assert_eq!(principal.holder, "orch");
+        assert_eq!(principal.grant.unwrap().job, OPERATOR_JOB);
+        assert_eq!(
+            issuer.verify(&secret(&issuer, "ada")).unwrap().holder,
+            "ada"
+        );
     }
 
     #[test]

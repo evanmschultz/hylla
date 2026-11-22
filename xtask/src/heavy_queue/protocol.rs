@@ -75,6 +75,16 @@ pub enum Op {
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
+    /// Starts the operator job `job` the operator's config declares, as the requester `holder`
+    /// names, which must be the credential's own. Nothing else comes from the request: the
+    /// job's folder, argv and environment are the config's ([`super::operator_job`]). The reply
+    /// is a submit's, and wait, result, list and notices then work as for any run.
+    SubmitJob {
+        credential: Credential,
+        holder: String,
+        job: String,
+        key: String,
+    },
     /// Blocks until the run ends, or until `timeout_secs` passes. Only for the session that
     /// submitted the run.
     Wait {

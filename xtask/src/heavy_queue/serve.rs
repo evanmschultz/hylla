@@ -12,6 +12,11 @@
 //! - Under `run_env = "operator"` a run uses the operator's own home, Cargo home and network.
 //! - A process of this user can replace the socket, write a bound worktree, or run a build with
 //!   no queue at all. The service keeps honest sessions in order and defends against none of that.
+//! - An operator job's end is its program's exit and its marker, not a process-group proof, and a
+//!   process of this user can make or remove that marker.
+//!
+//! An operator job ([`super::operator_job`]) does not go through the runner, so `CargoOnly` and
+//! the measured slots never see it: the service starts it itself, with no slot.
 //!
 //! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
 //! redirected input.
@@ -138,6 +143,30 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
                 path.display()
             ));
         }
+    }
+    for operator in config.operators.keys() {
+        if let Some(path) = issuer.credential_path(operator) {
+            lines.push(format!(
+                "heavy: operator {operator}: HEAVY_CREDENTIAL_FILE={}",
+                path.display()
+            ));
+        }
+    }
+    for (name, job) in &config.operator_jobs {
+        lines.push(format!(
+            "heavy: operator job {name}: requesters {}; takes no slot, waits to start until no \
+             ordinary run is live and its floor, if it declares one, holds, and holds every \
+             session's admission from its request until its hold lifts (its end, its marker gone \
+             and its output closed)",
+            job.requesters.join(", ")
+        ));
+    }
+    if !config.operator_jobs.is_empty() {
+        lines.push(
+            "heavy: LIMIT: an operator job ends by its exit code and its marker, not a \
+             process-group proof; a process of this user can make or remove a marker"
+                .into(),
+        );
     }
     lines
 }

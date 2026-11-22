@@ -13,6 +13,11 @@
 //! `serve` starts the service real sessions submit to ([`xtask::heavy_queue::serve`]), from the
 //! main checkout, and prints what it does not prove each time it starts.
 //!
+//! `submit-job` and `run-job` start an operator job the service's config declares whole, by its
+//! name, as an operator named in that config ([`xtask::heavy_queue::operator_job`]). They send
+//! only the job's name, the requester and a key; the wait, result, list, notices, dedup by key and
+//! reconnect are an ordinary run's.
+//!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
 //! runner's fixed offline job twice, one run after the other, then stops it
@@ -82,6 +87,8 @@ mod cli {
                                     accept --help)
   submit --holder <h> --key <k> --checkout <abs> [--env K=V]... -- <program> [args...]
   run    --holder <h> --key <k> --checkout <abs> [--env K=V]... [--timeout S] [--json] -- <program> [args...]
+  submit-job <job> --holder <requester> --key <k>
+  run-job    <job> --holder <requester> --key <k> [--timeout S] [--json]
   wait   <id> [--timeout S] [--json]
   result <id> [--json]
   list   [--json]
@@ -359,6 +366,41 @@ folder's path (on stderr at the start).";
                         submit.timeout,
                         submit.json,
                     )
+                }))
+            }
+            "submit-job" | "run-job" => {
+                let Some((job, flags)) = rest.split_first() else {
+                    return Err(format!("{command} needs a job name").into());
+                };
+                if job.starts_with('-') {
+                    return Err(format!("{command} takes the job name first").into());
+                }
+                let waits = command == "run-job";
+                let allowed: &[&str] = if waits {
+                    &["--holder", "--key", "--timeout", "--json"]
+                } else {
+                    &["--holder", "--key"]
+                };
+                let flags = Flags::parse(flags, allowed)?;
+                let holder = flags.holder.ok_or("--holder is required")?;
+                let key = flags.key.ok_or("--key is required")?;
+                let credential = credential()?;
+                let op = Op::SubmitJob {
+                    credential: credential.clone(),
+                    holder,
+                    job: job.clone(),
+                    key,
+                };
+                Ok(with_client(&socket, |client| {
+                    let reply = match client.call(&op) {
+                        Ok(reply) => reply,
+                        Err(e) => return client_error(&e),
+                    };
+                    let (true, Reply::Submitted { id, .. }) = (waits, &reply) else {
+                        return print_submitted(&reply);
+                    };
+                    print_submitted(&reply);
+                    wait_for(client, &socket, &credential, *id, flags.timeout, flags.json)
                 }))
             }
             "wait" => {

@@ -78,6 +78,9 @@ pub mod lock_slots;
 // read through the macOS-only libc dependency.
 #[cfg(target_os = "macos")]
 pub mod measured_slots;
+// Operator jobs: the config's job tables everywhere; the start and the end, which spawn through
+// the command runner's pieces, beside the macOS-only service.
+pub mod operator_job;
 // The outbox shares the store's owner-only, fsynced file writes.
 #[cfg(unix)]
 pub mod outbox;

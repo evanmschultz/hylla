@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use super::*;
+use crate::heavy_queue::config::RunEnv;
 use crate::heavy_queue::facts::GitFactsReader;
 use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::identity::{GrantRef, Refused};
@@ -315,7 +316,13 @@ impl FactsReader for LaneFacts {
             .as_ref()
             .and_then(|c| own_build_folder(&config.disk, c));
         let build_folder_is_dir = build_folder.as_ref().is_some_and(|b| b.is_dir());
-        let service_env = vec![("LANG".to_string(), self.lang.lock().unwrap().clone())];
+        let mut service_env = vec![("LANG".to_string(), self.lang.lock().unwrap().clone())];
+        // An operator run's Cargo home must be known; the stand-in runner starts nothing, so no
+        // folder is made there.
+        if config.run_env == RunEnv::Operator {
+            let home = self.main.join("home").display().to_string();
+            service_env.push(("HOME".to_string(), home));
+        }
         let job = checkout
             .clone()
             .map(|cwd| JobEnv::new(config, request, cwd, &service_env))
@@ -413,6 +420,17 @@ impl Harness {
     ) -> Self {
         let mut h = Self::unstarted(holders);
         h.other_facts = Some(facts(&h.root, &h.config));
+        h.status_every = STATUS_SHORT;
+        h.serve();
+        h
+    }
+
+    /// Starts the service on the harness's config as `edit` changes it, given the harness's own
+    /// folder, and checked as a parsed config is, with a progress line every [`STATUS_SHORT`].
+    pub(super) fn start_edited(holders: &[&str], edit: impl FnOnce(&Path, &mut Config)) -> Self {
+        let mut h = Self::unstarted(holders);
+        edit(&h.root, &mut h.config);
+        h.config = h.config.clone().checked().unwrap();
         h.status_every = STATUS_SHORT;
         h.serve();
         h

@@ -1,4 +1,5 @@
-//! The operator console of a running service: local reconciliation of held slot claims.
+//! The operator console of a running service: local reconciliation of held slot claims, and the
+//! stop and the clear of an operator job.
 //!
 //! It reads commands from the serving process's own input, and only when that input is a
 //! terminal. A redirected or null input turns the console off, with one audit line, so no script or
@@ -22,12 +23,22 @@
 //! matching lock line does not show that its work ended. This console offers no clear for it, and
 //! no cold recovery is described here, because the service cannot itself establish a new
 //! execution boundary.
+//!
+//! An operator job ([`super::operator_job`]) holds admission with no slot, so `held` lists it
+//! first, and two commands reach it, each confirmed by typing the run id again and audited in
+//! three lines. `stop-job <run id>` sends a job this service runs its one SIGTERM.
+//! `clear-job <run id>` lifts a kept hold once its evidence is in. `clear-job <run id> attest`
+//! lifts it on the operator's word, for a hold no evidence can lift: a group never recorded, or
+//! one whose number the kernel gave to new processes. Both clears refuse while this service's
+//! thread for the job lives or the job's marker stands, and neither removes a file or sends a
+//! signal. Either form cancels a job that waits to start, since nothing of it started.
 
 use std::io::{BufRead, IsTerminal};
 
 use super::*;
 
-const HELP: &str = "commands: held | reconcile <run id> | help | quit";
+const HELP: &str = "commands: held | reconcile <run id> | stop-job <run id> | clear-job <run id> \
+                    [attest] | help | quit";
 /// Why a run's slot shows as held when its record gives no reason of its own.
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
 /// The most of an unparsable run id the audit keeps, so one long input line cannot bloat it.
@@ -147,6 +158,51 @@ impl Service {
                     let reconciled = shared.reconcile(id);
                     writeln!(output, "{}", describe(id, &reconciled))?;
                 }
+                ["stop-job", typed] => {
+                    let Some(id) = parse_run_id(typed) else {
+                        shared.job_console_unchanged("job-stop", None, typed, json!({}));
+                        writeln!(output, "{typed:?} is not a run id")?;
+                        continue;
+                    };
+                    writeln!(output, "{}", shared.stop_preview(id))?;
+                    write!(output, "type {id} again to send its group one SIGTERM: ")?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().and_then(parse_run_id) != Some(id) {
+                        shared.job_console_unchanged("job-stop", Some(id), typed, json!({}));
+                        writeln!(output, "{id}: not confirmed; nothing changed")?;
+                        continue;
+                    }
+                    match shared.stop_job(id) {
+                        Ok(()) => writeln!(output, "{id}: sent its group one SIGTERM")?,
+                        Err(why) => writeln!(output, "{id}: refused, nothing sent: {why}")?,
+                    }
+                }
+                ["clear-job", typed, rest @ ..] if matches!(rest, [] | ["attest"]) => {
+                    let attest = !rest.is_empty();
+                    let extra = json!({ "attest": attest });
+                    let Some(id) = parse_run_id(typed) else {
+                        shared.job_console_unchanged("job-clear", None, typed, extra);
+                        writeln!(output, "{typed:?} is not a run id")?;
+                        continue;
+                    };
+                    for line in shared.clear_preview(id, attest) {
+                        writeln!(output, "{line}")?;
+                    }
+                    let word = if attest { " on your word" } else { "" };
+                    write!(output, "type {id} again to clear its hold{word}: ")?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().and_then(parse_run_id) != Some(id) {
+                        shared.job_console_unchanged("job-clear", Some(id), typed, extra);
+                        writeln!(output, "{id}: not confirmed; nothing changed")?;
+                        continue;
+                    }
+                    match shared.clear_job(id, attest) {
+                        Ok(done) => writeln!(output, "{done}")?,
+                        Err(why) => writeln!(output, "{id}: refused, nothing changed: {why}")?,
+                    }
+                }
                 _ => writeln!(output, "unknown command {line:?}; {HELP}")?,
             }
         };
@@ -166,6 +222,7 @@ impl Shared {
             Some(down) => format!("scheduler: {down}"),
             None => "scheduler: running".to_string(),
         }];
+        lines.extend(self.operator_lines(&inner));
         let runs = match inner.store.runs() {
             Ok(runs) => runs,
             Err(e) => {
@@ -351,6 +408,31 @@ impl Shared {
         self.audit.write(
             "reconcile-outcome",
             json!({ "id": null, "input": input, "outcome": "not-a-run-id" }),
+        );
+    }
+
+    /// The three audit lines of a `stop-job` or `clear-job` (`what` is `job-stop` or
+    /// `job-clear`) that changed nothing: its id did not parse (`id` is `None`, `input` what was
+    /// typed), or the retyped id did not confirm it. `extra` joins the intent line.
+    fn job_console_unchanged(&self, what: &str, id: Option<RunId>, input: &str, extra: Value) {
+        let input: String = input.chars().take(INPUT_KEPT).collect();
+        let shown = id.map(|id| id.to_string());
+        let (read, outcome) = match id {
+            Some(_) => ("no: the operator did not confirm", "not-confirmed"),
+            None => ("no: the input is not a run id", "not-a-run-id"),
+        };
+        let confirmed = id.map(|_| false);
+        let intent =
+            json!({ "id": shown, "input": input, "by": "console", "confirmed": confirmed });
+        self.audit
+            .write(&format!("{what}-intent"), with(&intent, extra));
+        self.audit.write(
+            &format!("{what}-evidence"),
+            json!({ "id": shown, "input": input, "read": read }),
+        );
+        self.audit.write(
+            &format!("{what}-outcome"),
+            json!({ "id": shown, "input": input, "outcome": outcome }),
         );
     }
 

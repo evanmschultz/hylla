@@ -86,7 +86,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
@@ -94,8 +94,8 @@ use std::time::{Duration, Instant};
 
 use super::fixture_runner::{
     CANCELLED, Decision, Event, Final, GROUP_LIVE, Identity, Kqueue, NO_EOF, NOT_EXITED,
-    NOT_OUR_CHILD, OWNER_FAILED, RealSys, Report, SPAWN_UNRECORDED, Sys, WATCH_UNCERTAIN, Wait,
-    Watch, check_children_kept,
+    NOT_OUR_CHILD, OWNER_FAILED, ProcInfo, RealSys, Report, SPAWN_UNRECORDED, Sys, WATCH_UNCERTAIN,
+    Wait, Watch, check_children_kept,
 };
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
@@ -252,16 +252,7 @@ impl CommandRunner {
         // A session of its own: the child leads a new process group, as the group scan needs,
         // and has no controlling terminal, so /dev/tty and the job-control signals of the
         // service's terminal do not reach it.
-        // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else, so it is
-        // sound between the fork and the exec.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        own_session(&mut cmd);
         // From here a folder, a file or a thread may exist, so every failure is uncertain.
         if let Some(dir) = output.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -399,6 +390,70 @@ impl Runner for CommandRunner {
         live.decision
             .cancel(|| live.kq.cancel())
             .map_err(|e| format!("run {id}: {e}"))
+    }
+}
+
+/// A child started as this runner starts a run, for a caller that owns the child itself: the
+/// operator job ([`super::operator_job::run_to_end`]).
+pub(super) struct Logged {
+    pub(super) child: Child,
+    /// Appends the child's merged output to its file, up to the cap.
+    pub(super) reader: JoinHandle<()>,
+    /// Hears the bytes kept once the output reaches end of file, or the reader's read error.
+    pub(super) output_end: mpsc::Receiver<io::Result<u64>>,
+}
+
+/// Makes `cmd`'s child lead a new session: a new process group whose id is its pid, with no
+/// controlling terminal, so /dev/tty and the job-control signals of the service's terminal do not
+/// reach it.
+pub(super) fn own_session(cmd: &mut Command) {
+    // SAFETY: `setsid` is async-signal-safe and the closure touches nothing else, so it is sound
+    // between the fork and the exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Spawns `cmd` with stdin null, in a session of its own (see [`own_session`]), and its stdout
+/// and stderr on one pipe whose reader appends to `out`, keeping at most `max` bytes, as
+/// [`CommandRunner`] starts a run. The pipe and the spawn happen under [`SPAWNING`], so neither
+/// this child nor a run of the runner inherits the other's pipe. The caller reaps the child. An
+/// error means no child is left: std reaps a child whose exec failed before it reports the error.
+pub(super) fn spawn_logged(mut cmd: Command, out: File, max: u64) -> Result<Logged, String> {
+    let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pipe, writer) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
+    let err_writer = writer
+        .try_clone()
+        .map_err(|e| format!("cannot copy the pipe: {e}"))?;
+    own_session(&mut cmd);
+    cmd.stdin(Stdio::null()).stdout(writer).stderr(err_writer);
+    let (ended, output_end) = mpsc::channel();
+    let reader = spawn_reader(pipe, out, max, ended)
+        .map_err(|e| format!("cannot start the output reader: {e}"))?;
+    let spawned = cmd.spawn();
+    // Our copies of the pipe's write end go with the command, so only the child's remain.
+    drop(cmd);
+    drop(spawning);
+    match spawned {
+        Ok(child) => Ok(Logged {
+            child,
+            reader,
+            output_end,
+        }),
+        Err(e) => {
+            if matches!(
+                output_end.recv_timeout(READER_BOUND),
+                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected)
+            ) {
+                let _ = reader.join();
+            }
+            Err(format!("spawn-error: {e}"))
+        }
     }
 }
 
@@ -669,14 +724,38 @@ fn settle(
     }
 }
 
+/// Whether one whole listing of the process group `pgid` reads empty, `None` when none could
+/// be read whole, for an operator job's kept hold ([`super::operator_job::Held`]). It reads only.
+pub(super) fn group_is_empty(pgid: i32) -> Option<bool> {
+    let kq = Kqueue::new().ok()?;
+    let mut sys = RealSys::new(Arc::new(kq), Arc::default());
+    group_empty(&mut sys, pgid)
+}
+
+/// Each member of the process group `pgid` in one whole listing, with what the process table
+/// says of it, or `None` when no listing could be read whole. It reads only, for the console's
+/// clear of an operator job.
+pub(super) fn group_members(pgid: i32) -> Option<Vec<(i32, Result<ProcInfo, i32>)>> {
+    let kq = Kqueue::new().ok()?;
+    let mut sys = RealSys::new(Arc::new(kq), Arc::default());
+    let pids = group_listing(&mut sys, pgid)?;
+    let members = pids.into_iter().map(|pid| (pid, sys.proc_info(pid)));
+    Some(members.collect())
+}
+
 /// Whether one listing of group `pgid` read whole is empty; `None` when no listing could be read
 /// whole. It reads only.
 fn group_empty(sys: &mut dyn Sys, pgid: i32) -> Option<bool> {
+    group_listing(sys, pgid).map(|pids| pids.is_empty())
+}
+
+/// One listing of group `pgid` read whole; `None` when none could be. It reads only.
+fn group_listing(sys: &mut dyn Sys, pgid: i32) -> Option<Vec<i32>> {
     let mut capacity = SCAN_START;
     for _ in 0..=SCAN_RETRIES {
         match sys.group_pids(pgid, capacity) {
             Ok(pids) if pids.len() >= capacity => capacity = capacity.saturating_mul(4),
-            Ok(pids) => return Some(pids.is_empty()),
+            Ok(pids) => return Some(pids),
             Err(_) => return None,
         }
     }
@@ -766,7 +845,7 @@ fn signal_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) {
 }
 
 /// `killpg(pgid, SIGTERM)`.
-fn terminate_group(pgid: i32) -> Result<(), i32> {
+pub(super) fn terminate_group(pgid: i32) -> Result<(), i32> {
     // SAFETY: killpg takes a group id and a signal and no pointers; the caller proved the group is
     // the run's own and not ours.
     if unsafe { libc::killpg(pgid, libc::SIGTERM) } == 0 {
@@ -960,6 +1039,31 @@ mod tests {
         let (end, _) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGTERM)));
         finish(&runner, &started);
+    }
+
+    #[test]
+    fn spawn_logged_gives_the_child_a_session_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("out")).unwrap();
+        let mut cmd = Command::new(SH);
+        cmd.args(["-c", "sleep 12"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin");
+        let Logged {
+            mut child,
+            reader,
+            output_end: _,
+        } = spawn_logged(cmd, out, OUTPUT_MAX).unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        // SAFETY: `getsid` and `getpgid` only read the process table.
+        let (session, pgid, ours) =
+            unsafe { (libc::getsid(pid), libc::getpgid(pid), libc::getsid(0)) };
+        terminate_group(pid).unwrap();
+        child.wait().unwrap();
+        reader.join().unwrap();
+        assert_eq!(session, pid, "the child leads its session");
+        assert_eq!(pgid, pid, "and its group");
+        assert_ne!(session, ours, "which is not the test's session");
     }
 
     #[test]

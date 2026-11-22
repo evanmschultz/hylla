@@ -1928,6 +1928,64 @@ fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
 }
 
 #[test]
+fn the_heavy_client_refuses_a_malformed_operator_job_command_before_it_connects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let credential = credential_file(tmp.path(), "unchecked");
+    let socket = tmp.path().join("sock");
+    let refused = [
+        (&["submit-job"][..], "needs a job name"),
+        (
+            &["submit-job", "--holder", "orch", "--key", "k1", "gate"][..],
+            "takes the job name first",
+        ),
+        (
+            &["run-job", "gate", "--key", "k1"][..],
+            "--holder is required",
+        ),
+        (
+            &["submit-job", "gate", "--holder", "orch"][..],
+            "--key is required",
+        ),
+        (
+            &[
+                "submit-job",
+                "gate",
+                "--holder",
+                "orch",
+                "--key",
+                "k1",
+                "--timeout",
+                "5",
+            ][..],
+            "unexpected argument \"--timeout\"",
+        ),
+        (
+            &[
+                "submit-job",
+                "gate",
+                "--holder",
+                "orch",
+                "--key",
+                "k1",
+                "--json",
+            ][..],
+            "unexpected argument \"--json\"",
+        ),
+    ];
+    for (command, says) in refused {
+        let out = heavy_on(&socket, &credential, command);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(protocol::exit::USAGE),
+            "{command:?}: {stderr}"
+        );
+        assert!(stderr.contains(says), "{command:?}: {stderr}");
+    }
+    assert!(!socket.exists(), "nothing made a socket");
+}
+
+#[test]
 fn the_heavy_client_refuses_a_request_with_no_credential() {
     let h = Harness::new(&["ada"], 1).start(None);
     for command in [

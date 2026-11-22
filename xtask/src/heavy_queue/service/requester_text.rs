@@ -17,6 +17,7 @@ use super::{
 use crate::heavy_queue::config::Config;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::identity::Principal;
+use crate::heavy_queue::operator_job;
 use crate::heavy_queue::outbox::{EndShown, EventId, EventKind, Record, body_of};
 use crate::heavy_queue::protocol::RunRow;
 use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
@@ -25,7 +26,7 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 19] = [
+const FIXED: [&str; 27] = [
     ADMISSION_FAILED,
     CANCELLED,
     DROPPED,
@@ -45,6 +46,14 @@ const FIXED: [&str; 19] = [
     fixture::SPAWN_UNRECORDED,
     fixture::CANCELLED,
     fixture::OWNER_FAILED,
+    operator_job::ENDED_BY_EXIT_AND_MARKER,
+    operator_job::MARKER_STANDS,
+    operator_job::OUTPUT_OPEN,
+    operator_job::JOB_NOT_STARTED,
+    operator_job::JOB_END_UNKNOWN,
+    operator_job::STOPPED_AT_CONSOLE,
+    operator_job::STOPPED_AT_MAX_SECS,
+    operator_job::JOB_CLEARED,
 ];
 
 /// `meta`'s row, with the reason its requester may read.
@@ -148,7 +157,7 @@ pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Rec
     if principal.grant.is_some() {
         return;
     }
-    let assignment = config.notices.get(&principal.holder);
+    let assignment = config.assignment(&principal.holder);
     for record in records {
         let event = &mut record.event;
         (event.session, event.card) = match assignment {

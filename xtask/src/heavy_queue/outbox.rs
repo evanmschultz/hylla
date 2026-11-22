@@ -490,7 +490,7 @@ impl Outbox {
                 done.unbound.push(meta.id);
                 continue;
             }
-            if meta.grant.is_none() && !config.notices.contains_key(&meta.holder) {
+            if meta.grant.is_none() && config.assignment(&meta.holder).is_none() {
                 done.unassigned.push(meta.id);
                 continue;
             }
@@ -571,7 +571,7 @@ impl Outbox {
         let (to, card) = match &meta.grant {
             Some(grant) => (session.clone(), grant.card.clone()),
             None => {
-                let assignment = config.notices.get(&meta.holder).ok_or_else(|| {
+                let assignment = config.assignment(&meta.holder).ok_or_else(|| {
                     anyhow!(
                         "holder {:?} has no notice assignment in the config",
                         meta.holder

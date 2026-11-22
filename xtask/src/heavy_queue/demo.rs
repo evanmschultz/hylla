@@ -724,6 +724,8 @@ fn prepare(
         max_runs: DEFAULT_MAX_RUNS,
         max_load_1m: DEFAULT_MAX_LOAD_1M,
         run_env: RunEnv::Sealed,
+        operators: BTreeMap::new(),
+        operator_jobs: BTreeMap::new(),
     }
     .checked()
     .map_err(|e| format!("the service config serve-fixture made {e}"))?;

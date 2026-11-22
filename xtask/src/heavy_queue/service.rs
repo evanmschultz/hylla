@@ -96,6 +96,12 @@
 //! starts no request's program: it runs its own reviewed job in its own owned folders with its own
 //! cleared environment, so the admitted environment and folders do not reach that job.
 //!
+//! An operator job ([`super::operator_job`]) is no queued run: the service starts it itself on a
+//! thread of its own, with no slot, no runner and no submit check, through the same store, outbox
+//! and audit as a run, once no ordinary run is live. While one waits to start, runs, or its marker
+//! still stands, every session's admission is held with one fixed reason, and a second job is
+//! refused, never queued.
+//!
 //! Slots, the facts a submit check reads and the runner are traits, so tests drive the whole
 //! service with stand-ins and no real job starts.
 
@@ -118,6 +124,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
+use super::operator_job::{self, Active, JobControl};
 use super::outbox::{
     ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
 };
@@ -133,6 +140,7 @@ use super::store::{
 
 mod console;
 pub use console::input_is_terminal;
+mod operator;
 mod requester_text;
 
 /// The socket, inside `state_dir`.
@@ -604,6 +612,7 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
     }
     let mut broken_seen = HashSet::new();
     report_broken(&audit, &outbox, &mut broken_seen);
+    let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     store.sweep(now, &Limits::default())?;
     let runs = store.runs()?;
     let claim_open = |owner: &str| {
@@ -639,6 +648,7 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
         peer_uid: peer_uid.unwrap_or_else(effective_uid),
         status_every,
         starting: Mutex::new(None),
+        job_starting: Mutex::new(None),
         inner: Mutex::new(Inner {
             store,
             outbox,
@@ -650,6 +660,9 @@ fn open_shared(parts: Parts) -> Result<Arc<Shared>> {
             unrecorded: HashMap::new(),
             waiters: 0,
             broken_seen,
+            operator: recovered_job,
+            job_thread: None,
+            job_control: None,
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -715,14 +728,21 @@ fn signal_stop_within(
     }
 }
 
-/// The run the scheduler is admitting or handing to the runner now, if any.
+/// The run the scheduler is admitting or handing to the runner now, or the operator job whose start
+/// is under way, if any.
 fn in_flight(shared: &Shared) -> Option<RunId> {
-    shared
+    let run = shared
         .starting
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .map(|start| start.id)
+        .map(|start| start.id);
+    run.or_else(|| {
+        *shared
+            .job_starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    })
 }
 
 /// Stops the scheduler and joins it: a scheduler that panicked is an error.
@@ -950,6 +970,9 @@ struct Shared {
     /// The run the scheduler is admitting or handing to the runner, and what its completion saw
     /// meanwhile.
     starting: Mutex<Option<Starting>>,
+    /// The operator job run whose start is under way: marked where its start checks the stop,
+    /// cleared once its program's start or its end is recorded.
+    job_starting: Mutex<Option<RunId>>,
     inner: Mutex<Inner>,
     /// Signalled on every submit and every run state change.
     changed: Condvar,
@@ -984,6 +1007,14 @@ struct Inner {
     waiters: usize,
     /// The broken notices files already reported to the audit log.
     broken_seen: HashSet<PathBuf>,
+    /// The operator job that waits to start, runs, or whose hold is kept past its end; while it is
+    /// set, every session's admission is held and no other job starts.
+    operator: Option<Active>,
+    /// The operator job run whose thread in this service still owns its end: until its end is
+    /// recorded and, for output a process of the job holds open, until that output's bound passes.
+    job_thread: Option<RunId>,
+    /// The one stop of the operator job run whose program this service runs, once spawned.
+    job_control: Option<(RunId, Arc<JobControl>)>,
 }
 
 /// An end its client hears though the store could not record it.
@@ -1108,9 +1139,10 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Marks the scheduler stopped, with why, and ends every queued run, since nothing will start
-    /// it. Only the first call counts and audits. Called under the service's lock, so no submit
-    /// checks the scheduler between the stop and the queue's end.
+    /// Marks the scheduler stopped, with why, and ends every queued run and an operator job that
+    /// waits to start, since nothing will start them. Only the first call counts and audits.
+    /// Called under the service's lock, so no submit checks the scheduler between the stop and the
+    /// queue's end.
     fn scheduler_stopped(&self, inner: &mut Inner, why: String) {
         {
             let mut stop = self
@@ -1140,6 +1172,9 @@ impl Shared {
                 _ => None,
             };
             self.cancel_queued(inner, id, &reason, held);
+        }
+        if let Some(id) = operator::pending_job(inner) {
+            self.cancel_pending(inner, id, &reason, "scheduler-stopped");
         }
         self.changed.notify_all();
     }
@@ -1583,9 +1618,13 @@ impl Shared {
         }))
     }
 
-    /// Whether the slots' hold keeps head `id` waiting. A hold check that panics stops the
-    /// scheduler, which holds the head too.
+    /// Whether an operator job or the slots' hold keeps head `id` waiting. A hold check that
+    /// panics stops the scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
+        if let Some(hold) = self.operator_hold(inner) {
+            self.set_hold(inner, id, hold);
+            return true;
+        }
         match self.slots_hold() {
             Ok(Some(hold)) => {
                 self.set_hold(inner, id, hold);
@@ -2425,10 +2464,14 @@ impl Shared {
             if now >= next_status {
                 next_status = now + self.status_every;
                 let queued = inner.queue.iter().position(|q| *q == id);
-                // A stopped scheduler ends every queued run, so a queued run has a live one.
+                // A stopped scheduler ends every queued run and a job that waits to start, so
+                // either has a live one.
                 let hold = match queued {
                     Some(0) => inner.hold.clone(),
                     Some(ahead) => Some(format!("queued behind {ahead} runs")),
+                    None if operator::pending_job(&inner) == Some(id) => {
+                        Some(operator_job::JOB_WAITS.to_string())
+                    }
                     None => None,
                 };
                 let line = Reply::Waiting {
@@ -2497,7 +2540,8 @@ impl Shared {
     /// those rows is only counted, with no id, holder, checkout, argv, slot or pid, so a session
     /// learns how busy the queue is and nothing of what others run.
     fn list(&self, principal: &Principal) -> Result<Reply> {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        let operator_hold = self.operator_hold(&mut inner).map(|hold| hold.reason);
         let now = unix_now();
         let runs = inner.store.runs()?;
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
@@ -2534,11 +2578,22 @@ impl Shared {
                 },
             )
             .collect();
-        let (queued, queued_others) = own_rows(
-            inner.queue.iter().filter_map(|id| by_id.get(id).copied()),
+        // An operator job that waits to start is queued too, though not in the queue.
+        let pending = operator::pending_job(&inner);
+        let (mut queued, queued_others) = own_rows(
+            inner
+                .queue
+                .iter()
+                .chain(pending.iter())
+                .filter_map(|id| by_id.get(id).copied()),
             principal,
             now,
         );
+        for row in &mut queued {
+            if Some(row.id) == pending {
+                row.reason = Some(operator_job::JOB_WAITS.to_string());
+            }
+        }
         // A run whose end went unrecorded and that keeps no claim holds no capacity, so it shows
         // with the finished runs, as the end its requester heard. Its store record has no end
         // time, so it sorts as ending now.
@@ -2574,9 +2629,11 @@ impl Shared {
         let hold = if scheduler.is_some() {
             scheduler.clone()
         } else if inner.queue.is_empty() {
-            self.slots_hold()
-                .map(|hold| hold.map(|hold| hold.reason))
-                .unwrap_or_else(Some)
+            operator_hold.or_else(|| {
+                self.slots_hold()
+                    .map(|hold| hold.map(|hold| hold.reason))
+                    .unwrap_or_else(Some)
+            })
         } else {
             inner.hold.clone()
         };
@@ -2774,6 +2831,10 @@ fn schedule(shared: &Arc<Shared>) {
         if !shared.scheduler_up.load(Ordering::SeqCst) {
             return;
         }
+        // Each tick, so a job's marker that goes lifts its hold with no run queued, and a job
+        // that waits to start starts once nothing it waits on remains.
+        shared.refresh_operator(&mut inner);
+        shared.start_pending_job(&mut inner);
         let (guard, admitted) = shared.admit_head(inner);
         inner = guard;
         if let Some((run, done)) = admitted {
@@ -3011,6 +3072,14 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
                 .submit(&credential, &request, conn)
                 .unwrap_or_else(|e| shared.error_reply("submit", &e))
         }
+        Op::SubmitJob {
+            credential,
+            holder,
+            job,
+            key,
+        } => shared
+            .submit_job(&credential, &holder, &job, &key, conn)
+            .unwrap_or_else(|e| shared.error_reply("submit-job", &e)),
         Op::Wait {
             credential,
             id,
@@ -3317,6 +3386,10 @@ mod stop_tests;
 // A queued run's grant asked about just before its start, over the admission tests' harness.
 #[cfg(test)]
 mod grant_tests;
+
+// Operator jobs started by name with real sh children, over the admission tests' harness.
+#[cfg(test)]
+mod operator_job_tests;
 
 #[cfg(test)]
 mod tests {
