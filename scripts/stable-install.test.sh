@@ -104,6 +104,8 @@ guard() {
 setup() {
   CASE="$(mktemp -d "$ROOT/case.XXXXXX")" || exit 99
   trap 'chmod -R u+w -- "$CASE" 2>/dev/null; rm -rf -- "$CASE"' EXIT
+  CLI="$CASE/hylla"
+  STATE="$CASE/.hylla-stable-install"
   BK="$CASE/backups"
   OUT="$CASE/out"
   mkdir "$BK" || exit 99
@@ -1812,7 +1814,8 @@ with socket.socket(socket.AF_UNIX) as server:
   local owner=$! contender=0
   for ((i=0;i<300;i++)); do test -f "$CASE/owner-ready" && break; command sleep 0.01; done
   want_here "$CASE/owner-ready"
-  (ask_app() { touch "$CASE/contender-asked"; exit 90; }; main "$new_app" "$new_cli" "$CASE/second.log" "$CASE/release.json") </dev/null || contender=$?
+  mkdir "$CASE/other-backups" || fail mkdir
+  (export HYLLA_STABLE_BACKUPS_DIR="$CASE/other-backups"; ask_app() { touch "$CASE/contender-asked"; exit 90; }; main "$new_app" "$new_cli" "$CASE/second.log" "$CASE/release.json") </dev/null || contender=$?
   printf 'go\n' > "$CASE/owner-go"; wait "$owner" || fail 'paired install'
   want_rc "$contender" 7; want_gone "$CASE/contender-asked"
   wait "$peer" || fail 'fixture request failed'
@@ -1847,11 +1850,11 @@ with socket.socket(socket.AF_UNIX) as server:
   (ask_app() { rm -- "$CASE/running"; }; open() { return 1; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || rc=$?
   want_rc "$rc" 8
   rc=0
-  want_here "$BK/.install-reopen"
+  want_here "$STATE/.install-reopen"
   (app_state() { return 2; }; main --recover) </dev/null || rc=$?
   want_rc "$rc" 8
-  (main --recover) || fail 'reopen-only recovery without release inputs'
-  want_gone "$BK/.install-reopen"; want_here "$CASE/running"
+  (export HYLLA_STABLE_BACKUPS_DIR="$CASE/other-backups"; main --recover) || fail 'reopen-only recovery from alternate backup root'
+  want_gone "$STATE/.install-reopen"; want_here "$CASE/running"
 )
 
 # Materialize each possible interruption between renames, including the receipt publication.
@@ -1862,11 +1865,12 @@ t_recover_every_publication_boundary() (
   for step in 0 1 2 3 4 5 6; do
     local root="$CASE/crash-$step"; mkdir -p "$root/app" "$root/cli" "$root/backup" || fail mkdir
     APP="$root/app/Hylla.app"; CLI="$root/cli/hylla"; BACKUPS_REAL="$root/backup"; INSTALL_ID=$ID1
+    STATE="${CLI%/*}/.hylla-stable-install"; mkdir -m 700 "$STATE" || fail state
     transaction_paths; mkdir "$TX_APP" "$TX_CLI" "$TX_RECORD" || fail staging
     printf '%s both 1 %s %s %s\n' "$INSTALL_ID" "$(stage_id "$TX_APP")" "$(stage_id "$TX_CLI")" "$(stage_id "$TX_RECORD")" > "$JOURNAL"
     i=0
     for n in app cli receipt; do
-      case $n in app) live=$APP; dir=$TX_APP;; cli) live=$CLI; dir=$TX_CLI;; receipt) live=$BACKUPS_REAL/installed-release.json; dir=$TX_RECORD;; esac
+      case $n in app) live=$APP; dir=$TX_APP;; cli) live=$CLI; dir=$TX_CLI;; receipt) live=$STATE/installed-release.json; dir=$TX_RECORD;; esac
       printf 'old-%s' "$n" > "$live"; printf 'new-%s' "$n" > "$dir/new"
       i=$((i+1)); if (( step >= i )); then mv "$live" "$dir/old" || fail move; fi
       i=$((i+1)); if (( step >= i )); then mv "$dir/new" "$live" || fail publish; fi
@@ -1886,8 +1890,9 @@ t_recover_every_publication_boundary() (
       printf 'end\n' > "$root/release"; wait "$owner" || fail owner
       want_rc "$rc" 7; want_here "$JOURNAL"; want_gone "$APP"
     fi
-    (main --recover) || fail "public recovery at boundary $step"
-    test "$(<"$APP")" = old-app && test "$(<"$CLI")" = old-cli && test "$(<"$BACKUPS_REAL/installed-release.json")" = old-receipt || fail "mixed state at $step"
+    mkdir "$root/other-backups" || fail mkdir
+    (export HYLLA_STABLE_BACKUPS_DIR="$root/other-backups"; main --recover) || fail "alternate-root public recovery at boundary $step"
+    test "$(<"$APP")" = old-app && test "$(<"$CLI")" = old-cli && test "$(<"$STATE/installed-release.json")" = old-receipt || fail "mixed state at $step"
     want_gone "$JOURNAL"
   done
 )
@@ -1928,16 +1933,16 @@ t_mixed_revision_policy() (
 
 t_reopen_cleans_only_recorded_stages() (
   setup
-  APP="$CASE/Hylla.app"; CLI="$CASE/hylla"; INSTALL_ID=$ID1; transaction_paths
+  APP="$CASE/Hylla.app"; CLI="$CASE/hylla"; INSTALL_ID=$ID1; mkdir -m 700 "$STATE" || fail state; transaction_paths
   mkdir "$TX_APP" "$TX_CLI" "$TX_RECORD" || fail staging
-  printf '%s both 1 %s %s %s\n' "$ID1" "$(stage_id "$TX_APP")" "$(stage_id "$TX_CLI")" "$(stage_id "$TX_RECORD")" > "$BK/.install-reopen"
+  printf '%s both 1 %s %s %s\n' "$ID1" "$(stage_id "$TX_APP")" "$(stage_id "$TX_CLI")" "$(stage_id "$TX_RECORD")" > "$STATE/.install-reopen"
   app_state() { return 0; }
   mv "$TX_APP" "$CASE/original" && mkdir "$TX_APP" && touch "$TX_APP/unrelated" || fail replacement
   local rc=0; (main --recover) || rc=$?; want_rc "$rc" 6
-  want_here "$TX_APP/unrelated"; want_here "$BK/.install-reopen"; want_here "$TX_CLI"
+  want_here "$TX_APP/unrelated"; want_here "$STATE/.install-reopen"; want_here "$TX_CLI"
   mv "$TX_APP" "$CASE/foreign" && mv "$CASE/original" "$TX_APP" || fail restore
   (main --recover) || fail recovery
-  want_gone "$TX_APP"; want_gone "$TX_CLI"; want_gone "$TX_RECORD"; want_gone "$BK/.install-reopen"; want_here "$CASE/foreign/unrelated"
+  want_gone "$TX_APP"; want_gone "$TX_CLI"; want_gone "$TX_RECORD"; want_gone "$STATE/.install-reopen"; want_here "$CASE/foreign/unrelated"
 )
 
 FAILS=0

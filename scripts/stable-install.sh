@@ -224,11 +224,15 @@ backups_dir_resolve() {
 # One install or clean-up at a time. The trap removes only a lock this run made.
 lock_take() {
   LOCK_PATH="$BACKUPS_REAL/$LOCK_NAME"
-  # Never take over a legacy directory lock. New participants lock the already
-  # existing backup directory inode. The kernel releases ownership on last close.
+  # Both live paths belong to the same installation. Its state directory lives
+  # beside the CLI, not in a selectable backup destination. Never remove it.
+  STATE="${CLI%/*}/.hylla-stable-install"
+  if ! mkdir -m 700 -- "$STATE" 2>/dev/null; then
+    test -d "$STATE" && ! test -L "$STATE" && test -O "$STATE" && test "$(stat -f %Lp -- "$STATE")" = 700 || { WHY='untrusted installation state directory'; return 1; }
+  fi
   if present "$LOCK_PATH"; then lock_held_why; return 1; fi
-  exec 9< "$BACKUPS_REAL" || { WHY='cannot open backup directory'; return 1; }
-  if ! /usr/bin/perl -MFcntl=:flock -e 'open my $d,"<&=9" or exit 1; my @fd=stat($d); my @p=lstat($ARGV[0]); -d _ && @fd && $fd[0]==$p[0] && $fd[1]==$p[1] && flock($d,LOCK_EX|LOCK_NB) or exit 1' "$BACKUPS_REAL"; then
+  exec 9< "$STATE" || { WHY='cannot open installation state directory'; return 1; }
+  if ! /usr/bin/perl -MFcntl=:flock -e 'open my $d,"<&=9" or exit 1; my @fd=stat($d); my @p=lstat($ARGV[0]); -d _ && @fd && $fd[0]==$p[0] && $fd[1]==$p[1] && flock($d,LOCK_EX|LOCK_NB) or exit 1' "$STATE"; then
     exec 9<&-; WHY='backup directory is locked or its ownership cannot be verified'; return 1
   fi
   if present "$LOCK_PATH"; then exec 9<&-; lock_held_why; return 1; fi
@@ -1017,8 +1021,8 @@ compatible_sources() {
 transaction_paths() {
   TX_APP="${APP%/*}/.hylla-update-$INSTALL_ID"
   TX_CLI="${CLI%/*}/.hylla-cli-update-$INSTALL_ID"
-  TX_RECORD="$BACKUPS_REAL/.hylla-update-$INSTALL_ID"
-  JOURNAL="$BACKUPS_REAL/.install-pending"
+  TX_RECORD="$STATE/.hylla-update-$INSTALL_ID"
+  JOURNAL="$STATE/.install-pending"
 }
 
 restore_component() {
@@ -1046,11 +1050,11 @@ recover_transaction() {
     restore_component "$TX_APP" "$APP" || return 1
   fi
   if test "$mode" != app; then restore_component "$TX_CLI" "$CLI" || return 1; fi
-  restore_component "$TX_RECORD" "$BACKUPS_REAL/installed-release.json" || return 1
-  if test "$had" = 0 && ! present "$TX_RECORD/new" && present "$BACKUPS_REAL/installed-release.json"; then
-    mv -- "$BACKUPS_REAL/installed-release.json" "$TX_RECORD/rejected" || return 1
+  restore_component "$TX_RECORD" "$STATE/installed-release.json" || return 1
+  if test "$had" = 0 && ! present "$TX_RECORD/new" && present "$STATE/installed-release.json"; then
+    mv -- "$STATE/installed-release.json" "$TX_RECORD/rejected" || return 1
   fi
-  mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen"
+  mv -- "$JOURNAL" "$STATE/.install-reopen"
 }
 
 stage_id() { test -d "$1" && ! test -L "$1" && stat -f '%d:%i' -- "$1"; }
@@ -1077,7 +1081,7 @@ publish_component() {
 }
 
 finish_reopen() {
-  local pending="$BACKUPS_REAL/.install-reopen" record id mode had state
+  local pending="$STATE/.install-reopen" record id mode had state
   test -f "$pending" && ! test -L "$pending" || return 6
   local ids
   record=$(<"$pending"); read -r id mode had ids <<< "$record"
@@ -1094,11 +1098,11 @@ finish_reopen() {
 recover_entry() {
   backups_dir_resolve install || return 2
   lock_take || { printf '%s\n' "$WHY" >&2; return 7; }
-  JOURNAL="$BACKUPS_REAL/.install-pending"
+  JOURNAL="$STATE/.install-pending"
   if present "$JOURNAL"; then
-    ! present "$BACKUPS_REAL/.install-reopen" && recover_transaction || return 6
+    ! present "$STATE/.install-reopen" && recover_transaction || return 6
   fi
-  if present "$BACKUPS_REAL/.install-reopen"; then finish_reopen; return $?; fi
+  if present "$STATE/.install-reopen"; then finish_reopen; return $?; fi
   return 0
 }
 
@@ -1124,8 +1128,10 @@ install_main() {
     echo "$WHY" >&2
     exit 7
   fi
-  JOURNAL="$BACKUPS_REAL/.install-pending"
-  if present "$JOURNAL" || present "$BACKUPS_REAL/.install-reopen"; then
+  local backup_id
+  backup_id=$(stage_id "$BACKUPS_REAL") || exit 2
+  JOURNAL="$STATE/.install-pending"
+  if present "$JOURNAL" || present "$STATE/.install-reopen"; then
     say 'Unfinished install: use --recover (no release inputs needed)'; exit 6
   fi
   INSTALL_ID="$(uuidgen 2>/dev/null)"
@@ -1136,7 +1142,7 @@ install_main() {
   for n in $DBS; do
     test -f "$DATA/$n" || { say "ABORT: database missing: $n; nothing done"; exit 2; }
   done
-  installed="$BACKUPS_REAL/installed-release.json"
+  installed="$STATE/installed-release.json"
   old_cli_src=$src; old_mac_src=$src
   if present "$installed"; then
     test -f "$installed" && ! test -L "$installed" || exit 2
@@ -1181,14 +1187,14 @@ install_main() {
   fi
   reopen() { if test "$plan" != cli; then open -g "$APP"; fi; }
 
-  # The wait can last hours: the backups folder is checked again before anything is made in it.
+  # Refuse a replaced backup destination after the quit wait; it does not own the lock.
   if ! backups_dir_resolve install; then
     say "ABORT: $WHY; old app reopened, nothing changed"
     reopen
     exit 2
   fi
-  # A renamed backup root would no longer be protected by our descriptor.
-  /usr/bin/perl -e 'open my $d,"<&=9" or exit 1; my @a=stat($d); my @b=lstat($ARGV[0]); exit !(@a && @b && $a[0]==$b[0] && $a[1]==$b[1])' "$BACKUPS_REAL" || { reopen || exit 8; exit 7; }
+  test "$(stage_id "$BACKUPS_REAL")" = "$backup_id" || { reopen || exit 8; exit 7; }
+  /usr/bin/perl -e 'open my $d,"<&=9" or exit 1; my @a=stat($d); my @b=lstat($ARGV[0]); exit !(@a && @b && $a[0]==$b[0] && $a[1]==$b[1])' "$STATE" || { reopen || exit 8; exit 7; }
   # Recheck inputs after the quit wait.
   if present "$installed"; then
     test -f "$installed" && ! test -L "$installed" && test "$(<"$installed")" = "$old_receipt" || { reopen || exit 8; exit 2; }
@@ -1297,7 +1303,7 @@ install_main() {
   if { test "$plan" = cli || publish_component "$TX_APP" "$APP"; } &&
      { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
      verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
-     publish_complete "$PREV" "$INSTALL_ID" && mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen"; then
+     publish_complete "$PREV" "$INSTALL_ID" && mv -- "$JOURNAL" "$STATE/.install-reopen"; then
     swap_ok=1
   else
     say 'Publication incomplete; restoring the prior release'
