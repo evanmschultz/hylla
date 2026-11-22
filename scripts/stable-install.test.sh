@@ -1866,6 +1866,40 @@ t_recover_every_publication_boundary() (
   done
 )
 
+t_receipts_require_unambiguous_typed_fields() (
+  setup
+  local f="$CASE/receipt" h rev mode src rest bad
+  h=$(printf '%064d' 0); rev=$(printf '%040d' 0)
+  for mode in incoming installed; do
+    if test "$mode" = incoming; then src="\"source_commit\":\"$rev\""; else src="\"hylla_source_commit\":\"$rev\",\"mac_source_commit\":\"$rev\""; fi
+    rest="$src,\"hylla_sha256\":\"$h\",\"mac_program_sha256\":\"$h\",\"mac_bundle_sha256\":\"$h\""
+    printf '{"format":1,%s,"ios_build_number":"123"}' "$rest" > "$f"
+    receipt_parts "$f" "$mode" >/dev/null || fail "valid $mode"
+    for bad in '"format":"1"' '"format":1.0' '"format":true' '"format":1,"format":1' '"format":1,"unknown":1'; do
+      printf '{%s,%s,"ios_build_number":"123"}' "$bad" "$rest" > "$f"
+      if receipt_parts "$f" "$mode" >/dev/null 2>&1; then fail "accepted $mode: $bad"; fi
+    done
+    printf '{"format":1,%s,"ios_build_number":123}' "$rest" > "$f"
+    if receipt_parts "$f" "$mode" >/dev/null 2>&1; then fail 'numeric build number accepted'; fi
+  done
+)
+
+t_mixed_revision_policy() (
+  setup
+  local repo="$CASE/repo" a b c
+  mkdir -p "$repo/scripts" "$repo/docs"; git -C "$repo" init -q || fail init
+  # These commits exist only in the throwaway fixture, never in the worktree.
+  fixture_commit() { git -C "$repo" -c user.name=Fixture -c user.email=fixture@invalid -c commit.gpgsign=false commit -qm fixture; }
+  printf 'one' > "$repo/docs/note"; git -C "$repo" add docs && fixture_commit || fail baseline
+  a=$(git -C "$repo" rev-parse HEAD); printf 'two' > "$repo/docs/note"; git -C "$repo" add docs && fixture_commit || fail docs
+  b=$(git -C "$repo" rev-parse HEAD); mkdir -p "$repo/crates/storage"; printf 'two' > "$repo/crates/storage/migration.sql"
+  git -C "$repo" add crates && fixture_commit || fail migration; c=$(git -C "$repo" rev-parse HEAD)
+  INSTALL_SCRIPTS="$repo/scripts"
+  compatible_sources "$a" "$b" || fail 'docs-only split refused'
+  if compatible_sources "$b" "$c"; then fail 'migration split accepted'; fi
+  if compatible_sources "$b" 0000000000000000000000000000000000000000; then fail 'unknown commit accepted'; fi
+)
+
 FAILS=0
 COUNT=0
 for t in $(declare -F | awk '{ print $3 }' | grep '^t_'); do

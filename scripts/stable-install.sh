@@ -82,12 +82,27 @@ INSTALL_SCRIPTS="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || e
 
 # Decode the caller's receipt as data, never as shell assignments. Print only validated words.
 receipt_parts() {
-  /usr/bin/perl -MJSON::PP -e '
-    local $/; my $j=decode_json(<>); ref($j) eq "HASH" && keys(%$j)==6 or die "invalid release receipt fields\n";
-    $j->{format} == 1 && $j->{source_commit} =~ /\A[0-9a-f]{40}\z/ && $j->{ios_build_number} =~ /\A[0-9]+\z/ or die "invalid release receipt header\n";
-    for (qw(hylla_sha256 mac_program_sha256 mac_bundle_sha256)) { defined $j->{$_} && $j->{$_} =~ /\A[0-9a-f]{64}\z/ or die "invalid release digest\n"; }
-    print join(" ", @$j{qw(source_commit ios_build_number hylla_sha256 mac_program_sha256 mac_bundle_sha256)}), "\n";
-  ' < "$1"
+  # This flat wire format uses literal ASCII keys and strings. Check tokens before
+  # decoding: generic object decoders collapse duplicate names and can coerce numbers.
+  /usr/bin/perl -e '
+    use strict; use warnings;
+    my $mode = shift; my $n=read(STDIN,my $s,4097); defined($n) && $n<=4096 or die "receipt too large\n";
+    my @src = $mode eq "installed" ? qw(hylla_source_commit mac_source_commit) : qw(source_commit);
+    my @hash = qw(hylla_sha256 mac_program_sha256 mac_bundle_sha256);
+    my %type=(format=>qr/1/,ios_build_number=>qr/"[0-9]+"/, (map { $_=>qr/"[0-9a-f]{40}"/ } @src), (map { $_=>qr/"[0-9a-f]{64}"/ } @hash));
+    my %v; my $ws=qr/[ \t\r\n]*/;
+    $s =~ /\A$ws\{$ws/gc or die "invalid receipt object\n";
+    while (1) {
+      $s =~ /\G"([a-z0-9_]+)"$ws:$ws/gc or die "invalid receipt key\n";
+      my $k=$1; exists $type{$k} && !exists $v{$k} or die "unknown or duplicate receipt key\n";
+      $s =~ /\G($type{$k})$ws/gc or die "invalid receipt value\n";
+      ($v{$k}=$1) =~ s/"//g;
+      last if $s =~ /\G\}$ws\z/gc;
+      $s =~ /\G,$ws/gc or die "invalid receipt delimiter\n";
+    }
+    keys(%v)==keys(%type) or die "missing receipt field\n";
+    print join(" ", @v{@src}, ($mode eq "installed" ? () : $v{ios_build_number}), @v{@hash}), "\n";
+  ' "${2:-incoming}" < "$1"
 }
 
 verify_incoming() {
@@ -1099,7 +1114,7 @@ install_main() {
   if present "$installed"; then
     test -f "$installed" && ! test -L "$installed" || exit 2
     old_receipt=$(<"$installed") || exit 2
-    prior=$(/usr/bin/perl -MJSON::PP -e 'local $/; my $j=decode_json(<>); for(qw(hylla_source_commit mac_source_commit)){ $j->{$_}=~/\A[0-9a-f]{40}\z/ or die "bad installed commit"; } for(qw(hylla_sha256 mac_program_sha256 mac_bundle_sha256)){ $j->{$_}=~/\A[0-9a-f]{64}\z/ or die "bad installed digest"; } $j->{format} == 1 or die "bad installed receipt version"; print join(" ", @$j{qw(hylla_source_commit mac_source_commit hylla_sha256 mac_program_sha256 mac_bundle_sha256)})' <<< "$old_receipt") || exit 2
+    prior=$(receipt_parts "$installed" installed) || exit 2
     local ch mh bh
     read -r old_cli_src old_mac_src ch mh bh <<< "$prior"
     verified=$(release_receipt "$src" "$CLI" "$APP" "$ios" | receipt_parts /dev/stdin) || exit 2
