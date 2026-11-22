@@ -4,12 +4,15 @@
 //! shows the requester none of that in its list, result, wait end and notices, keeps every run id,
 //! held claim, key record, notice id and delivery as stored, starts and replays nothing (a run the
 //! older service left queued is cancelled once, never run), and never hands out an acked notice.
+//! The older metas carry no grant: they read back with none, gain no grant field, and are shown
+//! only to their ungranted requester; the same session presenting a grant sees none of them.
 
 use serde_json::{Value, json};
 
 use super::admission_tests::{Harness, result_of, slot_path};
 use super::requester_text::DETAIL;
 use super::*;
+use crate::heavy_queue::identity::GrantRef;
 use crate::heavy_queue::outbox::NOTICES_DIR;
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::store::{OUTPUT_FILE, RESTARTED};
@@ -515,4 +518,54 @@ fn an_older_store_reopened_shows_its_requester_no_stored_path_or_argv_and_keeps_
             assert_eq!(&Older::on_disk(path), value, "{}", path.display());
         }
     }
+}
+
+#[test]
+fn an_older_run_with_no_grant_is_shown_to_its_ungranted_requester_and_to_no_granted_one() {
+    let mut h = Harness::unstarted(&["ada"]);
+    let older = Older::write(&h.config.state_dir, unix_now());
+    h.serve();
+    assert_runs_shown(&h);
+    older.assert_unchanged();
+    for run in ["r1", "r2", "r3"] {
+        let path = h.config.state_dir.join("runs").join(run).join("meta.json");
+        let meta = Older::on_disk(&path);
+        assert!(meta.get("grant").is_none(), "{meta}");
+    }
+
+    // The same session, presenting a grant, sees none of the older runs or their notices.
+    let grant = GrantRef {
+        assignment_id: "a-ada".into(),
+        assignee: "ada-requester".into(),
+        generation: 1,
+        job: "check".into(),
+        card: "card-ada-grant".into(),
+    };
+    let ungranted = h.creds["ada"].clone();
+    let granted = h.issue_granted("ada-requester", "ada", grant);
+    h.creds.insert("ada".into(), granted);
+    let view = h.list_as("ada");
+    let rows = [
+        &view.running,
+        &view.queued,
+        &view.lost,
+        &view.held,
+        &view.finished,
+    ];
+    assert!(rows.iter().all(|rows| rows.is_empty()), "{view:?}");
+    let no_such_run = Reply::Denied {
+        reason: NO_SUCH_RUN.into(),
+    };
+    for id in [R1, R2, R3] {
+        assert_eq!(result_of(&h, "ada", id), no_such_run);
+        assert_eq!(h.wait("ada", id), no_such_run);
+    }
+    assert!(notices_of(&h).is_empty());
+    assert!(claim(&h).is_empty());
+    older.assert_unchanged();
+
+    // Its ungranted requester still sees them as before, and nothing was claimed.
+    h.creds.insert("ada".into(), ungranted);
+    assert_runs_shown(&h);
+    assert_notices_shown(&h, &older);
 }

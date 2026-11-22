@@ -5,8 +5,10 @@
 //! detail (a dispatch denial, a start's doubt, why the scheduler stopped) keeps its detail only
 //! in a record that carries [`TEXTS`]: an older service stored paths there. Every other reason
 //! shows as a fixed text built from the run's state. An ended notice's body is built from the
-//! run's number, holder, state, exit code and that shown reason, never read from the notices file,
-//! and every notice names the session and card of its holder's current assignment.
+//! run's number, holder, state, exit code and that shown reason, never read from the notices file.
+//! A notice shown to a principal with a grant names the session and card stored with it, which are
+//! its run's submitting session and its grant's card; any other notice names the session and card
+//! of its holder's current assignment.
 
 use super::{
     ADMISSION_FAILED, CANCELLED, DISPATCH_REFUSED, DROPPED, END_UNRECORDED, LOST_START,
@@ -106,9 +108,9 @@ fn withheld(state: State) -> String {
 
 /// Gives each ended notice in `records`, which the outbox built with no end, the end of its run
 /// as `principal` may see it: its state, exit code and [`reason`]. Only a finished run of the
-/// principal's own holder and session whose store epoch gives the notice's own id counts, so a run
-/// number used again never lends its end to an older run's notice. A notice whose run is gone or
-/// cannot be read keeps the body it has.
+/// principal's own holder and session, submitted under a grant of the same authority, whose
+/// store epoch gives the notice's own id counts, so a run number used again never lends its end
+/// to an older run's notice. A notice whose run is gone or cannot be read keeps the body it has.
 pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Record]) {
     for record in records {
         let event = &mut record.event;
@@ -122,7 +124,8 @@ pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Rec
             continue;
         };
         let same = EventId::of(epoch, meta.id, EventKind::Ended) == event.id;
-        let ours = meta.holder == principal.holder && meta.owned_by(&principal.session_id);
+        let ours = meta.holder == principal.holder
+            && meta.owned_by(&principal.session_id, principal.grant.as_ref());
         if !(same && ours && meta.state.is_finished()) {
             continue;
         }
@@ -138,8 +141,13 @@ pub(super) fn tell_ends(store: &Store, principal: &Principal, records: &mut [Rec
 
 /// Gives each notice in `records` the session and card of `principal`'s holder's assignment in
 /// `config`, or empty ones when it has none, in place of what the notices file stored: an older
-/// service's file is not checked.
+/// service's file is not checked. A principal with a grant is handed only notices of runs
+/// submitted under a grant of the same authority, which this service addressed to the run's
+/// submitting session on the grant's card, so their stored address stands.
 pub(super) fn address(config: &Config, principal: &Principal, records: &mut [Record]) {
+    if principal.grant.is_some() {
+        return;
+    }
     let assignment = config.notices.get(&principal.holder);
     for record in records {
         let event = &mut record.event;

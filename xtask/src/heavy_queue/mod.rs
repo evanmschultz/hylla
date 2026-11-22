@@ -46,6 +46,10 @@
 // times and free space through macOS-only modules.
 #[cfg(target_os = "macos")]
 pub mod acceptance;
+// The production runner: each admitted run's own command, its process group watched through
+// kqueue and libproc, beside the macOS-only service.
+#[cfg(target_os = "macos")]
+pub mod command_runner;
 pub mod config;
 // Fixture proof only: `heavy serve-fixture`, one private service with no socket, one in-memory
 // requester and two runs of the fixture runner's fixed job, beside the macOS-only service.
@@ -54,6 +58,10 @@ pub mod demo;
 // The production facts reader implements the macOS-only service's trait.
 #[cfg(target_os = "macos")]
 pub mod facts;
+// The secret-file issuer reads the effective uid and makes owner-only files through the
+// macOS-only libc dependency.
+#[cfg(target_os = "macos")]
+pub mod file_issuer;
 // Fixture proof only: a runner of one reviewed job shape under Seatbelt, kqueue and libproc,
 // beside the macOS-only service.
 #[cfg(target_os = "macos")]
@@ -66,6 +74,10 @@ pub mod identity;
 // statvfs, the macOS-only dependency.
 #[cfg(target_os = "macos")]
 pub mod lock_slots;
+// Admission by measurement: a configured count of slots, the load and the memory pressure,
+// read through the macOS-only libc dependency.
+#[cfg(target_os = "macos")]
+pub mod measured_slots;
 // The outbox shares the store's owner-only, fsynced file writes.
 #[cfg(unix)]
 pub mod outbox;
@@ -79,6 +91,10 @@ pub mod request;
 // Each run's owned folders, made and removed with Unix file modes.
 #[cfg(unix)]
 pub mod run_home;
+// `heavy serve`: the parts joined into the service real sessions submit to, beside the
+// macOS-only service.
+#[cfg(target_os = "macos")]
+pub mod serve;
 // The peer check reads getpeereid, through the macOS-only libc dependency.
 #[cfg(target_os = "macos")]
 pub mod service;
@@ -86,5 +102,5 @@ pub mod service;
 #[cfg(unix)]
 pub mod store;
 
-pub use config::{Assignment, CONFIG_FILE, Config};
+pub use config::{Assignment, CONFIG_FILE, Config, RunEnv};
 pub use request::{Admitted, Denied, Facts, JobsCap, Request, check};

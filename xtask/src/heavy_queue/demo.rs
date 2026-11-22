@@ -102,7 +102,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::config::{Assignment, Config, check_path, check_tool_path, valid_sha256};
+use super::config::{
+    Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, RunEnv, check_path, check_tool_path,
+    valid_sha256,
+};
 use super::facts::GitFactsReader;
 use super::fixture_runner::{
     self, ChildLog, ChildReap, ChildStart, FixtureJob, FixtureRunner, Layout,
@@ -718,6 +721,9 @@ fn prepare(
         fixture_rustc_sha256: Some(config.fixture_rustc_sha256.clone()),
         fixture_cargo_sha256: Some(config.fixture_cargo_sha256.clone()),
         git_common_dir: None,
+        max_runs: DEFAULT_MAX_RUNS,
+        max_load_1m: DEFAULT_MAX_LOAD_1M,
+        run_env: RunEnv::Sealed,
     }
     .checked()
     .map_err(|e| format!("the service config serve-fixture made {e}"))?;

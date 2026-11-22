@@ -2,9 +2,11 @@
 //! durably, and their delivery through an [`Adapter`].
 //!
 //! Nothing here talks to the board or starts a process; the adapter is the transport. A notice's
-//! session and card come from the holder's [`Assignment`](super::config::Assignment) in the config,
-//! never from the request. The outbox knows nothing of slots or locks, so a notice that waits holds
-//! no build slot, and it needs no requester: a client that disconnects loses nothing.
+//! session and card never come from the request. A run submitted under a grant is noticed to its
+//! submitting session on the grant's card; any other run is noticed by the holder's
+//! [`Assignment`](super::config::Assignment) in the config. The outbox knows nothing of slots or
+//! locks, so a notice that waits holds no build slot, and it needs no requester: a client that
+//! disconnects loses nothing.
 //!
 //! Layout under the config's `state_dir`: `notices/<epoch>-r<N>.json`, one file per run and the
 //! store epoch it was submitted under, outside the run folders, so a run the store sweeps keeps the
@@ -35,6 +37,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::config::Config;
+use super::identity::{GrantRef, grants_match};
 use super::request::{ECHO_MAX, cut_to};
 use super::store::{
     Held, Meta, RunId, State, TEXTS, private_dir, read_json, remove_temps, sync_dir, write_atomic,
@@ -120,9 +123,11 @@ pub struct Event {
     pub run: RunId,
     pub kind: EventKind,
     pub holder: String,
-    /// From the holder's assignment.
+    /// The run's submitting session when it was submitted under a grant; otherwise from the
+    /// holder's assignment.
     pub session: String,
-    /// From the holder's assignment.
+    /// The grant's card when the run was submitted under one; otherwise from the holder's
+    /// assignment.
     pub card: String,
     pub body: String,
 }
@@ -193,6 +198,10 @@ struct RunNotices {
     holder: String,
     /// The session that submitted the run; only it may look at, claim or settle these notices.
     requester: String,
+    /// The grant the run was submitted under; only a principal whose grant has the same authority
+    /// may look at, claim or settle these notices. A file made before grants were kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<GrantRef>,
     /// The run's `submitted_at`, so a store whose run counter was reset cannot match these
     /// notices to a newer run of the same number.
     submitted_at: u64,
@@ -204,8 +213,10 @@ struct RunNotices {
 }
 
 impl RunNotices {
-    fn belongs_to(&self, holder: &str, session: &str) -> bool {
-        self.holder == holder && self.requester == session
+    fn belongs_to(&self, holder: &str, session: &str, grant: Option<&GrantRef>) -> bool {
+        self.holder == holder
+            && self.requester == session
+            && grants_match(self.grant.as_ref(), grant)
     }
 }
 
@@ -214,7 +225,8 @@ impl RunNotices {
 pub struct Reconciled {
     /// The notices it recorded, which the outbox lacked.
     pub added: Vec<EventId>,
-    /// Runs whose holder has no notice assignment in the config, so they get no notice.
+    /// Runs with no grant whose holder has no notice assignment in the config, so they get no
+    /// notice.
     pub unassigned: Vec<RunId>,
     /// Runs recorded with no submitting session or no store epoch, from before either was kept:
     /// no session could claim a notice of theirs, so they get none.
@@ -451,8 +463,9 @@ impl Outbox {
         Ok(())
     }
 
-    /// Records the `kind` notice of `meta`'s run, addressed by its holder's assignment in
-    /// `config`. A second call for the same run and kind changes nothing and returns the same id.
+    /// Records the `kind` notice of `meta`'s run, addressed to its submitting session on its
+    /// grant's card, or by its holder's assignment in `config` when it has no grant. A second call
+    /// for the same run and kind changes nothing and returns the same id.
     pub fn enqueue(
         &mut self,
         config: &Config,
@@ -466,9 +479,10 @@ impl Outbox {
     /// Records the notices every run in `runs` owes and the outbox lacks: a submitted notice for
     /// each, and an ended notice for each finished one. A crash between the store's write and the
     /// enqueue loses no notice, so the service calls this right after it opens the store. A run
-    /// with no submitting session or no epoch, and a run whose holder has no assignment, is
-    /// skipped and listed. A run whose notices cannot be recorded, such as one whose notices file
-    /// is broken, is listed with why, its file left as it is, and the other runs go on.
+    /// with no submitting session or no epoch, and a run with no grant whose holder has no
+    /// assignment, is skipped and listed. A run whose notices cannot be recorded, such as one
+    /// whose notices file is broken, is listed with why, its file left as it is, and the other
+    /// runs go on.
     pub fn reconcile(&mut self, config: &Config, runs: &[Meta], now: u64) -> Result<Reconciled> {
         let mut done = Reconciled::default();
         for meta in runs {
@@ -476,7 +490,7 @@ impl Outbox {
                 done.unbound.push(meta.id);
                 continue;
             }
-            if !config.notices.contains_key(&meta.holder) {
+            if meta.grant.is_none() && !config.notices.contains_key(&meta.holder) {
                 done.unassigned.push(meta.id);
                 continue;
             }
@@ -518,6 +532,7 @@ impl Outbox {
             run: meta.id,
             holder: meta.holder.clone(),
             requester: session.clone(),
+            grant: meta.grant.clone(),
             submitted_at: meta.submitted_at,
             events: Vec::new(),
             texts: TEXTS,
@@ -542,6 +557,9 @@ impl Outbox {
         if &notices.requester != session {
             bail!("the notices of {} belong to another session", meta.id);
         }
+        if !grants_match(notices.grant.as_ref(), meta.grant.as_ref()) {
+            bail!("the notices of {} belong to another grant", meta.id);
+        }
         // By kind: a run has one notice of each kind, whatever form its stored id takes.
         if let Some(held) = notices.events.iter().find(|r| r.event.kind == kind) {
             return Ok((held.event.id.clone(), false));
@@ -550,20 +568,26 @@ impl Outbox {
         if kind == EventKind::Ended && !meta.state.is_finished() {
             bail!("run {} has not ended; it is {}", meta.id, meta.state);
         }
-        let assignment = config.notices.get(&meta.holder).ok_or_else(|| {
-            anyhow!(
-                "holder {:?} has no notice assignment in the config",
-                meta.holder
-            )
-        })?;
+        let (to, card) = match &meta.grant {
+            Some(grant) => (session.clone(), grant.card.clone()),
+            None => {
+                let assignment = config.notices.get(&meta.holder).ok_or_else(|| {
+                    anyhow!(
+                        "holder {:?} has no notice assignment in the config",
+                        meta.holder
+                    )
+                })?;
+                (assignment.session.clone(), assignment.card.clone())
+            }
+        };
         notices.events.push(Record {
             event: Event {
                 id: id.clone(),
                 run: meta.id,
                 kind,
                 holder: meta.holder.clone(),
-                session: assignment.session.clone(),
-                card: assignment.card.clone(),
+                session: to,
+                card,
                 body: stored_body(meta, kind),
             },
             delivery: Delivery::Pending {
@@ -597,12 +621,19 @@ impl Outbox {
     }
 
     /// The notices still owed (pending, claimed or uncertain) of the holder's runs that `session`
-    /// submitted, oldest run first, as [`shown`] makes them. A look writes nothing; a claim past
-    /// [`CLAIM_TIMEOUT_SECS`] shows as the uncertain notice it is.
-    pub fn owed(&self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
+    /// submitted under `grant` (see [`grants_match`]), oldest run first, as [`shown`] makes them.
+    /// A look writes nothing; a claim past [`CLAIM_TIMEOUT_SECS`] shows as the uncertain notice it
+    /// is.
+    pub fn owed(
+        &self,
+        holder: &str,
+        session: &str,
+        grant: Option<&GrantRef>,
+        now: u64,
+    ) -> Result<Vec<Record>> {
         let mut out = Vec::new();
         for mut notices in self.all()? {
-            if !notices.belongs_to(holder, session) {
+            if !notices.belongs_to(holder, session, grant) {
                 continue;
             }
             settle_claims(&mut notices, CLAIM_TIMED_OUT, now, timed_out(now));
@@ -619,15 +650,22 @@ impl Outbox {
         Ok(out)
     }
 
-    /// Hands the pending notices of the holder's runs that `session` submitted, oldest run first,
-    /// to that session's client, which writes them to the board. Each is claimed, durably, before
-    /// it is handed out: the records returned show the claim, as [`shown`] makes them. A claimed
-    /// or uncertain notice is never handed out again, since its write may have landed; only the
-    /// client's report settles it. A file whose claim cannot be written hands out nothing and is listed as failing.
-    pub fn hand_out(&mut self, holder: &str, session: &str, now: u64) -> Result<Vec<Record>> {
+    /// Hands the pending notices of the holder's runs that `session` submitted under `grant`,
+    /// oldest run first, to that session's client, which writes them to the board. Each is
+    /// claimed, durably, before it is handed out: the records returned show the claim, as
+    /// [`shown`] makes them. A claimed or uncertain notice is never handed out again, since its
+    /// write may have landed; only the client's report settles it. A file whose claim cannot be
+    /// written hands out nothing and is listed as failing.
+    pub fn hand_out(
+        &mut self,
+        holder: &str,
+        session: &str,
+        grant: Option<&GrantRef>,
+        now: u64,
+    ) -> Result<Vec<Record>> {
         let mut out = Vec::new();
         for mut notices in self.all()? {
-            if !notices.belongs_to(holder, session) {
+            if !notices.belongs_to(holder, session, grant) {
                 continue;
             }
             let claims = settle_claims(&mut notices, CLAIM_TIMED_OUT, now, timed_out(now));
@@ -658,13 +696,15 @@ impl Outbox {
     /// needs the board entry's id: one with an empty id is refused, so a claimed notice becomes
     /// delivered only on a confirmed write. Refused too for a delivered notice reported with
     /// another item, and for a delivered notice reported uncertain. Another holder's or another
-    /// session's notice gets the same refusal as one that does not exist, so a refusal tells no one
-    /// what others hold. Returns the notice's delivery.
+    /// session's notice, or one of a run submitted under another grant, gets the same refusal as
+    /// one that does not exist, so a refusal tells no one what others hold. Returns the notice's
+    /// delivery.
     pub fn report(
         &mut self,
         event: &EventId,
         holder: &str,
         session: &str,
+        grant: Option<&GrantRef>,
         report: ClientReport,
         now: u64,
     ) -> Result<Delivery> {
@@ -678,7 +718,7 @@ impl Outbox {
             )));
         }
         for mut notices in self.all()? {
-            if !notices.belongs_to(holder, session) {
+            if !notices.belongs_to(holder, session, grant) {
                 continue;
             }
             let Some(i) = notices.events.iter().position(|r| &r.event.id == event) else {
@@ -737,6 +777,7 @@ impl Outbox {
         &mut self,
         holder: &str,
         session: &str,
+        grant: Option<&GrantRef>,
         handed: &[(EventId, u64)],
         reason: &str,
         now: u64,
@@ -744,7 +785,7 @@ impl Outbox {
         let mut settled = Vec::new();
         let mut failed = None;
         for mut notices in self.all()? {
-            if !notices.belongs_to(holder, session) {
+            if !notices.belongs_to(holder, session, grant) {
                 continue;
             }
             let mut changed = Vec::new();
@@ -1036,11 +1077,11 @@ fn stored_body(meta: &Meta, kind: EventKind) -> String {
 
 /// `record` as its requester is shown it. Its body is built from the run's number and the file's
 /// holder, never read from the file: an older service stored argv and paths there. The service
-/// adds the run's end to an ended notice's body, and the session and card of the holder's current
-/// assignment. A delivery reason is shown as stored only when it is one of the outbox's own fixed
-/// texts, or what the requester's own client reported in a file that carries [`TEXTS`]; any other,
-/// such as an adapter's error, is replaced with a fixed text. The event id, the delivery's kind and
-/// every count stay as stored.
+/// adds the run's end to an ended notice's body, and, for a run with no grant, the session and
+/// card of the holder's current assignment. A delivery reason is shown as stored only when it is
+/// one of the outbox's own fixed texts, or what the requester's own client reported in a file
+/// that carries [`TEXTS`]; any other, such as an adapter's error, is replaced with a fixed text.
+/// The event id, the delivery's kind and every count stay as stored.
 fn shown(mut record: Record, notices: &RunNotices) -> Record {
     let event = &mut record.event;
     event.body = body_of(event.run, event.kind, &notices.holder, None);
@@ -1242,6 +1283,7 @@ mod tests {
             holder: holder.into(),
             key: key.into(),
             session: format!("{holder}-requester"),
+            grant: None,
             request_hash: format!("hash-{key}"),
             checkout: format!("/repo/lanes/wt-{holder}").into(),
             argv: vec!["cargo".into(), "test".into()],
@@ -1351,6 +1393,152 @@ mod tests {
             .map(|w| (w.session.as_str(), w.card.as_str()))
             .collect();
         assert_eq!(to, [("ada-session", "lane-ada"), ("bo-session", "lane-bo")]);
+    }
+
+    /// Run `key` of ada's session, submitted under `grant`.
+    fn granted_run(store: &mut Store, key: &str, grant: &GrantRef) -> Meta {
+        let spec = RunSpec {
+            holder: "ada".into(),
+            key: key.into(),
+            session: "ada-requester".into(),
+            grant: Some(grant.clone()),
+            request_hash: format!("hash-{key}"),
+            checkout: "/repo/lanes/wt-ada".into(),
+            argv: vec!["cargo".into(), "test".into()],
+            env_keys: Vec::new(),
+        };
+        let Submitted::New(id) = store.submit(&spec, T0).unwrap() else {
+            panic!("expected a new run");
+        };
+        store.meta(id).unwrap().unwrap()
+    }
+
+    /// Where the notices of a run submitted under [`ada_grant`] go.
+    const GRANTED: (&str, &str) = ("ada-requester", "card-of-the-grant");
+
+    fn ada_grant(generation: u64) -> GrantRef {
+        GrantRef {
+            assignment_id: "a-ada".into(),
+            assignee: "ada-requester".into(),
+            generation,
+            job: "check".into(),
+            card: "card-of-the-grant".into(),
+        }
+    }
+
+    #[test]
+    fn a_granted_runs_notices_go_to_its_session_on_the_grants_card_and_only_to_that_grant() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = granted_run(&mut store, "k1", &ada_grant(1));
+        let id = submitted(&mut outbox, &meta);
+        let event = |outbox: &Outbox| {
+            let record = outbox
+                .record(meta.id, EventKind::Submitted)
+                .unwrap()
+                .unwrap();
+            record.event
+        };
+        let shown = event(&outbox);
+        assert_eq!((shown.session.as_str(), shown.card.as_str()), GRANTED);
+
+        // Only the same authority looks at, claims or settles them.
+        let grant = ada_grant(1);
+        let retired = ada_grant(2);
+        assert!(
+            outbox
+                .owed("ada", "ada-requester", Some(&retired), T0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            outbox
+                .owed("ada", "ada-requester", None, T0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            outbox
+                .hand_out("ada", "ada-requester", Some(&retired), T0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(delivery(&outbox, &meta), Delivery::Pending { .. }));
+        let handed = outbox
+            .hand_out("ada", "ada-requester", Some(&grant), T0)
+            .unwrap();
+        assert_eq!(handed.len(), 1, "{handed:?}");
+        let item = ClientReport::Delivered {
+            item_id: "entry-1".into(),
+        };
+        let err = outbox
+            .report(
+                &id,
+                "ada",
+                "ada-requester",
+                Some(&retired),
+                item.clone(),
+                T0,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("there is no notice {id} for this session")
+        );
+        outbox
+            .report(&id, "ada", "ada-requester", Some(&grant), item, T0)
+            .unwrap();
+
+        // A reconcile that finds the notices missing addresses them to the grant's card again.
+        let path = file_of(&outbox, &meta);
+        fs::remove_file(&path).unwrap();
+        let done = outbox
+            .reconcile(&config(), std::slice::from_ref(&meta), T0 + 1)
+            .unwrap();
+        assert_eq!(done.added, [id], "{done:?}");
+        let shown = event(&outbox);
+        assert_eq!((shown.session.as_str(), shown.card.as_str()), GRANTED);
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["grant"]["generation"], 1, "{stored}");
+    }
+
+    #[test]
+    fn a_granted_run_is_noticed_on_its_grants_card_when_its_holder_has_no_assignment() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = granted_run(&mut store, "k1", &ada_grant(1));
+        let mut config = config();
+        config.notices.remove("ada");
+        let done = outbox
+            .reconcile(&config, std::slice::from_ref(&meta), T0)
+            .unwrap();
+        let id = EventId::of(outbox.epoch(), meta.id, EventKind::Submitted);
+        assert_eq!(done.added, [id], "{done:?}");
+        assert!(done.unassigned.is_empty(), "{done:?}");
+        let record = outbox
+            .record(meta.id, EventKind::Submitted)
+            .unwrap()
+            .unwrap();
+        let event = &record.event;
+        assert_eq!((event.session.as_str(), event.card.as_str()), GRANTED);
+    }
+
+    #[test]
+    fn a_notices_file_kept_under_another_grant_is_refused_and_left_as_it_is() {
+        let (_dir, mut store, mut outbox) = fresh();
+        let meta = granted_run(&mut store, "k1", &ada_grant(1));
+        submitted(&mut outbox, &meta);
+        let path = file_of(&outbox, &meta);
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        stored["grant"]["generation"] = 2.into();
+        fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let err = outbox
+            .enqueue(&config(), &meta, EventKind::Submitted, T0)
+            .unwrap_err();
+        assert!(err.to_string().contains("belong to another grant"), "{err}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            serde_json::to_vec(&stored).unwrap()
+        );
     }
 
     #[test]
@@ -2073,17 +2261,29 @@ mod tests {
         assert_eq!(outbox.records().unwrap().len(), 1);
 
         assert_eq!(
-            outbox.owed("ada", "ada-requester", T0 + 1).unwrap().len(),
+            outbox
+                .owed("ada", "ada-requester", None, T0 + 1)
+                .unwrap()
+                .len(),
             1
         );
-        let handed = outbox.hand_out("ada", "ada-requester", T0 + 1).unwrap();
+        let handed = outbox
+            .hand_out("ada", "ada-requester", None, T0 + 1)
+            .unwrap();
         assert_eq!(handed.len(), 1);
         // Its client writes it and reports the entry; a claimed notice is never pumped.
         let entry = ClientReport::Delivered {
             item_id: "entry-1".into(),
         };
         outbox
-            .report(&handed[0].event.id, "ada", "ada-requester", entry, T0 + 2)
+            .report(
+                &handed[0].event.id,
+                "ada",
+                "ada-requester",
+                None,
+                entry,
+                T0 + 2,
+            )
             .unwrap();
 
         store
@@ -2149,8 +2349,13 @@ mod tests {
         let (_dir, mut store, mut outbox) = fresh();
         let meta = run(&mut store, "ada", "k1");
         let id = submitted(&mut outbox, &meta);
-        assert!(outbox.owed("ada", "intruder", T0).unwrap().is_empty());
-        assert!(outbox.hand_out("ada", "intruder", T0).unwrap().is_empty());
+        assert!(outbox.owed("ada", "intruder", None, T0).unwrap().is_empty());
+        assert!(
+            outbox
+                .hand_out("ada", "intruder", None, T0)
+                .unwrap()
+                .is_empty()
+        );
         let record = outbox
             .record(meta.id, EventKind::Submitted)
             .unwrap()
@@ -2161,30 +2366,33 @@ mod tests {
         };
         let refusal = |event: &EventId| format!("there is no notice {event} for this session");
         let err = outbox
-            .report(&id, "ada", "intruder", item(), T0)
+            .report(&id, "ada", "intruder", None, item(), T0)
             .unwrap_err();
         assert_eq!(err.to_string(), refusal(&id));
         // Another holder's notice and one that does not exist get the same refusal.
         let err = outbox
-            .report(&id, "bo", "ada-requester", item(), T0)
+            .report(&id, "bo", "ada-requester", None, item(), T0)
             .unwrap_err();
         assert_eq!(err.to_string(), refusal(&id));
         let made_up = EventId::of(outbox.epoch(), RunId(99), EventKind::Submitted);
         let err = outbox
-            .report(&made_up, "ada", "ada-requester", item(), T0)
+            .report(&made_up, "ada", "ada-requester", None, item(), T0)
             .unwrap_err();
         assert_eq!(err.to_string(), refusal(&made_up));
         assert!(matches!(delivery(&outbox, &meta), Delivery::Pending { .. }));
 
-        assert_eq!(outbox.owed("ada", "ada-requester", T0).unwrap().len(), 1);
+        assert_eq!(
+            outbox.owed("ada", "ada-requester", None, T0).unwrap().len(),
+            1
+        );
         // Its own session settles only a notice it was handed.
         let err = outbox
-            .report(&id, "ada", "ada-requester", item(), T0)
+            .report(&id, "ada", "ada-requester", None, item(), T0)
             .unwrap_err();
         assert_eq!(err.to_string(), refusal(&id));
         claim_one(&mut outbox, &meta, T0);
         let settled = outbox
-            .report(&id, "ada", "ada-requester", item(), T0)
+            .report(&id, "ada", "ada-requester", None, item(), T0)
             .unwrap();
         assert_eq!(
             settled,
@@ -2214,7 +2422,7 @@ mod tests {
         assert!(broken[0].error.contains("cannot read"), "{broken:?}");
         assert!(
             outbox
-                .owed("bo", "bo-requester", T0 + 1)
+                .owed("bo", "bo-requester", None, T0 + 1)
                 .unwrap()
                 .is_empty()
         );
@@ -2262,7 +2470,7 @@ mod tests {
         );
         assert!(
             outbox
-                .hand_out("bo", "bo-requester", T0)
+                .hand_out("bo", "bo-requester", None, T0)
                 .unwrap()
                 .is_empty()
         );
@@ -2299,7 +2507,7 @@ mod tests {
         let again_id = EventId::of(store.epoch(), again.id, EventKind::Submitted);
         assert_eq!(done.added, std::slice::from_ref(&again_id));
         let owed: Vec<EventId> = outbox
-            .owed("ada", "ada-requester", T0 + HOUR)
+            .owed("ada", "ada-requester", None, T0 + HOUR)
             .unwrap()
             .into_iter()
             .map(|r| r.event.id)
@@ -2334,7 +2542,9 @@ mod tests {
 
     /// The one notice of `meta`'s run, claimed once by its own session.
     fn claim_one(outbox: &mut Outbox, meta: &Meta, now: u64) -> Record {
-        let mut handed = outbox.hand_out(&meta.holder, "ada-requester", now).unwrap();
+        let mut handed = outbox
+            .hand_out(&meta.holder, "ada-requester", None, now)
+            .unwrap();
         assert_eq!(handed.len(), 1, "{handed:?}");
         handed.remove(0)
     }
@@ -2348,7 +2558,7 @@ mod tests {
         assert_eq!(claimed.delivery, Delivery::Claimed { at: T0 });
         assert!(claimed.maybe_sent);
         assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 });
-        let owed = outbox.owed("ada", "ada-requester", T0 + 1).unwrap();
+        let owed = outbox.owed("ada", "ada-requester", None, T0 + 1).unwrap();
         assert_eq!(owed.len(), 1);
         assert_eq!(owed[0].delivery, Delivery::Claimed { at: T0 });
 
@@ -2356,7 +2566,7 @@ mod tests {
         for later in [T0, T0 + 1, T0 + CLAIM_TIMEOUT_SECS - 1] {
             assert!(
                 outbox
-                    .hand_out("ada", "ada-requester", later)
+                    .hand_out("ada", "ada-requester", None, later)
                     .unwrap()
                     .is_empty()
             );
@@ -2384,7 +2594,7 @@ mod tests {
                 item_id: empty.into(),
             };
             let err = outbox
-                .report(&id, "ada", "ada-requester", report, T0 + 1)
+                .report(&id, "ada", "ada-requester", None, report, T0 + 1)
                 .unwrap_err();
             assert!(
                 err.to_string().contains("needs the board entry's id"),
@@ -2396,7 +2606,7 @@ mod tests {
             item_id: "entry-1".into(),
         };
         let settled = outbox
-            .report(&id, "ada", "ada-requester", report, T0 + 1)
+            .report(&id, "ada", "ada-requester", None, report, T0 + 1)
             .unwrap();
         let delivered = Delivery::Delivered {
             item_id: "entry-1".into(),
@@ -2405,7 +2615,7 @@ mod tests {
         assert_eq!(delivery(&outbox, &meta), delivered);
         assert!(
             outbox
-                .owed("ada", "ada-requester", T0 + 1)
+                .owed("ada", "ada-requester", None, T0 + 1)
                 .unwrap()
                 .is_empty()
         );
@@ -2421,7 +2631,7 @@ mod tests {
             item_id: "entry-1".into(),
         };
         outbox
-            .report(&delivered_id, "ada", "ada-requester", report, T0 + 1)
+            .report(&delivered_id, "ada", "ada-requester", None, report, T0 + 1)
             .unwrap();
         let meta = run(&mut store, "ada", "k2");
         let id = submitted(&mut outbox, &meta);
@@ -2431,14 +2641,28 @@ mod tests {
         // A claim time that does not match changes nothing, and nor does a delivered notice.
         let stale = [(id.clone(), T0 + 1), (delivered_id.clone(), T0)];
         let changed = outbox
-            .claim_unsent("ada", "ada-requester", &stale, "the reply failed", T0 + 3)
+            .claim_unsent(
+                "ada",
+                "ada-requester",
+                None,
+                &stale,
+                "the reply failed",
+                T0 + 3,
+            )
             .unwrap();
         assert!(changed.is_empty(), "{changed:?}");
         assert_eq!(delivery(&outbox, &meta), Delivery::Claimed { at: T0 + 2 });
 
         let both = [(id.clone(), T0 + 2), (delivered_id.clone(), T0)];
         let changed = outbox
-            .claim_unsent("ada", "ada-requester", &both, "the reply failed", T0 + 3)
+            .claim_unsent(
+                "ada",
+                "ada-requester",
+                None,
+                &both,
+                "the reply failed",
+                T0 + 3,
+            )
             .unwrap();
         assert_eq!(changed, vec![id]);
         assert_eq!(
@@ -2456,13 +2680,13 @@ mod tests {
         // Another session's request changes nothing, and nothing is handed out or sent again.
         assert!(
             outbox
-                .claim_unsent("ada", "bo-requester", &both, "x", T0 + 4)
+                .claim_unsent("ada", "bo-requester", None, &both, "x", T0 + 4)
                 .unwrap()
                 .is_empty()
         );
         assert!(
             outbox
-                .hand_out("ada", "ada-requester", T0 + 4)
+                .hand_out("ada", "ada-requester", None, T0 + 4)
                 .unwrap()
                 .is_empty()
         );
@@ -2486,7 +2710,7 @@ mod tests {
             reason: "the board's reply was lost".into(),
         };
         let settled = outbox
-            .report(&id, "ada", "ada-requester", lost, T0 + 1)
+            .report(&id, "ada", "ada-requester", None, lost, T0 + 1)
             .unwrap();
         let uncertain = Delivery::Uncertain {
             reason: "the board's reply was lost".into(),
@@ -2494,11 +2718,13 @@ mod tests {
         assert_eq!(settled, uncertain);
         assert!(
             outbox
-                .hand_out("ada", "ada-requester", T0 + HOUR)
+                .hand_out("ada", "ada-requester", None, T0 + HOUR)
                 .unwrap()
                 .is_empty()
         );
-        let owed = outbox.owed("ada", "ada-requester", T0 + HOUR).unwrap();
+        let owed = outbox
+            .owed("ada", "ada-requester", None, T0 + HOUR)
+            .unwrap();
         assert_eq!(owed.len(), 1);
         assert_eq!(owed[0].delivery, uncertain);
         let mut blind = FixtureAdapter::new(false, []);
@@ -2531,7 +2757,7 @@ mod tests {
         assert_eq!(record.sends, 1);
         assert!(
             outbox
-                .hand_out("ada", "ada-requester", T0 + 6)
+                .hand_out("ada", "ada-requester", None, T0 + 6)
                 .unwrap()
                 .is_empty()
         );
@@ -2544,10 +2770,10 @@ mod tests {
         submitted(&mut outbox, &meta);
         claim_one(&mut outbox, &meta, T0);
         let due = T0 + CLAIM_TIMEOUT_SECS;
-        let before = outbox.owed("ada", "ada-requester", due - 1).unwrap();
+        let before = outbox.owed("ada", "ada-requester", None, due - 1).unwrap();
         assert_eq!(before[0].delivery, Delivery::Claimed { at: T0 });
         // A look shows it uncertain and writes nothing.
-        let shown = outbox.owed("ada", "ada-requester", due).unwrap();
+        let shown = outbox.owed("ada", "ada-requester", None, due).unwrap();
         let Delivery::Uncertain { reason } = &shown[0].delivery else {
             panic!("a claim past its timeout shows {shown:?}");
         };
@@ -2556,7 +2782,7 @@ mod tests {
         // A claim records it uncertain and hands out nothing.
         assert!(
             outbox
-                .hand_out("ada", "ada-requester", due)
+                .hand_out("ada", "ada-requester", None, due)
                 .unwrap()
                 .is_empty()
         );
@@ -2580,7 +2806,7 @@ mod tests {
         };
         for report in [delivered(), lost()] {
             let err = outbox
-                .report(&id, "ada", "ada-requester", report, T0)
+                .report(&id, "ada", "ada-requester", None, report, T0)
                 .unwrap_err();
             assert_eq!(err.to_string(), refusal);
         }
@@ -2595,7 +2821,7 @@ mod tests {
             .pump(&mut FixtureAdapter::new(false, [refuse]), &backoff(), T0)
             .unwrap();
         let err = outbox
-            .report(&id, "ada", "ada-requester", delivered(), T0 + 1)
+            .report(&id, "ada", "ada-requester", None, delivered(), T0 + 1)
             .unwrap_err();
         assert_eq!(err.to_string(), refusal);
         assert!(matches!(delivery(&outbox, &meta), Delivery::Failed { .. }));
@@ -2612,7 +2838,7 @@ mod tests {
             reason: "the board's reply was lost".into(),
         };
         outbox
-            .report(&id, "ada", "ada-requester", lost, T0 + 1)
+            .report(&id, "ada", "ada-requester", None, lost, T0 + 1)
             .unwrap();
         let mut adapter = FixtureAdapter::new(true, []);
         for later in [T0 + HOUR, T0 + 100 * HOUR] {
@@ -2663,7 +2889,7 @@ mod tests {
             item_id: "entry-1".into(),
         };
         outbox
-            .report(&id, "ada", "ada-requester", found, after + 2)
+            .report(&id, "ada", "ada-requester", None, found, after + 2)
             .unwrap();
         assert!(matches!(
             delivery(&outbox, &ada),

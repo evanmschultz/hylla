@@ -1,0 +1,235 @@
+//! `heavy serve`: the service real sessions submit to, started by the operator in a terminal.
+//!
+//! It joins the parts: the config in the main checkout's [`CONFIG_FILE`], the facts reader for
+//! that checkout, admission by measurement ([`MeasuredSlots`]), the runner of each run's own
+//! command ([`CommandRunner`]), and one secret file per configured holder ([`FileIssuer`]).
+//!
+//! What it does not prove, which its start line says each time it starts:
+//! - A holder is bound by the operator's config alone. No board row is read, so a session that
+//!   lost its assignment keeps its holder until the operator changes the config and restarts.
+//! - A secret file names its holder to any process of this user that reads it. Nothing checks
+//!   which process tree presents it.
+//! - Under `run_env = "operator"` a run uses the operator's own home, Cargo home and network.
+//! - A process of this user can replace the socket, write a bound worktree, or run a build with
+//!   no queue at all. The service keeps honest sessions in order and defends against none of that.
+//!
+//! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
+//! redirected input.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use super::command_runner::CommandRunner;
+use super::config::{CONFIG_FILE, Config, RunEnv};
+use super::facts::GitFactsReader;
+use super::file_issuer::FileIssuer;
+use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
+use super::measured_slots::{Limits, MeasuredSlots};
+use super::protocol::{self, exit};
+use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
+use super::store::RunId;
+
+/// The exit code for a config the service refuses.
+pub const CONFIG_REFUSED: i32 = 64;
+
+/// Runs only the configured cargo program. Other allowed programs start children outside their
+/// process group (a browser, a web server), which the runner's end-of-work proof does not see,
+/// so their slot would be freed while they run.
+struct CargoOnly {
+    cargo: PathBuf,
+    inner: CommandRunner,
+}
+
+impl Runner for CargoOnly {
+    fn start(&self, run: StartRun, done: Completion) -> Result<(), StartError> {
+        if run.admitted.program != self.cargo {
+            return Err(StartError::SpawnNotAttempted(format!(
+                "only {} runs through this service; {} does not yet",
+                self.cargo.display(),
+                run.admitted.program.display()
+            )));
+        }
+        self.inner.start(run, done)
+    }
+
+    fn cancel(&self, id: RunId) -> Result<(), String> {
+        self.inner.cancel(id)
+    }
+}
+
+/// The holder binding of a service whose operator's config is the only assignment: a grant the
+/// file issuer made from that config holds for as long as the service runs, since the config is
+/// read once.
+// MARK(refactor-run-queue-assignment-check-moves-behind-core-daemon-his-2a-2026-11-21): no board
+// row is read; the check moves to the board when a read-only read of it exists.
+struct ConfigBinding;
+
+impl GrantCheck for ConfigBinding {
+    fn holds(&self, _session_id: &str, _grant: &GrantRef) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+/// The file issuer, made only once the service holds its state folder, so a second `serve` that
+/// fails to start never removes a live service's secret files. Until then every credential is
+/// refused.
+#[derive(Default)]
+struct Deferred(OnceLock<FileIssuer>);
+
+impl Issuer for Deferred {
+    fn verify(&self, credential: &Credential) -> Result<Principal, Refused> {
+        match self.0.get() {
+            Some(issuer) => issuer.verify(credential),
+            None => Err(Refused("the service is still starting".into())),
+        }
+    }
+}
+
+/// The lines the service prints when it starts: what it admits by, and what it does not prove.
+fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "heavy: serving on {}",
+            config.state_dir.join(service::SOCKET_FILE).display()
+        ),
+        format!(
+            "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
+             load is under {}, memory pressure is not critical, {} has {} GiB free and {} is \
+             absent",
+            config.max_runs,
+            config.max_load_1m,
+            config.disk.display(),
+            config.floor_gib,
+            config.gate_marker.display()
+        ),
+        "heavy: LIMIT: holders are bound by this config alone; no board row is read".into(),
+        "heavy: LIMIT: a secret file names its holder to any process of this user; no process \
+         tree is checked"
+            .into(),
+        "heavy: LIMIT: a process of this user can replace the socket or build with no queue; \
+         this keeps honest sessions in order"
+            .into(),
+    ];
+    lines.push(match config.run_env {
+        RunEnv::Sealed => "heavy: runs are sealed: no repository job qualifies yet".into(),
+        RunEnv::Operator => "heavy: LIMIT: runs are NOT sealed (run_env = \"operator\"): each \
+                             uses the operator's home, Cargo home and network"
+            .into(),
+    });
+    for holder in config.holders.keys() {
+        if let Some(path) = issuer.credential_path(holder) {
+            lines.push(format!(
+                "heavy: holder {holder}: HEAVY_CREDENTIAL_FILE={}",
+                path.display()
+            ));
+        }
+    }
+    lines
+}
+
+/// Serves from the main checkout at `main` until the operator's console ends. Returns the exit
+/// code: 0 after a stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else.
+pub fn serve(main: &Path) -> i32 {
+    let path = main.join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("heavy: serve: cannot read {}: {e}", path.display());
+            return CONFIG_REFUSED;
+        }
+    };
+    let config = match Config::parse(&text) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("heavy: serve: {} {e}", path.display());
+            return CONFIG_REFUSED;
+        }
+    };
+    let limits = match Limits::new(config.max_runs, f64::from(config.max_load_1m)) {
+        Ok(limits) => limits,
+        Err(e) => {
+            eprintln!("heavy: serve: {} {e}", path.display());
+            return CONFIG_REFUSED;
+        }
+    };
+    let slots = match MeasuredSlots::for_checkout(&config, main, limits) {
+        Ok(slots) => slots,
+        Err(e) => {
+            eprintln!("heavy: serve: {e}");
+            return CONFIG_REFUSED;
+        }
+    };
+    let issuer = Arc::new(Deferred::default());
+    let started = service::start(Parts {
+        config: config.clone(),
+        runner: Arc::new(CargoOnly {
+            cargo: config.cargo.clone(),
+            inner: CommandRunner::new(),
+        }),
+        slots: Arc::new(slots) as Arc<dyn Slots>,
+        facts: Arc::new(GitFactsReader::new(main)),
+        issuer: Arc::clone(&issuer) as Arc<dyn Issuer>,
+        grant_check: Arc::new(ConfigBinding),
+        peer_uid: None,
+        status_every: protocol::STATUS_EVERY,
+    });
+    let service = match started {
+        Ok(service) => service,
+        Err(e) => {
+            eprintln!("heavy: serve: the service did not start: {e:#}");
+            return exit::ERROR;
+        }
+    };
+    // The service holds its state folder from here on, so the grants folder is this one's.
+    let made = match FileIssuer::create(&config) {
+        Ok(made) => made,
+        Err(e) => {
+            eprintln!("heavy: serve: the secret files could not be made: {e:#}");
+            return exit::ERROR;
+        }
+    };
+    for line in start_lines(&config, &made) {
+        eprintln!("{line}");
+    }
+    if issuer.0.set(made).is_err() {
+        eprintln!("heavy: serve: the issuer was set twice");
+        return exit::ERROR;
+    }
+    if let Err(e) = service.console_on_stdin() {
+        eprintln!("heavy: serve: the console failed: {e}");
+    }
+    // A console that is off returns at once: then the service serves until its input ends.
+    let mut rest = Vec::new();
+    let _ = std::io::stdin().lock().read_to_end(&mut rest);
+    eprintln!(
+        "heavy: stopping; a run still going keeps its slot and is reported at the next start"
+    );
+    drop(service);
+    eprintln!("heavy: stopped");
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_credential_is_refused_until_the_issuer_is_made() {
+        let deferred = Deferred::default();
+        let refused = deferred.verify(&Credential::new("anything")).unwrap_err();
+        assert!(refused.to_string().contains("still starting"), "{refused}");
+    }
+
+    #[test]
+    fn the_config_binding_holds_every_grant_it_is_asked_about() {
+        let grant = GrantRef {
+            assignment_id: "card.ada".into(),
+            assignee: "ada-session".into(),
+            generation: 0,
+            job: "declared".into(),
+            card: "card".into(),
+        };
+        assert_eq!(ConfigBinding.holds("ada-session", &grant), Ok(()));
+    }
+}

@@ -69,6 +69,52 @@ pub struct Config {
     /// a root it is read from; without it such a layout admits nothing.
     #[serde(default)]
     pub git_common_dir: Option<PathBuf>,
+    /// The most runs admitted at once, the plain heavy-run locks counted among them: 1 to 16.
+    #[serde(default = "default_max_runs")]
+    pub max_runs: u32,
+    /// The 1-minute load average at or over which nothing is admitted.
+    #[serde(default = "default_max_load_1m")]
+    pub max_load_1m: u32,
+    /// What a run's environment is: sealed unless the operator's config says otherwise.
+    #[serde(default)]
+    pub run_env: RunEnv,
+}
+
+/// The run count a config that names none gets.
+pub const DEFAULT_MAX_RUNS: u32 = 4;
+/// The load limit a config that names none gets: this Mac's 1-minute load sits near 37 with the
+/// gate and one app build running, so a lower limit would admit nothing.
+pub const DEFAULT_MAX_LOAD_1M: u32 = 48;
+
+fn default_max_runs() -> u32 {
+    DEFAULT_MAX_RUNS
+}
+
+fn default_max_load_1m() -> u32 {
+    DEFAULT_MAX_LOAD_1M
+}
+
+/// What a run's environment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunEnv {
+    /// An owned, empty home, Cargo home and temporary folder, and no network. No repository job
+    /// qualifies under it until verified offline dependency inputs exist.
+    #[default]
+    Sealed,
+    /// The operator's own home, Cargo home, toolchain and network, as a plain heavy-run gives:
+    /// nothing is sealed.
+    Operator,
+}
+
+impl RunEnv {
+    /// The word a config writes for it, and an audit line shows.
+    pub fn word(self) -> &'static str {
+        match self {
+            RunEnv::Sealed => "sealed",
+            RunEnv::Operator => "operator",
+        }
+    }
 }
 
 /// Where a holder's run notices go: the session addressed and the card they are written on.
@@ -95,18 +141,38 @@ impl Config {
         Ok(self)
     }
 
+    /// Checks the cargo program or a `PATH` folder. A sealed run uses no Cargo or rustup home, so
+    /// neither may lie in one; an operator run uses the operator's own, so either may.
+    fn check_tool(&self, key: &str, path: &Path) -> Result<(), String> {
+        match self.run_env {
+            RunEnv::Sealed => check_path(key, path),
+            // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the
+            // operator's own home, Cargo home and network; nothing is sealed.
+            RunEnv::Operator => check_path_with(key, path, |_| None),
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         for (key, path) in [
             ("disk", &self.disk),
             ("gate_marker", &self.gate_marker),
             ("state_dir", &self.state_dir),
-            ("cargo", &self.cargo),
             ("node_bin", &self.node_bin),
         ] {
             check_path(key, path)?;
         }
+        self.check_tool("cargo", &self.cargo)?;
         if let Some(common) = &self.git_common_dir {
             check_path("git_common_dir", common)?;
+        }
+        if !(1..=16).contains(&self.max_runs) {
+            return Err(format!(
+                "has `max_runs` {}, which is not a whole number from 1 to 16",
+                self.max_runs
+            ));
+        }
+        if self.max_load_1m == 0 {
+            return Err("has `max_load_1m` 0, which admits nothing".into());
         }
         if let Some(rustc) = &self.fixture_rustc {
             if rustc.as_os_str().as_encoded_bytes().contains(&0) {
@@ -134,7 +200,7 @@ impl Config {
             return Err("has an empty `path`".into());
         }
         for entry in self.path.split(':') {
-            check_path("path", Path::new(entry))?;
+            self.check_tool("path", Path::new(entry))?;
         }
         // The gate's guard suites need Python 3.14 found first.
         if !self
@@ -327,6 +393,43 @@ card = "lane-ada"
 session = "bo-session"
 card = "lane-bo"
 "#;
+
+    #[test]
+    fn a_cargo_or_path_in_a_cargo_home_is_refused_sealed_and_taken_under_operator() {
+        let cargo = with(
+            r#"cargo = "/opt/cargo/bin/cargo""#,
+            r#"cargo = "/Users/u/.cargo/bin/cargo""#,
+        );
+        let err = Config::parse(&cargo).unwrap_err();
+        assert!(err.contains("lies in a .cargo folder"), "{err}");
+        let path = with(":/usr/bin:/bin", ":/Users/u/.cargo/bin:/usr/bin:/bin");
+        let err = Config::parse(&path).unwrap_err();
+        assert!(err.contains("lies in a .cargo folder"), "{err}");
+        for text in [cargo, path] {
+            let operator = format!("run_env = \"operator\"\n{text}");
+            let config = Config::parse(&operator).unwrap();
+            assert_eq!(config.run_env, RunEnv::Operator);
+        }
+        let relative = with(r#"cargo = "/opt/cargo/bin/cargo""#, r#"cargo = "cargo""#);
+        let err = Config::parse(&format!("run_env = \"operator\"\n{relative}")).unwrap_err();
+        assert!(err.contains("not an absolute path"), "{err}");
+    }
+
+    #[test]
+    fn the_admission_limits_default_and_are_checked() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(config.max_runs, DEFAULT_MAX_RUNS);
+        assert_eq!(config.max_load_1m, DEFAULT_MAX_LOAD_1M);
+        assert_eq!(config.run_env, RunEnv::Sealed);
+        let set = Config::parse(&format!("max_runs = 6\nmax_load_1m = 60\n{GOOD}")).unwrap();
+        assert_eq!((set.max_runs, set.max_load_1m), (6, 60));
+        for bad in ["max_runs = 0", "max_runs = 17", "max_load_1m = 0"] {
+            let err = Config::parse(&format!("{bad}\n{GOOD}")).unwrap_err();
+            assert!(err.contains(bad.split(' ').next().unwrap()), "{bad}: {err}");
+        }
+        let err = Config::parse(&format!("run_env = \"open\"\n{GOOD}")).unwrap_err();
+        assert!(err.contains("run_env"), "{err}");
+    }
 
     fn with(from: &str, to: &str) -> String {
         assert!(GOOD.contains(from), "fixture lacks {from:?}");

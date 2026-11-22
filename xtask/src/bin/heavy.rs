@@ -2,11 +2,16 @@
 //! turns the reply into output and an exit code; it decides nothing itself.
 //!
 //! Every command but `serve`, `serve-fixture` and `accept` sends the requester's credential,
-//! read from `HEAVY_CREDENTIAL`. The environment hides it no better than an argument from this
-//! user's own processes (`ps -E` shows it on macOS), and every caller here is this user; a
-//! production issuer must choose a private delivery, such as an inherited file descriptor or an
-//! owner-only file. This build has no trusted issuer, so nothing issues a credential, those
-//! commands refuse to run without one, and `serve` refuses to start.
+//! read from the file `HEAVY_CREDENTIAL_FILE` names
+//! ([`xtask::heavy_queue::file_issuer::read_credential_file`]). The client refuses a path that is
+//! not absolute, a link, anything but a regular file, a file another user owns or one group or
+//! other may open, and a file over 256 bytes; it never prints the credential. The file's mode
+//! keeps other users out, not this user's own processes: any of them can read it. This keeps
+//! honest agents in order; it is no defence against a hostile process of the same user. Those
+//! commands refuse to run without a credential file.
+//!
+//! `serve` starts the service real sessions submit to ([`xtask::heavy_queue::serve`]), from the
+//! main checkout, and prints what it does not prove each time it starts.
 //!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
@@ -42,25 +47,28 @@ fn main() -> std::process::ExitCode {
 mod cli {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::ExitCode;
 
     use xtask::heavy_queue::acceptance::{self, AcceptArgs, AcceptEnd};
     use xtask::heavy_queue::demo;
+    use xtask::heavy_queue::file_issuer;
     use xtask::heavy_queue::identity::Credential;
     use xtask::heavy_queue::outbox::EventId;
     use xtask::heavy_queue::protocol::{self, Client, ListView, Op, Reply, RunRow, exit};
+    use xtask::heavy_queue::serve;
     use xtask::heavy_queue::store::RunId;
 
     /// The socket in the state folder the queue's config names on this Mac; `--socket` points
     /// elsewhere.
     const DEFAULT_SOCKET: &str = "/Volumes/HyllaBuild/heavy-queue/sock";
 
-    /// Where the requester's credential comes from.
-    const CREDENTIAL_ENV: &str = "HEAVY_CREDENTIAL";
+    /// Names the file the requester's credential is read from.
+    const CREDENTIAL_FILE_ENV: &str = "HEAVY_CREDENTIAL_FILE";
 
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
-  serve
+  serve                             (no --socket; started in the main checkout, it reads
+                                    .hylla/heavy-queue.toml there and serves until quit)
   serve-fixture --config <toml>     (no --socket; see serve-fixture --help)
   accept --reservation <slot folder> --line <holder line> --install-root <absolute path>
                                     (no --socket; orch's live acceptance of serve-fixture under
@@ -74,8 +82,8 @@ mod cli {
   notices --holder <h> [--claim]
   notice-ack <event id> --holder <h> --item <board entry id>
   notice-uncertain <event id> --holder <h> --reason <text>
-Every command but serve, serve-fixture and accept needs the requester's credential in
-HEAVY_CREDENTIAL.";
+Every command but serve, serve-fixture and accept reads the requester's credential from
+the owner-only file HEAVY_CREDENTIAL_FILE names.";
 
     const SERVE_FIXTURE_HELP: &str = "\
 usage: heavy serve-fixture --config <toml>
@@ -87,7 +95,7 @@ after the other: each submits the fixture runner's fixed offline job (a cargo bu
 dependency-free hq-fixture package) under its own key on a private connection of its own, then
 reconnects over a fresh private connection to read that run's result. The second job is
 submitted only after the first passed and ended clean, with the fixture's target folder emptied
-so it compiles again. Then the service is stopped. Plain heavy serve still refuses to start.
+so it compiles again. Then the service is stopped. Plain heavy serve is another command.
 
 The config takes exactly these keys, each required; any other key is refused by name:
   state_root            an existing folder; a fresh owner-only hq-demo-<random> folder is made
@@ -201,11 +209,8 @@ folder's path (on stderr at the start).";
                 eprintln!("heavy: {usage}\n{USAGE}");
                 exit::USAGE
             }
-            Err(Stop::NoCredential) => {
-                eprintln!(
-                    "heavy: no credential in {CREDENTIAL_ENV}; no trusted issuer in this build \
-                     issues one"
-                );
+            Err(Stop::NoCredential(why)) => {
+                eprintln!("heavy: no credential: {why}");
                 exit::ERROR
             }
         };
@@ -246,7 +251,8 @@ folder's path (on stderr at the start).";
     /// Why a command stopped before it reached the service.
     enum Stop {
         Usage(String),
-        NoCredential,
+        /// Why no credential could be read; it never holds the credential.
+        NoCredential(String),
     }
 
     impl From<String> for Stop {
@@ -261,12 +267,15 @@ folder's path (on stderr at the start).";
         }
     }
 
-    /// The requester's credential from [`CREDENTIAL_ENV`].
+    /// The requester's credential, from the file [`CREDENTIAL_FILE_ENV`] names.
     fn credential() -> Result<Credential, Stop> {
-        match std::env::var(CREDENTIAL_ENV) {
-            Ok(text) if !text.is_empty() => Ok(Credential::new(text)),
-            _ => Err(Stop::NoCredential),
+        // MARK(refactor-run-queue-session-secret-file-best-practice-his-yes-2026-11-21): a stored session secret; review its home with Valv or the core daemon.
+        let path = std::env::var_os(CREDENTIAL_FILE_ENV).unwrap_or_default();
+        if path.is_empty() {
+            let why = format!("{CREDENTIAL_FILE_ENV} names no credential file");
+            return Err(Stop::NoCredential(why));
         }
+        file_issuer::read_credential_file(Path::new(&path)).map_err(Stop::NoCredential)
     }
 
     /// Runs one command; `Err` stops it before the service.
@@ -280,8 +289,14 @@ folder's path (on stderr at the start).";
         };
         match command.as_str() {
             "serve" => {
-                eprintln!("heavy: serve: no trusted issuer in this build");
-                Ok(exit::ERROR)
+                if socket_named || !rest.is_empty() {
+                    return Err("serve takes no argument and no --socket; it reads \
+                                .hylla/heavy-queue.toml in the folder it is started in"
+                        .into());
+                }
+                let main = std::env::current_dir()
+                    .map_err(|e| Stop::Usage(format!("cannot read the current folder: {e}")))?;
+                Ok(serve::serve(&main))
             }
             "serve-fixture" => {
                 if socket_named {

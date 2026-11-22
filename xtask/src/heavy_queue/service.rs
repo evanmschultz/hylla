@@ -12,11 +12,14 @@
 //! credential, the trusted [`Issuer`] names the session and holder it was issued to, and the
 //! holder the request names must be that holder. A wait asks the issuer again before each line it
 //! sends, so a credential revoked mid-wait gets no more of the run. A submit is looked up by
-//! holder and key first, then checked, stored with the submitting session, its submitted notice
-//! recorded, and queued. Only that session may wait on the run, read its result, see it in a list,
-//! or look at, claim or settle its notices; a list counts other sessions' runs and names none of
-//! them. Another session's run gets the same denial as a run that does not exist. A submit the run
-//! counter cannot number safely is denied. A counter restored at or past every number already
+//! holder and key first, then checked, stored with the submitting session and its grant, its
+//! submitted notice recorded, and queued. Only that session, presenting a grant of the same
+//! authority ([`grants_match`]), may wait on the run, read its result, see it in a list, or look
+//! at, claim or settle its notices; a list counts other runs and names none of them. Another
+//! session's run, and a run submitted under another grant, get the same denial as a run that does
+//! not exist. A submit whose key names its own session's run under a retired grant is denied with
+//! a fixed text and starts nothing; the run itself goes on. A submit the run counter cannot
+//! number safely is denied. A counter restored at or past every number already
 //! given out resumes numbering safely, and a restart renews the store epoch. A client in a wait
 //! blocks on a condition variable the run's end signals, so it is woken without polling. The
 //! service makes no board call: the submitting session's client claims its notices and reports
@@ -72,9 +75,11 @@
 //! read, so a read stuck in the kernel (a stalled mount) still stops all admission and the
 //! scheduler's join at shutdown.
 //!
-//! A grant can be withdrawn while a run waits too (its session reassigned), so the same read first
-//! asks the [`GrantCheck`] whether the submitting principal's grant still holds. A refusal ends
-//! the run as a failed recheck does, with a fixed reason; only the audit keeps the check's own.
+//! A grant can be withdrawn while a run waits too (its session reassigned), so after the facts
+//! read, still with the lock let go, the scheduler asks the [`GrantCheck`] whether the submitting
+//! principal's grant still holds. A refusal ends the run as a failed recheck does, with a fixed
+//! reason; only the audit keeps the check's own. A withdrawal after that answer, during the store
+//! writes, the take or the spawn, is not seen: nothing orders a grant change against admission.
 //! A principal with no grant is not asked about.
 //!
 //! Each admitted run gets its own folders under `state_dir` ([`RunHome`]): its `CARGO_HOME`, its
@@ -112,7 +117,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::config::Config;
-use super::identity::{Credential, GrantCheck, Issuer, Principal};
+use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
 use super::outbox::{
     ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
 };
@@ -187,6 +192,9 @@ const CREDENTIAL_REFUSED: &str = "credential refused";
 /// What follows [`DISPATCH_REFUSED`] in the end reason of a queued run whose grant the grant check
 /// refused; the `dispatch-refused` audit line keeps the check's reason.
 const GRANT_NOT_HELD: &str = "the session's grant for this run no longer holds";
+/// The denial of a submit whose key names a run its own session submitted under another grant;
+/// the `denied` audit line keeps both grants.
+const RETIRED_GRANT: &str = "this key names a run submitted under a retired grant; use another key";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;
@@ -303,6 +311,11 @@ pub trait Slots: Send + Sync {
     /// Whether the lock of `slot` still carries exactly `line`. False when the lock is free or
     /// carries another line; an error when the lock cannot be read.
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
+    /// What the slots measured when they admitted the run whose lock carries `lock_line`, for the
+    /// `admitted` audit line; `None` from slots that measure nothing.
+    fn admitted_readings(&self, _lock_line: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Reads what a submit check needs about a request's checkout. The dispatch recheck calls it again
@@ -1201,7 +1214,7 @@ impl Shared {
     }
 
     /// `authorize` again, for a reply sent long after the request: the credential must still be
-    /// accepted, and still name the same session.
+    /// accepted, and still name the same session and a grant of the same authority.
     fn reauthorize(
         &self,
         op: &str,
@@ -1218,11 +1231,20 @@ impl Shared {
             );
             return Err(Reply::Denied { reason });
         }
+        if !grants_match(now.grant.as_ref(), principal.grant.as_ref()) {
+            let reason = "the credential now names another grant".to_string();
+            self.audit.write(
+                "identity-refused",
+                json!({ "op": op, "reason": reason, "session": principal.session_id }),
+            );
+            return Err(Reply::Denied { reason });
+        }
         Ok(())
     }
 
-    /// Run `id`'s meta when `principal`'s session submitted it; otherwise the reply to send. A
-    /// missing run and another session's run get the same denial.
+    /// Run `id`'s meta when `principal`'s session submitted it under a grant of the same
+    /// authority; otherwise the reply to send. A missing run, another session's run and a run
+    /// submitted under another grant get the same denial.
     fn run_of(
         &self,
         inner: &Inner,
@@ -1231,7 +1253,7 @@ impl Shared {
         principal: &Principal,
     ) -> std::result::Result<Meta, Reply> {
         let meta = match inner.store.meta(id) {
-            Ok(meta) => meta.filter(|meta| meta.owned_by(&principal.session_id)),
+            Ok(meta) => meta.filter(|meta| owns(principal, meta)),
             Err(e) => return Err(self.error_reply(op, &e)),
         };
         meta.ok_or_else(|| {
@@ -1314,7 +1336,7 @@ impl Shared {
             let own = inner
                 .store
                 .meta(active)?
-                .is_some_and(|meta| meta.owned_by(&principal.session_id));
+                .is_some_and(|meta| owns(&principal, &meta));
             let which = if own {
                 format!("run {active}")
             } else {
@@ -1329,7 +1351,12 @@ impl Shared {
             ));
         }
         let now = unix_now();
-        let spec = RunSpec::from_request(request, principal.session_id.as_str(), hash);
+        let spec = RunSpec::from_request(
+            request,
+            principal.session_id.as_str(),
+            principal.grant.clone(),
+            hash,
+        );
         let id = match inner.store.submit(&spec, now) {
             Ok(Submitted::New(id)) => id,
             Ok(Submitted::Existing { id, state, .. }) => {
@@ -1404,8 +1431,11 @@ impl Shared {
         })
     }
 
-    /// The reply for a holder and key seen before: the same run to the session that submitted it,
-    /// or a denial for another session or a changed request.
+    /// The reply for a holder and key seen before: the same run to the session that submitted it
+    /// under a grant of the same authority, or a denial for another session, a retired grant or a
+    /// changed request. A grant is retired when the session that submitted the run under it now
+    /// presents a grant of another authority; that denial is a fixed text, and its audit line
+    /// keeps both grants.
     fn dedup(
         &self,
         inner: &Inner,
@@ -1418,11 +1448,24 @@ impl Shared {
             return Ok(None);
         };
         // A run whose meta is gone has no session to match, so its key is no one's.
-        let Some(meta) = inner
-            .store
-            .meta(record.id)?
-            .filter(|meta| meta.owned_by(&principal.session_id))
-        else {
+        let meta = inner.store.meta(record.id)?;
+        if let Some(meta) = &meta
+            && meta.submitted_by(&principal.session_id)
+            && let (Some(stored), Some(presented)) = (&meta.grant, &principal.grant)
+            && !stored.same_authority(presented)
+        {
+            let detail = json!({
+                "id": record.id.to_string(),
+                "stored": stored,
+                "presented": presented,
+            });
+            let denied = Denied {
+                reason: RETIRED_GRANT.into(),
+                detail: Some(detail.to_string()),
+            };
+            return Ok(Some(self.deny_with(fields, denied)));
+        }
+        let Some(meta) = meta.filter(|meta| owns(principal, meta)) else {
             return Ok(Some(self.deny(
                 fields,
                 format!(
@@ -1497,10 +1540,11 @@ impl Shared {
                 Head::Next => continue,
             };
             drop(inner);
-            // A refused grant needs no facts read.
-            let checked = self
-                .check_grant(&read.queued.principal)
-                .and_then(|()| self.read_facts(&read.queued.request).map_err(Denied::new));
+            // The grant is asked after the facts read, which may be slow, so no slow read
+            // stands between its answer and the start: only the store writes, the take and the
+            // spawn do.
+            let facts = self.read_facts(&read.queued.request).map_err(Denied::new);
+            let checked = self.check_grant(&read.queued.principal).and(facts);
             inner = self.lock();
             match self.try_admit(&mut inner, read, checked) {
                 Admission::Start(start) => return (inner, Some(*start)),
@@ -1698,6 +1742,8 @@ impl Shared {
                 "holder": meta.holder,
                 "slot": slot.to_string_lossy(),
                 "lock_line": cut_to(&line, AUDIT_DETAIL_MAX),
+                "readings": self.slots.admitted_readings(&line),
+                "run_env": self.config.run_env.word(),
             }),
         );
         if let Err(e) = inner
@@ -2454,7 +2500,6 @@ impl Shared {
         let inner = self.lock();
         let now = unix_now();
         let runs = inner.store.runs()?;
-        let session = principal.session_id.as_str();
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
         let unrecorded = |m: &Meta| inner.unrecorded.contains_key(&m.id);
         let (running, running_others) = own_rows(
@@ -2462,13 +2507,13 @@ impl Shared {
                 matches!(m.state, State::Admitting | State::Spawning | State::Running)
                     && !unrecorded(m)
             }),
-            session,
+            principal,
             now,
         );
         let (lost, lost_others) = own_rows(
             runs.iter()
                 .filter(|m| m.state == State::Lost && m.lock_released_at.is_none()),
-            session,
+            principal,
             now,
         );
         let (held, held_others) = own_rows(
@@ -2476,7 +2521,7 @@ impl Shared {
                 let kept = m.state.is_finished() && m.state != State::Lost && m.lock_open();
                 kept || (unrecorded(m) && unrecorded_held(m).is_some())
             }),
-            session,
+            principal,
             now,
         );
         // A run whose end went unrecorded shows the end its requester heard.
@@ -2491,7 +2536,7 @@ impl Shared {
             .collect();
         let (queued, queued_others) = own_rows(
             inner.queue.iter().filter_map(|id| by_id.get(id).copied()),
-            session,
+            principal,
             now,
         );
         // A run whose end went unrecorded and that keeps no claim holds no capacity, so it shows
@@ -2501,7 +2546,7 @@ impl Shared {
         let (mut finished, finished_others): (Vec<&Meta>, Vec<&Meta>) = runs
             .iter()
             .filter(|m| m.state.is_finished() || ended_free(m))
-            .partition(|m| m.owned_by(session));
+            .partition(|m| owns(principal, m));
         finished.sort_by_key(|m| {
             let ended = if ended_free(m) {
                 now
@@ -2556,10 +2601,12 @@ impl Shared {
     /// The owed notices of the principal's own runs, as they stand; a look marks nothing.
     fn notices(&self, principal: &Principal) -> Result<Reply> {
         let inner = self.lock();
-        let mut records =
-            inner
-                .outbox
-                .owed(&principal.holder, &principal.session_id, unix_now())?;
+        let mut records = inner.outbox.owed(
+            &principal.holder,
+            &principal.session_id,
+            principal.grant.as_ref(),
+            unix_now(),
+        )?;
         requester_text::tell_ends(&inner.store, principal, &mut records);
         requester_text::address(&self.config, principal, &mut records);
         Ok(Reply::Notices { records })
@@ -2570,10 +2617,12 @@ impl Shared {
     fn claim_notices(&self, principal: &Principal) -> Result<Vec<Record>> {
         let mut guard = self.lock();
         let inner = &mut *guard;
-        let mut records =
-            inner
-                .outbox
-                .hand_out(&principal.holder, &principal.session_id, unix_now())?;
+        let mut records = inner.outbox.hand_out(
+            &principal.holder,
+            &principal.session_id,
+            principal.grant.as_ref(),
+            unix_now(),
+        )?;
         requester_text::tell_ends(&inner.store, principal, &mut records);
         requester_text::address(&self.config, principal, &mut records);
         if !records.is_empty() {
@@ -2615,6 +2664,7 @@ impl Shared {
             let settled = self.lock().outbox.claim_unsent(
                 &principal.holder,
                 &principal.session_id,
+                principal.grant.as_ref(),
                 &handed,
                 REPLY_UNSENT,
                 unix_now(),
@@ -2655,6 +2705,7 @@ impl Shared {
                 &event,
                 &principal.holder,
                 &principal.session_id,
+                principal.grant.as_ref(),
                 report,
                 unix_now(),
             )
@@ -3050,16 +3101,22 @@ fn handle(shared: &Arc<Shared>, conn: &mut Conn, op: Op) -> io::Result<()> {
     conn.send(&reply)
 }
 
-/// The rows of the runs `session` submitted, and how many runs of other sessions there are.
+/// Whether `principal` may see run `meta`: its session submitted the run under a grant of the
+/// same authority.
+fn owns(principal: &Principal, meta: &Meta) -> bool {
+    meta.owned_by(&principal.session_id, principal.grant.as_ref())
+}
+
+/// The rows of the runs `principal` may see, and how many other runs there are.
 fn own_rows<'a>(
     runs: impl Iterator<Item = &'a Meta>,
-    session: &str,
+    principal: &Principal,
     now: u64,
 ) -> (Vec<RunRow>, usize) {
     let mut rows = Vec::new();
     let mut others = 0;
     for meta in runs {
-        if meta.owned_by(session) {
+        if owns(principal, meta) {
             rows.push(requester_text::row(meta, now));
         } else {
             others += 1;

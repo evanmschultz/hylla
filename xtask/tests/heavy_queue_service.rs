@@ -1726,13 +1726,32 @@ fn a_restart_audits_the_run_the_last_service_left_live() {
     assert!(h.list().running.is_empty());
 }
 
+/// An owner-only file in `dir` holding `text`, as the client reads a credential from.
+fn credential_file(dir: &Path, text: &str) -> PathBuf {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = dir.join("credential");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    path
+}
+
 #[test]
 fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
     let h = Harness::new(&["ada"], 1).start(None);
     // Guarded and draining from its spawn, so a failure in the steps below still reaps it.
+    let secrets = tempfile::tempdir().unwrap();
     let child = OwnedChild::spawn(
         Command::new(env!("CARGO_BIN_EXE_heavy"))
-            .env("HEAVY_CREDENTIAL", h.cred("ada").expose())
+            .env(
+                "HEAVY_CREDENTIAL_FILE",
+                credential_file(secrets.path(), h.cred("ada").expose()),
+            )
             .arg("--socket")
             .arg(h.socket())
             .args(["run", "--holder", "ada", "--key", "k1", "--checkout"])
@@ -1758,7 +1777,10 @@ fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
     let tmp = tempfile::tempdir().unwrap();
     let none = run_within(
         Command::new(heavy)
-            .env("HEAVY_CREDENTIAL", "unchecked")
+            .env(
+                "HEAVY_CREDENTIAL_FILE",
+                credential_file(tmp.path(), "unchecked"),
+            )
             .arg("--socket")
             .arg(tmp.path().join("sock"))
             .arg("list"),
@@ -1766,15 +1788,12 @@ fn the_heavy_client_exit_codes_for_usage_no_service_and_serve() {
     assert_eq!(none.status.code(), Some(protocol::exit::NO_SERVICE));
     let usage = run_within(&mut Command::new(heavy));
     assert_eq!(usage.status.code(), Some(protocol::exit::USAGE));
-    // This build's serve refuses before it reads a config, a socket or any state.
-    let serve = run_within(
-        Command::new(heavy)
-            .arg("--socket")
-            .arg(tmp.path().join("serve-sock"))
-            .arg("serve"),
-    );
-    assert_eq!(serve.status.code(), Some(protocol::exit::ERROR));
-    assert!(String::from_utf8_lossy(&serve.stderr).contains("no trusted issuer in this build"));
+    // serve reads its config from the folder it is started in, and refuses a folder with none
+    // before it touches a socket or any state.
+    let serve = run_within(Command::new(heavy).current_dir(tmp.path()).arg("serve"));
+    let stderr = String::from_utf8_lossy(&serve.stderr);
+    assert_eq!(serve.status.code(), Some(64), "{stderr}");
+    assert!(stderr.contains("heavy-queue.toml"), "{stderr}");
 }
 
 #[test]
@@ -1800,7 +1819,7 @@ fn the_heavy_client_refuses_a_request_with_no_credential() {
     ] {
         let out = run_within(
             Command::new(env!("CARGO_BIN_EXE_heavy"))
-                .env_remove("HEAVY_CREDENTIAL")
+                .env_remove("HEAVY_CREDENTIAL_FILE")
                 .arg("--socket")
                 .arg(h.socket())
                 .args(command),
@@ -1811,10 +1830,7 @@ fn the_heavy_client_refuses_a_request_with_no_credential() {
             Some(protocol::exit::ERROR),
             "{command:?}: {stderr}"
         );
-        assert!(
-            stderr.contains("no trusted issuer"),
-            "{command:?}: {stderr}"
-        );
+        assert!(stderr.contains("no credential"), "{command:?}: {stderr}");
     }
     assert!(
         h.audit_events("identity-refused").is_empty(),

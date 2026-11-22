@@ -96,6 +96,7 @@ mod tests {
             holder: "ada".into(),
             key: "k1".into(),
             session: "ada-requester".into(),
+            grant: None,
             request_hash: "h1".into(),
             checkout: "/repo/lanes/wt-ada".into(),
             argv: vec!["cargo".into(), "test".into()],

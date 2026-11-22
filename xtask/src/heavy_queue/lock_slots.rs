@@ -209,7 +209,7 @@ impl LockSlots {
 
     /// Why admission is held, if it is, before the slots are counted: the gate, the volume, the
     /// lock root and the floor, the floor last so a take reads it just before its first creation.
-    fn admission_hold(&self) -> Option<Hold> {
+    pub(super) fn admission_hold(&self) -> Option<Hold> {
         if let Some(reason) = self.gate_hold() {
             return Some(reason);
         }
@@ -287,46 +287,24 @@ impl Slots for LockSlots {
         if self.admission_hold().is_some() {
             return Ok(None);
         }
-        match heavy_run::take_first(&self.dirs(), holder, &self.ops) {
-            TakeOutcome::Taken(lock) => {
-                let line = lock.line().to_owned();
-                // From here the service owns the claim, and frees it only by this line.
-                Ok(Some((lock.keep(), line)))
-            }
-            TakeOutcome::Busy => Ok(None),
-            TakeOutcome::FailedBeforeCreate(e) => Err(TakeError::Failed(format!(
-                "a lock folder could not be made in the lock root ({e})"
-            ))),
-            TakeOutcome::Undone(why) => Err(TakeError::Failed(format!(
-                "the lock's holder file could not be put in place, and the lock was removed \
-                 again: {why}"
-            ))),
-            TakeOutcome::Uncertain { slot, why } => Err(TakeError::Uncertain {
-                slot: Some(slot),
-                why,
-            }),
-        }
+        take_from(&self.dirs(), holder, &self.ops)
     }
 
     fn release(&self, slot: &Path, line: &str) -> Result<(), String> {
         self.own_slot(slot)?;
-        let slot_shown = slot.display();
-        match heavy_run::release(slot, line) {
-            Release::Released => Ok(()),
-            Release::NotOurs(found) => Err(format!(
-                "left {slot_shown} in place: its holder file reads {:?}, not the run's line",
-                found.trim_end()
-            )),
-            Release::NoHolder => Err(format!(
-                "left {slot_shown} alone: it has no holder file, so it does not carry the run's \
-                 line"
-            )),
-            Release::Failed(why) => Err(format!("could not release {slot_shown}: {why}")),
-        }
+        release_slot(slot, line)
     }
 
     fn holds(&self, slot: &Path, line: &str) -> Result<bool, String> {
         self.own_slot(slot)?;
+        self.holds_slot(slot, line)
+    }
+}
+
+impl LockSlots {
+    /// Whether the lock at `slot` still carries exactly `line`, for a slot its caller has checked
+    /// is its own.
+    pub(super) fn holds_slot(&self, slot: &Path, line: &str) -> Result<bool, String> {
         self.volume_ready().map_err(|doubt| doubt.named())?;
         let holder = slot.join(HOLDER_FILE);
         match fs::read_to_string(&holder) {
@@ -353,6 +331,51 @@ impl Slots for LockSlots {
     }
 }
 
+/// Takes the first free slot of `dirs` for `holder`, as heavy-run takes one, and returns the slot
+/// and the exact line written into its lock, or `None` when every slot is busy.
+pub(super) fn take_from(
+    dirs: &[PathBuf],
+    holder: &str,
+    ops: &LockOps,
+) -> Result<Option<(PathBuf, String)>, TakeError> {
+    match heavy_run::take_first(dirs, holder, ops) {
+        TakeOutcome::Taken(lock) => {
+            let line = lock.line().to_owned();
+            // From here the service owns the claim, and frees it only by this line.
+            Ok(Some((lock.keep(), line)))
+        }
+        TakeOutcome::Busy => Ok(None),
+        TakeOutcome::FailedBeforeCreate(e) => Err(TakeError::Failed(format!(
+            "a lock folder could not be made in the lock root ({e})"
+        ))),
+        TakeOutcome::Undone(why) => Err(TakeError::Failed(format!(
+            "the lock's holder file could not be put in place, and the lock was removed \
+             again: {why}"
+        ))),
+        TakeOutcome::Uncertain { slot, why } => Err(TakeError::Uncertain {
+            slot: Some(slot),
+            why,
+        }),
+    }
+}
+
+/// Frees `slot` only if its lock still carries `line`, as heavy-run releases one.
+pub(super) fn release_slot(slot: &Path, line: &str) -> Result<(), String> {
+    let slot_shown = slot.display();
+    match heavy_run::release(slot, line) {
+        Release::Released => Ok(()),
+        Release::NotOurs(found) => Err(format!(
+            "left {slot_shown} in place: its holder file reads {:?}, not the run's line",
+            found.trim_end()
+        )),
+        Release::NoHolder => Err(format!(
+            "left {slot_shown} alone: it has no holder file, so it does not carry the run's \
+             line"
+        )),
+        Release::Failed(why) => Err(format!("could not release {slot_shown}: {why}")),
+    }
+}
+
 /// This process may make a folder in `dir`: access(2) with write and search, which also names a
 /// read-only volume.
 fn writable(dir: &Path) -> io::Result<()> {
@@ -376,7 +399,7 @@ fn folder(path: &Path) -> Result<(), Why> {
 }
 
 /// The words for a check that could not read its place.
-const UNREADABLE: &str = "cannot be read";
+pub(super) const UNREADABLE: &str = "cannot be read";
 
 /// Why a check that could not answer, or a missing place, holds admission: `what` and `why`,
 /// never a path.
@@ -386,7 +409,7 @@ fn held(what: &str, why: &str) -> String {
 
 /// A hold for a check that failed with `e`: fixed words for every session, the system error for
 /// the operator's audit.
-fn failed_check(what: &str, why: &str, e: &io::Error) -> Hold {
+pub(super) fn failed_check(what: &str, why: &str, e: &io::Error) -> Hold {
     Hold::with_detail(held(what, why), e.to_string())
 }
 

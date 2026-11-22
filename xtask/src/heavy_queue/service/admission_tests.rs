@@ -438,6 +438,28 @@ impl Harness {
         h
     }
 
+    /// A new credential for `session_id`, assigned `holder`, bound to `grant`.
+    pub(super) fn issue_granted(
+        &self,
+        session_id: &str,
+        holder: &str,
+        grant: GrantRef,
+    ) -> Credential {
+        self.issuer
+            .issue_granted(session_id, holder, grant)
+            .unwrap()
+    }
+
+    /// A new credential for `session_id`, assigned `holder`, bound to no grant.
+    pub(super) fn issue(&self, session_id: &str, holder: &str) -> Credential {
+        self.issuer.issue(session_id, holder).unwrap()
+    }
+
+    /// Binds `credential` to `grant` from now on.
+    pub(super) fn rebind(&self, credential: &Credential, grant: GrantRef) {
+        self.issuer.rebind(credential, grant);
+    }
+
     /// The harness with its folders and config made and no service started, so a test can lay
     /// out a state folder first.
     pub(super) fn unstarted(holders: &[&str]) -> Self {

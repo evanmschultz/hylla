@@ -11,7 +11,9 @@
 //!
 //! A credential may be bound to a grant ([`GrantRef`]): the assignment, its generation and the
 //! declared job the session was given. A grant can be withdrawn after a run is queued, so the
-//! service asks a [`GrantCheck`] just before the run would start.
+//! service asks a [`GrantCheck`] before the run's slot is taken, after its facts read. A run keeps the grant it was
+//! submitted under, and the service shows the run only to a principal whose grant has the same
+//! authority ([`grants_match`]).
 
 use std::fmt;
 
@@ -43,8 +45,9 @@ impl fmt::Debug for Credential {
 }
 
 /// What a credential was granted for: one assignment of one session, at one generation, for one
-/// declared job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// declared job. It holds no secret: a run's stored meta keeps the grant it was submitted under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GrantRef {
     pub assignment_id: String,
     pub assignee: String,
@@ -52,6 +55,29 @@ pub struct GrantRef {
     pub generation: u64,
     /// The declared job's name.
     pub job: String,
+    /// The board card the run's notices are written on.
+    pub card: String,
+}
+
+impl GrantRef {
+    /// Whether `other` carries the same authority: the same assignment, given to the same
+    /// assignee, at the same generation. The job and the card say what the grant is for and
+    /// where its notices go, not who may act.
+    pub fn same_authority(&self, other: &GrantRef) -> bool {
+        self.assignment_id == other.assignment_id
+            && self.assignee == other.assignee
+            && self.generation == other.generation
+    }
+}
+
+/// Whether a run stored under `stored` may be shown to a principal presenting `presented`: both
+/// carry no grant, or both carry the same authority ([`GrantRef::same_authority`]).
+pub fn grants_match(stored: Option<&GrantRef>, presented: Option<&GrantRef>) -> bool {
+    match (stored, presented) {
+        (None, None) => true,
+        (Some(stored), Some(presented)) => stored.same_authority(presented),
+        _ => false,
+    }
 }
 
 /// The session a credential was issued to, the holder that session is assigned, and the grant
@@ -83,8 +109,9 @@ pub trait Issuer: Send + Sync {
 }
 
 /// Says whether a grant still holds now for the session it was issued to. The service asks it
-/// with its lock let go, just before a queued run would take a slot. It must return in bounded
-/// time: a check that hangs stops all admission and the scheduler's join at shutdown.
+/// with its lock let go, after the queued run's facts read and before the run's slot is taken; a
+/// withdrawal after the answer is not seen. It must return in bounded time: a check that hangs
+/// stops all admission and the scheduler's join at shutdown.
 pub trait GrantCheck: Send + Sync {
     fn holds(&self, session_id: &str, grant: &GrantRef) -> Result<(), Refused>;
 }
@@ -163,6 +190,19 @@ pub(crate) mod testing {
                 issued.revoked = true;
             }
         }
+
+        /// Binds `credential` to `grant` from now on, as the issuer does when the session's
+        /// assignment moves to another generation.
+        pub(crate) fn rebind(&self, credential: &Credential, grant: GrantRef) {
+            if let Some(issued) = self
+                .table
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&credential.0)
+            {
+                issued.principal.grant = Some(grant);
+            }
+        }
     }
 
     impl Issuer for TestIssuer {
@@ -214,6 +254,35 @@ mod tests {
         issuer.revoke(&credential);
         let revoked = issuer.verify(&credential).unwrap_err();
         assert!(revoked.to_string().contains("revoked"), "{revoked}");
+    }
+
+    fn grant(generation: u64) -> GrantRef {
+        GrantRef {
+            assignment_id: "a1".into(),
+            assignee: "s1".into(),
+            generation,
+            job: "check".into(),
+            card: "card-a1".into(),
+        }
+    }
+
+    #[test]
+    fn a_grant_matches_only_the_same_assignment_assignee_and_generation() {
+        let first = grant(1);
+        let mut other_job = first.clone();
+        other_job.job = "test".into();
+        other_job.card = "card-other".into();
+        assert!(grants_match(Some(&first), Some(&other_job)));
+        assert!(grants_match(None, None));
+        assert!(!grants_match(Some(&first), Some(&grant(2))));
+        let mut other_assignment = first.clone();
+        other_assignment.assignment_id = "a2".into();
+        assert!(!grants_match(Some(&first), Some(&other_assignment)));
+        let mut other_assignee = first.clone();
+        other_assignee.assignee = "s2".into();
+        assert!(!grants_match(Some(&first), Some(&other_assignee)));
+        assert!(!grants_match(Some(&first), None));
+        assert!(!grants_match(None, Some(&first)));
     }
 
     #[test]

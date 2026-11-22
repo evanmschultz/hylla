@@ -38,8 +38,8 @@ use xtask::heavy_queue::lock_slots::FLOOR_GIB;
 
 /// The longest a refusal case waits on heavy, which refuses at once.
 const QUICK_LIMIT: Duration = Duration::from_secs(60);
-/// Plain `heavy serve`'s refusal.
-const SERVE_REFUSED: &str = "heavy: serve: no trusted issuer in this build";
+/// What plain `heavy serve` names when the folder it is started in has no queue config.
+const SERVE_REFUSED: &str = "heavy-queue.toml";
 
 /// A folder of a refusal case's own in the system's temporary folder, made new under a name no
 /// other case or run takes, so removing it removes only what the case made. A case that panics
@@ -295,11 +295,11 @@ fn a_config_with_a_service_key_is_refused_before_anything_is_made() {
 }
 
 #[test]
-fn plain_serve_still_refuses_and_serve_fixture_takes_no_socket() {
+fn plain_serve_with_no_config_is_refused_and_serve_fixture_takes_no_socket() {
     let scratch = Scratch::new().unwrap();
     let base = &scratch.path;
     let ran = run_quick(base, &["serve"]).unwrap();
-    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.code, Some(64), "{}{}", ran.stdout, ran.stderr);
     assert!(ran.stderr.contains(SERVE_REFUSED), "{}", ran.stderr);
     let config = base.join("serve-fixture.toml");
     let socket = base.join("sock");

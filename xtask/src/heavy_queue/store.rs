@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::identity::{GrantRef, grants_match};
 use super::outbox::NOTICES_DIR;
 use super::owned::OpenKey;
 use super::request::{Request, echo, valid_holder, valid_key};
@@ -176,6 +177,8 @@ pub struct RunSpec {
     pub key: String,
     /// The session the issuer bound the submitting credential to.
     pub session: String,
+    /// The grant the issuer bound the submitting credential to, if any.
+    pub grant: Option<GrantRef>,
     /// The caller's digest of the whole request; a same-key submit must match it. It is stored,
     /// so it must never cover a secret value.
     pub request_hash: String,
@@ -188,12 +191,14 @@ impl RunSpec {
     pub fn from_request(
         request: &Request,
         session: impl Into<String>,
+        grant: Option<GrantRef>,
         request_hash: impl Into<String>,
     ) -> Self {
         Self {
             holder: request.holder.clone(),
             key: request.key.clone(),
             session: session.into(),
+            grant,
             request_hash: request_hash.into(),
             checkout: request.checkout.clone(),
             argv: request.argv.clone(),
@@ -213,6 +218,12 @@ pub struct Meta {
     /// its notices. A meta written before sessions were recorded has none, and then no session may.
     #[serde(default)]
     pub session: Option<String>,
+    /// The grant the run was submitted under. Only a principal whose grant has the same authority
+    /// may see the run, and its notices go to the grant's card. A meta written before grants were
+    /// recorded has none, and then only a principal with no grant may see it. It is left out when
+    /// there is none, so such a meta keeps the fields it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<GrantRef>,
     /// The store epoch the run was submitted under; its notices' event ids carry it. A meta
     /// written before epochs were recorded has none, and then it gets no notice.
     #[serde(default)]
@@ -264,6 +275,7 @@ impl Meta {
             holder: spec.holder.clone(),
             key: spec.key.clone(),
             session: Some(spec.session.clone()),
+            grant: spec.grant.clone(),
             epoch: Some(epoch.to_string()),
             request_hash: spec.request_hash.clone(),
             checkout: spec.checkout.clone(),
@@ -300,8 +312,14 @@ impl Meta {
                 || self.interrupted == Some(State::Admitting))
     }
 
-    /// Whether `session_id` submitted this run.
-    pub fn owned_by(&self, session_id: &str) -> bool {
+    /// Whether `session_id` submitted this run under a grant with the same authority as `grant`
+    /// (see [`grants_match`]).
+    pub fn owned_by(&self, session_id: &str, grant: Option<&GrantRef>) -> bool {
+        self.submitted_by(session_id) && grants_match(self.grant.as_ref(), grant)
+    }
+
+    /// Whether `session_id` submitted this run, under whatever grant.
+    pub fn submitted_by(&self, session_id: &str) -> bool {
         self.session.as_deref() == Some(session_id)
     }
 
@@ -1571,6 +1589,7 @@ mod tests {
             holder: holder.into(),
             key: key.into(),
             session: format!("{holder}-requester"),
+            grant: None,
             request_hash: hash.into(),
             checkout: PathBuf::from("/repo/lanes/wt-ada"),
             argv: ["cargo", "build", "--locked"].map(String::from).to_vec(),
@@ -1847,7 +1866,7 @@ mod tests {
         )
         .unwrap();
         let Submitted::New(id) = store
-            .submit(&RunSpec::from_request(&request, "s1", "h1"), T0)
+            .submit(&RunSpec::from_request(&request, "s1", None, "h1"), T0)
             .unwrap()
         else {
             panic!("expected a new run");
@@ -3046,8 +3065,8 @@ mod tests {
         let id = new_run(&mut store, "ada", "k1");
         let meta = store.meta(id).unwrap().unwrap();
         assert_eq!(meta.session.as_deref(), Some("ada-requester"));
-        assert!(meta.owned_by("ada-requester"));
-        assert!(!meta.owned_by("bo-requester"));
+        assert!(meta.owned_by("ada-requester", None));
+        assert!(!meta.owned_by("bo-requester", None));
     }
 
     #[test]
@@ -3061,8 +3080,56 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let meta = store.meta(id).unwrap().unwrap();
         assert_eq!(meta.session, None);
-        assert!(!meta.owned_by("ada-requester"));
-        assert!(!meta.owned_by(""));
+        assert!(!meta.owned_by("ada-requester", None));
+        assert!(!meta.owned_by("", None));
+    }
+
+    fn grant(generation: u64) -> GrantRef {
+        GrantRef {
+            assignment_id: "a-ada".into(),
+            assignee: "ada-requester".into(),
+            generation,
+            job: "check".into(),
+            card: "card-ada".into(),
+        }
+    }
+
+    #[test]
+    fn a_run_records_the_grant_it_was_submitted_under_and_matches_only_that_authority() {
+        let (_dir, mut store) = fresh();
+        let mut granted = spec("ada", "k1", "h1");
+        granted.grant = Some(grant(2));
+        let Submitted::New(id) = store.submit(&granted, T0).unwrap() else {
+            panic!("expected a new run");
+        };
+        let meta = store.meta(id).unwrap().unwrap();
+        assert_eq!(meta.grant, Some(grant(2)));
+        assert!(meta.owned_by("ada-requester", Some(&grant(2))));
+        assert!(meta.submitted_by("ada-requester"));
+        assert!(!meta.owned_by("ada-requester", Some(&grant(3))));
+        assert!(!meta.owned_by("ada-requester", None));
+        assert!(!meta.owned_by("bo-requester", Some(&grant(2))));
+    }
+
+    #[test]
+    fn a_meta_with_no_grant_reads_back_with_none_and_is_not_rewritten_on_open() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        finish(&mut store, id, "ada", State::Ok, Some(0), T0 + 1);
+        let before = store.meta(id).unwrap().unwrap();
+        let path = store.run_dir(id).join(META_FILE);
+        let bytes = fs::read(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value.get("grant").is_none(), "{value}");
+        drop(store);
+
+        let (store, _) = reopen(&dir, T0 + 2);
+        let after = store.meta(id).unwrap().unwrap();
+        assert_eq!(after.grant, None);
+        assert_eq!(after, before);
+        assert!(after.owned_by("ada-requester", None));
+        assert!(!after.owned_by("ada-requester", Some(&grant(1))));
+        assert_eq!(fs::read(&path).unwrap(), bytes, "the open rewrote nothing");
     }
 
     #[test]
