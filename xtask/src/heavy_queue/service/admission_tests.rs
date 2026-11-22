@@ -166,7 +166,30 @@ impl KeepRunner {
     pub(super) fn finish_output_stopped(&self, id: RunId) {
         let held = crate::heavy_queue::fixture_runner::cancelled_reason(None);
         self.take(id)
-            .output_stopped_held(Some(128 + libc::SIGTERM), held);
+            .output_stopped_held(Some(128 + libc::SIGTERM), false, held);
+    }
+
+    /// Ends a live run as the run limit's stop, `killed` when it outlived its SIGTERM and got its
+    /// SIGKILL, as the command runner reports it.
+    pub(super) fn finish_run_limited(&self, id: RunId, killed: bool) {
+        let held = crate::heavy_queue::fixture_runner::cancelled_reason(None);
+        let signal = if killed { libc::SIGKILL } else { libc::SIGTERM };
+        self.take(id)
+            .run_limited_held(Some(128 + signal), killed, held);
+    }
+
+    /// Has a live run's completion hear the runner's try at its SIGKILL for `cause`.
+    pub(super) fn killed(
+        &self,
+        id: RunId,
+        cause: crate::heavy_queue::command_runner::KillCause,
+        tried: &std::result::Result<crate::heavy_queue::command_runner::KillProof, String>,
+    ) {
+        let live = self.live.lock().unwrap();
+        let done = live
+            .get(&id)
+            .unwrap_or_else(|| panic!("run {id} is not live"));
+        done.killed(cause, tried);
     }
 
     /// Has a live run's completion hear that its output passed `bound` at `size` bytes.

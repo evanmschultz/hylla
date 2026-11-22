@@ -572,11 +572,86 @@ impl Completion {
 
     /// The runner stopped the run because its output passed the bound
     /// ([`super::command_runner::OUTPUT_MAX`]): it ends cancelled, as an accepted cancel does,
-    /// with [`super::command_runner::OUTPUT_STOPPED`] as its reason, and its slot stays held with
-    /// `reason`.
-    pub fn output_stopped_held(self, code: Option<i32>, reason: impl Into<String>) {
-        let outcome = Outcome::Cancelled(code, super::command_runner::OUTPUT_STOPPED);
+    /// with [`super::command_runner::OUTPUT_STOPPED_KILLED`] as its reason when the run outlived
+    /// that SIGTERM and got its SIGKILL, [`super::command_runner::OUTPUT_STOPPED`] otherwise, and
+    /// its slot stays held with `reason`.
+    pub fn output_stopped_held(self, code: Option<i32>, killed: bool, reason: impl Into<String>) {
+        let reason_shown = super::command_runner::output_stopped_reason(killed);
+        let outcome = Outcome::Cancelled(code, reason_shown);
         self.report(outcome, SlotEnd::Held(reason.into()));
+    }
+
+    /// The runner stopped the run at its `max_run_secs`
+    /// ([`super::command_runner::CommandRunner::with_run_limit`]): it ends cancelled, as an
+    /// accepted cancel does, with [`super::command_runner::RUN_LIMIT_KILLED`] as its reason when
+    /// the run outlived its SIGTERM and got its SIGKILL, [`super::command_runner::RUN_LIMITED`]
+    /// otherwise, and its slot stays held with `reason`.
+    pub fn run_limited_held(self, code: Option<i32>, killed: bool, reason: impl Into<String>) {
+        let outcome = Outcome::Cancelled(code, super::command_runner::run_limited_reason(killed));
+        self.report(outcome, SlotEnd::Held(reason.into()));
+    }
+
+    /// The run reached its `limit`. `signalled` says whether the runner sent the run's one
+    /// SIGTERM for it, `earlier` that the run already had that SIGTERM from another cause, and
+    /// `errno` names a `killpg` that failed. Only the audit hears it.
+    pub fn run_limit_passed(
+        &self,
+        limit: Duration,
+        signalled: bool,
+        earlier: bool,
+        errno: Option<i32>,
+    ) {
+        self.shared.audit.write(
+            "run-limit",
+            json!({
+                "id": self.id.to_string(),
+                "max_run_secs": limit.as_secs(),
+                "signalled": signalled,
+                "earlier_sigterm": earlier,
+                "errno": errno,
+            }),
+        );
+    }
+
+    /// The runner's one SIGKILL to the run's own group, for `cause`: `tried` is the proof it
+    /// stood on when it was sent, or why it was not sent. One audit line names who asked: the
+    /// limit, or the operator whose `stop-run` the runner's cancel serves, with that act's own
+    /// intent fields.
+    pub fn killed(
+        &self,
+        cause: super::command_runner::KillCause,
+        tried: &std::result::Result<super::command_runner::KillProof, String>,
+    ) {
+        use super::command_runner::KillCause;
+        let who = match cause {
+            KillCause::RunLimit => json!({ "by": "max_run_secs" }),
+            KillCause::StopRun => {
+                let asked = self.shared.lock().run_stops.get(&self.id).cloned();
+                asked.unwrap_or_else(|| json!({ "by": "a cancel no stop-run recorded" }))
+            }
+        };
+        let fields = match tried {
+            Ok(proof) => json!({
+                "id": self.id.to_string(),
+                "cause": cause.word(),
+                "signal": "SIGKILL",
+                "sent": true,
+                "pid": proof.pid,
+                "pgid": proof.pgid,
+                "recorded_start": proof.recorded_start,
+                "start_now": proof.start_now,
+                "ppid": proof.ppid,
+                "reaped": false,
+            }),
+            Err(why) => json!({
+                "id": self.id.to_string(),
+                "cause": cause.word(),
+                "signal": "SIGKILL",
+                "sent": false,
+                "why": why,
+            }),
+        };
+        self.shared.audit.write("run-kill", with(&fields, who));
     }
 
     /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
@@ -871,7 +946,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             unowned,
             over_bound,
             bound_erred,
-            run_stops: HashSet::new(),
+            run_stops: HashMap::new(),
             all_lost: None,
         }),
         changed: Condvar::new(),
@@ -978,7 +1053,13 @@ fn spawn_recorded(pid: Option<i32>, pgid: Option<i32>, start: Option<u64>) -> bo
 
 /// Whether run `meta`'s owner stopped it because its output passed the bound.
 fn stopped_at_bound(meta: &Meta) -> bool {
-    meta.reason.as_deref() == Some(super::command_runner::OUTPUT_STOPPED)
+    let stopped = [
+        super::command_runner::OUTPUT_STOPPED,
+        super::command_runner::OUTPUT_STOPPED_KILLED,
+    ];
+    meta.reason
+        .as_deref()
+        .is_some_and(|reason| stopped.contains(&reason))
 }
 
 /// Audits once that run `id`'s output, which no owner reads, holds `size` bytes, past `bound`.
@@ -1395,9 +1476,10 @@ struct Inner {
     /// The runs of `unowned` whose output size could not be read once, so the audit names a
     /// failure once per run.
     bound_erred: HashSet<RunId>,
-    /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, so the
-    /// same act again asks nothing more.
-    run_stops: HashSet<RunId>,
+    /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, each
+    /// with who asked as its intent line names them, so the same act again asks nothing more and
+    /// the runner's SIGKILL for that cancel is audited as that operator's act.
+    run_stops: HashMap<RunId, Value>,
     /// The episode in which every slot is lost, while it stands, so its audit line and console
     /// line come once.
     all_lost: Option<lost_slots::AllLost>,

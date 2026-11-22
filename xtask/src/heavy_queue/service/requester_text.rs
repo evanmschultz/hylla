@@ -30,7 +30,7 @@ use crate::heavy_queue::store::{self, Meta, State, Store, TEXTS};
 pub(super) const DETAIL: &str = "the operator's audit log has the detail";
 
 /// Every reason the service stores that is a whole fixed text.
-const FIXED: [&str; 35] = [
+const FIXED: [&str; 38] = [
     ADMISSION_FAILED,
     ALL_SLOTS_LOST,
     CANCELLED,
@@ -55,6 +55,9 @@ const FIXED: [&str; 35] = [
     fixture::CANCELLED,
     fixture::OWNER_FAILED,
     command_runner::OUTPUT_STOPPED,
+    command_runner::OUTPUT_STOPPED_KILLED,
+    command_runner::RUN_LIMITED,
+    command_runner::RUN_LIMIT_KILLED,
     operator_job::ENDED_BY_EXIT_AND_MARKER,
     operator_job::MARKER_STANDS,
     operator_job::OUTPUT_OPEN,

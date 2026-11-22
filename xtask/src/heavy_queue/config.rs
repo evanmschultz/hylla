@@ -1,16 +1,16 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
-//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits, `run_env`
-//! and the operator tables (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is
-//! required and no other key is allowed. Every path is absolute with no `..` part: a relative
-//! path would mean a different place to each reader, so it is refused, never resolved. No path lies
-//! in a `.cargo` or `.rustup` folder: those are a Cargo or rustup home, most often the operator's,
-//! whose binaries, proxies and config neither the service nor its jobs may use. Two exceptions
-//! hold. `fixture_rustc` may name a binary inside one installed toolchain,
-//! `.rustup/toolchains/<name>/`: that compiler distribution is a read-only tool input, not personal
-//! state, and only its exact configured path is used. Under `run_env = "operator"` the `cargo`
-//! program and the `PATH` folders may lie in a Cargo or rustup home, since such a run uses the
-//! operator's own.
+//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
+//! `max_run_secs`, `run_env` and the operator tables (`[operators]` and `[operator_jobs]`, see
+//! [`super::operator_job`]) is required and no other key is allowed. Every path is absolute
+//! with no `..` part: a relative path would mean a different place to each reader, so it is
+//! refused, never resolved. No path lies in a `.cargo` or `.rustup` folder: those are a Cargo
+//! or rustup home, most often the operator's, whose binaries, proxies and config neither the
+//! service nor its jobs may use. Two exceptions hold. `fixture_rustc` may name a binary inside
+//! one installed toolchain, `.rustup/toolchains/<name>/`: that compiler distribution is a
+//! read-only tool input, not personal state, and only its exact configured path is used. Under
+//! `run_env = "operator"` the `cargo` program and the `PATH` folders may lie in a Cargo or
+//! rustup home, since such a run uses the operator's own.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -79,6 +79,12 @@ pub struct Config {
     /// The 1-minute load average at or over which nothing is admitted.
     #[serde(default = "default_max_load_1m")]
     pub max_load_1m: u32,
+    /// How long an ordinary run may run, in seconds: [`MAX_RUN_SECS_MIN`] to
+    /// [`MAX_RUN_SECS_MAX`]. Absent means no limit. At the limit the run's owner sends the run's
+    /// group its one SIGTERM, and one SIGKILL after the grace if the run is still the service's
+    /// unreaped child ([`super::command_runner`]).
+    #[serde(default)]
+    pub max_run_secs: Option<u64>,
     /// What a run's environment is: sealed unless the operator's config says otherwise.
     #[serde(default)]
     pub run_env: RunEnv,
@@ -101,6 +107,11 @@ pub const DEFAULT_GATE_MARKER_LIMIT_SECS: u64 = 4 * 3600;
 /// The load limit a config that names none gets: this Mac's 1-minute load sits near 37 with the
 /// gate and one app build running, so a lower limit would admit nothing.
 pub const DEFAULT_MAX_LOAD_1M: u32 = 48;
+
+/// The shortest `max_run_secs` a config may set: a shorter limit would stop an honest build.
+pub const MAX_RUN_SECS_MIN: u64 = 60;
+/// The longest `max_run_secs` a config may set: one day.
+pub const MAX_RUN_SECS_MAX: u64 = 86_400;
 
 fn default_max_runs() -> u32 {
     DEFAULT_MAX_RUNS
@@ -213,6 +224,14 @@ impl Config {
         }
         if self.max_load_1m == 0 {
             return Err("has `max_load_1m` 0, which admits nothing".into());
+        }
+        if let Some(secs) = self.max_run_secs
+            && !(MAX_RUN_SECS_MIN..=MAX_RUN_SECS_MAX).contains(&secs)
+        {
+            return Err(format!(
+                "has `max_run_secs` {secs}, which is not {MAX_RUN_SECS_MIN} to \
+                 {MAX_RUN_SECS_MAX}; leave it out for no limit"
+            ));
         }
         if let Some(rustc) = &self.fixture_rustc {
             if rustc.as_os_str().as_encoded_bytes().contains(&0) {
@@ -511,6 +530,22 @@ card = "lane-bo"
         }
         let err = Config::parse(&format!("run_env = \"open\"\n{GOOD}")).unwrap_err();
         assert!(err.contains("run_env"), "{err}");
+    }
+
+    #[test]
+    fn max_run_secs_is_off_when_absent_and_refused_outside_60_to_86400() {
+        assert_eq!(Config::parse(GOOD).unwrap().max_run_secs, None);
+        for secs in [MAX_RUN_SECS_MIN, 3600, MAX_RUN_SECS_MAX] {
+            let set = Config::parse(&format!("max_run_secs = {secs}\n{GOOD}")).unwrap();
+            assert_eq!(set.max_run_secs, Some(secs));
+        }
+        for secs in [0, MAX_RUN_SECS_MIN - 1, MAX_RUN_SECS_MAX + 1] {
+            let err = Config::parse(&format!("max_run_secs = {secs}\n{GOOD}")).unwrap_err();
+            assert!(
+                err.contains("`max_run_secs`") && err.contains("60 to 86400"),
+                "{secs}: {err}"
+            );
+        }
     }
 
     fn with(from: &str, to: &str) -> String {

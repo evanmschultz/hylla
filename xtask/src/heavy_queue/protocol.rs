@@ -240,7 +240,8 @@ pub enum OperatorAction {
     /// Sends the running operator job's group the service's one SIGTERM.
     StopJob,
     /// Asks the runner to end a running ordinary run; the runner sends its group one SIGTERM
-    /// under its own identity checks.
+    /// under its own identity checks, then one SIGKILL after its grace if the run is still the
+    /// service's own unreaped child.
     StopRun,
 }
 

@@ -23,8 +23,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use super::command_runner::CommandRunner;
+use super::command_runner::{CommandRunner, RUN_KILL_GRACE};
 use super::config::{CONFIG_FILE, Config, RunEnv};
 use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
@@ -110,6 +111,7 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
             config.gate_marker.display(),
             config.gate_marker_limit_secs()
         ),
+        run_limit_line(config.max_run_secs),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"
             .into(),
@@ -205,6 +207,23 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
     lines
 }
 
+/// The start line that names the run limit, or says it is off, and when a run gets its SIGKILL.
+fn run_limit_line(max_run_secs: Option<u64>) -> String {
+    let grace = RUN_KILL_GRACE.as_secs();
+    match max_run_secs {
+        Some(secs) => format!(
+            "heavy: max_run_secs {secs}: an ordinary run still going after {secs}s gets one \
+             SIGTERM to its own group, and one SIGKILL {grace}s later if it is still this \
+             service's unreaped child; an operator's stop-run does the same at once"
+        ),
+        None => format!(
+            "heavy: max_run_secs off: an ordinary run has no time limit; an operator's stop-run \
+             sends its own group one SIGTERM, and one SIGKILL {grace}s later if it is still this \
+             service's unreaped child"
+        ),
+    }
+}
+
 /// Serves from the main checkout at `main` until the operator's console ends, with the config at
 /// `config`, or the checkout's own [`CONFIG_FILE`] when none is named. Returns the exit code: 0
 /// after a clean stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else,
@@ -244,7 +263,8 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         config: config.clone(),
         runner: Arc::new(CargoOnly {
             cargo: config.cargo.clone(),
-            inner: CommandRunner::new(),
+            inner: CommandRunner::new()
+                .with_run_limit(config.max_run_secs.map(Duration::from_secs)),
         }),
         slots: Arc::new(slots) as Arc<dyn Slots>,
         facts: Arc::new(GitFactsReader::new(main)),
@@ -294,6 +314,17 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_line_names_the_run_limit_or_off_and_the_one_sigkill() {
+        let off = run_limit_line(None);
+        assert!(off.contains("max_run_secs off"), "{off}");
+        assert!(off.contains("one SIGKILL 30s later"), "{off}");
+        let set = run_limit_line(Some(3600));
+        assert!(set.contains("max_run_secs 3600"), "{set}");
+        assert!(set.contains("after 3600s"), "{set}");
+        assert!(set.contains("one SIGKILL 30s later"), "{set}");
+    }
 
     #[test]
     fn a_credential_is_refused_until_the_issuer_is_made() {

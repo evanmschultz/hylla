@@ -12,8 +12,14 @@
 //! `stop-run` asks the runner to cancel a running ordinary run ([`Runner::cancel`]); the runner
 //! sends the run's own group one SIGTERM under its own identity checks, and the run then ends
 //! cancelled or held as the runner decides, its slot freed only on the runner's proof, as for any
-//! run. Besides a cancel, the runner sends that one SIGTERM on its own only when the run's output
-//! passes [`OUTPUT_MAX`](crate::heavy_queue::command_runner::OUTPUT_MAX); no SIGKILL exists.
+//! run. A run that outlives that SIGTERM by
+//! [`RUN_KILL_GRACE`](crate::heavy_queue::command_runner::RUN_KILL_GRACE) while it is still the
+//! service's own unreaped child gets one SIGKILL to its own group, whatever `max_run_secs` says, so
+//! a stop-run frees a hung run; its `run-kill` audit line names the operator and the reason of the
+//! act. Besides a cancel, the runner signals a run on its own only when its output passes
+//! [`OUTPUT_MAX`](crate::heavy_queue::command_runner::OUTPUT_MAX), and at its `max_run_secs` when
+//! the config sets one. The command runner's module doc names every SIGKILL the service sends and
+//! the checks each one needs.
 //!
 //! The console's "type it again" has no meaning over a socket: the credential and a required
 //! reason stand in for it. A reason is 1 to [`ACT_REASON_MAX`] bytes, not blank, with no control
@@ -211,9 +217,11 @@ impl Shared {
     }
 
     /// Asks the runner to cancel running ordinary run `id`, of any holder: the runner sends its
-    /// group one SIGTERM under its own identity checks, and the run reports its own end. Asked once
-    /// per run: the same act again asks nothing more. The runner is asked with the service's lock
-    /// let go, since it may report an end meanwhile. Audited in three `run-stop` lines.
+    /// group one SIGTERM under its own identity checks, then one SIGKILL after the grace if the run
+    /// is still its unreaped child, and the run reports its own end. Asked once per run: the same
+    /// act again asks nothing more. The act's intent fields stay with the run, so the SIGKILL's
+    /// audit line names this operator. The runner is asked with the service's lock let go, since
+    /// it may report an end meanwhile. Audited in three `run-stop` lines.
     fn stop_run(&self, id: RunId, actor: Actor<'_>) -> (Acted, String) {
         const WHAT: &str = "run-stop";
         let mut guard = self.lock();
@@ -223,7 +231,7 @@ impl Shared {
             Ok(meta) => meta,
             Err(why) => return self.run_act_refused(WHAT, id, why),
         };
-        let asked = inner.run_stops.contains(&id);
+        let asked = inner.run_stops.contains_key(&id);
         self.audit.write(
             "run-stop-evidence",
             json!({
@@ -275,7 +283,7 @@ impl Shared {
         if let Some(why) = refused {
             return self.run_act_refused(WHAT, id, why);
         }
-        inner.run_stops.insert(id);
+        inner.run_stops.insert(id, actor.intent(json!({})));
         drop(guard);
         let cancelled = panic::catch_unwind(AssertUnwindSafe(|| self.runner.cancel(id)))
             .unwrap_or_else(|_| Err("the runner's cancel panicked".to_string()));
@@ -286,7 +294,9 @@ impl Shared {
         self.run_act_outcome(WHAT, id, "cancel-asked", None);
         let line = format!(
             "{id}: asked its runner to end it; the runner sends its group one SIGTERM under its \
-             own identity checks, and the run ends cancelled or held as the runner decides"
+             own identity checks, and one SIGKILL {}s later if the run is still its unreaped \
+             child, and the run ends cancelled or held as the runner decides",
+            crate::heavy_queue::command_runner::RUN_KILL_GRACE.as_secs()
         );
         (Acted::Changed, line)
     }

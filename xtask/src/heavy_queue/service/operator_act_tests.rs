@@ -2,8 +2,10 @@
 //! tests' setups. Every requester that is not an operator hears one fixed text for every action and
 //! changes nothing, and a bad reason is refused before any run is read. `cancel-run` ends any
 //! holder's queued run and refuses a running one; `stop-run` asks the runner once and refuses a
-//! queued run; `reconcile` frees a run a restart left only where the console would, refusing with
-//! the console's own text, and `reconcile-attest` frees one whose spawn was never recorded;
+//! queued run; its SIGKILL is audited in one `run-kill` line with the operator's name and reason,
+//! and a run a restart left gets nothing from it; `reconcile` frees a run a restart left only
+//! where the console would, refusing with the console's own text, and `reconcile-attest` frees
+//! one whose spawn was never recorded;
 //! `clear-job` cancels a job that waits to start, and `clear-job-attest` lifts a hold no evidence
 //! can lift; `stop-job` sends a running job its one SIGTERM. Each act that changed something
 //! writes its intent line with the whole reason, the operator, the session and the peer, and is
@@ -308,6 +310,72 @@ fn stop_run_asks_the_runner_once_and_the_run_ends_as_the_runner_decides() {
     );
     operator_intents(&h, "run-stop", a, 4);
     noticed(&h, &[(OperatorAction::StopRun, a)]);
+}
+
+#[test]
+fn stop_run_of_a_run_that_ignores_sigterm_is_killed_and_audited_as_the_operators() {
+    use crate::heavy_queue::command_runner::{KillCause, KillProof};
+    let h = harness(gated, false);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the run's start record", || {
+        meta(&h, a).state == State::Running
+    });
+    *h.runner.cancellable.lock().unwrap() = true;
+    let text = acted(act(&h, OperatorAction::StopRun, a));
+    assert!(text.contains("one SIGKILL"), "{text}");
+    // The runner's owner found the run still its unreaped child at the grace's end.
+    let proof = KillProof {
+        pid: PID,
+        pgid: PGID,
+        recorded_start: START,
+        start_now: START,
+        ppid: 1234,
+    };
+    h.runner.killed(a, KillCause::StopRun, &Ok(proof));
+    h.runner.finish_cancelled(a, Some(128 + libc::SIGKILL));
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    let kills = audit_lines(&h, "run-kill");
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    let line = &kills[0];
+    assert_eq!(line["id"], a.to_string(), "{line}");
+    assert_eq!(line["cause"], "stop-run", "{line}");
+    assert_eq!(line["signal"], "SIGKILL", "{line}");
+    assert_eq!(line["sent"], true, "{line}");
+    assert_eq!(line["reaped"], false, "{line}");
+    assert_eq!(
+        (&line["pid"], &line["pgid"], &line["ppid"]),
+        (&json!(PID), &json!(PGID), &json!(1234)),
+        "{line}"
+    );
+    assert_eq!(line["recorded_start"], START, "{line}");
+    assert_eq!(line["start_now"], START, "{line}");
+    assert_eq!(line["by"], format!("operator:{ORCH}"), "{line}");
+    assert_eq!(line["reason"], WHY, "{line}");
+    assert_eq!(line["session"], format!("{ORCH}-session"), "{line}");
+}
+
+#[test]
+fn stop_run_of_a_run_a_restart_left_sends_nothing_and_says_why() {
+    let mut h = harness(gated, false);
+    let (a, _) = lost_run(&mut h, Some((PID, PGID, START)));
+    *h.runner.cancellable.lock().unwrap() = true;
+    let why = refused(act(&h, OperatorAction::StopRun, a));
+    assert!(why.contains("refused, nothing sent"), "{why}");
+    assert!(why.contains("has ended lost"), "{why}");
+    assert!(
+        h.runner.cancels.lock().unwrap().is_empty(),
+        "the runner was not asked"
+    );
+    assert!(audit_lines(&h, "run-kill").is_empty());
+    assert_eq!(outcomes_of(&h, "run-stop", a), ["refused"]);
 }
 
 #[test]

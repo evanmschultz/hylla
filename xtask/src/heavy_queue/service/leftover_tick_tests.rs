@@ -4,8 +4,9 @@
 //! still lives, or a group that still lists a member, keeps the slot tick after tick with no audit
 //! line, and a group that cannot be read is audited once; a run that ended with its slot kept as
 //! group-live, cancelled, or cancelled while its group still had members, under a live service, is
-//! freed once its group empties; a run held as no-eof is never freed by the tick; a run a restart
-//! left whose output file a process outside its group still holds is not freed until that process
+//! freed once its group empties, as is a run stopped at its `max_run_secs`, which ends cancelled
+//! with its fixed reason; a run held as no-eof is never freed by the tick; a run a restart left
+//! whose output file a process outside its group still holds is not freed until that process
 //! ends; and a replacement lock on the slot is never removed. A run no owner reads whose output
 //! passes the bound is audited once, named at the start and in `held`, and refuses its holder's
 //! runs, at submit and at the queue's head, until its claim is freed by the tick or a reconcile,
@@ -353,6 +354,65 @@ fn a_run_held_group_live_or_cancelled_under_a_live_service_is_freed_once_its_gro
         assert_eq!(freed[0]["kind"], "held-group-ended", "{held}");
         assert_eq!(freed[0]["evidence"]["held"], held);
         assert!(outcomes(&h, a).is_empty(), "{held}: no console act");
+        h.runner.finish(b);
+    }
+}
+
+#[test]
+fn a_run_stopped_at_its_run_limit_ends_cancelled_with_the_fixed_reason_and_its_slot_is_freed_once_its_group_empties()
+ {
+    use crate::heavy_queue::command_runner::{RUN_LIMIT_KILLED, RUN_LIMITED};
+    for (killed, reason) in [(false, RUN_LIMITED), (true, RUN_LIMIT_KILLED)] {
+        let h = ticking();
+        // A process is left in the run's group; the child itself is gone.
+        h.processes
+            .state
+            .lock()
+            .unwrap()
+            .groups
+            .insert(PGID, vec![PID + 1]);
+        *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+        let a = h.submit("ada", "k1");
+        assert_eq!(h.wait_starts(1), vec![a]);
+        let a_line = take_line(&h, 0);
+        h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+        h.runner.finish_run_limited(a, killed);
+        match h.wait("ada", a) {
+            Reply::End {
+                state: State::Cancelled,
+                reason: shown,
+                held,
+                ..
+            } => {
+                assert_eq!(
+                    shown.as_deref(),
+                    Some(reason),
+                    "the requester reads the fixed text"
+                );
+                assert_eq!(held.as_deref(), Some(protocol::CAPACITY_HELD));
+            }
+            other => panic!("ada's run: {other:?}"),
+        }
+        let recorded = meta(&h, a);
+        assert_eq!(recorded.reason.as_deref(), Some(reason), "{recorded:?}");
+        assert_eq!(
+            recorded.held.as_deref(),
+            Some(fixture::CANCELLED),
+            "{recorded:?}"
+        );
+        for _ in 0..3 {
+            tick(&h);
+        }
+        still_held_and_silent(&h, a);
+
+        h.processes.state.lock().unwrap().groups.clear();
+        let b = h.submit("bo", "k1");
+        assert_eq!(h.wait_starts(2), vec![a, b], "{reason}");
+        assert_eq!(h.slots.state.lock().unwrap().releases, vec![a_line]);
+        let freed = events(&h, "leftover-freed");
+        assert_eq!(freed.len(), 1, "{reason}: {freed:?}");
+        assert_eq!(freed[0]["kind"], "held-group-ended", "{reason}");
+        assert!(outcomes(&h, a).is_empty(), "{reason}: no console act");
         h.runner.finish(b);
     }
 }
