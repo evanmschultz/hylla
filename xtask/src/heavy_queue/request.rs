@@ -745,7 +745,8 @@ impl ArgvJobs {
 /// compiles with: `-j N`, `-jN`, `--jobs N`, `--jobs=N`, nextest's `--build-jobs`, a cluster of
 /// short flags holding `j`, and `--config` with a `build.jobs` key in any TOML spelling. A
 /// `--config` value that is no TOML key-value names a config file, which may set jobs, so it
-/// counts too. The scan stops at `--`: what follows goes to a test binary, not to cargo.
+/// counts too. The scan stops at `--`: what follows goes to a test binary, or for clippy to the
+/// compiler as lint flags, and never to cargo.
 pub fn argv_jobs(args: &[String]) -> Vec<ArgvJobs> {
     let mut found = Vec::new();
     let mut i = 0;
@@ -897,6 +898,7 @@ fn check_argv(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sub {
     Plain,
+    Clippy,
     Test,
     Nextest,
 }
@@ -911,26 +913,34 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
     if args.first() == Some(&"xtask") {
         return check_ci_job(config, &args[1..]);
     }
+    if args.first() == Some(&"fmt") {
+        return check_fmt(&args[1..]);
+    }
     let (sub, rest) = match args {
-        ["build" | "check" | "clippy" | "doc", rest @ ..] => (Sub::Plain, rest),
+        ["build" | "check" | "doc", rest @ ..] => (Sub::Plain, rest),
+        ["clippy", rest @ ..] => (Sub::Clippy, rest),
         ["test", rest @ ..] => (Sub::Test, rest),
         ["nextest", "run", rest @ ..] => (Sub::Nextest, rest),
         [] => return deny("cargo needs a subcommand"),
         [first, ..] => {
             return deny(format!(
-                "cargo {} is not allowed; only build, check, test, nextest run, clippy, doc and \
-                 xtask ci-job",
+                "cargo {} is not allowed; only build, check, test, nextest run, clippy, doc, fmt \
+                 --check and xtask ci-job",
                 echo(first)
             ));
         }
     };
-    let testing = sub != Sub::Plain;
+    let testing = matches!(sub, Sub::Test | Sub::Nextest);
     let mut locked = false;
     let mut rest = rest.iter();
     while let Some(&arg) = rest.next() {
         if arg == "--" {
+            if sub == Sub::Clippy {
+                check_clippy_lints(rest.as_slice())?;
+                break;
+            }
             if !testing {
-                return deny("cargo `--` is allowed only for test and nextest run");
+                return deny("cargo `--` is allowed only for test, nextest run and clippy");
             }
             if let Some(flag) = rest.by_ref().find(|a| a.starts_with('-')) {
                 return deny(format!(
@@ -967,9 +977,10 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             | "--bins"
             | "--tests"
             | "--all-targets"
+            | "--all-features"
             | "--no-default-features"
             | "--release" => false,
-            "--no-fail-fast" if testing => false,
+            "--no-fail-fast" | "--no-run" if testing => false,
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
             "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
             _ => return deny(format!("cargo flag {} is not allowed", echo(name))),
@@ -991,6 +1002,97 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
     }
     Ok(())
 }
+
+/// What follows `--` in `cargo clippy`: only separate `-D`, `-W` or `-A` flags, each with one
+/// lint name. Clippy hands these words to rustc, where any other flag could change the build or
+/// where it writes: `-C`, `--cfg`, `-Z`, `-L`, `--extern`, `--emit`, `-o` or an `@file`.
+fn check_clippy_lints(args: &[&str]) -> Result<(), Denied> {
+    let mut words = args.iter();
+    while let Some(&flag) = words.next() {
+        if !matches!(flag, "-D" | "-W" | "-A") {
+            return deny(format!(
+                "clippy argument {} after `--` is not allowed; only -D, -W or -A, each with a \
+                 lint name",
+                echo(flag)
+            ));
+        }
+        if !matches!(words.next(), Some(lint) if is_lint_name(lint)) {
+            return deny(format!(
+                "clippy flag {flag} after `--` needs a lowercase lint name as the next word"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A lint name as rustc takes it, such as `warnings`, `unused_imports` or `clippy::all`. `help`
+/// is no lint: rustc reads `-W help` as a request to print its lint list.
+fn is_lint_name(name: &str) -> bool {
+    name != "help"
+        && !name.starts_with('-')
+        && name.len() <= ECHO_MAX
+        && name
+            .split("::")
+            .all(|part| !part.is_empty() && part.bytes().all(is_lint_byte))
+}
+
+fn is_lint_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+}
+
+/// `cargo fmt` in check mode only: `--all`, `-p` or `--package` with a name, and `--check`
+/// exactly once, as cargo-fmt's own flag or as the one word after `--`. It compiles nothing and
+/// takes no `--locked`, so it needs neither the lock flag nor a jobs flag; its jobs cap is still
+/// the checkout's proven one. `--manifest-path` would format another tree, and any other rustfmt
+/// option could write files or read another config.
+fn check_fmt(args: &[&str]) -> Result<(), Denied> {
+    let mut checks = 0;
+    let mut rest = args.iter();
+    while let Some(&arg) = rest.next() {
+        if arg == "--" {
+            if rest.as_slice() != ["--check"] {
+                return deny(FMT_AFTER_SEPARATOR);
+            }
+            checks += 1;
+            break;
+        }
+        if !arg.starts_with('-') {
+            return deny(format!("cargo fmt argument {} is not allowed", echo(arg)));
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            _ => (arg, None),
+        };
+        match name {
+            "--check" | "--all" => {
+                if inline.is_some() {
+                    return deny(format!("cargo fmt flag {} takes no value", echo(name)));
+                }
+                if name == "--check" {
+                    checks += 1;
+                }
+            }
+            "-p" | "--package" => {
+                if !is_value(inline.or_else(|| rest.next().copied())) {
+                    return deny(format!("cargo fmt flag {} needs a value", echo(name)));
+                }
+            }
+            _ => return deny(format!("cargo fmt flag {} is not allowed", echo(name))),
+        }
+    }
+    if checks != 1 {
+        return deny(FMT_CHECK_ONCE);
+    }
+    Ok(())
+}
+
+/// Why words after `cargo fmt --` are refused: they go to rustfmt, where only `--check` keeps it
+/// from writing files.
+const FMT_AFTER_SEPARATOR: &str = "cargo fmt takes only `--check` after `--`";
+
+/// Why a `cargo fmt` with no `--check`, or with two, is refused: without it rustfmt rewrites the
+/// checkout's files.
+const FMT_CHECK_ONCE: &str = "cargo fmt runs only in check mode, with `--check` exactly once";
 
 /// `cargo xtask ci-job <name>`, nothing more, and refused for every name: the tracked `xtask`
 /// alias runs cargo with neither `--locked` nor `--frozen`, and the cargo runs a ci-job starts
@@ -1877,8 +1979,8 @@ mod tests {
     }
 
     #[test]
-    fn cargo_fmt_and_other_subcommands_are_denied() {
-        for sub in ["fmt", "run", "install", "nextest"] {
+    fn cargo_run_install_and_a_bare_nextest_are_denied() {
+        for sub in ["run", "install", "nextest"] {
             assert!(
                 denied_argv(&["cargo", sub, "--locked"]).contains("not allowed"),
                 "{sub}"
@@ -1889,6 +1991,170 @@ mod tests {
     #[test]
     fn cargo_without_locked_is_denied() {
         assert!(denied_argv(&["cargo", "build", "-p", "xtask"]).contains("--locked"));
+    }
+
+    #[test]
+    fn all_features_and_clippy_lint_pairs_are_admitted() {
+        for argv in [
+            &["cargo", "build", "--locked", "--all-features"][..],
+            &["cargo", "test", "--locked", "--all-features", "-p", "xtask"],
+            &[
+                "cargo",
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+                "-W",
+                "clippy::pedantic",
+                "-A",
+                "unused-imports",
+            ],
+            &["cargo", "clippy", "--locked", "--"],
+        ] {
+            let checked = check(&config(), &request(argv), &facts());
+            assert!(checked.is_ok(), "{argv:?}: {checked:?}");
+        }
+    }
+
+    #[test]
+    fn the_gates_clippy_and_fmt_forms_are_admitted() {
+        for argv in [
+            &[
+                "cargo",
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+            ][..],
+            &[
+                "cargo",
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            &["cargo", "fmt", "--all", "--", "--check"],
+            &["cargo", "fmt", "--all", "--check"],
+        ] {
+            let checked = check(&config(), &request(argv), &facts());
+            assert!(checked.is_ok(), "{argv:?}: {checked:?}");
+        }
+    }
+
+    #[test]
+    fn clippy_takes_only_separate_lint_pairs_after_the_separator() {
+        for tail in [
+            &["-C", "opt-level=3"][..],
+            &["--cfg", "x"],
+            &["-Z", "unstable-options"],
+            &["-L", "/tmp"],
+            &["--extern", "a=/tmp/a.rlib"],
+            &["@/tmp/args"],
+            &["--emit", "asm"],
+            &["-o", "/tmp/x"],
+            &["-Dwarnings"],
+            &["-D=warnings"],
+            &["-F", "warnings"],
+            &["--cap-lints", "allow"],
+            &["warnings"],
+            &["-D", "warnings", "-C", "x"],
+        ] {
+            let mut argv = vec!["cargo", "clippy", "--locked", "--"];
+            argv.extend_from_slice(tail);
+            let why = denied_argv(&argv);
+            assert!(why.contains("after `--` is not allowed"), "{tail:?}: {why}");
+        }
+        for tail in [
+            &["-W", "help"][..],
+            &["-D"],
+            &["-D", "-W"],
+            &["-A", "Warnings"],
+            &["-D", "clippy::"],
+            &["-D", "a b"],
+        ] {
+            let mut argv = vec!["cargo", "clippy", "--locked", "--"];
+            argv.extend_from_slice(tail);
+            let why = denied_argv(&argv);
+            assert!(
+                why.contains("needs a lowercase lint name"),
+                "{tail:?}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn clippy_fix_is_denied() {
+        for flag in ["--fix", "--allow-dirty", "--allow-staged"] {
+            let why = denied_argv(&["cargo", "clippy", "--locked", flag]);
+            assert!(why.contains("is not allowed"), "{flag}: {why}");
+        }
+    }
+
+    #[test]
+    fn fmt_in_check_mode_is_admitted_with_no_lock_flag_and_the_proven_cap() {
+        for argv in [
+            &["cargo", "fmt", "--all", "--", "--check"][..],
+            &["cargo", "fmt", "--check"],
+            &["cargo", "fmt", "--all", "--check"],
+            &[
+                "cargo",
+                "fmt",
+                "-p",
+                "xtask",
+                "--package=hylla-work",
+                "--check",
+            ],
+        ] {
+            let admitted = match check(&config(), &request(argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{argv:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+            assert_eq!(admitted.jobs, cap(6));
+            assert!(argv_jobs(&strings(&argv[1..])).is_empty(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn fmt_outside_check_mode_is_denied() {
+        for argv in [
+            &["cargo", "fmt"][..],
+            &["cargo", "fmt", "--all"],
+            &["cargo", "fmt", "--check", "--", "--check"],
+            &["cargo", "fmt", "--", "--check", "--check"],
+            &["cargo", "fmt", "--"],
+            &["cargo", "fmt", "--", "--check", "--emit", "files"],
+            &["cargo", "fmt", "--", "--config-path", "/tmp/rustfmt.toml"],
+            &[
+                "cargo",
+                "fmt",
+                "--manifest-path",
+                "x/Cargo.toml",
+                "--",
+                "--check",
+            ],
+            &["cargo", "fmt", "--manifest-path=x/Cargo.toml", "--check"],
+            &["cargo", "fmt", "--check", "--locked"],
+            &["cargo", "fmt", "--check", "-j", "2"],
+            &["cargo", "fmt", "--check", "--config", "build.jobs=12"],
+            &["cargo", "fmt", "--check", "src/main.rs"],
+            &["cargo", "fmt", "--check=1"],
+            &["cargo", "fmt", "--check", "-p"],
+            &["cargo", "fmt", "--check", "-p", "--all"],
+            &["cargo", "fmt", "+nightly", "--check"],
+        ] {
+            let why = denied_argv(argv);
+            assert!(why.contains("cargo fmt"), "{argv:?}: {why}");
+        }
     }
 
     #[test]
@@ -1951,6 +2217,29 @@ mod tests {
     fn a_positional_argument_is_denied_outside_test_and_nextest() {
         let why = denied_argv(&["cargo", "build", "--locked", "foo"]);
         assert!(why.contains("not allowed here"), "{why}");
+    }
+
+    #[test]
+    fn no_run_is_admitted_for_test_and_nextest_and_denied_elsewhere() {
+        for argv in [
+            &[
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "--all-features",
+                "--workspace",
+                "--no-run",
+            ][..],
+            &["cargo", "test", "--locked", "-p", "xtask", "--no-run"],
+        ] {
+            assert!(
+                check(&config(), &request(argv), &facts()).is_ok(),
+                "{argv:?}"
+            );
+        }
+        let why = denied_argv(&["cargo", "build", "--locked", "--no-run"]);
+        assert!(why.contains(r#"flag "--no-run" is not allowed"#), "{why}");
     }
 
     #[test]

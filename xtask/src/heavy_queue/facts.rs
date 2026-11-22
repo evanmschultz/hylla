@@ -93,8 +93,8 @@
 //! and nothing else and sets neither `build.jobs` nor `build.target-dir` itself, and an included
 //! file that holds only those two keys. The checkout's config may hold only `include`, `[build]`
 //! and the one reviewed alias `xtask`: an `[env]` table could hand `CARGO_BUILD_JOBS` to every
-//! cargo an `xtask` run starts, and an alias for `clippy`, `nextest` or `xtask`, which are no
-//! cargo built-ins, could replace the admitted subcommand with one that sets its own jobs.
+//! cargo an `xtask` run starts, and an alias for `clippy`, `fmt`, `nextest` or `xtask`, which
+//! are no cargo built-ins, could replace the admitted subcommand with one that sets its own jobs.
 //!
 //! Config files in folders above the run's working directory rank below the checkout's own, so
 //! neither key can come from them; but cargo merges their aliases and `[env]` too. Those in a
@@ -251,7 +251,7 @@ const CHECKOUT_KEYS: [&str; 3] = ["include", "alias", "build"];
 /// The one alias [`CARGO_CONFIG`] may define, as the repository tracks it.
 const REVIEWED_ALIAS: (&str, &str) = ("xtask", "run --quiet --package xtask --");
 /// The subcommands the allow-list admits that are no cargo built-ins, so an alias can replace them.
-const ALIASABLE: [&str; 3] = ["clippy", "nextest", "xtask"];
+const ALIASABLE: [&str; 4] = ["clippy", "fmt", "nextest", "xtask"];
 /// The top-level keys cargo defines for a config file. A reason names a key only when it is one
 /// of these, so no word a config file holds reaches a reply, a notice or the audit log.
 const CARGO_TOP_KEYS: [&str; 21] = [
@@ -3585,6 +3585,10 @@ mod tests {
                 "[alias]",
             ),
             (
+                format!("{include}[alias]\nfmt = \"build -j 64\"\n"),
+                "[alias] entry `fmt`",
+            ),
+            (
                 format!("{include}[alias]\nnextest = [\"build\", \"--jobs\", \"64\"]\n"),
                 "[alias]",
             ),
@@ -3750,6 +3754,7 @@ mod tests {
                 let path = folder.join(name);
                 for (text, why) in [
                     ("[alias]\nclippy = \"build -j 64\"\n", "sets alias.clippy"),
+                    ("[alias]\nfmt = \"build -j 64\"\n", "sets alias.fmt"),
                     (
                         "[alias]\nnextest = [\"test\", \"-j\", \"64\"]\n",
                         "sets alias.nextest",
