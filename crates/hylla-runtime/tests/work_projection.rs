@@ -978,3 +978,255 @@ async fn a_continuing_projection_drains_a_drive_that_did_not_start() {
         "a continuing projection dropped events its drive logged"
     );
 }
+
+/// Another run's id: traffic on the one broadcaster the host shares across runs.
+const OTHER_RUN: &str = "another-run";
+
+/// Sends `count` events of [`OTHER_RUN`], enough to overrun a small channel by themselves.
+async fn overrun_with_other_runs(emitter: &EventEmitter, count: usize) {
+    for _ in 0..count {
+        emitter
+            .emit_named(
+                "step_scheduled",
+                Some(OTHER_RUN.into()),
+                Some(WORKFLOW_ID.to_string()),
+                Some("elsewhere".into()),
+                json!({}),
+            )
+            .await
+            .expect("emit");
+    }
+}
+
+/// Logs a whole two-step run of [`RUN_ID`]: its `run_started` and every step's moves.
+async fn log_two_step_run(emitter: &EventEmitter) {
+    log_event(emitter, "run_started", None).await;
+    for step in STEPS {
+        for name in ["step_scheduled", "step_started", "step_completed"] {
+            log_event(emitter, name, Some(step)).await;
+        }
+    }
+}
+
+/// A fresh projection whose receiver lags on other runs' traffic alone, for a drive that did
+/// not start its run, reads nothing of the log: an earlier drive's rows stay off the board.
+#[tokio::test]
+async fn a_fresh_projection_lagged_by_other_runs_replays_nothing_for_an_unstarted_drive() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let emitter = EventEmitter::new(settings.clone(), 2);
+    // An earlier drive's rows, never projected onto this board.
+    log_two_step_run(&emitter).await;
+    let rx = emitter.subscribe();
+    overrun_with_other_runs(&emitter, 6).await;
+
+    let mut projection = fresh_projection(&base, &settings).await;
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    done_tx.send(false).expect("signal done");
+    let lagged = match projection.follow(&emitter, rx, done_rx).await {
+        Ok(lagged) => lagged,
+        Err(err) => panic!("a drive that did not start replayed an earlier drive: {err:?}"),
+    };
+    assert!(lagged > 0, "the receiver must actually have lagged");
+    assert_eq!(
+        board_rows(&base).await,
+        Vec::new(),
+        "a lag on other runs' traffic replayed an earlier drive's moves"
+    );
+}
+
+/// CONTROL: the same overrun on a drive that did start its run loses nothing; the drain
+/// recovers every event the channel dropped.
+#[tokio::test]
+async fn a_fresh_projection_lagged_by_other_runs_recovers_a_started_drive() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let emitter = EventEmitter::new(settings.clone(), 2);
+    let rx = emitter.subscribe();
+    log_two_step_run(&emitter).await;
+    overrun_with_other_runs(&emitter, 6).await;
+
+    let mut projection = fresh_projection(&base, &settings).await;
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    done_tx.send(true).expect("signal done");
+    let lagged = projection
+        .follow(&emitter, rx, done_rx)
+        .await
+        .expect("follow recovers");
+    assert!(lagged > 0, "the receiver must actually have lagged");
+
+    let work = open_work(&base).await;
+    assert_eq!(head_ids(&work, WorkNodeKind::Run).await.len(), 1);
+    let cards = head_ids(&work, WorkNodeKind::Card).await;
+    assert_eq!(cards.len(), 2, "no step lost to the lag: {cards:?}");
+    for card in &cards {
+        let history = column_history(&work, card).await.expect("history");
+        let columns: Vec<&str> = history.iter().map(|w| w.column.as_str()).collect();
+        assert_eq!(columns, ["ready", "running", "done"], "card {card}");
+    }
+}
+
+/// CONTROL: a continuing projection that lags catches up from its cursor at once, before its
+/// drive ends, and still replays nothing its earlier drive placed.
+#[tokio::test]
+async fn a_continuing_projection_catches_up_on_a_lag_before_its_drive_ends() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let emitter = EventEmitter::new(settings.clone(), 2);
+    log_event(&emitter, "run_started", None).await;
+    for name in ["step_scheduled", "step_started", "step_completed"] {
+        log_event(&emitter, name, Some(STEPS[0])).await;
+    }
+    let mut first = fresh_projection(&base, &settings).await;
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    done_tx.send(true).expect("signal done");
+    first
+        .follow(&emitter, emitter.subscribe(), done_rx)
+        .await
+        .expect("CONTROL: the first drive projects");
+    let before = board_rows(&base).await;
+    assert_eq!(
+        before.len(),
+        2,
+        "CONTROL: one run node and one card: {before:?}"
+    );
+
+    let mut resumed = fresh_projection(&base, &settings).await;
+    let rx = emitter.subscribe();
+    resumed.continue_logged(&emitter).await.expect("continue");
+    for name in ["step_scheduled", "step_started", "step_completed"] {
+        log_event(&emitter, name, Some(STEPS[1])).await;
+    }
+    overrun_with_other_runs(&emitter, 6).await;
+
+    let work = open_work(&base).await;
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    // Ends the drive only once the board holds the second card, or after a bounded wait.
+    let watch = async {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut seen = false;
+        while tokio::time::Instant::now() < deadline {
+            if head_ids(&work, WorkNodeKind::Card).await.len() == 2 {
+                seen = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        done_tx.send(false).expect("signal done");
+        seen
+    };
+    let (followed, seen) = tokio::join!(resumed.follow(&emitter, rx, done_rx), watch);
+    let lagged = followed.expect("a continuing projection catches up");
+    assert!(lagged > 0, "the receiver must actually have lagged");
+    assert!(
+        seen,
+        "a continuing projection held its lag recovery until the drive ended"
+    );
+
+    let after = board_rows(&base).await;
+    assert_eq!(after.len(), 3, "one run node and two cards: {after:?}");
+    for (id, history) in &after {
+        if let Some((_, earlier)) = before.iter().find(|(old, _)| old == id) {
+            assert_eq!(
+                history.len(),
+                earlier.len(),
+                "the earlier drive's row {id} was replayed"
+            );
+        }
+    }
+}
+
+/// A fresh projection applies no live event of its run before that run's `run_started`: one
+/// another drive of the same run sent stays off the board when this drive did not start.
+#[tokio::test]
+async fn a_fresh_projection_applies_no_live_event_before_its_run_started() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let emitter = EventEmitter::new(settings.clone(), 16);
+    let rx = emitter.subscribe();
+    log_event(&emitter, "step_scheduled", Some(STEPS[0])).await;
+
+    let mut projection = fresh_projection(&base, &settings).await;
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    done_tx.send(false).expect("signal done");
+    let lagged = projection
+        .follow(&emitter, rx, done_rx)
+        .await
+        .expect("a drive that did not start projects nothing");
+    assert_eq!(lagged, 0, "a channel of 16 must not lag on one event");
+    assert_eq!(
+        board_rows(&base).await,
+        Vec::new(),
+        "a live event before this run's run_started reached the board"
+    );
+}
+
+/// CONTROL: once a fresh projection has seen its live `run_started`, a lag catches up from that
+/// cursor: every step lands once and the run node is not written twice.
+#[tokio::test]
+async fn a_fresh_projection_catches_up_from_its_run_started_on_a_lag() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let emitter = EventEmitter::new(settings.clone(), 2);
+    let rx = emitter.subscribe();
+    log_event(&emitter, "run_started", None).await;
+
+    let work = open_work(&base).await;
+    let mut projection = fresh_projection(&base, &settings).await;
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let follow = projection.follow(&emitter, rx, done_rx);
+    tokio::pin!(follow);
+    // Polls the projection only until its run node shows the live run_started was applied.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen = false;
+    while tokio::time::Instant::now() < deadline {
+        tokio::select! {
+            biased;
+            ended = &mut follow => panic!("follow ended before its drive did: {ended:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
+        if head_ids(&work, WorkNodeKind::Run).await.len() == 1 {
+            seen = true;
+            break;
+        }
+    }
+    assert!(
+        seen,
+        "a fresh projection did not apply its own live run_started"
+    );
+
+    // Not polled now, so the receiver surely lags on what follows.
+    for step in STEPS {
+        for name in ["step_scheduled", "step_started", "step_completed"] {
+            log_event(&emitter, name, Some(step)).await;
+        }
+    }
+    overrun_with_other_runs(&emitter, 6).await;
+    done_tx.send(true).expect("signal done");
+    let lagged = follow.await.expect("follow recovers");
+    assert!(lagged > 0, "the receiver must actually have lagged");
+
+    assert_eq!(head_ids(&work, WorkNodeKind::Run).await.len(), 1);
+    let cards = head_ids(&work, WorkNodeKind::Card).await;
+    assert_eq!(cards.len(), 2, "no step lost to the lag: {cards:?}");
+    for card in &cards {
+        let history = column_history(&work, card).await.expect("history");
+        let columns: Vec<&str> = history.iter().map(|w| w.column.as_str()).collect();
+        assert_eq!(columns, ["ready", "running", "done"], "card {card}");
+    }
+}

@@ -6,16 +6,17 @@
 //! the DECLARED vocabulary in `settings.db` at the moment the event is projected; nothing here
 //! names a column or an event.
 //!
-//! Every column change is ONE guarded, versioned write through [`WorkGraph::revise`](hylla_work::WorkGraph::revise): the prior
-//! window closes where the new one opens, so "which column, when" stays queryable, and a card
-//! another writer moved first is a typed drift rather than a silent overwrite.
+//! Every column change is ONE guarded, versioned write through
+//! [`WorkGraph::revise`](hylla_work::WorkGraph::revise): the prior window closes where the new
+//! one opens, so "which column, when" stays queryable, and a card another writer moved first is
+//! a typed drift rather than a silent overwrite.
 
 use std::collections::HashMap;
 
 use hylla_model::{NodeId, SnapshotWindow};
 use hylla_settings::{SettingsDb, SettingsError};
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
-use hylla_workflow::{Event, EventEmitter, EventError, EventId, EventScope};
+use hylla_workflow::{Event, EventEmitter, EventError, EventId, EventName, EventScope};
 use tokio::sync::{broadcast, oneshot};
 
 /// Failures projecting a run into the work graph. Every refusal names what it refused.
@@ -202,9 +203,18 @@ impl WorkProjection {
     /// reads only what came after the log it continued from, such as a refused resume's own
     /// gate answer. A dropped sender drains.
     ///
-    /// A lagged receiver re-reads the durable log from the last applied event rather than skip
-    /// what the channel overwrote; the log is written before broadcast, so it holds every event
-    /// the channel lost. Returns the number of events the channel reported lost, all recovered.
+    /// The host shares one broadcaster across runs, so a fresh projection waits for evidence
+    /// that its drive may have started the run: a live `run_started` of its run id. Before that
+    /// it applies no live event, and on a lag it only counts what the channel lost; it reads no
+    /// log, since from the start of the log it would replay the moves earlier drives placed. The
+    /// drain recovers what it held back. The evidence names only the run, so a `run_started`
+    /// that another drive of the same run sends in this process counts too. A continuing
+    /// projection needs no evidence: it reads only after the log it continued from.
+    ///
+    /// Once applying, a lagged receiver re-reads the durable log from the last applied event
+    /// rather than skip what the channel overwrote; the log is written before broadcast, so it
+    /// holds every event the channel lost. Returns the number of events the channel reported
+    /// lost; a drive that started its run recovers them all.
     ///
     /// # Errors
     /// The first projection or replay failure; nothing after it is applied.
@@ -216,15 +226,23 @@ impl WorkProjection {
     ) -> Result<u64, ProjectionError> {
         let mut lagged = 0u64;
         let mut drain = true;
+        let mut applying = self.continuing;
         loop {
             tokio::select! {
                 // Live events first, so a finished run still projects in arrival order.
                 biased;
                 received = rx.recv() => match received {
-                    Ok(event) => self.apply(&event).await?,
+                    Ok(event) => {
+                        applying = applying || self.starts_this_run(&event);
+                        if applying {
+                            self.apply(&event).await?;
+                        }
+                    }
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
                         lagged += missed;
-                        self.catch_up(emitter).await?;
+                        if applying {
+                            self.catch_up(emitter).await?;
+                        }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
@@ -239,6 +257,11 @@ impl WorkProjection {
             self.catch_up(emitter).await?;
         }
         Ok(lagged)
+    }
+
+    /// Whether `event` is this run's `run_started`: the evidence a fresh projection waits for.
+    fn starts_this_run(&self, event: &Event) -> bool {
+        event.name == EventName::RunStarted && event.run_id.as_deref() == Some(self.run_id.as_str())
     }
 
     async fn catch_up(&mut self, emitter: &EventEmitter) -> Result<(), ProjectionError> {
