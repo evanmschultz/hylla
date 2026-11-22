@@ -942,9 +942,14 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             if !testing {
                 return deny("cargo `--` is allowed only for test, nextest run and clippy");
             }
-            if let Some(flag) = rest.by_ref().find(|a| a.starts_with('-')) {
+            // `--list` makes the test binary print its tests and run none, so it changes no load.
+            if let Some(flag) = rest
+                .by_ref()
+                .find(|a| a.starts_with('-') && **a != "--list")
+            {
                 return deny(format!(
-                    "test-binary flag {} is not allowed; only test names follow `--`",
+                    "test-binary flag {} is not allowed; only test names and `--list` follow \
+                     `--`",
                     echo(flag)
                 ));
             }
@@ -2195,6 +2200,44 @@ mod tests {
     fn test_binary_flags_after_the_separator_are_denied() {
         let why = denied_argv(&["cargo", "test", "--locked", "--", "--test-threads=12"]);
         assert!(why.contains("test-binary flag"), "{why}");
+        for tail in [
+            &["--list", "--nocapture"][..],
+            &["--list=1"],
+            &["--ignored"],
+            &["-l"],
+        ] {
+            let mut argv = vec!["cargo", "test", "--locked", "-p", "xtask", "--"];
+            argv.extend_from_slice(tail);
+            let why = denied_argv(&argv);
+            assert!(why.contains("test-binary flag"), "{tail:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_list_flag_after_the_separator_is_admitted() {
+        for argv in [
+            &["cargo", "test", "--locked", "-p", "xtask", "--", "--list"][..],
+            &[
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "xtask",
+                "--",
+                "heavy_queue",
+                "--list",
+            ],
+            &[
+                "cargo", "nextest", "run", "--locked", "-p", "xtask", "--", "--list",
+            ],
+        ] {
+            let admitted = match check(&config(), &request(argv), &facts()) {
+                Ok(admitted) => admitted,
+                Err(denied) => panic!("{argv:?}: {denied:?}"),
+            };
+            assert_eq!(admitted.args, strings(&argv[1..]));
+            assert!(argv_jobs(&strings(&argv[1..])).is_empty(), "{argv:?}");
+        }
     }
 
     #[test]
