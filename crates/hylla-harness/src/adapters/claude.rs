@@ -56,7 +56,7 @@
 //!   server's tools run unasked and anything unlisted is refused; with the
 //!   allowlist dropped the same MCP call was refused.
 //! - `--append-system-prompt-file <run>/workspace/.hylla/agent-protocol.md` —
-//!   the DELIVERY channel for Hylla's own seeded protocol (DL-41). No setting
+//!   the DELIVERY channel for Hylla's own seeded protocol. No setting
 //!   source gates it, so it survives the floor: measured, the same spawn reports
 //!   the seeded protocol id and still quotes no planted parent token. Context
 //!   minimality is about keeping the PARENT's config out; the protocol Hylla
@@ -67,7 +67,7 @@
 //! the shipped claude profile is OAuth/subscription. A user wanting it,
 //! or a thinner floor, declares so — this adapter stamps whatever it is handed.
 //!
-//! ## The argv property (refuse-unless-vouched, DL-375)
+//! ## The argv property (refuse-unless-vouched)
 //!
 //! **EVERY DECLARED element of a claude spawn's argv is a token the floor vouches for. THE PROMPT
 //! IS NOT DECLARED AND NO CHECK HERE SEES IT** — [`ArgvPlan`] carries the measurement that closes
@@ -89,7 +89,7 @@
 //! value attaches to its flag with `=` — `--model=opus`, `--output-format=stream-json`, both parsed
 //! at 2.1.282 — and a bare token stands on its own vouch.
 //!
-//! **THIS IS NOT THE CAPABILITY BOUNDARY** (DL-375 item 3, DL-197). It governs what a DECLARATION
+//! **THIS IS NOT THE CAPABILITY BOUNDARY**. It governs what a DECLARATION
 //! may carry into a spawn. The boundary stays the lagom seal plus pinned arguments.
 
 use super::support::{mcp_servers, resolve_auth, resolve_cwd, spawn_request};
@@ -153,12 +153,12 @@ impl HarnessAdapter for ClaudeAdapter {
         // + `--strict-mcp-config` doubly pins the server set to `--mcp-config`
         // only. No apiKeyHelper / key value — auth is the ANTHROPIC_API_KEY env.
         //
-        // `permissions.deny` = the ROUTE'S DECLARED deny set (DL-304 item 1),
+        // `permissions.deny` = the ROUTE'S DECLARED deny set,
         // stamped verbatim. Nothing is added here: which tools a spawned agent
         // loses is the user's declaration, and the shipped default lives in the
         // editable asset its `deny_set_ref` names.
         //
-        // WHAT THIS BUYS, at the limit it actually holds (DL-197). Claude Code
+        // WHAT THIS BUYS, at the limit it actually holds. Claude Code
         // REMOVES a bare-name denied tool from the model's context entirely, so
         // this route buys CONTEXT MINIMALITY and not merely refusal — unlike the
         // omp adapter's approval-gate deny (code.claude.com/docs permissions,
@@ -171,8 +171,8 @@ impl HarnessAdapter for ClaudeAdapter {
         // exists: the declared `args` and `allow` below.
         //
         // Denying `Bash` at all is denying it WHOLE: shell-write vectors
-        // (`cat >`, `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies
-        // (DL-60 fork 6), so a pattern allowlist is unsound. It stays denied even
+        // (`cat >`, `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies,
+        // so a pattern allowlist is unsound. It stays denied even
         // under `dontAsk`, which still runs read-only shell commands unasked.
         let mut settings = serde_json::json!({
             "enableAllProjectMcpServers": false,
@@ -188,7 +188,7 @@ impl HarnessAdapter for ClaudeAdapter {
         // The refusal is NARROWED to the leaf actually generated, so a route can
         // still declare `permissions.allow`, `defaultMode` or
         // `additionalDirectories` — reserving the whole object would put every
-        // sibling out of reach, which is the §1 violation this merge avoids.
+        // sibling out of reach, which this merge avoids.
         deny.check_env()?;
         let generated = settings
             .as_object_mut()
@@ -232,7 +232,7 @@ impl HarnessAdapter for ClaudeAdapter {
             allowed.push("--allowed-tools".to_string());
             allowed.extend(deny.allow().iter().cloned());
         }
-        // DL-41's seeded protocol, delivered on argv because `--setting-sources`
+        // Hylla's seeded protocol, delivered on argv because `--setting-sources`
         // can switch every config-file channel off. `seed_extra` ran before this
         // call, so the file is already durable; an absent one is a caller bug,
         // and spawning past it would hand the agent no protocol with no error
@@ -332,7 +332,7 @@ mod tests {
     const SECRET: &str = "sk-ant-super-secret-value";
 
     /// The shipped `claude-default` floor, read rather than restated: a hand copy stays green
-    /// when the shipped set widens, and its vouch list is the whole gate (DL-375).
+    /// when the shipped set widens, and its vouch list is the whole gate.
     fn shipped() -> BuiltinDenySet {
         crate::deny::shipped_floor("claude-default")
     }
@@ -689,10 +689,10 @@ mod tests {
 
     #[test]
     fn generated_settings_default_denies_all_builtin_file_tools_and_bash() {
-        // SPEC §1.1.29 default-deny: the generated profile must bar every builtin
-        // file tool AND Bash whole (DL-60 fork 6 — shell-write vectors bypass
+        // Default-deny: the generated profile must bar every builtin
+        // file tool AND Bash whole (shell-write vectors bypass
         // file-tool denies), and the harness's own peer messaging, because a
-        // Hylla agent talks only through the board (DL-501). Assert the EXACT
+        // Hylla agent talks only through the board. Assert the EXACT
         // deny list, not a superset.
         let (_tmp, run) = seeded();
         let prep = ClaudeAdapter
@@ -946,7 +946,7 @@ mod tests {
 
     /// The mirror of the case above: a FLOOR arg repeating a flag the adapter generates. The
     /// generated flag comes later and wins, so accepting it would drop the declaration silently —
-    /// the same §8 breach in the other direction.
+    /// the same breach in the other direction.
     #[test]
     fn a_floor_arg_repeating_a_generated_flag_refuses() {
         let (_tmp, run) = seeded();
@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     /// The reservation is the NARROWEST key the adapter writes: a route may declare the rest of
-    /// `permissions`, because a capability nobody can reach is a §1 violation.
+    /// `permissions`, because a capability nobody can reach is a defect.
     #[test]
     fn permissions_siblings_are_declarable_beside_the_generated_deny() {
         let (_tmp, run) = seeded();
@@ -1086,8 +1086,8 @@ mod tests {
         );
     }
 
-    /// DL-387 item 4 at the last gate before bytes reach disk: a floor built without the loader
-    /// still cannot carry an unlisted env value into the generated settings file.
+    /// The floor-env check at the last gate before bytes reach disk: a floor built without the
+    /// loader still cannot carry an unlisted env value into the generated settings file.
     #[test]
     fn a_floor_env_value_off_the_switch_list_refuses_before_any_file() {
         let (_tmp, run) = seeded();
@@ -1718,7 +1718,7 @@ mod tests {
     }
 
     /// An EMPTY vouch set refuses even the program, so an asset that never reached the field fails
-    /// loud instead of running ungated (DL-375 item 4).
+    /// loud instead of running ungated.
     #[test]
     fn an_empty_vouch_set_refuses_the_default_profile() {
         let (_tmp, run) = seeded();
