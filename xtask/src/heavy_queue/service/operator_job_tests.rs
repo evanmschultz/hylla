@@ -90,7 +90,7 @@ pub(super) fn gated(root: &Path) -> Vec<String> {
 
 /// A job that notes its start, leaves a process that holds its output open until `go` comes, for
 /// at most ten seconds, and exits 0.
-fn leaves_its_output_open(root: &Path) -> Vec<String> {
+pub(super) fn leaves_its_output_open(root: &Path) -> Vec<String> {
     sh(&format!(
         "echo start >> '{}'; (i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.05; \
          i=$((i+1)); done) & exit 0",
@@ -105,7 +105,7 @@ fn no_program(root: &Path) -> Vec<String> {
 }
 
 /// A job that makes its marker and exits 0, leaving the marker behind.
-fn leaves_its_marker(root: &Path) -> Vec<String> {
+pub(super) fn leaves_its_marker(root: &Path) -> Vec<String> {
     sh(&format!(
         "touch '{}'; exit 0",
         root.join("job-marker").display()
@@ -127,7 +127,7 @@ fn harness_with(argv: impl FnOnce(&Path) -> Vec<String>, marker: bool, max_secs:
 }
 
 /// As [`harness`], with the job as `edit` changes it, given the harness's own folder.
-fn harness_job(
+pub(super) fn harness_job(
     argv: impl FnOnce(&Path) -> Vec<String>,
     marker: bool,
     edit: impl FnOnce(&Path, &mut OperatorJob),
@@ -673,7 +673,7 @@ pub(super) fn job_holds(h: &Harness) -> bool {
 }
 
 /// Waits until this service's thread for the job has ended.
-fn thread_ended(h: &Harness) {
+pub(super) fn thread_ended(h: &Harness) {
     let shared = &h.service.as_ref().unwrap().shared;
     until("the thread's end", || shared.lock().job_thread.is_none());
 }
@@ -690,6 +690,13 @@ pub(super) fn outcomes(h: &Harness, what: &str, id: RunId) -> Vec<String> {
 /// A run of the job recorded spawning with no child, as a service leaves one that stopped
 /// before it recorded the start.
 pub(super) fn spawning_with_no_group(h: &Harness) -> RunId {
+    job_run_left_in(h, &[State::Admitting, State::Spawning], false)
+}
+
+/// A run of the job recorded through `states` in order, as a service leaves one that stopped in
+/// the last of them. Its spawning write marks it started beside when `beside`, as the service's
+/// does.
+pub(super) fn job_run_left_in(h: &Harness, states: &[State], beside: bool) -> RunId {
     let declared = &h.config.operator_jobs[JOB];
     let spec = RunSpec {
         holder: ORCH.into(),
@@ -706,17 +713,18 @@ pub(super) fn spawning_with_no_group(h: &Harness) -> RunId {
     let Ok(Submitted::New(id)) = inner.store.submit(&spec, now) else {
         panic!("the run was not submitted");
     };
-    for state in [State::Admitting, State::Spawning] {
-        inner
-            .store
-            .set_state(id, state, Change::default(), now)
-            .unwrap();
+    for &state in states {
+        let change = Change {
+            beside: beside && state == State::Spawning,
+            ..Change::default()
+        };
+        inner.store.set_state(id, state, change, now).unwrap();
     }
     id
 }
 
 /// Starts the gated job, then restarts the service while its program runs.
-fn restarted_while_it_runs(h: &mut Harness) -> RunId {
+pub(super) fn restarted_while_it_runs(h: &mut Harness) -> RunId {
     let (job, _) = start(h, "k1");
     until("the job's start", || starts(&root(h)) == 1);
     until("the job's start record", || meta(h, job).pgid.is_some());
@@ -988,7 +996,7 @@ fn a_recovered_job_with_no_group_is_cleared_only_on_the_operator_s_word() {
 }
 
 /// The operator job that holds admission now, as the service keeps it.
-fn active(h: &Harness) -> Option<Active> {
+pub(super) fn active(h: &Harness) -> Option<Active> {
     h.service.as_ref().unwrap().shared.lock().operator.clone()
 }
 
@@ -1762,7 +1770,7 @@ fn a_kept_hold_whose_operator_left_the_config_stays_strict_after_a_restart() {
 }
 
 /// The kept hold of the operator job the service keeps now.
-fn kept(h: &Harness) -> Held {
+pub(super) fn kept(h: &Harness) -> Held {
     match active(h) {
         Some(Active {
             phase: Phase::Held(held),
@@ -1784,7 +1792,7 @@ fn live_since(h: &Harness) -> Option<u64> {
 }
 
 /// The hold the operator job puts on every session's admission at unix second `now`.
-fn hold_at(h: &Harness, now: u64) -> Option<String> {
+pub(super) fn hold_at(h: &Harness, now: u64) -> Option<String> {
     let shared = &h.service.as_ref().unwrap().shared;
     let mut inner = shared.lock();
     shared

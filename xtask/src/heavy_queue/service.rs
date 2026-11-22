@@ -4106,6 +4106,10 @@ mod operator_act_tests;
 #[cfg(test)]
 mod lost_slots_tests;
 
+// One table of every state this service's code can leave at a restart, each walked and bounded.
+#[cfg(test)]
+mod restart_state_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

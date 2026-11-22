@@ -32,7 +32,7 @@ fn two_running(h: &Harness) -> (RunId, RunId) {
     (a, b)
 }
 
-fn denied(h: &Harness, holder: &str, key: &str) -> String {
+pub(super) fn denied(h: &Harness, holder: &str, key: &str) -> String {
     match h.client().call(&h.submit_op(holder, key)).unwrap() {
         Reply::Denied { reason } => reason,
         other => panic!("{holder} {key}: not denied: {other:?}"),

@@ -22,9 +22,9 @@ use super::*;
 use crate::heavy_queue::fixture_runner as fixture;
 
 /// The child the runner records for ada's run, in its own process group.
-const PID: i32 = 4242;
-const PGID: i32 = 4242;
-const START: u64 = 1_800_000_000_000_000;
+pub(super) const PID: i32 = 4242;
+pub(super) const PGID: i32 = 4242;
+pub(super) const START: u64 = 1_800_000_000_000_000;
 /// The held reason the runner records for a cancelled run whose group still had members.
 const CANCELLED_GROUP_LIVE: &str = "cancelled; group-live";
 /// The longest any test waits for the scheduler.
@@ -39,7 +39,7 @@ fn ticking() -> Harness {
 }
 
 /// The stand-in process table shows ada's child alive, in a group that lists it.
-fn child_lives(h: &Harness) {
+pub(super) fn child_lives(h: &Harness) {
     let mut procs = h.processes.state.lock().unwrap();
     procs.groups.insert(PGID, vec![PID]);
     procs.starts.insert(PID, START);
@@ -48,7 +48,7 @@ fn child_lives(h: &Harness) {
 /// Ada's run started in slot 0 with its child recorded, slot 1 carries another claim, `before`
 /// changes what it likes, and then the whole service crashed and started again. Returns the run
 /// and its lock line.
-fn lost_run(h: &mut Harness, before: impl FnOnce(&Harness)) -> (RunId, String) {
+pub(super) fn lost_run(h: &mut Harness, before: impl FnOnce(&Harness)) -> (RunId, String) {
     *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
     h.slots.state.lock().unwrap().whole_lines = true;
     let a = h.submit("ada", "k1");
@@ -62,7 +62,7 @@ fn lost_run(h: &mut Harness, before: impl FnOnce(&Harness)) -> (RunId, String) {
 }
 
 /// One tick's free of the leftovers, under the service's lock, as the scheduler makes it.
-fn tick(h: &Harness) {
+pub(super) fn tick(h: &Harness) {
     let shared = &h.service.as_ref().unwrap().shared;
     let mut inner = shared.lock();
     shared.free_leftovers(&mut inner);
@@ -502,7 +502,7 @@ fn bounded(frees: bool) -> Harness {
 }
 
 /// Appends `bytes` bytes to run `id`'s output file, made if it is not there, and returns its path.
-fn grow_output(h: &Harness, id: RunId, bytes: usize) -> PathBuf {
+pub(super) fn grow_output(h: &Harness, id: RunId, bytes: usize) -> PathBuf {
     let path = h
         .service
         .as_ref()

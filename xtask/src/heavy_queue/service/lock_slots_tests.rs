@@ -32,13 +32,13 @@ use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps};
 const FOREIGN: &str = "someone-else pid=2 token=00000000000000aa\n";
 const PATIENCE: Duration = Duration::from_secs(10);
 
-fn plenty(_: &Path) -> io::Result<u64> {
+pub(super) fn plenty(_: &Path) -> io::Result<u64> {
     Ok(u64::MAX)
 }
 
 /// The harness's volume and lock root read as one mounted device, every other folder as the boot
 /// disk's.
-fn mounted(path: &Path) -> io::Result<u64> {
+pub(super) fn mounted(path: &Path) -> io::Result<u64> {
     Ok(if path.ends_with("disk") || path.ends_with("locks") {
         2
     } else {
@@ -58,7 +58,7 @@ fn start_with_ops(holders: &[&str], ops: LockOps) -> (Harness, PathBuf) {
 
 /// Like [`start`], with the slots taking locks through `ops` and reading the gate marker's age
 /// through `clock`.
-fn start_with(holders: &[&str], ops: LockOps, clock: GateClock) -> (Harness, PathBuf) {
+pub(super) fn start_with(holders: &[&str], ops: LockOps, clock: GateClock) -> (Harness, PathBuf) {
     let mut locks = PathBuf::new();
     let h = Harness::start_with_slots(holders, |root, config| {
         locks = root.join("locks");
@@ -76,12 +76,12 @@ fn start_with(holders: &[&str], ops: LockOps, clock: GateClock) -> (Harness, Pat
 }
 
 /// Writes half of the line, then fails, as a full disk mid-write does.
-fn write_half_then_fail(path: &Path, text: &[u8]) -> io::Result<()> {
+pub(super) fn write_half_then_fail(path: &Path, text: &[u8]) -> io::Result<()> {
     fs::write(path, &text[..text.len() / 2])?;
     Err(io::Error::other("made-up short write"))
 }
 
-fn refuse_remove_dir(_: &Path) -> io::Result<()> {
+pub(super) fn refuse_remove_dir(_: &Path) -> io::Result<()> {
     Err(io::Error::other("made-up remove failure"))
 }
 
@@ -125,7 +125,7 @@ fn assert_ok(h: &Harness, holder: &str, id: RunId) {
     }
 }
 
-fn wait_for_hold(h: &Harness, reason: &str) {
+pub(super) fn wait_for_hold(h: &Harness, reason: &str) {
     let deadline = Instant::now() + PATIENCE;
     loop {
         let view = h.list();

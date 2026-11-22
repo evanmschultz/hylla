@@ -201,6 +201,11 @@ impl KeepRunner {
         done.output_passed(size, bound, signalled, None);
     }
 
+    /// Lets go of a live run's completion with no end reported, as a runner that drops it does.
+    pub(super) fn drop_live(&self, id: RunId) {
+        drop(self.take(id));
+    }
+
     /// Records a child for a live run after its start returned.
     pub(super) fn spawned_late(&self, id: RunId) -> std::result::Result<(), String> {
         let live = self.live.lock().unwrap();
@@ -236,6 +241,8 @@ pub(super) struct SlotState {
     /// The slots say their count, 2, so every slot held by a lost claim refuses new runs. Off
     /// unless a test turns it on, so a test of another rule keeps two lost claims queued.
     pub(super) counted: bool,
+    /// The next take panics before it takes anything.
+    pub(super) panic_take_once: bool,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -257,6 +264,11 @@ impl Slots for TwoSlots {
 
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
         let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.panic_take_once) {
+            // Let go of the lock first, so the panic leaves it usable.
+            drop(state);
+            panic!("made-up take panic");
+        }
         if std::mem::take(&mut state.none_once) {
             return Ok(None);
         }

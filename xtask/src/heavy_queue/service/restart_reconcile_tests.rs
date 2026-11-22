@@ -292,7 +292,7 @@ fn a_replacement_lock_on_the_slot_of_a_run_a_restart_found_live_is_never_removed
 /// the write that panics on the scheduler thread, and the cancelled end that follows fails to
 /// record, so the run stays admitting; then the whole service crashes and starts again. Returns
 /// the run and its lock line.
-fn cut_off_admitting(h: &mut Harness, panic_at: FailWrite) -> (RunId, String) {
+pub(super) fn cut_off_admitting(h: &mut Harness, panic_at: FailWrite) -> (RunId, String) {
     {
         let mut slots = h.slots.state.lock().unwrap();
         slots.whole_lines = true;
@@ -319,7 +319,7 @@ fn cut_off_admitting(h: &mut Harness, panic_at: FailWrite) -> (RunId, String) {
 }
 
 /// The write of the run's slot and lock line panics, so its lock stands with no line recorded.
-const AT_LOCK_LINE: FailWrite = FailWrite {
+pub(super) const AT_LOCK_LINE: FailWrite = FailWrite {
     into: State::Admitting,
     lock_line: true,
     step: WriteStep::Meta,
