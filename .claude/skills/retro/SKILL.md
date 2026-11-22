@@ -16,7 +16,7 @@ constitution and your role's limits still apply.
 
 **retro: bounded mode steps.**
 1. From this session's own context, note at most three findings, one line each: category, what happened, what it cost.
-2. Read the tokeneconomizer status: what it learned, which tools it leaves out. Read any waiting tool-prune proposal. Apply nothing.
+2. Read the tokeneconomizer status: what it learned, which tools it leaves out. Run its program with the full path written out, never through a variable, then `--cwd <checkout> status`; `.hylla/MACHINE.md` holds this Mac's path. Read any waiting tool-prune proposal. Apply nothing.
 3. Search the board once for an open retro `Q:` card with the same proposal. If one exists, do not ask again: link it and say "seen again".
 4. Write one card:
    - With any proposal, or a waiting tokeneconomizer proposal: a `Q:` card in Discussions titled `Q: retro <session>: <n> proposals`. One question per proposal, worst first. Each says what the change is, the evidence, what a yes changes, what a no keeps, and your recommendation. Then the tokeneconomizer status in three lines at most.
