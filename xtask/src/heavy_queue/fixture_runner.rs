@@ -219,6 +219,18 @@ pub const WATCH_UNCERTAIN: &str = "watch-uncertain";
 pub const SPAWN_UNRECORDED: &str = "spawn-unrecorded";
 pub const CANCELLED: &str = "cancelled";
 pub const OWNER_FAILED: &str = "owner-failed";
+/// Every held reason above, so a test can tell that each one has its row.
+pub const HELD_REASONS: &[&str] = &[
+    NOT_EXITED,
+    NOT_OUR_CHILD,
+    NO_EOF,
+    GROUP_LIVE,
+    CHILD_UNLOGGED,
+    WATCH_UNCERTAIN,
+    SPAWN_UNRECORDED,
+    CANCELLED,
+    OWNER_FAILED,
+];
 
 /// The dispatch checks, as a start error names them.
 pub const CHECK_CARGO_CONFIG: &str = "cargo-config";
