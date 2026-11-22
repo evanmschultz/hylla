@@ -30,9 +30,11 @@
 //!   it on that proof. A take that panicked keeps a claim with no slot named: the start line and
 //!   `held` name it, and `reconcile <run> attest` records it free once a search of the slot locks
 //!   finds no line of the run. The walk's take took nothing, so both slots admit.
-//! - Every such claim keeps one slot and is counted lost, so the other slot admits at once, and
-//!   when every slot is lost each submit is refused with [`ALL_SLOTS_LOST`] at once: nothing
-//!   waits without end.
+//! - Every such claim keeps one slot, so the other slot admits at once. A claim the tick frees by
+//!   itself once its run's processes end is waiting; every other one, and one whose group number
+//!   went to new processes, is lost. When every slot is lost each submit is refused with
+//!   [`ALL_SLOTS_LOST`] at once: nothing waits without end. When waiting and lost claims take
+//!   every slot together, a submit queues and the hold names the wait (`lost_slots_tests`).
 //! - On the production lock folders: a take cut off before its holder file was renamed into place
 //!   leaves a folder with only [`HOLDER_TEMP`], which no search can name, so the tick refuses the
 //!   admitting run's free and audits it once; the folder's removal by hand lets the tick free it. A
@@ -118,7 +120,7 @@ enum Left {
     OutputPastBound,
     /// A run that ended with its slot kept, for this reason.
     EndedKept(KeptFor),
-    /// Restart-left claims in every slot.
+    /// Restart-left claims with no spawn recorded in every slot.
     AllSlotsLost,
     /// On the production lock folders, a run cut off admitting whose folder holds only the take's
     /// temporary file.
@@ -695,7 +697,12 @@ fn running_group_reused() {
     let b = admitted_at_once(&h, "bo", "k1");
     never_by_the_tick(&h, a);
     let out = reconcile(&h, a);
-    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("the kernel gave the group's number to a new process"),
+        "{out}"
+    );
+    // The members are the new process's, so the attested form passes the group's reading.
     let out = attest(&h, a);
     assert!(out.contains("recorded it free on your word"), "{out}");
     assert!(meta(&h, a).lock_released_at.is_some());

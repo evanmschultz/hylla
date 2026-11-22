@@ -7,9 +7,10 @@
 //! socket (`super::operator_act`), through the same functions and the same checks; its reason and
 //! its credential stand in for typing the run id again, and its intent line says who asked.
 //!
-//! `held` says first when every slot is lost, naming the runs that hold them. It lists every
-//! ended run whose slot lock is still held: why, its recorded proof, and
-//! whether a reconcile may free it; for a run a restart found live, also its recorded pid and
+//! `held` says first when every slot is lost, naming the runs that hold them, or, when ended
+//! runs claim every slot and the tick frees some of them by itself, which runs it waits for. It
+//! lists every ended run whose slot lock is still held: why, its recorded proof, and whether a
+//! reconcile may free it; for a run a restart found live, also its recorded pid and
 //! group, whether the group lists empty now, whether a process holds its output file now, and
 //! which command would free it.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
@@ -35,12 +36,15 @@
 //! left the group but keeps that stdout is seen, and the plain form refuses while it lives. A
 //! process that left the group and closed its stdout is not seen. A run whose spawn was never
 //! recorded, or whose group number the kernel gave to new processes, is freed only by `reconcile
-//! <run id> attest`, on the operator's word, audited as attested; it still refuses while a process
-//! with the recorded pid and start time lives. A run a restart found admitting started nothing,
-//! since only the spawning write comes before a start, so a reconcile frees it on that proof; when
-//! its record names no lock line, the slot locks are searched for a line in its holder form, and a
-//! search that cannot read every lock refuses. A recorded lock line not in the run's holder form is
-//! refused. Nothing is ever signalled.
+//! <run id> attest`, on the operator's word, audited as attested. That form takes the readings the
+//! attested form of an ended run takes below and refuses on the same grounds: while a process has
+//! the recorded pid with its recorded start time, while the recorded group lists members whose
+//! leader is not a new process, or while either cannot be read. It does not refuse on a held
+//! output file, since it exists to pass that probe once the operator checked by hand. A run a
+//! restart found admitting started nothing, since only the spawning write comes before a start,
+//! so a reconcile frees it on that proof; when its record names no lock line, the slot locks are
+//! searched for a line in its holder form, and a search that cannot read every lock refuses. A
+//! recorded lock line not in the run's holder form is refused. Nothing is ever signalled.
 //!
 //! A run that ended with its slot kept because its group still had members (`group-live`),
 //! because a cancel left it so (`cancelled`), or both (`cancelled; group-live`), with its pid,
@@ -104,8 +108,8 @@ const ATTESTED: &str =
 const NOT_HOLDER_LINE: &str = "the recorded lock line is not this run's holder line, so it may be \
                                another run's lock; no command here frees it; check the slot locks \
                                by hand";
-/// What an attested reconcile of an ended run says must come before it while a process of the run
-/// may still run.
+/// What an attested reconcile of an ended or restart-left run says must come before it while a
+/// process of the run may still run.
 const KILL_FIRST: &str =
     "the run has ended here, so stop-run no longer reaches it: a kill by hand comes first";
 /// Why a reconcile of an ended run whose record names a lock line but no slot refuses.
@@ -384,6 +388,7 @@ impl Shared {
             None => "scheduler: running".to_string(),
         }];
         lines.extend(self.all_slots_lost(&mut inner).map(|lost| lost.line()));
+        lines.extend(self.slots_wait(&mut inner).map(|wait| wait.line()));
         lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
         let runs = match inner.store.runs() {
@@ -946,8 +951,9 @@ pub(super) fn assess(
 /// A run found admitting started nothing, since only the spawning write comes before a start, so
 /// either form frees it on that proof; when its record names no lock line, the slot locks are
 /// searched for a line in its holder form. Otherwise the plain form needs the child its record
-/// names gone: its group lists empty and no process has its pid with its start time. The attested
-/// form needs only that no process has that pid with that start time.
+/// names gone: its group lists empty, no process has its pid with its start time, and no process
+/// holds its output file. The attested form takes the readings of an ended run's attested form
+/// and passes only the output probe on the operator's word.
 fn assess_restarted(
     shared: &Shared,
     inner: &Inner,
@@ -979,12 +985,11 @@ fn assess_restarted(
              slot locks by hand"
         ));
     };
-    let start_now = child_start_now(shared, meta)?;
     if attest {
-        let group_empty = meta
-            .pgid
-            .filter(|pgid| *pgid > 1)
-            .and_then(|pgid| shared.processes.group_is_empty(pgid));
+        let pid_start_now = attested_child_gone(shared, meta)?;
+        let group_reused =
+            meta.child_pid.is_some() && meta.child_pid == meta.pgid && pid_start_now.is_some();
+        let group_empty = attested_group_empty(shared, meta, group_reused)?;
         return Ok(Plan {
             lock: Some((slot, line)),
             evidence: json!({
@@ -995,12 +1000,14 @@ fn assess_restarted(
                 "pgid": meta.pgid,
                 "child_start_time": meta.child_start_time,
                 "group_empty": group_empty,
-                "pid_start_now": start_now,
+                "group_reused": group_reused,
+                "pid_start_now": pid_start_now,
                 "output_free": shared.processes.output_free(&inner.store.output_path(id)).ok(),
             }),
             attested: true,
         });
     }
+    let start_now = child_start_now(shared, meta)?;
     let (Some(pid), Some(pgid), Some(start)) = (meta.child_pid, meta.pgid, meta.child_start_time)
     else {
         return Err(format!(
@@ -1106,8 +1113,8 @@ fn assess_attested(
     })
 }
 
-/// The start time the process table gives the pid of ended run `meta`'s recorded child now, or
-/// why the attested form must refuse: that pid still has the recorded start time, so the child
+/// The start time the process table gives the pid of run `meta`'s recorded child now, or why the
+/// attested form must refuse: that pid still has the recorded start time, so the child
 /// still runs, or the pid cannot be read. `None` when no child is recorded or its pid is gone.
 fn attested_child_gone(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u64>, String> {
     let id = meta.id;
@@ -1127,7 +1134,7 @@ fn attested_child_gone(shared: &Shared, meta: &Meta) -> std::result::Result<Opti
     }
 }
 
-/// Whether the recorded group of ended run `meta` lists empty now, or why the attested form must
+/// Whether the recorded group of run `meta` lists empty now, or why the attested form must
 /// refuse: it still lists members, or it cannot be read whole. `None` when no group is recorded.
 /// `reused` says the group's leader was the run's child and its pid now has another start time,
 /// so the members listed now are of the new process's group, not the run's.
@@ -1202,9 +1209,10 @@ fn child_start_now(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u
 /// The plain proof that run `meta`'s recorded `child` is gone, read now: no process has its pid
 /// with its start time (already read into `child`), and its group lists empty. `lock` is the
 /// run's exact slot and lock line. `restart` is the live state a restart found the run in, with
-/// the run's output file. A run kept for its group names the attested form only once its leader's
-/// pid has another start time while its group lists members; a restart-left run's refusals name
-/// it always, and only its proof also needs no process to hold that file.
+/// the run's output file. A group that lists members names the attested form only once its
+/// leader's pid has another start time, since only then are the members not the run's; a
+/// restart-left run's other refusals name it too, and only its proof also needs no process to hold
+/// that file.
 fn group_ended(
     shared: &Shared,
     meta: &Meta,
@@ -1235,35 +1243,24 @@ fn group_ended(
     match shared.processes.group_is_empty(pgid) {
         Some(true) => {}
         Some(false) => {
-            return Err(match was {
-                Some(_) => format!(
-                    "process group {pgid} still lists members; wait for them to end, then type \
-                     reconcile {id} again; if none is the run's (the kernel may have given its \
-                     number to new processes), check them by hand, then type reconcile {id} \
-                     attest"
-                ),
-                None if start_now.is_some() && pid == pgid => format!(
+            return Err(if start_now.is_some() && pid == pgid {
+                format!(
                     "process group {pgid} still lists members, but its leader's pid {pid} now has \
                      another start time, so the kernel gave the group's number to a new process \
                      and the members are not the run's; check them by hand, then type reconcile \
                      {id} attest"
-                ),
-                None => format!(
+                )
+            } else {
+                format!(
                     "process group {pgid} still lists members; wait for them to end, then type \
                      reconcile {id} again"
-                ),
+                )
             });
         }
         None => {
-            return Err(match was {
-                Some(_) => format!(
-                    "process group {pgid} cannot be read whole; type reconcile {id} again later, \
-                     or check it by hand, then type reconcile {id} attest"
-                ),
-                None => format!(
-                    "process group {pgid} cannot be read whole; type reconcile {id} again later"
-                ),
-            });
+            return Err(format!(
+                "process group {pgid} cannot be read whole; type reconcile {id} again later"
+            ));
         }
     }
     if let Some((_, output)) = restart {

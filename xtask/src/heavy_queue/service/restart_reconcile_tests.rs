@@ -3,7 +3,9 @@
 //! member; once the group lists empty and no process has the child's pid with its start time, a
 //! reconcile typed twice frees the lock and the next run takes that slot, and a wrong second
 //! typing changes nothing; a run whose spawn was never recorded is freed only by the attested
-//! form, which refuses while the child lives; a replacement lock on the slot is never removed; a
+//! form; the attested form refuses while the child lives, while the group lists members whose
+//! leader is not a new process, and while the group cannot be read whole, and frees once the
+//! group's number went to a new process; a replacement lock on the slot is never removed; a
 //! run found admitting started nothing and is freed by the plain form, its lock found by a search
 //! when its record names none, or recorded free when no lock carries its line; a recorded lock
 //! line not in the run's holder form is refused; and while a process outside the run's group
@@ -101,15 +103,21 @@ fn a_run_a_restart_found_live_is_freed_once_its_child_and_group_are_gone() {
     h.processes.state.lock().unwrap().starts.clear();
     let out = reconcile(&h, a);
     assert!(
-        out.contains(&format!("process group {PGID} still lists members")),
+        out.contains(&format!(
+            "process group {PGID} still lists members; wait for them to end"
+        )),
         "{out}"
     );
-    assert!(out.contains(&format!("reconcile {a} attest")), "{out}");
-    let held = console(&h, "held\n");
+    // The members may be the run's work, so the attested form refuses too.
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
     assert!(
-        held.contains(&format!("frees it: reconcile {a} attest, on your word")),
-        "{held}"
+        out.contains(&format!(
+            "{a}: refused, nothing changed: process group {PGID} still lists members"
+        )) && out.contains("a kill by hand comes first"),
+        "{out}"
     );
+    let held = console(&h, "held\n");
+    assert!(held.contains("frees it: no command now"), "{held}");
     assert!(releases(&h).is_empty());
 
     // The group ends, and the pid now names another process: a reused pid is not the child.
@@ -163,7 +171,7 @@ fn a_run_a_restart_found_live_is_freed_once_its_child_and_group_are_gone() {
     assert!(meta(&h, a).lock_released_at.is_some());
     assert_eq!(
         outcomes(&h, a),
-        vec!["refused", "refused", "not-confirmed", "released"]
+        vec!["refused", "refused", "refused", "not-confirmed", "released"]
     );
     let evidence = last(&h, "reconcile-evidence", a);
     assert_eq!(
@@ -262,6 +270,52 @@ fn the_attested_form_refuses_while_the_runs_child_lives() {
     assert!(out.contains("recorded it free on your word"), "{out}");
     assert_eq!(releases(&h), vec![a_line]);
     assert_eq!(outcomes(&h, a), vec!["refused", "refused", "released"]);
+    let evidence = last(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["evidence"]["group_reused"], true, "{evidence}");
+}
+
+#[test]
+fn the_attested_form_refuses_while_the_group_lists_the_runs_members_or_cannot_be_read() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    // The child is gone; a member of its group lives on.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    let attest = format!("reconcile {a} attest\n{a}\n");
+    let out = console(&h, &attest);
+    assert!(
+        out.contains(&format!(
+            "{a}: refused, nothing changed: process group {PGID} still lists members"
+        )) && out.contains("a kill by hand comes first"),
+        "{out}"
+    );
+    h.processes.state.lock().unwrap().unreadable.push(PGID);
+    let out = console(&h, &attest);
+    assert!(
+        out.contains(&format!(
+            "{a}: refused, nothing changed: process group {PGID} cannot be read whole"
+        )),
+        "{out}"
+    );
+    assert!(releases(&h).is_empty());
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.unreadable.clear();
+        procs.groups.clear();
+    }
+    let out = console(&h, &attest);
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(&h), vec![a_line]);
+    assert_eq!(outcomes(&h, a), vec!["refused", "refused", "released"]);
+    let evidence = last(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["evidence"]["group_empty"], true, "{evidence}");
+    assert_eq!(evidence["evidence"]["group_reused"], false, "{evidence}");
 }
 
 #[test]
