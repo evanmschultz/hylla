@@ -145,7 +145,8 @@ The config takes exactly these keys, each required; any other key is refused by 
   disk                  the mounted build volume; the empty folder hylla-build-hq-demo-<random>
                         is made on it for the worktree both runs use and removed at the end
   floor_gib             free space on disk below which nothing is admitted
-  gate_marker           the gate's marker; nothing is admitted while it exists
+  gate_marker           the gate's marker; nothing is admitted while it exists, until it is
+                        older than its time limit
   fixture_rustc         the pinned 1.99.0 toolchain's own bin/rustc
   fixture_rustc_sha256  the reviewed SHA-256 of that rustc
   fixture_cargo_sha256  the reviewed SHA-256 of the cargo beside it
@@ -840,9 +841,8 @@ folder's path (on stderr at the start).";
             Some(down) => println!("scheduler: {down}"),
             None => println!("scheduler: running"),
         }
-        match &view.hold {
-            Some(hold) => println!("held: {hold}"),
-            None => println!("held: no"),
+        for line in hold_lines(view.hold.as_deref()) {
+            println!("{line}");
         }
         for (title, rows) in [
             ("running", &view.running),
@@ -869,6 +869,18 @@ folder's path (on stderr at the start).";
         }
     }
 
+    /// The list's hold lines. A gate marker past its limit alone holds nothing, so it prints as a
+    /// note.
+    fn hold_lines(hold: Option<&str>) -> Vec<String> {
+        match hold {
+            Some(note) if note == xtask::heavy_queue::lock_slots::GATE_PAST_LIMIT => {
+                vec!["held: no".to_string(), format!("note: {note}")]
+            }
+            Some(hold) => vec![format!("held: {hold}")],
+            None => vec!["held: no".to_string()],
+        }
+    }
+
     fn row_line(row: &RunRow) -> String {
         let mut line = format!(
             "{} {} key {} {} age {}s",
@@ -884,5 +896,25 @@ folder's path (on stderr at the start).";
             line.push_str(&format!(" ({held})"));
         }
         line
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use xtask::heavy_queue::lock_slots::{GATE_ON, GATE_PAST_LIMIT};
+
+        use super::hold_lines;
+
+        #[test]
+        fn a_gate_marker_past_its_limit_alone_prints_as_a_note_and_not_as_held() {
+            let note = format!("note: {GATE_PAST_LIMIT}");
+            assert_eq!(
+                hold_lines(Some(GATE_PAST_LIMIT)),
+                ["held: no", note.as_str()]
+            );
+            assert_eq!(hold_lines(Some(GATE_ON)), [format!("held: {GATE_ON}")]);
+            let joined = format!("no free slot; {GATE_PAST_LIMIT}");
+            assert_eq!(hold_lines(Some(&joined)), [format!("held: {joined}")]);
+            assert_eq!(hold_lines(None), ["held: no"]);
+        }
     }
 }

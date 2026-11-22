@@ -346,12 +346,13 @@ impl Service {
 impl Shared {
     /// The scheduler's health, then each ended run whose slot lock is still held, every
     /// session's, with why, its proof and whether a reconcile may free it.
-    fn held_lines(&self) -> Vec<String> {
+    pub(super) fn held_lines(&self) -> Vec<String> {
         let inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
             Some(down) => format!("scheduler: {down}"),
             None => "scheduler: running".to_string(),
         }];
+        lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
         let runs = match inner.store.runs() {
             Ok(runs) => runs,

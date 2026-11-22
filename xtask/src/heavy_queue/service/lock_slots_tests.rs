@@ -7,16 +7,21 @@
 //! the audited reason and no claim, and ends no queued run; a take that may have left its folder
 //! keeps a claim on that slot, frees nothing and leaves the folder. Once an operator job's kept
 //! hold has passed its limit, its marker, when it is also the config's gate marker, still holds
-//! every new run through the slots, for a strict and a beside job alike.
+//! every new run through the slots while it is younger than the slots' own limit, for a strict and
+//! a beside job alike. Past the slots' limit the marker holds no more: a run starts, the marker
+//! stays, the list says so, and the audit tells it once per marker file instance.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
+use std::sync::atomic::AtomicU64;
 
 use super::admission_tests::{Harness, audit_lines, held_ids};
 use super::operator_job_tests::{JOB, ORCH, job_holds, root, sh, start as start_job, until};
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
-use crate::heavy_queue::lock_slots::{LockSlots, Probe};
+use crate::heavy_queue::lock_slots::{
+    GATE_ON, GATE_PAST_LIMIT, GATE_PAST_LIMIT_EVENT, GateClock, LockSlots, Probe,
+};
 use crate::heavy_queue::operator_job::{
     DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS, JOB_MARKER_HOLDS, JOB_RUNS, MARKER_STANDS,
     OperatorJob,
@@ -48,6 +53,12 @@ fn start(holders: &[&str]) -> (Harness, PathBuf) {
 
 /// Like [`start`], with the slots taking locks through `ops`.
 fn start_with_ops(holders: &[&str], ops: LockOps) -> (Harness, PathBuf) {
+    start_with(holders, ops, GateClock::SYSTEM)
+}
+
+/// Like [`start`], with the slots taking locks through `ops` and reading the gate marker's age
+/// through `clock`.
+fn start_with(holders: &[&str], ops: LockOps, clock: GateClock) -> (Harness, PathBuf) {
     let mut locks = PathBuf::new();
     let h = Harness::start_with_slots(holders, |root, config| {
         locks = root.join("locks");
@@ -57,7 +68,8 @@ fn start_with_ops(holders: &[&str], ops: LockOps) -> (Harness, PathBuf) {
                 free_bytes: plenty,
                 device: mounted,
             })
-            .with_lock_ops(ops);
+            .with_lock_ops(ops)
+            .with_gate_clock(clock);
         Arc::new(slots) as Arc<dyn Slots>
     });
     (h, locks)
@@ -389,9 +401,6 @@ fn a_take_that_may_have_left_its_folder_keeps_a_claim_on_that_slot() {
     assert!(slot.is_dir(), "no reconcile frees it without proof: {out}");
 }
 
-/// What the production slots hold every run with while the gate's marker stands.
-const GATE_ON: &str = "the gate's end-to-end run is on";
-
 /// A service on the production slots whose one operator job, strict or `beside`, makes the
 /// config's gate marker and exits 0, leaving the marker, with a hold limit of 60 s.
 fn gate_marker_job(beside: bool) -> Harness {
@@ -410,7 +419,7 @@ fn gate_marker_job(beside: bool) -> Harness {
         env: BTreeMap::new(),
         marker: Some(marker),
         marker_wait_secs: 1,
-        max_secs: None,
+        max_secs: Some(600),
         max_wait_secs: DEFAULT_MAX_WAIT_SECS,
         max_drain_secs: DEFAULT_MAX_DRAIN_SECS,
         held_limit_secs: 60,
@@ -450,6 +459,7 @@ fn a_gate_marker_still_holds_through_the_real_slots_after_the_operator_limit() {
             let after = shared.operator_hold_at(&mut inner, since + 60);
             assert!(after.is_none(), "beside {beside}: {after:?}");
         }
+        // The slots read the real clock and the marker is seconds old, inside the slots' limit.
         let run = h.submit("ada", "k1");
         wait_for_hold(&h, GATE_ON);
         assert!(h.runner.starts().is_empty(), "beside {beside}");
@@ -460,4 +470,90 @@ fn a_gate_marker_still_holds_through_the_real_slots_after_the_operator_limit() {
         h.runner.finish(run);
         assert_ok(&h, "ada", run);
     }
+}
+
+#[test]
+fn a_gate_marker_past_the_slots_limit_lifts_its_hold_and_is_audited_once_per_marker() {
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    static MODIFIED: AtomicU64 = AtomicU64::new(0);
+    fn now() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(NOW.load(Ordering::SeqCst))
+    }
+    fn modified(_: &Path) -> io::Result<SystemTime> {
+        Ok(UNIX_EPOCH + Duration::from_secs(MODIFIED.load(Ordering::SeqCst)))
+    }
+    let (h, _) = start_with(
+        &["ada", "bo", "cy"],
+        LockOps::SYSTEM,
+        GateClock { now, modified },
+    );
+    let marker = h.config.gate_marker.clone();
+    let limit = h.config.gate_marker_limit_secs();
+    let first = 1_000_000;
+    MODIFIED.store(first, Ordering::SeqCst);
+    NOW.store(first + limit - 1, Ordering::SeqCst);
+    fs::write(&marker, "").unwrap();
+    let a = h.submit("ada", "k1");
+    wait_for_hold(&h, GATE_ON);
+    assert!(h.runner.starts().is_empty(), "one second before the limit");
+    assert!(audit_lines(&h, GATE_PAST_LIMIT_EVENT).is_empty());
+
+    NOW.store(first + limit, Ordering::SeqCst);
+    assert_eq!(h.wait_starts(1), vec![a], "lifted at the limit");
+    assert!(marker.exists(), "the marker stays");
+    // The scheduler's tick writes the audit line, with no run queued and no list asked for.
+    until("the audit line", || {
+        audit_lines(&h, GATE_PAST_LIMIT_EVENT).len() == 1
+    });
+    until("the list's note", || {
+        h.list().hold.as_deref() == Some(GATE_PAST_LIMIT)
+    });
+    let shared = &h.service.as_ref().unwrap().shared;
+    let lines = shared.held_lines();
+    let named = marker.display().to_string();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(&named) && line.contains("no longer holds admission")),
+        "{lines:?}"
+    );
+    let told = audit_lines(&h, GATE_PAST_LIMIT_EVENT);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["marker"], marker.display().to_string());
+    assert_eq!(told[0]["modified"], first);
+    assert_eq!(told[0]["age_secs"], limit);
+    assert_eq!(told[0]["limit_secs"], limit);
+
+    let fresh = first + limit + 600;
+    MODIFIED.store(fresh, Ordering::SeqCst);
+    NOW.store(fresh + 1, Ordering::SeqCst);
+    let b = h.submit("bo", "k1");
+    wait_for_hold(&h, GATE_ON);
+    assert_eq!(h.runner.starts(), vec![a], "a fresh marker holds again");
+    assert_eq!(
+        audit_lines(&h, GATE_PAST_LIMIT_EVENT).len(),
+        1,
+        "once per marker"
+    );
+    NOW.store(fresh + limit, Ordering::SeqCst);
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    until("the second audit line", || {
+        audit_lines(&h, GATE_PAST_LIMIT_EVENT).len() == 2
+    });
+    let told = audit_lines(&h, GATE_PAST_LIMIT_EVENT);
+    let instances: Vec<_> = told.iter().map(|line| line["modified"].clone()).collect();
+    assert_eq!(instances, [json!(first), json!(fresh)], "{told:?}");
+    assert!(marker.exists(), "the marker stays");
+
+    // Both slots are taken, so a third run waits on them, and the list adds the note.
+    let c = h.submit("cy", "k1");
+    wait_for_hold(&h, &format!("all 2 slots busy; {GATE_PAST_LIMIT}"));
+    assert_eq!(h.runner.starts(), vec![a, b]);
+    h.runner.finish(a);
+    assert_ok(&h, "ada", a);
+    assert_eq!(h.wait_starts(3), vec![a, b, c]);
+    h.runner.finish(b);
+    assert_ok(&h, "bo", b);
+    h.runner.finish(c);
+    assert_ok(&h, "cy", c);
 }

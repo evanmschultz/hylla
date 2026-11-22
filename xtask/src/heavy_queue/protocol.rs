@@ -278,7 +278,9 @@ impl OperatorAction {
 /// The queue as one session sees it: its own runs as rows, every other session's as counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListView {
-    /// Why the queue's head has not started, or why no capacity is free now.
+    /// Why the queue's head has not started, or why no capacity is free now. It may also carry the
+    /// fixed note [`super::lock_slots::GATE_PAST_LIMIT`], alone or after a hold, which holds
+    /// nothing: a reader compares against it before treating the field as held.
     pub hold: Option<String>,
     /// Clients blocked in a wait.
     pub waiters: usize,

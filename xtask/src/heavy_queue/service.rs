@@ -133,6 +133,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::Config;
 use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
+use super::lock_slots::{self, GatePastLimit};
 use super::operator_job::{Active, JobControl};
 use super::outbox::{
     ClientReport, Delivery, EventId, EventKind, Outbox, REPLY_UNSENT, Record, ReportRefused,
@@ -347,6 +348,16 @@ pub trait Slots: Send + Sync {
     /// What the slots measured when they admitted the run whose lock carries `lock_line`, for the
     /// `admitted` audit line; `None` from slots that measure nothing.
     fn admitted_readings(&self, _lock_line: &str) -> Option<String> {
+        None
+    }
+    /// The gate marker, when it stands past the slots' time limit and so no longer holds; `None`
+    /// from slots that read no gate marker.
+    fn gate_past_limit(&self) -> Option<GatePastLimit> {
+        None
+    }
+    /// As [`Slots::gate_past_limit`], but given only once per marker file instance, for its one
+    /// audit line.
+    fn gate_past_limit_news(&self) -> Option<GatePastLimit> {
         None
     }
 }
@@ -2301,6 +2312,24 @@ impl Shared {
         }
     }
 
+    /// Audits a gate marker that stands past the slots' limit, once per marker file instance. A
+    /// check that panics writes nothing; the slots' hold check reports that panic.
+    fn audit_gate_past_limit(&self) {
+        let news = panic::catch_unwind(AssertUnwindSafe(|| self.slots.gate_past_limit_news()));
+        if let Ok(Some(past)) = news {
+            self.audit
+                .write(lock_slots::GATE_PAST_LIMIT_EVENT, past.fields());
+        }
+    }
+
+    /// The gate marker that stands past the slots' limit, if one does; a check that panics gives
+    /// none.
+    fn gate_past_limit(&self) -> Option<GatePastLimit> {
+        panic::catch_unwind(AssertUnwindSafe(|| self.slots.gate_past_limit()))
+            .ok()
+            .flatten()
+    }
+
     /// Removes run `meta`'s owned folders, once its claim is recorded free. A failure, or folders
     /// another run or no run made, is audited, and the folders stay for the operator.
     fn remove_home(&self, meta: &Meta) {
@@ -2932,6 +2961,16 @@ impl Shared {
         } else {
             inner.hold.clone()
         };
+        // A gate marker past its limit holds nothing, but every session is told it stands. A gate
+        // hold read before the marker passed its limit is stale, so the note takes its place.
+        let hold = match (hold, self.gate_past_limit()) {
+            (Some(hold), Some(past)) if hold == lock_slots::GATE_ON => {
+                Some(past.shown().to_string())
+            }
+            (Some(hold), Some(past)) => Some(format!("{hold}; {}", past.shown())),
+            (None, Some(past)) => Some(past.shown().to_string()),
+            (hold, None) => hold,
+        };
         // A folder that cannot be listed counts as one broken file; the audit log says why.
         let broken_notices = inner.outbox.broken().map_or(1, |broken| broken.len());
         Ok(Reply::List {
@@ -3131,6 +3170,8 @@ fn schedule(shared: &Arc<Shared>) {
         // starts once nothing it waits on remains.
         shared.refresh_operator(&mut inner);
         shared.expire_operator_hold_at(&mut inner, unix_now());
+        // Each tick, so a gate marker that passes the slots' limit is audited with no run queued.
+        shared.audit_gate_past_limit();
         // Before the job's look, so a leftover freed now lets a job that waits on it start.
         shared.free_leftovers(&mut inner);
         shared.start_pending_job(&mut inner);

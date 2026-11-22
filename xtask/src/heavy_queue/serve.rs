@@ -101,12 +101,14 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
         format!(
             "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
              load is under {}, memory pressure is not critical, {} has {} GiB free and {} is \
-             absent",
+             absent or at least {}s old by its modified time; past that limit it no longer holds \
+             and stays in place",
             config.max_runs,
             config.max_load_1m,
             config.disk.display(),
             config.floor_gib,
-            config.gate_marker.display()
+            config.gate_marker.display(),
+            config.gate_marker_limit_secs()
         ),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"

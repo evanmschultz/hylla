@@ -95,6 +95,9 @@ pub struct Config {
 
 /// The run count a config that names none gets.
 pub const DEFAULT_MAX_RUNS: u32 = 4;
+/// How long the gate marker holds ordinary admission when no operator job declares it as its
+/// marker: a gate round of up to three hours, plus the default held limit of one hour.
+pub const DEFAULT_GATE_MARKER_LIMIT_SECS: u64 = 4 * 3600;
 /// The load limit a config that names none gets: this Mac's 1-minute load sits near 37 with the
 /// gate and one app build running, so a lower limit would admit nothing.
 pub const DEFAULT_MAX_LOAD_1M: u32 = 48;
@@ -152,6 +155,24 @@ impl Config {
     pub(super) fn checked(self) -> Result<Self, String> {
         self.validate()?;
         Ok(self)
+    }
+
+    /// How old the gate marker may grow and still hold ordinary admission, in seconds: the largest
+    /// `max_secs` plus `held_limit_secs` among the operator jobs whose marker is `gate_marker`, or
+    /// [`DEFAULT_GATE_MARKER_LIMIT_SECS`] when no job's marker is. Every job has a `max_secs` once
+    /// the config is checked; [`operator_job::MAX_SECS_MAX`] stands in only for a config built in
+    /// code and never checked. Every term is checked at load, so the sum is at most two days.
+    pub fn gate_marker_limit_secs(&self) -> u64 {
+        self.operator_jobs
+            .values()
+            .filter(|job| job.marker.as_deref() == Some(self.gate_marker.as_path()))
+            .map(|job| {
+                job.max_secs
+                    .unwrap_or(operator_job::MAX_SECS_MAX)
+                    .saturating_add(job.held_limit_secs)
+            })
+            .max()
+            .unwrap_or(DEFAULT_GATE_MARKER_LIMIT_SECS)
     }
 
     /// Where the notices of `name`'s runs go: a holder's `[notices]` assignment or an operator's
@@ -438,6 +459,42 @@ card = "lane-bo"
         let relative = with(r#"cargo = "/opt/cargo/bin/cargo""#, r#"cargo = "cargo""#);
         let err = Config::parse(&format!("run_env = \"operator\"\n{relative}")).unwrap_err();
         assert!(err.contains("not an absolute path"), "{err}");
+    }
+
+    #[test]
+    fn the_gate_marker_limit_is_the_largest_of_the_jobs_that_write_it_or_the_default() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(
+            config.gate_marker_limit_secs(),
+            DEFAULT_GATE_MARKER_LIMIT_SECS
+        );
+        let job = |name: &str, marker: &str, extra: &str| {
+            format!(
+                "[operator_jobs.{name}]\ncwd = \"/repo/main\"\nargv = [\"/bin/{name}\"]\n\
+                 requesters = [\"orch\"]\nmarker = \"{marker}\"\n{extra}\n"
+            )
+        };
+        let gate = "/Volumes/HyllaGate/gate-e2e-running";
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"orch-session\"\n\
+             card = \"orch-card\"\n\n{}{}{}",
+            job("beside", gate, "max_secs = 10800\nbeside = true"),
+            job("strict", gate, "max_secs = 3600"),
+            job("other", "/Volumes/HyllaGate/other", "max_secs = 86400"),
+        );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.gate_marker_limit_secs(), 10800 + 3600);
+        let held = text.replacen(
+            "max_secs = 3600",
+            "max_secs = 3600\nheld_limit_secs = 86400",
+            1,
+        );
+        let config = Config::parse(&held).unwrap();
+        assert_eq!(
+            config.gate_marker_limit_secs(),
+            3600 + 86400,
+            "a job's held_limit_secs counts, and the largest sum wins"
+        );
     }
 
     #[test]
