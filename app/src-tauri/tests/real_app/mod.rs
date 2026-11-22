@@ -76,6 +76,11 @@ impl RealApp {
         Self::start(bin, data_dir, As::Next, None).await
     }
 
+    /// Starts a quit fixture whose caller retains its directories until verified teardown.
+    pub async fn launch_quit(bin: &str, data: &Path, home: &Path) -> Self {
+        Self::start_with(bin, data, As::Next, Some(home), true).await
+    }
+
     /// [`Self::launch`] under the bundle id `id`, which must be one
     /// [`background::next_launch_id`] minted.
     #[cfg(target_os = "macos")]
@@ -100,6 +105,7 @@ impl RealApp {
         // Not dropped: the drop removes what macOS keeps under the id, the
         // web view's store among it. Its claim on the id passes to this
         // launch, whose drop clears the id's state.
+        let quit = before.quit_fixture();
         let held = before.hand_over();
         let id = held.id().to_owned();
         let home = held.home().to_path_buf();
@@ -114,16 +120,21 @@ impl RealApp {
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Self::start(bin, data_dir, As::Held(held), Some(&home)).await
+        Self::start_with(bin, data_dir, As::Held(held), Some(&home), quit).await
     }
 
     async fn start(bin: &str, data_dir: &Path, id: As<'_>, home: Option<&Path>) -> Self {
+        Self::start_with(bin, data_dir, id, home, false).await
+    }
+
+    async fn start_with(bin: &str, data_dir: &Path, id: As<'_>, home: Option<&Path>, quit: bool) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
             ("TAURI_WEBDRIVER_PORT", port.to_string()),
             ("HYLLA_DATA_DIR", data_dir.display().to_string()),
         ];
+        if quit { env.push(("HYLLA_WDIO_QUIT_FIXTURE", "1".to_owned())); }
         if let Some(home) = home {
             env.push(("HOME", home.display().to_string()));
         }
@@ -1036,7 +1047,7 @@ impl Ran {
     }
 }
 
-/// Rare-edge tests turned off under the MVP order (DL-765), each by spec file, exact title and the
+/// Rare-edge tests turned off under the MVP order, each by spec file, exact title and the
 /// release card that turns it back on. Only these may skip; any other skip still fails the run.
 const DECLARED_SKIPS: &[(&str, &str, &str)] = &[(
     "tests/real-app/board.test.ts",
