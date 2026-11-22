@@ -46,7 +46,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::outcome::{CapturedStderr, OutcomeStatus, RunEvent, RunOutcome, Usage};
@@ -292,6 +292,36 @@ pub enum SpawnError {
     },
 }
 
+/// What became of the child process of one run, kept apart from the run's result.
+///
+/// A run can fail after its child was reaped (a drain timeout, a drain or transcript io
+/// error), so the result alone cannot say whether a process was left behind. This says it.
+///
+/// [`LeaderReaped`](Self::LeaderReaped) says nothing about descendants of the leader. A
+/// group signal that was sent is never counted as proof of delivery or of any process's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildFate {
+    /// No child process was created: an empty argv, a zero timeout, a cancel that won
+    /// while the run still waited for a permit (its outcome still reads `Cancelled`), a
+    /// transcript that could not be opened, or a program that could not be started.
+    NeverSpawned,
+    /// `child.wait()` returned a status for the leader, on a plain exit or in the bounded
+    /// reap after a timeout or cancel. A later error in the result does not change this.
+    LeaderReaped,
+    /// A child was spawned and its end is not proven: its wait returned an io error, or
+    /// the bounded reap ran out or failed.
+    Unconfirmed,
+}
+
+/// A run's result together with what became of its child.
+#[derive(Debug)]
+pub struct TracedRun {
+    /// Exactly what [`SpawnEngine::run`] returns for the same run.
+    pub result: Result<RunOutcome, SpawnError>,
+    /// What became of the child process, whatever the result.
+    pub fate: ChildFate,
+}
+
 /// Bounded headless spawn engine.
 ///
 /// Holds a shared [`Semaphore`] capping concurrent live children at
@@ -369,6 +399,39 @@ impl SpawnEngine {
         parser: Box<dyn LineParser>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome, SpawnError> {
+        self.run_traced(req, parser, cancel, None).await.result
+    }
+
+    /// Drive `req` exactly as [`Self::run`] does, and also say what became of the child.
+    ///
+    /// `spawned` is fired once, right after the program starts and before anything waits
+    /// on it. Its send result is ignored, so a dropped receiver never disturbs the run.
+    /// When no child is spawned the sender is dropped unfired. A closed channel is not a
+    /// spawn notice: the receiver must treat only a received value as "did spawn".
+    pub async fn run_traced(
+        &self,
+        req: SpawnRequest,
+        parser: Box<dyn LineParser>,
+        cancel: CancellationToken,
+        spawned: Option<oneshot::Sender<()>>,
+    ) -> TracedRun {
+        let mut fate = ChildFate::NeverSpawned;
+        let result = self
+            .run_inner(req, parser, cancel, spawned, &mut fate)
+            .await;
+        TracedRun { result, fate }
+    }
+
+    /// The run itself. It writes the child's fate through `fate` at the points where the
+    /// fate changes, so every return path carries the right fate without naming it.
+    async fn run_inner(
+        &self,
+        req: SpawnRequest,
+        parser: Box<dyn LineParser>,
+        cancel: CancellationToken,
+        spawned: Option<oneshot::Sender<()>>,
+        fate: &mut ChildFate,
+    ) -> Result<RunOutcome, SpawnError> {
         if req.argv.is_empty() {
             return Err(SpawnError::EmptyArgv);
         }
@@ -419,6 +482,11 @@ impl SpawnEngine {
                 program: req.argv[0].clone(),
                 source,
             })?;
+        *fate = ChildFate::Unconfirmed;
+        if let Some(tx) = spawned {
+            // A dropped receiver is not an error of the run.
+            let _ = tx.send(());
+        }
 
         // Capture pgid BEFORE any wait() polls the child to completion (after
         // which `id()` returns None). process_group(0) made pgid == pid.
@@ -437,7 +505,7 @@ impl SpawnEngine {
         // file + the parser, returning the folded events at EOF. Wrapped in an
         // abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
         // the `child.wait()` `?` early-return below (or any external drop of
-        // this `run()` future) would otherwise leak the task holding stdout +
+        // this run future) would otherwise leak the task holding stdout +
         // the transcript file open. Explicit abort+join on the elapsed legs
         // stays — `abort()` is idempotent, so this composes safely with them.
         let mut drain =
@@ -456,7 +524,9 @@ impl SpawnEngine {
                 // process that finished on the deadline boundary).
                 biased;
                 status = child.wait() => {
-                    TermReason::Exited(status.map_err(|source| SpawnError::Io { source })?)
+                    let status = status.map_err(|source| SpawnError::Io { source })?;
+                    *fate = ChildFate::LeaderReaped;
+                    TermReason::Exited(status)
                 }
                 _ = cancel.cancelled() => TermReason::Cancelled,
                 _ = &mut deadline => TermReason::TimedOut,
@@ -486,7 +556,13 @@ impl SpawnEngine {
                 // forever. On elapse abort+join the drain (it may be blocked on a
                 // still-open pipe) so it can never outlive this call, then fail
                 // loud with the teardown disposition.
-                match bounded_reap(&mut child, POST_SIGNAL_REAP_TIMEOUT, reason.disposition()).await
+                match bounded_reap(
+                    &mut child,
+                    POST_SIGNAL_REAP_TIMEOUT,
+                    reason.disposition(),
+                    fate,
+                )
+                .await
                 {
                     Ok(status) => status,
                     Err(e) => {
@@ -604,14 +680,21 @@ impl TermReason {
 /// `disposition` if the wait outlives the bound — never an unbounded `child.wait()`
 /// that a wedged leader could hang forever. The caller owns any drain-abort on the
 /// elapsed leg; this helper only wraps the wait so it is unit-testable against a
-/// real, deliberately-unsignalled child.
+/// real, deliberately-unsignalled child. It sets `fate` to
+/// [`ChildFate::LeaderReaped`] only when the wait returned a status, and leaves it as it
+/// was on every failure.
 async fn bounded_reap(
     child: &mut tokio::process::Child,
     timeout: Duration,
     disposition: &'static str,
+    fate: &mut ChildFate,
 ) -> Result<std::process::ExitStatus, SpawnError> {
     match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(status) => status.map_err(|source| SpawnError::Io { source }),
+        Ok(Ok(status)) => {
+            *fate = ChildFate::LeaderReaped;
+            Ok(status)
+        }
+        Ok(Err(source)) => Err(SpawnError::Io { source }),
         Err(_elapsed) => Err(SpawnError::ReapTimeout {
             timeout_ms: timeout.as_millis() as u64,
             disposition,
@@ -1463,10 +1546,16 @@ mod tests {
         let mut child = build_command(&r).spawn().expect("spawn sleep");
         let pid = child.id().expect("live pid") as i32;
 
+        let mut fate = ChildFate::Unconfirmed;
         // Unsignalled live child ⇒ wait outlives the bound ⇒ ReapTimeout.
-        let err = bounded_reap(&mut child, Duration::from_millis(100), "timed_out")
-            .await
-            .expect_err("a live unsignalled child must not reap within 100ms");
+        let err = bounded_reap(
+            &mut child,
+            Duration::from_millis(100),
+            "timed_out",
+            &mut fate,
+        )
+        .await
+        .expect_err("a live unsignalled child must not reap within 100ms");
         assert!(
             matches!(
                 err,
@@ -1480,7 +1569,7 @@ mod tests {
 
         // Kill its group (pgid == pid) and reap for real — now bounded reap succeeds.
         signal_group(pid, libc::SIGKILL);
-        let status = bounded_reap(&mut child, Duration::from_secs(5), "timed_out")
+        let status = bounded_reap(&mut child, Duration::from_secs(5), "timed_out", &mut fate)
             .await
             .expect("reap after SIGKILL");
         assert!(!status.success(), "killed child is not a success exit");
@@ -1554,6 +1643,235 @@ mod tests {
             .expect("blocker run");
         assert_eq!(out0.status, OutcomeStatus::Cancelled);
         assert!(!pid_alive(blocker_pid), "blocker {blocker_pid} reaped");
+    }
+
+    /// Never spawned: a program that cannot start. Fails if a failed spawn reads as a
+    /// spawned child, or if the notice fires without a process.
+    #[tokio::test]
+    async fn traced_missing_program_never_spawns_and_sends_no_notice() {
+        let (_tmp, dir) = seeded("h3-traced-nx").await;
+        let r = req(
+            &dir,
+            vec!["/nonexistent/hylla-traced-run-never-execs"],
+            1_000,
+        );
+        let (tx, rx) = oneshot::channel();
+        let traced = SpawnEngine::new(1)
+            .run_traced(
+                r,
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+                Some(tx),
+            )
+            .await;
+        assert!(
+            matches!(traced.result, Err(SpawnError::Spawn { .. })),
+            "got {:?}",
+            traced.result
+        );
+        assert_eq!(traced.fate, ChildFate::NeverSpawned);
+        assert!(
+            rx.await.is_err(),
+            "the sender is dropped unfired, never sent"
+        );
+    }
+
+    /// Never spawned: a cancel while queued for a permit. Fails if a queued cancel
+    /// reads as a spawned child, or if it fires the notice.
+    #[tokio::test]
+    async fn traced_queued_cancel_never_spawns() {
+        let engine = SpawnEngine::new(1);
+        let pids = tempfile::tempdir().expect("pid tempdir");
+        let blocker_file = pids.path().join("blocker");
+
+        let (_tmp0, d0) = seeded("h3-traced-q-blocker").await;
+        let cancel0 = CancellationToken::new();
+        let (e0, c0) = (engine.clone(), cancel0.clone());
+        let script0 = format!("{}; exec sleep 600", report_own_pid(&blocker_file));
+        let blocker = tokio::spawn(async move {
+            let _tmp0 = _tmp0;
+            let r = req(&d0, vec!["sh", "-c", &script0], 600_000);
+            e0.run(r, Box::new(RawLineParser), c0).await
+        });
+        let blocker_pid = reported_pid(&blocker_file).await;
+        let _guard = KillOnPanic(vec![blocker_pid]);
+
+        let (_tmp1, d1) = seeded("h3-traced-q-queued").await;
+        let cancel1 = CancellationToken::new();
+        let (e1, c1) = (engine.clone(), cancel1.clone());
+        let (tx, rx) = oneshot::channel();
+        let queued = tokio::spawn(async move {
+            let _tmp1 = _tmp1;
+            let r = req(&d1, vec!["sh", "-c", "true"], 600_000);
+            e1.run_traced(r, Box::new(RawLineParser), c1, Some(tx))
+                .await
+        });
+        wait_until("second run counted as queued", || engine.queued() == 1).await;
+
+        cancel1.cancel();
+        let traced = tokio::time::timeout(RENDEZVOUS_DEADLINE, queued)
+            .await
+            .expect("queued cancel returns while the permit is still held")
+            .expect("join queued");
+        let out = traced.result.expect("a queued cancel is an outcome");
+        assert_eq!(out.status, OutcomeStatus::Cancelled);
+        assert_eq!(traced.fate, ChildFate::NeverSpawned);
+        assert!(rx.await.is_err(), "a queued cancel never sends the notice");
+
+        cancel0.cancel();
+        let out0 = tokio::time::timeout(RENDEZVOUS_DEADLINE, blocker)
+            .await
+            .expect("cancelled blocker returns")
+            .expect("join blocker")
+            .expect("blocker run");
+        assert_eq!(out0.status, OutcomeStatus::Cancelled);
+    }
+
+    /// Leader reaped: a clean exit. Fails if the plain exit path does not record the
+    /// reap, or if the notice is not sent after the spawn.
+    #[tokio::test]
+    async fn traced_clean_exit_reaps_the_leader_and_sends_the_notice() {
+        let (_tmp, dir) = seeded("h3-traced-ok").await;
+        let r = req(&dir, vec!["sh", "-c", "exit 0"], 10_000);
+        let (tx, rx) = oneshot::channel();
+        let traced = SpawnEngine::new(1)
+            .run_traced(
+                r,
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+                Some(tx),
+            )
+            .await;
+        let out = traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(traced.fate, ChildFate::LeaderReaped);
+        assert!(rx.await.is_ok(), "the spawn notice was sent");
+    }
+
+    /// Leader reaped: a deadline forces the tree kill. Fails if the bounded reap after
+    /// a teardown does not record the reap.
+    #[tokio::test]
+    async fn traced_timeout_reaps_the_leader_after_the_tree_kill() {
+        let (_tmp, dir) = seeded("h3-traced-timeout").await;
+        let pids = tempfile::tempdir().expect("pid tempdir");
+        let leader_file = pids.path().join("leader");
+        let script = format!("{}; exec sleep 600", report_own_pid(&leader_file));
+        let r = req(&dir, vec!["sh", "-c", &script], 300);
+        let (tx, rx) = oneshot::channel();
+        let traced = SpawnEngine::new(1)
+            .run_traced(
+                r,
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+                Some(tx),
+            )
+            .await;
+        let leader = if leader_file.exists() {
+            vec![read_pid(&leader_file)]
+        } else {
+            Vec::new()
+        };
+        let _guard = KillOnPanic(leader);
+        let out = traced.result.expect("run");
+        assert_eq!(out.status, OutcomeStatus::TimedOut);
+        assert_eq!(traced.fate, ChildFate::LeaderReaped);
+        assert!(rx.await.is_ok(), "the spawn notice was sent");
+    }
+
+    /// Unconfirmed: the reap bound runs out. No real leader outlives its SIGKILL for
+    /// the 5 s bound, so this drives the bounded reap that run_traced calls. Fails if
+    /// a reap that ran out marks the leader reaped, or a real reap does not.
+    #[tokio::test]
+    async fn reap_bound_running_out_leaves_the_fate_unconfirmed() {
+        let (_tmp, dir) = seeded("h3-traced-reap-timeout").await;
+        // Unique duration, so this test's sleep is told apart from any other.
+        let dur = 94556u32.to_string();
+        let r = req(&dir, vec!["sleep", &dur], 10_000);
+        let mut child = build_command(&r).spawn().expect("spawn sleep");
+        let pid = child.id().expect("live pid") as i32;
+        let _guard = KillOnPanic(vec![pid]);
+
+        // run_inner sets this right after the spawn.
+        let mut fate = ChildFate::Unconfirmed;
+        let err = bounded_reap(
+            &mut child,
+            Duration::from_millis(100),
+            "cancelled",
+            &mut fate,
+        )
+        .await
+        .expect_err("a live unsignalled child must not reap within 100ms");
+        assert!(matches!(err, SpawnError::ReapTimeout { .. }), "got {err:?}");
+        assert_eq!(fate, ChildFate::Unconfirmed);
+
+        signal_group(pid, libc::SIGKILL);
+        bounded_reap(&mut child, Duration::from_secs(5), "cancelled", &mut fate)
+            .await
+            .expect("reap after SIGKILL");
+        assert_eq!(fate, ChildFate::LeaderReaped);
+        assert!(!pid_alive(pid), "reaped pid {pid} must be gone");
+    }
+
+    /// run returns what run_traced's result holds. Fails if run drifts from
+    /// run_traced on a success or on an error.
+    #[tokio::test]
+    async fn run_returns_what_run_traced_result_holds() {
+        let engine = SpawnEngine::new(1);
+        let (_tmp, dir) = seeded("h3-traced-same").await;
+        let script = "printf 'one\\n'; printf 'two\\n' >&2; exit 3";
+        let plain = engine
+            .run(
+                req(&dir, vec!["sh", "-c", script], 10_000),
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("run");
+        let traced = engine
+            .run_traced(
+                req(&dir, vec!["sh", "-c", script], 10_000),
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .result
+            .expect("run_traced");
+        // Wall-clock duration differs between two runs; every other field must match.
+        let traced = RunOutcome {
+            duration_ms: plain.duration_ms,
+            ..traced
+        };
+        assert_eq!(plain, traced);
+
+        let mut empty = req(&dir, vec!["sh"], 1_000);
+        empty.argv.clear();
+        let plain_err = engine
+            .run(
+                empty.clone(),
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        let traced_err = engine
+            .run_traced(
+                empty,
+                Box::new(RawLineParser),
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .result
+            .unwrap_err();
+        assert!(
+            matches!(plain_err, SpawnError::EmptyArgv),
+            "got {plain_err:?}"
+        );
+        assert!(
+            matches!(traced_err, SpawnError::EmptyArgv),
+            "got {traced_err:?}"
+        );
     }
 
     /// SIGKILL-on-drop guard for the `setsid`-escaped test pid. WHY a drop guard
@@ -1630,6 +1948,40 @@ mod tests {
 
         // Confirm the recorded pid is gone. `EscapedPidGuard::new` above already
         // issued a synchronous SIGKILL, so this just polls for the reap.
+        wait_pid_gone(escaped, "escaped setsid descendant").await;
+    }
+
+    /// Leader reaped, then a drain timeout. The same `setsid` escape as above, through
+    /// run_traced. Fails if the later DrainTimeout rewrites the fate. Linux only, for
+    /// the same reasons as the test above.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn traced_drain_timeout_after_the_reap_keeps_the_leader_reaped() {
+        let (_tmp, dir) = seeded("h3-traced-setsid-escape").await;
+        let script = "setsid sh -c 'echo escaped=$$; exec sleep 98778' & sleep 90".to_string();
+        let r = req(&dir, vec!["sh", "-c", &script], 300);
+
+        let traced = SpawnEngine::new(1)
+            .run_traced(r, Box::new(RawLineParser), CancellationToken::new(), None)
+            .await;
+
+        // Arm cleanup of the escapee before any assertion can panic.
+        let transcript = tokio::fs::read_to_string(dir.transcript().as_std_path())
+            .await
+            .unwrap_or_default();
+        let escaped: Option<i32> = transcript.lines().find_map(|l| {
+            l.strip_prefix("escaped=")
+                .and_then(|s| s.trim().parse().ok())
+        });
+        let _cleanup = escaped.map(EscapedPidGuard::new);
+
+        assert!(
+            matches!(traced.result, Err(SpawnError::DrainTimeout)),
+            "got {:?}",
+            traced.result
+        );
+        assert_eq!(traced.fate, ChildFate::LeaderReaped);
+        let escaped = escaped.expect("escaped pid recorded on transcript");
         wait_pid_gone(escaped, "escaped setsid descendant").await;
     }
 
