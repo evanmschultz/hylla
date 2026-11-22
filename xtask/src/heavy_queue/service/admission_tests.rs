@@ -507,6 +507,11 @@ pub(super) struct Harness {
     /// Whether the scheduler frees a leftover claim on its own. Off unless a test turns it on
     /// before the service starts, so a test of the console's reconcile drives every free itself.
     pub(super) leftover_tick: bool,
+    /// The bound of an output no owner reads, [`command_runner::OUTPUT_MAX`] unless a test makes
+    /// it small before the service starts.
+    ///
+    /// [`command_runner::OUTPUT_MAX`]: crate::heavy_queue::command_runner::OUTPUT_MAX
+    pub(super) output_max: u64,
     _tmp: TempDir,
 }
 
@@ -652,6 +657,7 @@ impl Harness {
             gate: Arc::new(ReadGate::default()),
             status_every: protocol::STATUS_EVERY,
             leftover_tick: false,
+            output_max: crate::heavy_queue::command_runner::OUTPUT_MAX,
             _tmp: tmp,
         }
     }
@@ -691,7 +697,10 @@ impl Harness {
             match start_reading(
                 self.parts(),
                 Arc::clone(&self.processes) as Arc<dyn Processes>,
-                self.leftover_tick,
+                Tick {
+                    frees_leftovers: self.leftover_tick,
+                    output_max: self.output_max,
+                },
             ) {
                 Ok(service) => {
                     self.service = Some(service);

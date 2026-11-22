@@ -6,7 +6,10 @@
 //! group-live, cancelled, or cancelled while its group still had members, under a live service, is
 //! freed once its group empties; a run held as no-eof is never freed by the tick; a run a restart
 //! left whose output file a process outside its group still holds is not freed until that process
-//! ends; and a replacement lock on the slot is never removed.
+//! ends; and a replacement lock on the slot is never removed. A run no owner reads whose output
+//! passes the bound is audited once, named at the start and in `held`, and refuses its holder's
+//! runs, at submit and at the queue's head, until its claim is freed by the tick or a reconcile,
+//! across a restart too; one under the bound changes nothing.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -424,4 +427,299 @@ fn only_a_cancel_kept_for_group_live_joins_the_freeable_held_reasons() {
         assert!(!group_kept(Some(held.as_str())), "{held}");
     }
     assert!(!group_kept(None));
+}
+
+/// The bound of an output no owner reads in the tests below.
+const BOUND: u64 = 1024;
+
+/// The harness with the bound at [`BOUND`] and the scheduler's own free on when `frees`.
+fn bounded(frees: bool) -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo"]);
+    h.leftover_tick = frees;
+    h.output_max = BOUND;
+    h.serve();
+    h
+}
+
+/// Appends `bytes` bytes to run `id`'s output file, made if it is not there, and returns its path.
+fn grow_output(h: &Harness, id: RunId, bytes: usize) -> PathBuf {
+    let path = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    file.write_all(&vec![b'x'; bytes]).unwrap();
+    path
+}
+
+/// One tick's read of the unowned outputs, under the service's lock, as the scheduler makes it.
+fn bound_tick(h: &Harness) {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.bound_unowned_outputs(&mut inner);
+}
+
+/// The reason `holder`'s submit of `key` is denied with; panics when it is not denied.
+fn denied(h: &Harness, holder: &str, key: &str) -> String {
+    match h.client().call(&h.submit_op(holder, key)).unwrap() {
+        Reply::Denied { reason } => reason,
+        other => panic!("{holder} {key}: not denied: {other:?}"),
+    }
+}
+
+/// The `output-bound-unowned` audit lines.
+fn past_bound(h: &Harness) -> Vec<Value> {
+    events(h, "output-bound-unowned")
+}
+
+#[test]
+fn a_restart_left_run_past_the_output_bound_is_audited_once_shown_and_its_holder_refused() {
+    let mut h = bounded(true);
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |_| {});
+    let path = grow_output(&h, a, 2 * BOUND as usize);
+    for _ in 0..5 {
+        bound_tick(&h);
+    }
+    let past = past_bound(&h);
+    assert_eq!(past.len(), 1, "audited once, however many ticks: {past:?}");
+    assert_eq!(past[0]["id"], a.to_string());
+    assert_eq!(past[0]["holder"], "ada");
+    assert_eq!(past[0]["size"], 2 * BOUND);
+    assert_eq!(past[0]["bound"], BOUND);
+    assert_eq!(past[0]["signalled"], false);
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!(
+            "  output size: {} bytes, past the bound {BOUND}; nothing stops it and it can still \
+             grow; holder ada's runs are refused until it is freed",
+            2 * BOUND
+        )),
+        "{shown}"
+    );
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+    h.submit("bo", "k1");
+    assert_eq!(
+        fs::metadata(&path).unwrap().len(),
+        2 * BOUND,
+        "the file is untouched"
+    );
+    still_held_and_silent(&h, a);
+    assert_eq!(h.runner.starts(), vec![a]);
+}
+
+#[test]
+fn a_queued_run_of_a_holder_whose_earlier_output_passes_the_bound_ends_at_the_head() {
+    let mut h = bounded(true);
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |_| {});
+    // Both slots are held, so ada's next run waits in the queue.
+    let queued = h.submit("ada", "k2");
+    grow_output(&h, a, 2 * BOUND as usize);
+    match h.wait("ada", queued) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(OVER_BOUND));
+        }
+        other => panic!("no end: {other:?}"),
+    }
+    assert_eq!(h.runner.starts(), vec![a], "it never started");
+    assert_eq!(past_bound(&h).len(), 1);
+    let refused = events(&h, "dispatch-refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["id"], queued.to_string());
+}
+
+#[test]
+fn the_over_bound_refusal_lifts_when_the_leftover_is_freed() {
+    let mut h = bounded(true);
+    child_lives(&h);
+    let (a, a_line) = lost_run(&mut h, |_| {});
+    grow_output(&h, a, 2 * BOUND as usize);
+    bound_tick(&h);
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+
+    // The child and its group end: the tick frees the run, and the refusal goes with it.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    until("the tick's free", || meta(&h, a).lock_released_at.is_some());
+    assert_eq!(releases(&h), vec![a_line]);
+    let b = h.submit("ada", "k3");
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "ada's next run takes the freed slot"
+    );
+    assert_eq!(past_bound(&h).len(), 1);
+    h.runner.finish(b);
+}
+
+#[test]
+fn reconcile_attest_lifts_the_over_bound_refusal() {
+    let mut h = bounded(false);
+    child_lives(&h);
+    let (a, a_line) = lost_run(&mut h, |_| {});
+    // The child and its group are gone; a process that left the group holds the output file.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+        procs.outputs = OutputProbe::Real;
+    }
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    let holder = OutputHolder::start(&output);
+    grow_output(&h, a, 2 * BOUND as usize);
+    bound_tick(&h);
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+
+    // The attested free, under one hold of the service's lock, so no tick runs between the free
+    // and the check: the free itself lifts the refusal.
+    {
+        let recorded = meta(&h, a);
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        let plan = super::console::assess(shared, &inner, &recorded, true).unwrap();
+        assert!(plan.attested);
+        shared.free_planned(&mut inner, &recorded, &plan).unwrap();
+        assert!(!inner.over_bound_holds("ada"), "the free lifts the refusal");
+    }
+    assert_eq!(releases(&h), vec![a_line]);
+    let b = h.submit("ada", "k3");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.runner.finish(b);
+    drop(holder);
+}
+
+#[test]
+fn a_run_kept_with_its_slot_under_a_live_service_past_the_bound_stays_refused_after_a_restart() {
+    let mut h = bounded(true);
+    // A process is left in the run's group, so the tick does not free it.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let (a, _) = ended_held(
+        &h,
+        |h, id| h.runner.finish_held(id, fixture::GROUP_LIVE),
+        fixture::GROUP_LIVE,
+    );
+    grow_output(&h, a, 2 * BOUND as usize);
+    bound_tick(&h);
+    assert_eq!(past_bound(&h).len(), 1);
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+
+    h.restart();
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert_eq!(denied(&h, "ada", "k3"), OVER_BOUND);
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(
+        started
+            .iter()
+            .any(|line| line.contains("its output is past the bound")),
+        "{started:?}"
+    );
+    assert_eq!(past_bound(&h).len(), 2, "each start audits what it finds");
+}
+
+#[test]
+fn a_run_its_owner_stopped_at_the_bound_and_kept_is_audited_as_signalled() {
+    let mut h = bounded(true);
+    // A process is left in the run's group, so the tick does not free it.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let (a, _) = ended_held(
+        &h,
+        |h, id| h.runner.finish_output_stopped(id),
+        fixture::CANCELLED,
+    );
+    grow_output(&h, a, 2 * BOUND as usize);
+    bound_tick(&h);
+    let past = past_bound(&h);
+    assert_eq!(past.len(), 1, "{past:?}");
+    assert_eq!(past[0]["id"], a.to_string());
+    assert_eq!(past[0]["signalled"], true, "{past:?}");
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+
+    h.restart();
+    let past = past_bound(&h);
+    assert_eq!(past.len(), 2, "{past:?}");
+    assert_eq!(past[1]["signalled"], true, "{past:?}");
+}
+
+#[test]
+fn a_restart_start_line_names_a_leftover_output_past_the_bound() {
+    let mut h = bounded(true);
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |h| {
+        grow_output(h, h.runner.starts()[0], 2 * BOUND as usize);
+    });
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        started[0].starts_with(&format!("heavy: {a} (ada) ")),
+        "{started:?}"
+    );
+    assert!(
+        started[0].contains(&format!(
+            "; its output is past the bound ({} bytes, bound {BOUND}); nothing stops it and it \
+             can still grow; holder ada's runs are refused until it is freed",
+            2 * BOUND
+        )),
+        "{started:?}"
+    );
+    for _ in 0..3 {
+        bound_tick(&h);
+    }
+    assert_eq!(past_bound(&h).len(), 1, "the start's line, never a tick's");
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+}
+
+#[test]
+fn a_restart_left_run_under_the_bound_is_never_audited_and_its_holder_admits() {
+    let mut h = bounded(true);
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |_| {});
+    grow_output(&h, a, BOUND as usize);
+    for _ in 0..5 {
+        bound_tick(&h);
+    }
+    assert!(past_bound(&h).is_empty());
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(
+        started.iter().all(|line| !line.contains("past the bound")),
+        "{started:?}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("past the bound"), "{shown}");
+    h.submit("ada", "k2");
+    still_held_and_silent(&h, a);
 }

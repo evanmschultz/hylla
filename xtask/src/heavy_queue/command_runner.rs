@@ -30,10 +30,19 @@
 //! bound acts keeps its own end. The bound acts once per run.
 //!
 //! The file can still pass the bound by what the child writes between two reads and after the
-//! signal, and the child may write after the last line. A run a restart finds live has no owner,
-//! so nothing bounds its file: a gap still owed. The store's sweep removes finished outputs past
-//! its total once their slot is free; the output of a live run, or of a run whose slot is still
-//! held, is never removed. The admission's free-disk floor still guards the disk.
+//! signal, and the child may write after the last line.
+//!
+//! A run with no owner, one a restart found live or one whose end kept its slot, is never stopped:
+//! the service is not its child's parent, so no signal can rest on proof, and its file can still
+//! grow. The scheduler's tick reads that file's size instead ([`output_size_at`]). Once it passes
+//! the bound, the audit says so once, and the run's holder is refused: a new submit at once, and a
+//! run of that holder already queued when it reaches the head. Nothing in the service ends what
+//! writes the file; the operator ends it, by hand, and then frees the run with `reconcile` or
+//! `reconcile attest`, or the tick frees it on its own proof. The refusal lasts until that free.
+//!
+//! The store's sweep removes finished outputs past its total once their slot is free; the output of
+//! a live run, or of a run whose slot is still held, is never removed. The admission's free-disk
+//! floor still guards the disk.
 //!
 //! # Who still holds the output
 //!
@@ -691,6 +700,21 @@ pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     Err(format!(
         "cannot ask for the lock on the run's output file: {e}"
     ))
+}
+
+/// The size now of the run output file at `path`, read through an open that follows no symlink
+/// and never waits, for a run no owner reads. `Ok(None)` when nothing stands at the path: a file
+/// unlinked while a process holds it cannot be read, so it is not bounded. `Err` when the path is
+/// a symlink or names no regular file, or when the size cannot be read.
+pub(super) fn output_size_at(path: &Path) -> Result<Option<u64>, String> {
+    let file = match open_regular(path, File::options().read(true)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot open the run's output file: {e}")),
+    };
+    file.metadata()
+        .map(|meta| Some(meta.len()))
+        .map_err(|e| format!("cannot read the size of the run's output file: {e}"))
 }
 
 /// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.

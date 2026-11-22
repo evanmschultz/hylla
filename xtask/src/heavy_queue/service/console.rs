@@ -180,6 +180,7 @@ pub(super) struct Plan {
 
 /// Why a free stopped part way, with the reconcile outcome that names it. Freeing the run again
 /// is safe.
+#[derive(Debug)]
 pub(super) struct FreeFailed {
     pub(super) outcome: &'static str,
     pub(super) why: String,
@@ -345,7 +346,8 @@ impl Service {
 
 impl Shared {
     /// The scheduler's health, then each ended run whose slot lock is still held, every
-    /// session's, with why, its proof and whether a reconcile may free it.
+    /// session's, with why, its proof and whether a reconcile may free it, and its output's size
+    /// when no owner reads it and it passed the bound.
     pub(super) fn held_lines(&self) -> Vec<String> {
         let inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
@@ -414,8 +416,26 @@ impl Shared {
                 }
                 lines.push(format!("  frees it: {}", self.freed_by(&inner, meta)));
             }
+            if let Some(over) = inner.over_bound.get(&meta.id) {
+                lines.push(self.over_bound_line(&inner, meta.id, over));
+            }
         }
         lines
+    }
+
+    /// The `held` line of run `id`, whose output no owner reads and passed the bound: its size
+    /// now, or the size first read past the bound when it cannot be read now.
+    fn over_bound_line(&self, inner: &Inner, id: RunId, over: &OverBound) -> String {
+        let output = inner.store.output_path(id);
+        let size = crate::heavy_queue::command_runner::output_size_at(&output)
+            .ok()
+            .flatten()
+            .unwrap_or(over.size);
+        format!(
+            "  output size: {size} bytes, past the bound {}; nothing stops it and it can still \
+             grow; holder {}'s runs are refused until it is freed",
+            self.output_max, over.holder
+        )
     }
 
     /// What the process table says now of the child a run's record names.
@@ -609,6 +629,7 @@ impl Shared {
         }
         inner.leftovers.remove(&id);
         inner.leftover_erred.remove(&id);
+        super::leftovers::unbind(inner, id);
         self.remove_home(meta);
         Ok(freed_now)
     }
