@@ -146,6 +146,12 @@ pub enum CommandRunError {
         #[source]
         source: ConfigError,
     },
+    /// A retry key already identifies a different request.
+    #[error("the request key does not match the stored request")]
+    RequestKeyConflict,
+    /// The store cannot establish whether the request key was already used.
+    #[error("the stored request keys cannot be verified")]
+    RequestKeysUncertain,
     /// Another run in the same folder is Asked or Running.
     #[error("run {run_id} is already asked or running in {}", .folder.display())]
     FolderBusy {
@@ -224,14 +230,27 @@ struct Holds {
     /// Whether the live runs already in the store were read in.
     loaded: bool,
     by_folder: HashMap<PathBuf, Hold>,
+    by_key: HashMap<Uuid, Uuid>,
+    keys_uncertain: bool,
 }
 
 impl Holds {
     /// Holds the folder of each live record whose folder is not held yet. A second live record
     /// in a held folder is not held: a rare edge. Fix once the feature is built; card
     /// edge-two-live-run-records-in-one-folder-only-the-first-holds-it-2026-11-17.
-    fn hold_live(&mut self, records: &[CommandRunRecord]) {
-        for record in records.iter().filter(|record| !record.state.is_final()) {
+    fn hold_live(&mut self, listing: &super::store::CommandRunListing) {
+        self.keys_uncertain = !listing.unreadable.is_empty();
+        self.by_key.clear();
+        for record in &listing.records {
+            if let Some(key) = record.request_key {
+                self.keys_uncertain |= self.by_key.insert(key, record.run_id).is_some();
+            }
+        }
+        for record in listing
+            .records
+            .iter()
+            .filter(|record| !record.state.is_final())
+        {
             self.by_folder.entry(record.folder.clone()).or_insert(Hold {
                 run_id: record.run_id,
                 asked_here: false,
@@ -298,6 +317,28 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         ask: &CommandRunAsk<'_>,
         now: SystemTime,
     ) -> Result<CommandRunRecord, CommandRunError> {
+        self.ask_inner(None, ask, now)
+    }
+
+    /// Returns the current record when the caller repeats the same request.
+    ///
+    /// # Errors
+    /// As for [`Self::ask`], or a conflict or uncertain key when recovery is unsafe.
+    pub fn ask_with_key(
+        &self,
+        key: Uuid,
+        ask: &CommandRunAsk<'_>,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
+        self.ask_inner(Some(key), ask, now)
+    }
+
+    fn ask_inner(
+        &self,
+        key: Option<Uuid>,
+        ask: &CommandRunAsk<'_>,
+        now: SystemTime,
+    ) -> Result<CommandRunRecord, CommandRunError> {
         if !ask.folder.is_absolute() {
             return Err(CommandRunError::FolderNotAbsolute {
                 folder: ask.folder.to_path_buf(),
@@ -322,7 +363,28 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         let mut holds = self.lock();
         if !holds.loaded {
             let listing = self.store.list()?;
-            holds.hold_live(&listing.records);
+            holds.hold_live(&listing);
+        }
+        if let Some(key) = key {
+            if holds.keys_uncertain {
+                return Err(CommandRunError::RequestKeysUncertain);
+            }
+            if let Some(&id) = holds.by_key.get(&key) {
+                let record = self.stored(id, &mut holds)?;
+                if record.request_key == Some(key)
+                    && record.folder == folder
+                    && record.asker == ask.asker
+                    && record.card.as_deref() == ask.card
+                    && record.timeout_ms == timeout_ms
+                    && record.env_key_names == ask.env_key_names
+                    && record.declared_run_id == ask.declared.id
+                    && record.declared_run_name == ask.declared.declaration.name
+                    && record.argv == ask.declared.declaration.argv
+                {
+                    return Ok(record);
+                }
+                return Err(CommandRunError::RequestKeyConflict);
+            }
         }
         if let Some(hold) = holds.by_folder.get(&folder) {
             return Err(CommandRunError::FolderBusy {
@@ -333,6 +395,7 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         let run_id = Uuid::new_v4();
         let record = CommandRunRecord {
             schema_version: COMMAND_RUN_SCHEMA_VERSION,
+            request_key: key,
             run_id,
             declared_run_id: ask.declared.id.clone(),
             declared_run_name: ask.declared.declaration.name.clone(),
@@ -351,7 +414,14 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
             output_bytes_cut: 0,
             depends_on: None,
         };
-        self.store.put_new(&record)?;
+        if let Err(error) = self.store.put_new(&record) {
+            // A final sync can fail after the record became visible.
+            holds.loaded = false;
+            return Err(error.into());
+        }
+        if let Some(key) = key {
+            holds.by_key.insert(key, run_id);
+        }
         holds.by_folder.insert(
             folder,
             Hold {
@@ -467,7 +537,7 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
         let ended_at_ms = millis(now)?;
         let mut holds = self.lock();
         let listing = self.store.list()?;
-        holds.hold_live(&listing.records);
+        holds.hold_live(&listing);
         let mut marked_lost = Vec::new();
         let mut not_marked = Vec::new();
         for mut record in listing.records {

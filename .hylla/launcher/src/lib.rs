@@ -37,4 +37,4 @@ pub use record::{
     DEFAULT_COMPACTION_WARN, DEFAULT_PERMISSION_MODE, Level, Notice, PERMISSION_MODES, Post, Stamp,
     State,
 };
-pub use render::{agents_md, skill_md_light};
+pub use render::{agents_md, shared_md_light, skill_md_light};

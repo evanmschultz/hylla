@@ -319,6 +319,7 @@ pub fn constitution_md(c: &Constitution) -> String {
     out
 }
 
+/// The shared constitution with each rule's id and source; only this crate's tests call it today.
 pub fn shared_md(doc: &Document) -> String {
     doc.constitutions
         .iter()
