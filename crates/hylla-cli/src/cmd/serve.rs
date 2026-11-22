@@ -280,7 +280,7 @@ pub struct ServeArgs {
     #[arg(long)]
     pub agent_id: Option<String>,
     /// Prompt profile every `hylla_enrichment_context` answer carries the body
-    /// of (DL-253). Pinned here rather than asked of the agent: a summarizing
+    /// of. Pinned here rather than asked of the agent: a summarizing
     /// agent names no profile, so this is what makes an edited template reach
     /// the run. Omitted serves no prompt at all — never a guessed profile.
     #[arg(long)]
@@ -532,9 +532,9 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     let vector_search = hylla_config::resolve_vector_search(&cascade)
         .context("resolve the search.vector declaration")?;
     // The ONE production settings.db handle, opened ONCE and wired to BOTH
-    // surfaces it feeds (below): the trust store (DL-1/DL-10/DL-12) every
+    // surfaces it feeds (below): the trust store every
     // GDD/edit leg consults before touching disk, AND the orch-only
-    // `hylla_settings_model_*` admin family (EM4B/DL-89). Two independently
+    // `hylla_settings_model_*` admin family. Two independently
     // opened handles onto the same file would drift under WAL and waste an fd,
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
@@ -667,7 +667,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         .context("read the terminal_sessions bounds")?;
     let board_channel = board_channel(&cascade, card_pin.as_ref(), args.board_channel.as_deref())?;
     // A session is addressable from the moment it starts, not only after it
-    // first writes (DL-619): the server records its name when the client
+    // first writes: the server records its name when the client
     // asks to start. A card-pinned agent is reached on its own card, through
     // its writes there, and is no session to pick.
     let board_channel = match board_channel {
@@ -681,13 +681,17 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
                     name = bound.author.as_str()
                 );
             }
-            // One live session per name: a second serve is refused here, by
-            // the name its alias means, never left to take the first's
+            // One live holder per name: a second serve, or an agent Hylla
+            // started under any name of this session, refuses this one here,
+            // by the name its alias means, never left to take the first's
             // items over.
-            let claim = hylla_settings::claim_board_name(
+            let claim = hylla_settings::claim_living_board_name(
+                &settings,
                 dirs.board_sessions().path.as_std_path(),
+                channel.author().as_str(),
                 bound.author.as_str(),
-            )?;
+            )
+            .await?;
             Some(channel.speaking_as(bound.author).holding(claim))
         }
         other => other,
@@ -769,7 +773,7 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
         // The blob root `hylla ingest` writes, so an MCP ingest naming none
         // lands its blobs under the data dir, never under this process's cwd.
         .with_blob_root(dirs.blobs.path.clone())
-        // Wire the orch-only settings-admin family (EM4B/DL-89) so the
+        // Wire the orch-only settings-admin family so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
         // a real store rather than fail-loud `SettingsNotConfigured`. Only an
         // UNBOUND (orchestrator) serve passes `enforce_orch_only`; a lagom-bound

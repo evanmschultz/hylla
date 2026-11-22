@@ -523,8 +523,7 @@ impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
             NameHoldError::Settings(inner) => SettingsHttpError::Settings(inner),
             NameHoldError::Claim(
                 BoardNameClaimError::Io { .. } | BoardNameClaimError::Store { .. },
-            )
-            | NameHoldError::Join(_) => SettingsHttpError::Internal(e.to_string()),
+            ) => SettingsHttpError::Internal(e.to_string()),
         }
     }
 }
