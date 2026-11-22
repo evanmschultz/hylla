@@ -238,6 +238,15 @@ fn harness_fixture_refuses_symlink_scratch_and_ancestors() {
     check_fixture_destinations(&real, HARNESS_FIXTURE);
 }
 
+/// An AGENTS.md holding only the two marker lines, as a fixture root needs before an install.
+fn empty_agents(root: &Path) {
+    fs::write(
+        root.join("AGENTS.md"),
+        format!("{}\n\n{}\n", super::BEGIN, super::END),
+    )
+    .expect("write fixture AGENTS.md");
+}
+
 const HARNESS_RULE: &str = "Harness fixture rule: Report the exact phrase copper heron checks the full rule on cold start and resume.";
 
 fn harness_destination(
@@ -273,6 +282,7 @@ fn prepare_harness_fixture() {
     assert!(wire.get("postwrite_control").is_none());
     // create_dir also refuses a destination created after the check, including an empty one.
     fs::create_dir(&root).expect("create new persistent fixture directory");
+    empty_agents(&root);
     let path = declaration(&root, &wire);
     println!("declaration: {}", path.display());
     println!(
@@ -356,7 +366,7 @@ fn mcp_fixture_process() {
                             .unwrap()
                             .to_owned();
                         for (path, body) in [
-                            (".claude/constitution/shared.md", SHARED_BODY),
+                            ("AGENTS.md", SHARED_BODY),
                             (".claude/constitution/roles/orch.md", ROLE_BODY),
                             (".claude/skills/test/SKILL.md", SKILL_BODY),
                         ] {
@@ -368,6 +378,45 @@ fn mcp_fixture_process() {
                             fs::read(env!("CARGO_BIN_EXE_xtask")).unwrap()
                         );
                         assert!(!root.join(".claude/constitution/stamp.json").exists());
+                        let pending: Value = serde_json::from_slice(
+                            &fs::read(root.join(".claude/constitution/install-pending.json"))
+                                .unwrap(),
+                        )
+                        .unwrap();
+                        // The record names each file it wrote with the digest of its bytes.
+                        for path in [
+                            ".claude/constitution/roles/orch.md",
+                            ".claude/skills/test/SKILL.md",
+                        ] {
+                            let digest: String = Sha256::digest(fs::read(root.join(path)).unwrap())
+                                .iter()
+                                .map(|byte| format!("{byte:02x}"))
+                                .collect();
+                            let named = pending["files"][path].as_array().unwrap();
+                            assert!(named.contains(&json!(digest)), "{path}: {pending}");
+                        }
+                        // It names every temporary copy the install writes through.
+                        let copies = pending["copies"].as_array().unwrap();
+                        for copy in [
+                            ".claude/constitution/roles/orch.tmp-install",
+                            ".claude/skills/test/SKILL.tmp-install",
+                            ".claude/constitution/stamp.tmp-install",
+                            ".claude/constitution/install-pending.tmp-install",
+                            ".claude/constitution/bin/constitution-hook.tmp-install",
+                            ".claude/constitution/AGENTS.tmp-install",
+                        ] {
+                            assert!(copies.contains(&json!(copy)), "{copy}: {pending}");
+                        }
+                        // The yes covered a stamped file a person changed, so the record holds
+                        // the digest of those bytes too.
+                        if let Some(changed) =
+                            wire.get("changed_by_hand").and_then(Value::as_object)
+                        {
+                            for (path, digest) in changed {
+                                let named = pending["files"][path.as_str()].as_array().unwrap();
+                                assert!(named.contains(digest), "{path}: {pending}");
+                            }
+                        }
                         fs::write(
                             "postwrite-observed.json",
                             json!({"source_reads":source_reads,
@@ -375,6 +424,13 @@ fn mcp_fixture_process() {
                             .to_string(),
                         )
                         .unwrap();
+                        if wire["postwrite_control"] == "occupy_stamp" {
+                            fs::write(
+                                root.join(".claude/constitution/stamp.json"),
+                                b"other writer",
+                            )
+                            .unwrap();
+                        }
                         if wire["postwrite_control"] == "drift" {
                             wire["cards"]["selection"]["version"] = json!("postwrite-source-drift");
                         }
@@ -484,9 +540,11 @@ fn board_export_writes_the_approved_document_and_matches_board_install() {
     assert_eq!(doc["constitutions"][0]["rules"][0]["body"], SHARED_BODY);
     assert_eq!(doc["constitutions"][1]["rules"][0]["body"], ROLE_BODY);
     assert_eq!(doc["skills"][0]["rules"][0]["body"], SKILL_BODY);
+    // The exported document is valid; only AGENTS.md waits for the install.
     let check = xtask(&root, &["check"], "", &[]);
+    refused(&check, "AGENTS.md: its marked lines differ");
     assert!(
-        check.status.success(),
+        text(&check).contains("is valid"),
         "exported document: {}",
         text(&check)
     );
@@ -496,8 +554,10 @@ fn board_export_writes_the_approved_document_and_matches_board_install() {
         "export install: {}",
         text(&installed)
     );
+    let check = xtask(&root, &["check"], "", &[]);
+    assert!(check.status.success(), "installed export: {}", text(&check));
     for path in [
-        ".claude/constitution/shared.md",
+        "AGENTS.md",
         ".claude/constitution/roles/orch.md",
         ".claude/skills/test/SKILL.md",
     ] {
@@ -588,15 +648,22 @@ fn board_skill_disable_model_invocation_survives_export_and_matches_legacy_insta
             assert_eq!(doc["skills"][0]["disable_model_invocation"], true);
         }
         let check = xtask(&root, &["check"], "", &[]);
-        assert!(check.status.success(), "check {flag:?}: {}", text(&check));
+        refused(&check, "AGENTS.md: its marked lines differ");
+        assert!(
+            text(&check).contains("is valid"),
+            "check {flag:?}: {}",
+            text(&check)
+        );
         let installed = xtask(&root, &["install"], "yes\n", &[]);
         assert!(
             installed.status.success(),
             "install {flag:?}: {}",
             text(&installed)
         );
+        let check = xtask(&root, &["check"], "", &[]);
+        assert!(check.status.success(), "check {flag:?}: {}", text(&check));
         for path in [
-            ".claude/constitution/shared.md",
+            "AGENTS.md",
             ".claude/constitution/roles/orch.md",
             skill_path,
         ] {
@@ -769,7 +836,7 @@ fn accepted(root: &Path, declaration: &Path) {
         "board installation must not create legacy JSON"
     );
     for (path, body) in [
-        (".claude/constitution/shared.md", SHARED_BODY),
+        ("AGENTS.md", SHARED_BODY),
         (".claude/constitution/roles/orch.md", ROLE_BODY),
         (".claude/skills/test/SKILL.md", SKILL_BODY),
     ] {
@@ -779,6 +846,7 @@ fn accepted(root: &Path, declaration: &Path) {
             "complete body missing from {path}: {rendered}"
         );
     }
+    assert!(!root.join(".claude/constitution/shared.md").exists());
     assert!(root.join(".claude/constitution/stamp.json").is_file());
     assert!(
         root.join(".claude/constitution/bin/constitution-hook")
@@ -877,16 +945,18 @@ fn board_install_rechecks_source_and_approval_after_preview_before_first_write()
 
 #[test]
 fn board_install_rechecks_target_and_ownership_after_preview_before_first_write() {
-    for drift in [None, Some("target"), Some("ownership")] {
+    for drift in [None, Some("target"), Some("agents"), Some("ownership")] {
         let (_d, root) = checkout();
         let declaration = declaration(&root, &board_wire());
         let stamp = root.join(".claude/constitution/stamp.json");
         if drift == Some("ownership") {
             accepted(&root, &declaration);
         }
-        let target = root.join(".claude/constitution/shared.md");
+        let target = root.join(".claude/constitution/roles/orch.md");
+        let agents = root.join("AGENTS.md");
+        let agents_before = fs::read_to_string(&agents).unwrap();
         let existing: Vec<_> = [
-            ".claude/constitution/shared.md",
+            "AGENTS.md",
             ".claude/constitution/roles/orch.md",
             ".claude/skills/test/SKILL.md",
             ".claude/constitution/bin/constitution-hook",
@@ -898,6 +968,13 @@ fn board_install_rechecks_target_and_ownership_after_preview_before_first_write(
             Some("target") => {
                 fs::create_dir_all(target.parent().unwrap()).unwrap();
                 fs::write(&target, "contributor-owned target").unwrap();
+            }
+            Some("agents") => {
+                fs::write(
+                    &agents,
+                    format!("{agents_before}\nA line written during the prompt.\n"),
+                )
+                .unwrap();
             }
             Some("ownership") => {
                 let mut changed: Value =
@@ -920,9 +997,18 @@ fn board_install_rechecks_target_and_ownership_after_preview_before_first_write(
                     "contributor-owned target"
                 );
                 assert!(!stamp.exists());
-                assert!(!root.join(".claude/constitution/roles").exists());
                 assert!(!root.join(".claude/constitution/bin").exists());
                 assert!(!root.join(".claude/skills").exists());
+                assert_eq!(fs::read_to_string(&agents).unwrap(), agents_before);
+            } else if drift == "agents" {
+                assert_eq!(
+                    fs::read_to_string(&agents).unwrap(),
+                    format!("{agents_before}\nA line written during the prompt.\n")
+                );
+                assert!(
+                    !root.join(".claude").exists(),
+                    "AGENTS.md drift wrote targets"
+                );
             } else {
                 let current: Value = serde_json::from_slice(&fs::read(&stamp).unwrap()).unwrap();
                 assert_eq!(current["document_digest"], "changed-during-prompt");
@@ -946,6 +1032,32 @@ fn board_install_rechecks_target_and_ownership_after_preview_before_first_write(
 }
 
 #[test]
+fn board_install_preserves_a_stamp_created_after_the_target_recheck() {
+    for reinstall in [false, true] {
+        let (_d, root) = checkout();
+        let mut wire = board_wire();
+        let declaration = declaration(&root, &wire);
+        if reinstall {
+            accepted(&root, &declaration);
+        }
+        wire["postwrite_control"] = json!("occupy_stamp");
+        fs::write(
+            root.join("synthetic-board/board-wire.json"),
+            wire.to_string(),
+        )
+        .unwrap();
+        let out = install(&root, &declaration, "yes\n");
+        refused(&out, "without replacement");
+        assert_eq!(
+            fs::read(root.join(".claude/constitution/stamp.json")).unwrap(),
+            b"other writer"
+        );
+        assert!(!text(&out).contains("constitution install: wrote"));
+        assert!(!root.join(".claude/constitution/stamp.tmp-install").exists());
+    }
+}
+
+#[test]
 fn board_install_rechecks_source_after_writes_before_publishing_success_stamp() {
     for (drift, reinstall) in [(false, false), (true, false), (false, true), (true, true)] {
         let (_d, root) = checkout();
@@ -953,6 +1065,14 @@ fn board_install_rechecks_source_after_writes_before_publishing_success_stamp() 
         let declaration = declaration(&root, &wire);
         if reinstall {
             accepted(&root, &declaration);
+            let orch = ".claude/constitution/roles/orch.md";
+            let changed = b"edited by hand";
+            fs::write(root.join(orch), changed).unwrap();
+            let digest: String = Sha256::digest(changed)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            wire["changed_by_hand"] = json!({ orch: digest });
         }
         wire["postwrite_control"] = json!(if drift { "drift" } else { "accept" });
         fs::write(
@@ -976,6 +1096,29 @@ fn board_install_rechecks_source_after_writes_before_publishing_success_stamp() 
             );
             assert!(!root.join(".claude/constitution/stamp.json").exists());
             assert!(!text(&out).contains("constitution install: wrote"));
+            wire["postwrite_control"] = json!("accept");
+            fs::write(
+                root.join("synthetic-board/board-wire.json"),
+                wire.to_string(),
+            )
+            .unwrap();
+            if reinstall {
+                fs::write(
+                    root.join(".claude/constitution/roles/orch.md"),
+                    b"edited by hand",
+                )
+                .unwrap();
+            }
+            let copy = root.join(".claude/constitution/roles/orch.tmp-install");
+            fs::write(&copy, []).unwrap();
+            accepted(&root, &declaration);
+            assert!(!copy.exists());
+            assert!(
+                !root
+                    .join(".claude/constitution/install-pending.json")
+                    .exists()
+            );
+            assert!(root.join(".claude/constitution/stamp.json").is_file());
         } else {
             assert!(
                 out.status.success(),
@@ -1058,7 +1201,7 @@ fn board_install_preserves_declared_notice_in_stamp_and_startup_and_resume_conte
                 if role == "orch" {
                     assert!(ctx.contains(ROLE_BODY), "full role body missing: {ctx}");
                 } else {
-                    assert!(ctx.contains("Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."));
+                    assert!(ctx.contains("Role builder: the shared rules in AGENTS.md are this role's whole constitution."));
                     assert!(!ctx.contains(ROLE_BODY));
                 }
                 if let Some(startup) = &startup {
@@ -1085,7 +1228,7 @@ fn board_install_without_notice_keeps_existing_startup_and_resume_context() {
         assert!(v.get("systemMessage").is_none(), "{source}: {v}");
         assert_eq!(
             ctx,
-            "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."
+            "Role builder: the shared rules in AGENTS.md are this role's whole constitution."
         );
     }
 }
@@ -1216,14 +1359,18 @@ fn board_notice_budget_counts_full_unicode_context_at_exact_cap_and_one_below() 
 
 // Literal fixture output keeps boundary expectations independent of the production renderer.
 const EXPECTED_ORCH_FILE: &str = "# role-key\n\nOrch authority stays separate from shared rules.\n\n## orch-git (rule orch-git)\n\nOnly orch may change git state.\nKeep the full scope of each approved rule.\nDo not shorten this body to meet a budget.\n\nSource: [orch-git](hylla://board/card/orch-git)\n";
-const EXPECTED_SHARED_FILE: &str = "# shared-key\n\nEvery agent reads the shared rules.\n\n## shared-leaf (rule shared-leaf)\n\nKeep the board as the only rule source.\nRefuse a failed read; do not guess.\n\nSource: [shared-leaf](hylla://board/card/shared-leaf)\n";
+// The shared section is the light rendering: no rule id and no source line.
+const EXPECTED_SHARED_SECTION: &str = "# shared-key\n\nEvery agent reads the shared rules.\n\n## shared-leaf\n\nKeep the board as the only rule source.\nRefuse a failed read; do not guess.\n";
 
 fn expected_board_context(role: &str) -> String {
     match role {
         "orch" => format!(
-            "Role orch: its constitution follows; the shared one is loaded from .claude/constitution/shared.md.\n\n{EXPECTED_ORCH_FILE}"
+            "Role orch: its constitution follows; the shared rules are in AGENTS.md.\n\n{EXPECTED_ORCH_FILE}"
         ),
-        "builder" => "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution.".to_owned(),
+        "builder" => {
+            "Role builder: the shared rules in AGENTS.md are this role's whole constitution."
+                .to_owned()
+        }
         _ => panic!("unexpected fixture role"),
     }
 }
@@ -1336,10 +1483,9 @@ fn board_propose_mcp_counts_notice_at_exact_cap_and_refuses_before_publication()
             "exact-cap MCP proposal: {}",
             text(&out)
         );
-        assert_eq!(
-            fs::read_to_string(target.join(".claude/constitution/shared.md")).unwrap(),
-            EXPECTED_SHARED_FILE
-        );
+        // A proposal writes whole files only; the shared rules reach AGENTS.md at install.
+        assert!(!target.join(".claude/constitution/shared.md").exists());
+        assert!(!target.join("AGENTS.md").exists());
         assert_eq!(
             fs::read_to_string(target.join(".claude/constitution/roles/orch.md")).unwrap(),
             EXPECTED_ORCH_FILE
@@ -1361,7 +1507,7 @@ fn board_propose_mcp_counts_notice_at_exact_cap_and_refuses_before_publication()
                     0
                 };
                 // "test" + "Use for test work." + four listing separators = 26 characters.
-                let total = EXPECTED_SHARED_FILE.chars().count() + context_chars + 26;
+                let total = EXPECTED_SHARED_SECTION.chars().count() + context_chars + 26;
                 json!({
                     "role":role,"role_chars":role_chars,"context_chars":context_chars,
                     "hook_char_margin":cap - context_chars,"tokens":total.div_ceil(4)
@@ -1437,7 +1583,6 @@ fn board_install_stamp_preserves_independent_wire_provenance() {
         .collect();
     let paths = [
         ".claude/constitution/roles/orch.md",
-        ".claude/constitution/shared.md",
         ".claude/skills/test/SKILL.md",
     ];
     let files: BTreeMap<_, _> = paths
@@ -1569,20 +1714,25 @@ fn board_install_rejects_unknown_duplicate_and_unpaired_options_before_writing()
 fn board_install_refuses_target_and_ancestor_symlinks_after_preview() {
     use std::os::unix::fs::symlink;
 
-    for ancestor in [false, true] {
+    for (kind, linked, name) in [
+        ("target", ".claude/skills/test/SKILL.md", "SKILL.md"),
+        ("ancestor", ".claude/constitution/roles", "orch.md"),
+        ("agents", "AGENTS.md", "AGENTS.md"),
+    ] {
+        let ancestor = kind == "ancestor";
         let (_d, root) = checkout();
         let declaration = declaration(&root, &board_wire());
         let destination = root.join("owned-link-destination");
         fs::create_dir(&destination).unwrap();
-        let destination_file = destination.join(if ancestor { "orch.md" } else { "shared.md" });
+        let destination_file = destination.join(name);
         fs::write(&destination_file, "owned destination must stay unchanged").unwrap();
-        let link = root.join(if ancestor {
-            ".claude/constitution/roles"
-        } else {
-            ".claude/constitution/shared.md"
-        });
+        let link = root.join(linked);
         let out = install_after_preview(&root, &declaration, || {
             fs::create_dir_all(link.parent().unwrap()).unwrap();
+            if kind == "agents" {
+                // AGENTS.md exists before the prompt; it becomes a link while the person reads.
+                fs::remove_file(&link).unwrap();
+            }
             symlink(
                 if ancestor {
                     &destination
@@ -1646,7 +1796,7 @@ fn board_install_reports_non_directory_ancestor_instead_of_treating_it_as_missin
 fn board_install_reports_directory_read_error_instead_of_treating_it_as_missing() {
     let (_d, root) = checkout();
     let declaration = declaration(&root, &board_wire());
-    let target = root.join(".claude/constitution/shared.md");
+    let target = root.join(".claude/constitution/roles/orch.md");
     let out = install_after_preview(&root, &declaration, || {
         fs::create_dir_all(&target).unwrap();
         let error = fs::read(&target).unwrap_err();
@@ -1665,17 +1815,23 @@ fn board_install_reports_directory_read_error_instead_of_treating_it_as_missing(
 fn board_install_requires_yes_and_preserves_full_bodies_without_legacy_json() {
     let (_d, root) = checkout();
     let declaration = declaration(&root, &board_wire());
+    let agents_before = fs::read(root.join("AGENTS.md")).unwrap();
     for answer in ["", "no\n", "y\n", "YES please\n"] {
         let out = install(&root, &declaration, answer);
         assert!(!out.status.success(), "answer {answer:?}: {}", text(&out));
         assert!(
-            text(&out).contains(".claude/constitution/shared.md"),
+            text(&out).contains("write AGENTS.md between its marker lines"),
             "preview before acceptance: {}",
             text(&out)
         );
         assert!(
             !root.join(".claude").exists(),
             "refusal created target artifacts"
+        );
+        assert_eq!(
+            fs::read(root.join("AGENTS.md")).unwrap(),
+            agents_before,
+            "refusal changed AGENTS.md"
         );
     }
     accepted(&root, &declaration);
@@ -1769,6 +1925,24 @@ fn board_hook_startup_and_resume_output_requires_current_source_and_exact_artifa
     let (v, ctx) = hook(&root, Some("orch"));
     super::warned(&v, &ctx, "artifact drift");
     fs::write(&artifact, original_artifact).unwrap();
+    let agents = root.join("AGENTS.md");
+    let original_agents = fs::read_to_string(&agents).unwrap();
+    let edited = original_agents.replace(SHARED_BODY, "An edit by hand.");
+    assert_ne!(edited, original_agents);
+    fs::write(&agents, edited).unwrap();
+    for source in ["startup", "resume"] {
+        let (v, ctx) = super::hook_event(&root, Some("orch"), source);
+        super::warned(&v, &ctx, "AGENTS.md: its marked lines differ");
+        super::warned(&v, &ctx, "cargo xtask constitution board-install");
+        assert!(!ctx.contains(ROLE_BODY));
+    }
+    fs::write(&agents, &original_agents).unwrap();
+    let (v, ctx) = hook(&root, Some("orch"));
+    assert!(
+        v.get("systemMessage").is_none(),
+        "restored AGENTS.md control: {v}"
+    );
+    assert!(ctx.contains(ROLE_BODY));
     fs::rename(&wire_path, root.join("withheld-board.json")).unwrap();
     let (v, ctx) = super::hook_event(&root, Some("orch"), "resume");
     super::warned(&v, &ctx, "read failure");
@@ -1794,7 +1968,7 @@ fn board_hook_checks_metadata_document_digest_and_file_hashes_independently() {
                 "installed board pins or metadata differ"
             }
             "files" => {
-                stamp["files"][".claude/constitution/shared.md"] =
+                stamp["files"][".claude/constitution/roles/orch.md"] =
                     json!("independently-forged-hash");
                 "artifact membership or hashes differ"
             }
@@ -1825,7 +1999,7 @@ fn board_hook_accepts_declared_shared_only_role_and_refuses_undeclared_role() {
         if role == "builder" {
             assert_eq!(
                 ctx,
-                "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."
+                "Role builder: the shared rules in AGENTS.md are this role's whole constitution."
             );
             assert!(!ctx.contains(ROLE_BODY));
             assert!(!root.join(".claude/constitution/roles/builder.md").exists());
@@ -1847,7 +2021,6 @@ fn board_hook_regenerates_required_stamp_membership_instead_of_trusting_it() {
     let original = fs::read(&path).unwrap();
     for omitted in [
         ".claude/constitution/roles/orch.md",
-        ".claude/constitution/shared.md",
         ".claude/skills/test/SKILL.md",
     ] {
         let mut stamp: Value = serde_json::from_slice(&original).unwrap();
@@ -1858,5 +2031,18 @@ fn board_hook_regenerates_required_stamp_membership_instead_of_trusting_it() {
             super::warned(&v, &ctx, "artifact membership");
             assert!(!ctx.contains(ROLE_BODY));
         }
+    }
+    // AGENTS.md is spliced, never a stamped artifact: a stamp that names it is not the generation.
+    for named in ["AGENTS.md", ".claude/constitution/shared.md"] {
+        let mut stamp: Value = serde_json::from_slice(&original).unwrap();
+        let digest: String = Sha256::digest(fs::read(root.join("AGENTS.md")).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        stamp["files"][named] = json!(digest);
+        fs::write(&path, stamp.to_string()).unwrap();
+        let (v, ctx) = hook(&root, Some("orch"));
+        super::warned(&v, &ctx, "artifact membership");
+        assert!(!ctx.contains(ROLE_BODY));
     }
 }
