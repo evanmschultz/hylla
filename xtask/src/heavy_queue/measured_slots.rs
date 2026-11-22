@@ -546,6 +546,10 @@ impl Slots for MeasuredSlots {
     fn gate_past_limit_news(&self) -> Option<GatePastLimit> {
         self.base.gate_news()
     }
+
+    fn count(&self) -> Option<usize> {
+        usize::try_from(self.limits.max_runs).ok()
+    }
 }
 
 #[cfg(test)]
@@ -706,6 +710,13 @@ mod tests {
 
     fn made(p: &Place) -> usize {
         fs::read_dir(&p.locks).unwrap().count()
+    }
+
+    #[test]
+    fn the_slots_count_max_runs() {
+        let p = place();
+        let fake = Fake::calm();
+        assert_eq!(slots(&p, 3, &fake).count(), Some(3));
     }
 
     #[test]

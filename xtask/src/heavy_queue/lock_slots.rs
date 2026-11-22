@@ -481,6 +481,10 @@ impl Slots for LockSlots {
     fn gate_past_limit_news(&self) -> Option<GatePastLimit> {
         self.gate_news()
     }
+
+    fn count(&self) -> Option<usize> {
+        Some(LOCK_DIRS.len())
+    }
 }
 
 impl LockSlots {
@@ -765,6 +769,12 @@ mod tests {
 
     fn slots(p: &Place) -> LockSlots {
         LockSlots::new(&p.config, p.locks.clone()).with_probe(probe(plenty))
+    }
+
+    #[test]
+    fn the_slots_count_every_lock_folder() {
+        let p = place();
+        assert_eq!(slots(&p).count(), Some(LOCK_DIRS.len()));
     }
 
     /// Takes read access from `dir` until the guard drops, so the temporary folder can go.

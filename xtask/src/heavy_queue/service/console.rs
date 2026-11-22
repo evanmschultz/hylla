@@ -7,7 +7,8 @@
 //! socket (`super::operator_act`), through the same functions and the same checks; its reason and
 //! its credential stand in for typing the run id again, and its intent line says who asked.
 //!
-//! `held` lists every ended run whose slot lock is still held: why, its recorded proof, and
+//! `held` says first when every slot is lost, naming the runs that hold them. It lists every
+//! ended run whose slot lock is still held: why, its recorded proof, and
 //! whether a reconcile may free it; for a run a restart found live, also its recorded pid and
 //! group, whether the group lists empty now, whether a process holds its output file now, and
 //! which command would free it.
@@ -345,15 +346,16 @@ impl Service {
 }
 
 impl Shared {
-    /// The scheduler's health, then each ended run whose slot lock is still held, every
-    /// session's, with why, its proof and whether a reconcile may free it, and its output's size
-    /// when no owner reads it and it passed the bound.
+    /// The scheduler's health, whether every slot is lost, then each ended run whose slot lock is
+    /// still held, every session's, with why, its proof and whether a reconcile may free it, and
+    /// its output's size when no owner reads it and it passed the bound.
     pub(super) fn held_lines(&self) -> Vec<String> {
-        let inner = self.lock();
+        let mut inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
             Some(down) => format!("scheduler: {down}"),
             None => "scheduler: running".to_string(),
         }];
+        lines.extend(self.all_slots_lost(&mut inner).map(|lost| lost.line()));
         lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
         let runs = match inner.store.runs() {
@@ -631,6 +633,8 @@ impl Shared {
         inner.leftover_erred.remove(&id);
         super::leftovers::unbind(inner, id);
         self.remove_home(meta);
+        // A freed claim may end the episode in which every slot was lost.
+        self.still_all_lost(inner);
         Ok(freed_now)
     }
 

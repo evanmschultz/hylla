@@ -210,6 +210,9 @@ pub(super) struct SlotState {
     pub(super) hold: Option<String>,
     /// Takes write a whole holder line in heavy-run's form, as a restart's reconcile checks.
     pub(super) whole_lines: bool,
+    /// The slots say their count, 2, so every slot held by a lost claim refuses new runs. Off
+    /// unless a test turns it on, so a test of another rule keeps two lost claims queued.
+    pub(super) counted: bool,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -290,6 +293,10 @@ impl Slots for TwoSlots {
             Some((slot_path(i), line.to_string()))
         });
         Ok(found)
+    }
+
+    fn count(&self) -> Option<usize> {
+        self.state.lock().unwrap().counted.then_some(2)
     }
 }
 

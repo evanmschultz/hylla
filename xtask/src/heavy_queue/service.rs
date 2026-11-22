@@ -60,7 +60,8 @@
 //! or an operator's act. The tick also reads the output size of each run no owner reads; once it
 //! passes the bound, that run's holder is refused at submit and at the queue's head until the run's
 //! claim is freed. Nothing is signalled, so the file can still grow until an operator ends what
-//! writes it.
+//! writes it. When claims no end freed hold every slot, every submit and every queued head is
+//! refused with one fixed text until one is freed (`lost_slots`), so no run waits without end.
 //!
 //! A requester hears its run's number, holder, key, state, exit code and a fixed reason
 //! ([`RunRow`]), and [`protocol::CAPACITY_HELD`] while the run's slot is kept. The slot, its lock
@@ -154,6 +155,7 @@ use super::store::{
 mod console;
 pub use console::input_is_terminal;
 mod leftovers;
+mod lost_slots;
 mod operator;
 mod operator_act;
 mod requester_text;
@@ -227,6 +229,13 @@ const RETIRED_GRANT: &str = "this key names a run submitted under a retired gran
 /// that run. The refusal lifts when that run's slot is freed, by the tick or by a reconcile.
 const OVER_BOUND: &str = "an earlier run of this holder has output past the bound and still holds \
      its slot; this holder's runs are refused until that slot is freed";
+/// The denial of a submit, and the end reason of a queued run that reaches the head, while every
+/// slot is held by a claim no end freed; the `all-slots-lost` audit line names those runs. It
+/// lifts the moment one of them is freed.
+const ALL_SLOTS_LOST: &str = "every slot is held by a run whose end was not proven, and no clock \
+     frees them; orch frees them with an operator act (`heavy operator reconcile <id>` or \
+     `heavy operator reconcile-attest <id>`). Until then, the old locks (`cargo xtask heavy-run`) \
+     are the route";
 /// The most bytes of operator detail one audit field keeps, so one long error cannot swell the
 /// log.
 const AUDIT_DETAIL_MAX: usize = 4096;
@@ -366,6 +375,11 @@ pub trait Slots: Send + Sync {
     /// As [`Slots::gate_past_limit`], but given only once per marker file instance, for its one
     /// audit line.
     fn gate_past_limit_news(&self) -> Option<GatePastLimit> {
+        None
+    }
+    /// How many slots a run may take, so the service can tell when every one is held by a claim
+    /// no end freed; `None` from slots that do not say, which then never refuse a run on it.
+    fn count(&self) -> Option<usize> {
         None
     }
 }
@@ -858,6 +872,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             over_bound,
             bound_erred,
             run_stops: HashSet::new(),
+            all_lost: None,
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -1383,6 +1398,9 @@ struct Inner {
     /// The ordinary runs whose cancel an operator's `stop-run` has asked the runner for, so the
     /// same act again asks nothing more.
     run_stops: HashSet<RunId>,
+    /// The episode in which every slot is lost, while it stands, so its audit line and console
+    /// line come once.
+    all_lost: Option<lost_slots::AllLost>,
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -1782,6 +1800,9 @@ impl Shared {
         if inner.over_bound_holds(&request.holder) {
             return Ok(self.deny(&fields, OVER_BOUND.into()));
         }
+        if self.all_slots_lost(&mut inner).is_some() {
+            return Ok(self.deny(&fields, ALL_SLOTS_LOST.into()));
+        }
         let now = unix_now();
         let spec = RunSpec::from_request(
             request,
@@ -2014,6 +2035,17 @@ impl Shared {
                 json!({ "id": id.to_string(), "reason": OVER_BOUND }),
             );
             self.cancel_queued(inner, id, OVER_BOUND, None);
+            return Head::Next;
+        }
+        // Before any hold too: no hold lifts while every slot is lost, so the run ends now rather
+        // than wait without end.
+        if self.still_all_lost(inner).is_some() {
+            inner.pop_head();
+            self.audit.write(
+                "dispatch-refused",
+                json!({ "id": id.to_string(), "reason": ALL_SLOTS_LOST }),
+            );
+            self.cancel_queued(inner, id, ALL_SLOTS_LOST, None);
             return Head::Next;
         }
         if self.head_held(inner, id) {
@@ -2386,6 +2418,8 @@ impl Shared {
                         reason: Some(format!("{reason}; {END_UNRECORDED}")),
                     },
                 );
+                // Its record keeps any claim it had, so it may be the end that leaves no slot free.
+                self.all_slots_lost(inner);
             }
         }
         self.changed.notify_all();
@@ -2450,6 +2484,8 @@ impl Shared {
                 reason,
             },
         );
+        // Its record keeps any claim it had, so it may be the end that leaves no slot free.
+        self.all_slots_lost(inner);
     }
 
     /// Puts the head `id`, whose take left no lock, back in the queue and holds it with `reason`,
@@ -2824,6 +2860,10 @@ impl Shared {
             );
         }
         self.sweep(inner, now);
+        // An end that keeps its claim may be the one that leaves no slot free.
+        if meta.lock_open() {
+            self.all_slots_lost(inner);
+        }
     }
 
     fn sweep(&self, inner: &mut Inner, now: u64) {
@@ -3139,6 +3179,8 @@ impl Shared {
         let scheduler = self.scheduler_down();
         let hold = if scheduler.is_some() {
             scheduler.clone()
+        } else if self.still_all_lost(&mut inner).is_some() {
+            Some(ALL_SLOTS_LOST.to_string())
         } else if inner.queue.is_empty() {
             operator_hold.or_else(|| {
                 self.slots_hold()
@@ -3345,6 +3387,8 @@ fn schedule(shared: &Arc<Shared>) {
     // Declared before the lock guard, so it drops after it.
     let _exit = SchedulerExit(shared);
     let mut inner = shared.lock();
+    // Once at the start, so claims a restart left that hold every slot are told before any submit.
+    shared.all_slots_lost(&mut inner);
     loop {
         if shared.stopping.load(Ordering::SeqCst) {
             return;
@@ -3975,6 +4019,10 @@ mod leftover_tick_tests;
 // tests' setups.
 #[cfg(test)]
 mod operator_act_tests;
+
+// Every slot lost to claims no end freed, over the admission tests' harness.
+#[cfg(test)]
+mod lost_slots_tests;
 
 #[cfg(test)]
 mod tests {
