@@ -22,14 +22,15 @@ export interface UpdatingClient {
   onUpdating(listener: (requester: string) => void): Promise<() => void>;
   /** An update this page heard of will not happen now; the payload says why. */
   onCalledOff(listener: (why: string) => void): Promise<() => void>;
-  /** The notice is on screen and no file is unsaved: the quit goes on. */
+  /** The notice is on screen and everything is kept: the quit goes on. */
   shown(): Promise<void>;
-  /** Files are unsaved: the update waits while the person saves them. */
+  /** Copies could not be kept: the update waits for the person's choice. */
   hold(unsaved: number): Promise<void>;
   /** The person said not now: the update is called off. */
   decline(): Promise<void>;
   /**
-   * Saves board copies, then device copies, and names every unsuccessful copy.
+   * Keeps a recovery copy of every unsaved file, saves board copies, then
+   * device copies, and names every unsuccessful copy.
    */
   flushDrafts(): Promise<UnsavedDraft[]>;
   /** Unsuccessful board and device copies, including pending writes. */
@@ -79,45 +80,48 @@ export const tauriUpdatingClient: UpdatingClient = {
   saveWithinMs: SAVE_WITHIN_MS,
 };
 
-/** Resolves once the browser has painted what was rendered before it. */
+/** How long an update waits for the notice's paint before going on unseen. */
+const PAINT_WITHIN_MS = 250;
+
+/**
+ * Resolves once the browser has painted what was rendered before it, or
+ * after `PAINT_WITHIN_MS`: a window that is covered, minimised or on another
+ * workspace runs no animation frame, and an update nobody is looking at must
+ * still go on.
+ */
 function afterPaint(): Promise<void> {
-  return new Promise((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
+  return new Promise((resolve) => {
+    const unseen = setTimeout(resolve, PAINT_WITHIN_MS);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        clearTimeout(unseen);
+        resolve();
+      }),
+    );
+  });
 }
 
 type Update = {
   requester: string;
-  phase: "waiting" | "updating" | "confirming" | "continuing" | "failed";
+  phase: "updating" | "confirming" | "continuing" | "failed";
   error?: string;
 };
 
-function unsavedLine(n: number): string {
-  return n === 1
-    ? "1 file has unsaved changes."
-    : `${n} files have unsaved changes.`;
-}
-
 /**
- * What the person sees when an update asks to quit Hylla, the only quit that
- * does not ask "Quit Hylla?". It is never silent: it names who asked. With
- * files unsaved it never quits: it says so, waits while the person saves
- * them, and lets them say not now. Once nothing is unsaved it covers the
- * window, says the terminals keep running, and tells the app it painted.
+ * What the person sees when an update asks to quit Hylla. It is never
+ * silent: it names who asked. It covers the window, says the terminals keep
+ * running, keeps the layout, the drafts and a recovery copy of every unsaved
+ * file, and tells the app it painted. Only a copy that could not be kept
+ * holds it, for the person to continue or say not now.
  */
 export function UpdatingNotice({
   client = tauriUpdatingClient,
-  dirtyEditors = 0,
 }: {
   client?: UpdatingClient;
-  /** Files open with unsaved changes, now. */
-  dirtyEditors?: number;
 }): JSX.Element | null {
   const [update, setUpdate] = useState<Update | null>(null);
   // Apart from `update`, so saying it never restarts the update's own steps.
   const [notSaved, setNotSaved] = useState<UnsavedDraft[]>([]);
-  const dirty = useRef(dirtyEditors);
-  dirty.current = dirtyEditors;
   const live = useRef(update);
   live.current = update;
 
@@ -125,19 +129,10 @@ export function UpdatingNotice({
     let mounted = true;
     const stopUpdating = client.onUpdating((requester) => {
       if (!mounted || live.current !== null) return;
-      const unsaved = dirty.current;
-      const next: Update = {
-        requester,
-        phase: unsaved > 0 ? "waiting" : "updating",
-      };
+      const next: Update = { requester, phase: "updating" };
       live.current = next;
       setUpdate(next);
       setNotSaved((was) => (was.length === 0 ? was : []));
-      if (unsaved > 0) {
-        client.hold(unsaved).catch((e) => {
-          console.error("the update was not told files are unsaved:", e);
-        });
-      }
     });
     const stopCalledOff = client.onCalledOff((why) => {
       if (!mounted || live.current === null) return;
@@ -155,15 +150,6 @@ export function UpdatingNotice({
       }
     };
   }, [client]);
-
-  // Every file saved: the update goes on.
-  useEffect(() => {
-    if (update?.phase === "waiting" && dirtyEditors === 0) {
-      const next: Update = { ...update, phase: "updating" };
-      live.current = next;
-      setUpdate(next);
-    }
-  }, [update, dirtyEditors]);
 
   useEffect(() => {
     if (update?.phase !== "updating" && update?.phase !== "continuing") return;
@@ -183,23 +169,13 @@ export function UpdatingNotice({
             // An update must wait for a loss decision, not just a warning paint.
             console.error("update: drafts not saved:", left);
             setNotSaved(left);
-            await client.hold(left.length + dirty.current);
+            await client.hold(left.length);
             if (cancelled || live.current !== current) return;
             const next: Update = { ...current, phase: "confirming" };
             live.current = next;
             setUpdate(next);
             return;
           }
-        }
-        const unsaved = dirty.current;
-        if (unsaved > 0) {
-          const next: Update = { ...current, phase: "waiting" };
-          live.current = next;
-          setUpdate(next);
-          client.hold(unsaved).catch((e) => {
-            console.error("the update was not told files are unsaved:", e);
-          });
-          return;
         }
         await client.shown();
       } catch (e) {
@@ -229,7 +205,7 @@ export function UpdatingNotice({
 
   if (update === null) return null;
   const askedBy = `Asked by ${update.requester}.`;
-  if (update.phase === "waiting" || update.phase === "failed") {
+  if (update.phase === "failed") {
     return (
       <section
         data-testid="update-waiting"
@@ -241,42 +217,24 @@ export function UpdatingNotice({
         </h2>
         <div role="status" aria-live="polite" className="mt-2 text-body">
           <p>{askedBy}</p>
-          {update.phase === "failed" ? (
-            <p role="alert">The update could not proceed. {update.error}</p>
-          ) : (
-            <>
-              <p>{unsavedLine(dirtyEditors)}</p>
-              <p>Save them, and the update goes on.</p>
-            </>
-          )}
+          <p role="alert">The update could not proceed. {update.error}</p>
           <p className="text-muted-foreground">Your terminals keep running.</p>
         </div>
         <div className="mt-3 flex justify-end gap-2">
-          {update.phase === "failed" && (
-            <Button
-              type="button"
-              onClick={() => {
-                if (live.current?.phase !== "failed") return;
-                const unsaved = dirty.current;
-                const next: Update = {
-                  requester: update.requester,
-                  phase: unsaved > 0 ? "waiting" : "updating",
-                };
-                live.current = next;
-                setUpdate(next);
-                if (unsaved > 0) {
-                  client.hold(unsaved).catch((e) => {
-                    console.error(
-                      "the update was not told files are unsaved:",
-                      e,
-                    );
-                  });
-                }
-              }}
-            >
-              Retry
-            </Button>
-          )}
+          <Button
+            type="button"
+            onClick={() => {
+              if (live.current?.phase !== "failed") return;
+              const next: Update = {
+                requester: update.requester,
+                phase: "updating",
+              };
+              live.current = next;
+              setUpdate(next);
+            }}
+          >
+            Retry
+          </Button>
           <Button type="button" variant="outline" onClick={decline}>
             Not now
           </Button>
@@ -325,18 +283,14 @@ export function UpdatingNotice({
               These words may be lost if you continue. Choose Not now to stay
               here and copy them before updating.
             </p>
-            {dirtyEditors > 0 && (
-              <p>{unsavedLine(dirtyEditors)} Save them before you continue.</p>
-            )}
           </div>
         )}
         <div className="mt-3 flex shrink-0 flex-wrap justify-end gap-2">
           {update.phase === "confirming" && (
             <Button
               type="button"
-              disabled={dirtyEditors > 0}
               onClick={() => {
-                if (live.current !== update || dirty.current > 0) return;
+                if (live.current !== update) return;
                 const next: Update = { ...update, phase: "continuing" };
                 live.current = next;
                 setUpdate(next);

@@ -6,6 +6,7 @@
 //! request. A reset records the shipped hash, so the row follows the next
 //! release again instead of being read as an edit forever.
 
+use crate::agent_types::AGENT_TYPE_SEED_SET;
 use crate::artifact_type::ARTIFACT_TYPE_SEED_SET;
 use crate::harness::PROFILE_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
@@ -14,18 +15,81 @@ use crate::seed::ShippedDifference;
 use crate::unit_rules::UNIT_RULES_SEED_SET;
 use crate::{SettingsDb, SettingsError};
 
+/// Every set this crate seeds and can take back to what it ships. The review and the reset both
+/// go through this one list, each with an exhaustive match, so no set can be reset that a review
+/// does not show, nor shown with no way back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeededSet {
+    LanguageServers,
+    HarnessProfiles,
+    AgentRoutes,
+    ArtifactTypes,
+    UnitRules,
+    AgentTypes,
+}
+
+impl SeededSet {
+    /// In the order a review lists them.
+    const ALL: [Self; 6] = [
+        Self::LanguageServers,
+        Self::HarnessProfiles,
+        Self::AgentRoutes,
+        Self::ArtifactTypes,
+        Self::UnitRules,
+        Self::AgentTypes,
+    ];
+
+    /// The `<set>` half of a row's id.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::LanguageServers => LSP_SEED_SET,
+            Self::HarnessProfiles => PROFILE_SEED_SET,
+            Self::AgentRoutes => ROUTE_SEED_SET,
+            Self::ArtifactTypes => ARTIFACT_TYPE_SEED_SET,
+            Self::UnitRules => UNIT_RULES_SEED_SET,
+            Self::AgentTypes => AGENT_TYPE_SEED_SET,
+        }
+    }
+
+    fn from_name(set: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == set)
+    }
+
+    async fn differences(self, db: &SettingsDb) -> Result<Vec<ShippedDifference>, SettingsError> {
+        match self {
+            Self::LanguageServers => db.lsp_shipped_differences().await,
+            Self::HarnessProfiles => db.harness_shipped_differences().await,
+            Self::AgentRoutes => db.routes_shipped_differences().await,
+            Self::ArtifactTypes => db.artifact_types_shipped_differences().await,
+            Self::UnitRules => db.unit_rules_shipped_differences().await,
+            Self::AgentTypes => db.agent_types_shipped_differences().await,
+        }
+    }
+
+    async fn reset(self, db: &SettingsDb, key: &str) -> Result<(), SettingsError> {
+        match self {
+            Self::LanguageServers => db.lsp_reset_to_shipped(key).await,
+            Self::HarnessProfiles => db.harness_reset_to_shipped(key).await,
+            Self::AgentRoutes => db.routes_reset_to_shipped(key).await,
+            Self::ArtifactTypes => db.artifact_type_reset_to_shipped(key).await,
+            Self::UnitRules => db.unit_rules_reset_to_shipped(key).await,
+            Self::AgentTypes => db.agent_type_reset_to_shipped(key).await,
+        }
+    }
+}
+
 impl SettingsDb {
-    /// Every language server, harness profile, agent route and artifact type whose stored row
-    /// is not what this release ships. Composites are added by the workflow crate, which owns
-    /// their shipped bodies.
+    /// Every language server, harness profile, agent route, artifact type, language's unit
+    /// rules and agent type whose stored row is not what this release ships. Composites are
+    /// added by the workflow crate, which owns their shipped bodies.
     ///
     /// # Errors
     /// A malformed shipped seed, or driver failures.
     pub async fn shipped_differences(&self) -> Result<Vec<ShippedDifference>, SettingsError> {
-        let mut out = self.lsp_shipped_differences().await?;
-        out.extend(self.harness_shipped_differences().await?);
-        out.extend(self.routes_shipped_differences().await?);
-        out.extend(self.artifact_types_shipped_differences().await?);
+        let mut out = Vec::new();
+        for set in SeededSet::ALL {
+            out.extend(set.differences(self).await?);
+        }
         Ok(out)
     }
 
@@ -37,14 +101,10 @@ impl SettingsDb {
     pub async fn reset_to_shipped(&self, id: &str) -> Result<(), SettingsError> {
         let not_shipped = || SettingsError::NotShipped { id: id.to_owned() };
         let (set, key) = id.split_once('/').ok_or_else(not_shipped)?;
-        match set {
-            LSP_SEED_SET => self.lsp_reset_to_shipped(key).await,
-            PROFILE_SEED_SET => self.harness_reset_to_shipped(key).await,
-            ROUTE_SEED_SET => self.routes_reset_to_shipped(key).await,
-            ARTIFACT_TYPE_SEED_SET => self.artifact_type_reset_to_shipped(key).await,
-            UNIT_RULES_SEED_SET => self.unit_rules_reset_to_shipped(key).await,
-            _ => Err(not_shipped()),
-        }
+        SeededSet::from_name(set)
+            .ok_or_else(not_shipped)?
+            .reset(self, key)
+            .await
     }
 }
 
@@ -52,6 +112,7 @@ impl SettingsDb {
 mod tests {
     use super::*;
     use crate::{LspCandidate, LspDeclaration};
+    use hylla_model::UnitClass;
 
     /// The row the developer's own settings.db holds: an operator's `hylla lsp add rust`
     /// from before the shipped row declared its ready signals.
@@ -179,6 +240,82 @@ mod tests {
                 .model,
             route.model
         );
+    }
+
+    /// An edited unit rule is listed with both sides, and a reset clears it. A language the
+    /// user removed whole is not listed.
+    #[tokio::test]
+    async fn an_edited_unit_rule_is_listed_and_reset() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_unit_rules().await.expect("seed");
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
+        let shipped = db.unit_rules("python").await.expect("python");
+        let (kind, class) = shipped.iter().next().expect("python declares a kind");
+        let kind = kind.to_owned();
+        let edited = if class == UnitClass::GraphOnly {
+            UnitClass::Container
+        } else {
+            UnitClass::GraphOnly
+        };
+        db.unit_rule_set("python", &kind, edited)
+            .await
+            .expect("edit");
+
+        let review = db.shipped_differences().await.expect("review");
+        let [diff] = review.as_slice() else {
+            panic!("one difference: {review:?}");
+        };
+        assert_eq!(diff.id, "unit_language_rules/python");
+        assert_eq!(diff.yours["kinds"][&kind], edited.as_str());
+        assert_eq!(diff.shipped["kinds"][&kind], class.as_str());
+
+        db.reset_to_shipped(&diff.id).await.expect("reset");
+        assert_eq!(db.unit_rules("python").await.expect("python"), shipped);
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
+
+        for sql in [
+            "DELETE FROM unit_kind_rules WHERE language = 'python'",
+            "DELETE FROM unit_language_rules WHERE language = 'python'",
+            "DELETE FROM settings WHERE key LIKE 'unit_rules.%.python'",
+        ] {
+            db.conn().execute(sql, ()).await.expect("remove");
+        }
+        assert_eq!(db.shipped_differences().await.expect("review"), []);
+    }
+
+    /// Every set a review lists is one the lookup of a reset resolves, and a set outside the
+    /// list is refused by name. A reset of a real shipped row in each set is proved by that
+    /// set's own reset test.
+    #[tokio::test]
+    async fn every_reviewed_set_is_one_a_reset_resolves() {
+        let db = seeded().await;
+        for set in SeededSet::ALL {
+            assert_eq!(SeededSet::from_name(set.name()), Some(set), "{set:?}");
+            let id = format!("{}/no-such-row", set.name());
+            let err = db.reset_to_shipped(&id).await.expect_err(&id);
+            assert!(
+                matches!(&err, SettingsError::NotShipped { id: named } if named == &id),
+                "{id}: {err:?}"
+            );
+        }
+        let names: std::collections::BTreeSet<_> =
+            SeededSet::ALL.into_iter().map(SeededSet::name).collect();
+        assert_eq!(names.len(), SeededSet::ALL.len(), "one name per set");
+        for set in [
+            "settings",
+            "workflow_composites",
+            "unit_kind_rules",
+            "",
+            "nope",
+        ] {
+            assert_eq!(SeededSet::from_name(set), None, "{set}");
+            let id = format!("{set}/rust");
+            let err = db.reset_to_shipped(&id).await.expect_err(&id);
+            assert!(
+                matches!(&err, SettingsError::NotShipped { id: named } if named == &id),
+                "{id}: {err:?}"
+            );
+        }
     }
 
     /// A name this release ships nothing for is refused by name, and writes nothing.

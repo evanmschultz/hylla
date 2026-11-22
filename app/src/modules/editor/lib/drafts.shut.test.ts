@@ -13,7 +13,13 @@ const toast = vi.hoisted(() => ({
 }));
 vi.mock("sonner", () => ({ toast }));
 
-import { readDraft, useEditorDraft, writeDraft } from "./drafts";
+import {
+  flushEditorDrafts,
+  listEditorAsides,
+  readDraft,
+  useEditorDraft,
+  writeDraft,
+} from "./drafts";
 
 /**
  * A file opened and typed into while this device's drafts are shut (still
@@ -104,7 +110,25 @@ describe.each(SHUT)("an editor's drafts that %s", (_, shut) => {
     expect(apply).not.toHaveBeenCalled();
     act(() => result.current.note("typed while shut, and more"));
     act(() => hide());
-    expect(await onDisk(store)).toBe("older edits");
+    await act(async () => {
+      await Promise.all([flushEditorDrafts(), flushEditorDrafts()]);
+    });
+    expect(readDraft(PATH)?.content).toBe("typed while shut, and more");
+    expect(listEditorAsides(PATH)?.map((aside) => aside.text)).toEqual([
+      "older edits",
+    ]);
+    const aside = result.current.asides?.[0];
+    expect(aside).toBeDefined();
+    await act(async () => result.current.restoreAside(aside!.key));
+    expect(apply).toHaveBeenLastCalledWith("older edits");
+    expect(listEditorAsides(PATH)?.map((copy) => copy.text)).toEqual([
+      "older edits",
+      "typed while shut, and more",
+    ]);
+    await act(async () => result.current.discardAside(aside!.key));
+    expect(listEditorAsides(PATH)?.map((copy) => copy.text)).toEqual([
+      "typed while shut, and more",
+    ]);
   });
 
   it("say what was typed meanwhile is at stake while the older edits wait", async () => {

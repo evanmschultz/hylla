@@ -715,6 +715,22 @@ fn agent_type(name: &str, lagom_limit: &str) -> Value {
     })
 }
 
+/// The agent types serve seeds at start, by name, sorted.
+const SHIPPED_AGENT_TYPES: [&str; 3] = ["builder", "orch", "researcher"];
+
+/// The names a list of agent types answers, sorted.
+fn listed_names(listed: &Value) -> Vec<&str> {
+    let mut names: Vec<&str> = listed
+        .get("agent_types")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("a list answers its agent types: {listed}"))
+        .iter()
+        .filter_map(|row| row.get("name").and_then(Value::as_str))
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 /// The four agent-type tools round-trip one type through the real serve:
 /// create makes the id, get and list find it, delete removes it. The type
 /// sends `offer`, the value that is not the default, so a dropped field shows.
@@ -800,9 +816,9 @@ fn serve_admin_agent_type_upsert_refuses_an_unknown_lagom_limit() {
     );
     let listed = serve.ok("hylla_admin_agent_type_list", json!({}));
     assert_eq!(
-        listed.get("agent_types"),
-        Some(&json!([])),
-        "a refused type wrote a row: {listed}"
+        listed_names(&listed),
+        SHIPPED_AGENT_TYPES,
+        "only the shipped types, and no refused one: {listed}"
     );
 }
 
@@ -826,9 +842,9 @@ fn serve_admin_agent_type_upsert_refuses_a_naming_rule_that_does_not_parse() {
     );
     let listed = serve.ok("hylla_admin_agent_type_list", json!({}));
     assert_eq!(
-        listed.get("agent_types"),
-        Some(&json!([])),
-        "a refused type wrote a row: {listed}"
+        listed_names(&listed),
+        SHIPPED_AGENT_TYPES,
+        "only the shipped types, and no refused one: {listed}"
     );
     let got = serve.ok("hylla_admin_agent_type_get", json!({"name": name}));
     assert_eq!(

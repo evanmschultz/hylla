@@ -1,3 +1,4 @@
+import { clearDraft } from "@/modules/editor/lib/drafts";
 import { nextActiveInSpace, type Tab } from "@/modules/tabs";
 import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
 import {
@@ -147,12 +148,22 @@ export function useTabCloseGuards({ tabs, disposeTab, disposePane }: Params) {
     [tabs, handleClose, endTerminal, isCurrent],
   );
 
+  // A file closed on purpose, saved, reverted or gone from disk, keeps no
+  // recovery copy: its pane unmounts before its own editor could drop it, and
+  // a copy left behind would come back as unsaved changes when the path
+  // opens again.
+  const dropRecoveryCopy = useCallback((id: number) => {
+    const closing = currentTabs.current.find((t) => t.id === id);
+    if (closing?.kind === "editor") clearDraft(closing.path);
+  }, []);
+
   const confirmClose = useCallback(() => {
     if (pendingCloseTab !== null) {
+      dropRecoveryCopy(pendingCloseTab);
       disposeTab(pendingCloseTab);
       setPendingCloseTab(null);
     }
-  }, [pendingCloseTab, disposeTab]);
+  }, [pendingCloseTab, disposeTab, dropRecoveryCopy]);
 
   const cancelClose = useCallback(() => {
     setPendingCloseTab(null);
@@ -172,10 +183,13 @@ export function useTabCloseGuards({ tabs, disposeTab, disposePane }: Params) {
 
   const confirmDeleteClose = useCallback(() => {
     if (pendingDeleteTabs !== null) {
-      for (const id of pendingDeleteTabs) disposeTab(id);
+      for (const id of pendingDeleteTabs) {
+        dropRecoveryCopy(id);
+        disposeTab(id);
+      }
       setPendingDeleteTabs(null);
     }
-  }, [pendingDeleteTabs, disposeTab]);
+  }, [pendingDeleteTabs, disposeTab, dropRecoveryCopy]);
 
   const cancelDeleteClose = useCallback(() => {
     setPendingDeleteTabs(null);

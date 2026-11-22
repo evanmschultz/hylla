@@ -221,7 +221,9 @@ impl OpenAiCompat {
     /// client currently sets it, so binding order cannot decide who wins.
     ///
     /// The API key's value is refused anywhere in the declaration, so a key
-    /// can never ride a request body, where a recorder would store it.
+    /// can never ride a request body, where a recorder would store it. A key
+    /// too short to be a secret ([`crate::call_record::MIN_SEARCHED_KEY_LEN`])
+    /// is not searched for.
     ///
     /// Errors: [`LlmError::UnparseableRequestExtra`], [`LlmError::NonObjectRequestExtra`],
     /// [`LlmError::RequestExtraCollision`] naming the first colliding key, or
@@ -242,7 +244,7 @@ impl OpenAiCompat {
         }) {
             return Err(LlmError::RequestExtraCollision { key: key.clone() });
         }
-        if let Some(key) = self.api_key.as_deref().filter(|key| !key.is_empty())
+        if let Some(key) = crate::call_record::searched_key(self.api_key.as_deref())
             && extra
                 .iter()
                 .any(|(name, value)| name.contains(key) || mentions(value, key))
@@ -646,7 +648,8 @@ impl OpenAiCompat {
     /// [`OpenAiCompat::complete_conversation`] with the call recorded through
     /// `recorder`: `begin` before the send, `finish` on every path that ends
     /// after it. Both bodies reach the recorder with this client's API key
-    /// replaced by [`crate::REDACTED_API_KEY`]; no header is handed over. The
+    /// replaced by [`crate::REDACTED_API_KEY`], unless it is too short to be a
+    /// secret; no header is handed over. The
     /// returned error is not scrubbed: see [`ModelCallRecorder`].
     ///
     /// Errors: as `complete_conversation`, plus [`LlmError::Recorder`]. A
