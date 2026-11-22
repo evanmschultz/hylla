@@ -8,19 +8,19 @@
 # 45s×2 = 90s only ever fires on a genuine deadlock, never a legitimately slow
 # test. `terminate-after` sends SIGTERM→SIGKILL to the test's PROCESS GROUP —
 # note a descendant that calls setsid/setpgid escapes that group, so this names
-# and kills the test, not necessarily every grandchild (DL-37).
+# and kills the test, not necessarily every grandchild.
 #
 # global-timeout: suite-wide ceiling. Per-test guards don't cover teardown
 # waits outside the test group or an accumulation of many slow tests; the
 # whole suite runs ~12s locally / single-digit minutes warm on CI, so 20m only
 # fires on a systemic wedge — and fails the RUN PHASE instead of eating the
-# job's 90min cap (DL-37).
+# job's 90min cap.
 # hylla-foundation is red by design until its behaviours land; its verdict is
 # the known-red ratchet in `cargo xtask foundation`, which passes
 # `--ignore-default-filter`. A plain workspace run cannot read that list, so it
 # would report the designed reds as failures.
 #
-# test-threads: a run outside the gate leaves the gate the rest of the machine (DL-771), so
+# test-threads: a run outside the gate leaves the gate the rest of the machine, so
 # `default` runs 6 tests at once: half of this project's 12-core reference machine. nextest takes
 # only a fixed count, "num-cpus", or "num-cpus minus N" (a negative number), never a share of the
 # cores, so the count is fixed. The gate's own checkout runs `--profile gate` (below), which xtask
@@ -59,7 +59,7 @@ threads-required = 4
 
 # TIMING: tests whose verdict depends on wall-clock time, or that come near the 90 s kill when the
 # machine is busy, run one at a time, so one never competes with another for the cores it measures
-# (developer, 2026-11-13, DL-771). A group bounds its members against each other only; every other
+# (developer, 2026-11-13). A group bounds its members against each other only; every other
 # test still runs beside them. Each filter names exact targets and tests, and
 # `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
 [test-groups]
