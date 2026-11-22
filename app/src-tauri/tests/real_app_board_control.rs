@@ -934,6 +934,135 @@ async fn real_app_to_list_offers_a_session_only_while_its_name_is_held() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_removes_a_stored_session_only_after_its_name_is_released() {
+    let bin = wdio_bin("real_app_removes_a_stored_session_only_after_its_name_is_released");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let shots = std::env::var_os(real_app::SHOT_DIR_ENV)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| data.path().to_owned());
+    let name = "realapp-removal";
+    let other = "realapp-kept";
+    {
+        let path = Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+        let settings = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("settings");
+        for (n, id) in [(name, "u-removal"), (other, "u-kept")] {
+            settings.board_identity_bind(n, id).await.expect("bind");
+        }
+    }
+    let locks = data.path().join("board-sessions");
+    let held = hylla_settings::claim_board_name(&locks, name).expect("hold the name");
+    let app = RealApp::launch(&bin, data.path()).await;
+    let within = std::time::Duration::from_secs(30);
+    app.until_ok(
+        "open the To list",
+        std::time::Duration::from_secs(60),
+        PICKER,
+    )
+    .await;
+    offered_until(&app, "held name offered", |o| o.iter().any(|n| n == name)).await;
+    drop(held);
+    offered_until(&app, "released name not offered", |o| {
+        !o.iter().any(|n| n == name)
+    })
+    .await;
+    let stored = app.run_async(PEOPLE).await;
+    assert!(
+        names(&stored["sessions"]).iter().any(|n| n == name),
+        "{stored}"
+    );
+
+    // Hit-test the visible control before activation. Never click through an overlay.
+    async fn control(app: &RealApp, selector: &str, click: bool) {
+        let script = format!(
+            r#"
+          const done = arguments[arguments.length - 1];
+          const el = document.querySelector({selector});
+          const r = el?.getBoundingClientRect();
+          const hit = r && document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
+          const ok = !!(hit && el.contains(hit) && el.checkVisibility({{checkOpacity:true, checkVisibilityCSS:true}}));
+          if (ok && {click}) el.click();
+          done({{ok}});"#,
+            selector = json!(selector)
+        );
+        app.until_ok(selector, std::time::Duration::from_secs(30), &script)
+            .await;
+    }
+    let manage = "[role=menu] [data-session-remove-open]";
+    let row = format!("[role=menu] [aria-label='Take {name} off the list']");
+    control(&app, manage, true).await;
+    control(&app, &row, false).await;
+    app.screenshot(&shots.join("native-removal-row.png")).await;
+    let reclaimed = hylla_settings::claim_board_name(&locks, name).expect("reclaim the name");
+    control(&app, &row, true).await;
+
+    async fn notice(app: &RealApp, role: &str, text: &str) {
+        let script = format!(
+            r#"
+          const done = arguments[arguments.length - 1];
+          const nodes = [...document.querySelectorAll('[data-testid="kanban-new-card-form"] [role="{role}"]')];
+          done({{ok: nodes.some(n => {{
+            const r = n.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
+            return hit && n.contains(hit) && n.innerText.trim() === {text} && n.checkVisibility({{checkOpacity:true, checkVisibilityCSS:true}});
+          }}),
+                 seen: nodes.map(n => n.innerText)}});"#,
+            text = json!(text)
+        );
+        app.until_ok(text, std::time::Duration::from_secs(30), &script)
+            .await;
+    }
+    notice(
+        &app,
+        "alert",
+        &format!("{name} is connected now, so it stays on the list. Close that session first."),
+    )
+    .await;
+    let retained = app.run_async(PEOPLE).await;
+    assert!(
+        names(&retained["sessions"]).iter().any(|n| n == name),
+        "{retained}"
+    );
+    app.screenshot(&shots.join("native-removal-refusal.png"))
+        .await;
+    drop(reclaimed);
+    app.until_ok("reopen the To list", within, PICKER).await;
+    control(&app, manage, true).await;
+    control(&app, &row, true).await;
+    notice(
+        &app,
+        "status",
+        &format!("Took {name} off the list. It comes back when it connects again."),
+    )
+    .await;
+
+    assert_eq!(app.run("document.documentElement.dataset.beforeRemovalReload = 'yes'; setTimeout(() => location.reload(), 0); return true;").await, json!(true));
+    app.until_ok("a new board document", within, "arguments[arguments.length-1]({ok: !document.documentElement.dataset.beforeRemovalReload && document.readyState === 'complete'});").await;
+    let after = app.run_async(PEOPLE).await;
+    assert_eq!(names(&after["sessions"]), [other], "{after}");
+    app.until_ok("open the reloaded To list", within, PICKER)
+        .await;
+    control(&app, manage, true).await;
+    control(
+        &app,
+        &format!("[role=menu] [aria-label='Take {other} off the list']"),
+        false,
+    )
+    .await;
+    assert_eq!(
+        app.run(&format!(
+            "return document.querySelector({}) === null;",
+            json!(row)
+        ))
+        .await,
+        json!(true)
+    );
+    drop(app.end().await);
+}
+
 /// The concept-link thresholds row driven the way the Settings panel's Tauri
 /// arm sends it (`client.ts`: `hylla_concept_analogy_policy_get`, and `_set`
 /// with `{ policy, expected }`), then the careless ways: scores outside 0 to
