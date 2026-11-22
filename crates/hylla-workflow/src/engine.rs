@@ -24,7 +24,7 @@
 //!   BY VALUE; the engine never re-reads `settings.db`, so editing the stored def
 //!   mid-run cannot perturb an in-flight run (`content_hash` is stamped into the
 //!   `run_started` event).
-//! - **Agent steps route through the spawner seam (SPEC INV-200 binds it).**
+//! - **Agent steps route through the spawner seam.**
 //!   Every `agent`/`judge`/`fusion` leaf resolves to ONE [`AgentSpawner::spawn`]
 //!   carrying the run's pinned `branch` + `snapshot` — the seam a hylla-harness
 //!   `RunDir` + lagom policy impl plugs into. This crate holds NO hylla-harness
@@ -318,8 +318,8 @@ fn fsync_dir(dir: &Path) -> Result<(), EngineError> {
 
 /// The workflow + artifact identity a real spawner CANNOT infer from a bare
 /// branch+snapshot (G14-D): which workflow definition owns this run and which
-/// pinned artifact the lagom policy scopes it to (SPEC INV-201 authority +
-/// INV-213 audit linkage). Atomic — an `artifact_id` is only meaningful UNDER
+/// pinned artifact the lagom policy scopes it to (for authority and audit
+/// linkage). Atomic — an `artifact_id` is only meaningful UNDER
 /// its owning workflow, so both travel as ONE unit rather than as separable
 /// fields a spawner could receive half of. Every dispatch route — engine step,
 /// standalone audit, fusion sub-agent — supplies one; none may INVENT an artifact.
@@ -332,7 +332,7 @@ pub struct SpawnAuthority {
 }
 
 /// The resolved request one agent step hands the spawner. Carries the run's
-/// PINNED `branch` + `snapshot` (SPEC INV-201 lagom authority: the real impl mints a
+/// PINNED `branch` + `snapshot` (lagom authority: the real impl mints a
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
 /// or write another branch/snapshot), the [`SpawnAuthority`] (workflow + artifact
 /// identity the spawner cannot infer, G14-D), plus the resolved upstream `inputs`.
@@ -405,7 +405,7 @@ pub struct AgentOutcome {
     /// The step's output value.
     pub output: Value,
     /// The child audit run id the HARNESS minted (UUIDv7 per RunMeta) and
-    /// promoted its transcript under (SPEC INV-213). The workflow TRANSPORTS this
+    /// promoted its transcript under. The workflow TRANSPORTS this
     /// id and does not substitute the workflow run id, which many steps share.
     /// `Some` ⇒ the engine emits one [`EventName::AgentPromotedToAudit`];
     /// `None` ⇒ no promotion.
@@ -451,7 +451,7 @@ fn returned_audit_run_id(res: &Result<AgentOutcome, AgentSpawnError>) -> Option<
     }
 }
 
-/// The single agent-spawn seam (SPEC INV-200 binds it). The engine models
+/// The single agent-spawn seam. The engine models
 /// an `agent`/`judge`/`fusion` leaf as ONE call here; the real impl resolves
 /// it to a hylla-harness `RunDir` spawn under a lagom policy pinning
 /// `req.branch` + `req.snapshot`. Returns an `impl Future + Send` (RPITIT with an
@@ -500,8 +500,8 @@ pub trait RunAdmission {
 /// re-read — the def-snapshot pin (AC6).
 ///
 /// EVERY FIELD IS PRIVATE AND [`RunSpec::admitted`] IS THE ONLY CONSTRUCTOR, so
-/// from outside this crate a run cannot be DRIVEN from a definition alone — DL-283
-/// wants an unadmitted run unexpressible, not merely refused by whichever entry
+/// from outside this crate a run cannot be DRIVEN from a definition alone — an
+/// unadmitted run must be unexpressible, not merely refused by whichever entry
 /// point happens to ask. Restoring a public field, or adding a proof-free
 /// constructor, makes the two `compile_fail` locks below COMPILE and therefore
 /// fail.
@@ -2301,7 +2301,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
         drop(_permit);
 
-        // Transport the harness-returned promotion (SPEC INV-213): exactly ONE
+        // Transport the harness-returned promotion: exactly ONE
         // `agent_promoted_to_audit` per spawn RETURN that carries an audit run id
         // — success OR a terminal promoted failure. A cache hit returns earlier
         // (no spawn), so it can never reach here ⇒ NONE for cache hits (AC3).
@@ -3028,14 +3028,14 @@ mod tests {
     }
 
     // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept hold no
-    // direct spawn path (SPEC INV-200 binds the spawner) ----
+    // direct spawn path ----
 
     #[tokio::test]
     async fn ac5_every_spawn_pins_branch_and_snapshot() {
         let (_tmp, cache) = cache_dir();
         let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
         let received = fake.received.clone();
-        // agent_types cover the internal-agent kinds SPEC INV-200 names.
+        // agent_types cover the internal-agent kinds the spawner seam binds.
         let g = Graph {
             nodes: vec![
                 agent("e", "enrichment", Inputs::new()),
@@ -3195,7 +3195,7 @@ mod tests {
         assert_eq!(promos, 1, "cache-hit resume emits no new promotion event");
     }
 
-    /// SPEC INV-200 source-scan lock: over every `.rs` file under
+    /// Spawner-seam source-scan lock: over every `.rs` file under
     /// `crates/hylla-enrich/src` and `crates/hylla-concept/src` this test asserts
     /// none contains `Command::new(`, `std::process::Command`, `tokio::process`
     /// or `process::Command`, and neither manifest names `hylla-harness`.
@@ -3221,7 +3221,7 @@ mod tests {
                 for pat in forbidden {
                     assert!(
                         !text.contains(pat),
-                        "{crate_name} has a direct spawn path ({pat}) in {}: SPEC INV-200 binds the spawner",
+                        "{crate_name} has a direct spawn path ({pat}) in {}: the spawner seam alone spawns",
                         f.display()
                     );
                 }
@@ -4694,7 +4694,7 @@ mod tests {
         assert_eq!(keys, vec!["c/s2".to_string(), "c/s3".to_string()]);
     }
 
-    // ---- DL-311 item 1: every activation durably records the event that caused it ----
+    // ---- Every activation durably records the event that caused it ----
 
     /// The rows one run emitted after `after`, read back from settings.db itself.
     async fn rows_after(
@@ -4861,7 +4861,7 @@ mod tests {
         assert_ne!(started.caused_by.as_deref(), Some(answer.id.as_str()));
     }
 
-    // ---- DL-311 item 2: a declared human gate suspends, survives a restart,
+    // ---- A declared human gate suspends, survives a restart,
     // and resumes on an answer or its declared expiry ----
 
     /// `s0 → ask(gated) → next`, where `next` reads the gate's answer as a
@@ -5224,7 +5224,7 @@ mod tests {
         );
     }
 
-    // ---- DL-311 item 1: a definition-supplied subscriber ----
+    // ---- A definition-supplied subscriber ----
 
     /// `s0` plus a DORMANT `handler` no edge touches. The only thing that can
     /// start `handler` is a subscription match, so its presence in the log is
