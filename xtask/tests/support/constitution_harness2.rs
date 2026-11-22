@@ -1,6 +1,8 @@
 //! Synthetic generations stay separate so cold context cannot disclose the resume answers.
 
-use super::{APPROVAL, ROLE_BODY, SHARED_BODY, WORK_CARD, board_wire, body, declaration};
+use super::{
+    APPROVAL, ROLE_BODY, SHARED_BODY, WORK_CARD, board_wire, body, declaration, empty_agents,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -154,6 +156,7 @@ fn prepare_harness2_fixture() {
     require_absent(&root);
     require_absent(&prepared);
     fs::create_dir(&root).expect("create new harness2 fixture");
+    empty_agents(&root);
     fs::create_dir(&prepared).expect("create separate prepared wires");
     let declaration = declaration(&root, &wire(Generation::A));
     println!("declaration: {}", declaration.display());

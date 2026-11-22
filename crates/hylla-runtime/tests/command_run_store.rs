@@ -15,6 +15,7 @@ use uuid::Uuid;
 fn record(state: CommandRunState, asked_at_ms: u64) -> CommandRunRecord {
     CommandRunRecord {
         schema_version: COMMAND_RUN_SCHEMA_VERSION,
+        request_key: None,
         run_id: Uuid::new_v4(),
         declared_run_id: "decl-1".to_owned(),
         declared_run_name: "workspace tests".to_owned(),
