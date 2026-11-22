@@ -170,7 +170,7 @@ fn check_fence(
     tx: &Connection,
     key: &ScopeKey,
     fence: &BoardEmbedFence,
-    now_ms: i64,
+    lease_valid: impl FnOnce(i64) -> bool,
 ) -> Result<Result<Held, BoardEmbedFenceLost>, SqliteError> {
     let row = tx
         .query_row(
@@ -201,7 +201,7 @@ fn check_fence(
     if to_epoch(epoch)? != fence.epoch {
         return Ok(Err(BoardEmbedFenceLost::OldEpoch));
     }
-    if lease.is_none_or(|until| until <= now_ms) {
+    if !lease.is_some_and(lease_valid) {
         return Ok(Err(BoardEmbedFenceLost::LeaseExpired));
     }
     Ok(Ok(Held {
@@ -375,7 +375,7 @@ impl SqliteStorage {
                 // Read only now that the write lock is held: a lease that
                 // ended during the wait is judged ended.
                 let now_ms = clock();
-                let held = match check_fence(&tx, &key, &fence, now_ms)? {
+                let held = match check_fence(&tx, &key, &fence, |until| until > now_ms)? {
                     Ok(held) => held,
                     Err(lost) => return Ok(Err(BoardEmbedRefused::FenceLost(lost))),
                 };
@@ -407,6 +407,34 @@ impl SqliteStorage {
         let clock = Arc::clone(clock);
         self.conn
             .with_conn(move |conn| claim(conn, &key, &owner, &clock, lease_ms))
+            .await
+    }
+
+    /// Checks the stored fence and generation without extending the lease. The lease
+    /// must be live and have at least `minimum_remaining_ms` left at the read.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_embed_admits(
+        &self,
+        scope: &Scope,
+        fence: &BoardEmbedFence,
+        clock: &BoardEmbedClock,
+        generation: &str,
+        minimum_remaining_ms: u64,
+    ) -> Result<bool, SqliteError> {
+        let key = ScopeKey::of(scope);
+        let fence = fence.clone();
+        let clock = Arc::clone(clock);
+        let generation = generation.to_owned();
+        self.conn
+            .with_read(move |conn| {
+                let held = check_fence(conn, &key, &fence, |until| {
+                    let now = clock();
+                    until > now && until.abs_diff(now) >= minimum_remaining_ms
+                })?;
+                Ok(held.is_ok_and(|held| require_generation(&held, &generation).is_ok()))
+            })
             .await
     }
 
