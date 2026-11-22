@@ -31,6 +31,8 @@ use super::request::{Request, echo, valid_holder, valid_key};
 
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
+/// The folder of run folders, inside the state folder.
+const RUNS_DIR: &str = "runs";
 const META_FILE: &str = "meta.json";
 const NEXT_ID_FILE: &str = "next_id";
 /// The store's epoch: a random value, and the run counter's value when it was last written. A
@@ -685,12 +687,12 @@ impl Store {
         private_dir(state_dir)?;
         let serve_lock = take_serve_lock(state_dir)?;
         let state = state_dir.join("state");
-        for dir in [state.clone(), state.join("keys"), state_dir.join("runs")] {
+        for dir in [state.clone(), state.join("keys"), state_dir.join(RUNS_DIR)] {
             private_dir(&dir)?;
         }
         let settled = settle_epoch(
             &state,
-            &state_dir.join("runs"),
+            &state_dir.join(RUNS_DIR),
             &state_dir.join(NOTICES_DIR),
         )?;
         Ok(Locked {
@@ -740,7 +742,7 @@ impl Store {
     }
 
     fn runs_dir(&self) -> PathBuf {
-        self.root.join("runs")
+        self.root.join(RUNS_DIR)
     }
 
     pub fn run_dir(&self, id: RunId) -> PathBuf {
@@ -748,7 +750,7 @@ impl Store {
     }
 
     pub fn output_path(&self, id: RunId) -> PathBuf {
-        self.run_dir(id).join(OUTPUT_FILE)
+        output_path_in(&self.root, id)
     }
 
     fn meta_path(&self, id: RunId) -> PathBuf {
@@ -1449,6 +1451,15 @@ pub fn read_epoch(state_dir: &Path) -> Result<String> {
     read_epoch_file(&path)?
         .map(|record| record.epoch)
         .ok_or_else(|| anyhow!("{} is missing; open the store first", path.display()))
+}
+
+/// The output file of run `id` under the state folder `state_dir`. It exists only once the run
+/// has launched, and until the store sweeps it.
+pub fn output_path_in(state_dir: &Path, id: RunId) -> PathBuf {
+    state_dir
+        .join(RUNS_DIR)
+        .join(id.to_string())
+        .join(OUTPUT_FILE)
 }
 
 fn read_epoch_file(path: &Path) -> Result<Option<EpochRecord>> {

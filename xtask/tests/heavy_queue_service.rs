@@ -1769,6 +1769,137 @@ fn the_heavy_client_exits_with_a_failed_runs_code_and_names_it_last() {
         Some("heavy: r1 failed exit 3"),
         "{stderr}"
     );
+    // The fixture runner writes no output file.
+    let missing = output_file(&h);
+    assert_eq!(
+        stderr.lines().rev().nth(1),
+        Some(format!("heavy: r1 no output file at {}", missing.display()).as_str()),
+        "{stderr}"
+    );
+}
+
+/// Run r1's output file under the state folder of the harness's socket.
+fn output_file(h: &Harness) -> PathBuf {
+    h.socket()
+        .parent()
+        .unwrap()
+        .join("runs")
+        .join("r1")
+        .join(store::OUTPUT_FILE)
+}
+
+/// Runs the heavy client on `socket` with `args`, as the holder whose credential is `credential`.
+fn heavy_on(socket: &Path, credential: &Path, args: &[&str]) -> Output {
+    run_within(
+        Command::new(env!("CARGO_BIN_EXE_heavy"))
+            .env("HEAVY_CREDENTIAL_FILE", credential)
+            .arg("--socket")
+            .arg(socket)
+            .args(args),
+    )
+}
+
+/// Submits r1 as ada, writes its output file, and ends it with exit 3. Gives the client's
+/// credential file, inside `secrets`.
+fn run_r1_to_a_failed_end(h: &Harness, secrets: &Path) -> PathBuf {
+    let credential = credential_file(secrets, h.cred("ada").expose());
+    let child = OwnedChild::spawn(
+        Command::new(env!("CARGO_BIN_EXE_heavy"))
+            .env("HEAVY_CREDENTIAL_FILE", &credential)
+            .arg("--socket")
+            .arg(h.socket())
+            .args(["submit", "--holder", "ada", "--key", "k1", "--checkout"])
+            .arg(&h.lanes["ada"])
+            .arg("--")
+            .args(CHECK),
+    );
+    let submitted = child.finish();
+    assert_eq!(
+        submitted.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&submitted.stderr)
+    );
+    let a = h.runner.wait_starts(1)[0];
+    fs::write(output_file(h), "the run's output\n").unwrap();
+    h.runner.finish(a, 3);
+    credential
+}
+
+#[test]
+fn the_heavy_client_names_the_runs_output_file_before_its_end_line_on_result_and_wait() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let secrets = tempfile::tempdir().unwrap();
+    let credential = run_r1_to_a_failed_end(&h, secrets.path());
+    let named = format!("heavy: r1 output {}", output_file(&h).display());
+    // The wait comes first, so the result reads a run the service has surely ended.
+    for command in [&["wait", "r1"][..], &["result", "r1"]] {
+        let out = heavy_on(&h.socket(), &credential, command);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{command:?}: {stderr}");
+        let mut tail = stderr.lines().rev();
+        assert_eq!(
+            tail.next(),
+            Some("heavy: r1 failed exit 3"),
+            "{command:?}: {stderr}"
+        );
+        assert_eq!(tail.next(), Some(named.as_str()), "{command:?}: {stderr}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("output.log"),
+            "{command:?}: the path stays off stdout"
+        );
+    }
+}
+
+#[test]
+fn the_heavy_client_json_stdout_is_unchanged_by_the_output_line() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let secrets = tempfile::tempdir().unwrap();
+    let credential = run_r1_to_a_failed_end(&h, secrets.path());
+    let named = format!("heavy: r1 output {}", output_file(&h).display());
+
+    let wait = heavy_on(&h.socket(), &credential, &["wait", "r1", "--json"]);
+    let stdout = String::from_utf8_lossy(&wait.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    let end: Reply = protocol::parse(lines[0]).unwrap();
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    let stderr = String::from_utf8_lossy(&wait.stderr);
+    let mut tail = stderr.lines().rev();
+    assert_eq!(tail.next(), Some("heavy: r1 failed exit 3"), "{stderr}");
+    assert_eq!(tail.next(), Some(named.as_str()), "{stderr}");
+
+    let result = heavy_on(&h.socket(), &credential, &["result", "r1", "--json"]);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    let row: protocol::RunRow = protocol::parse(lines[0]).unwrap();
+    assert_eq!(row.id, RunId(1));
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let mut tail = stderr.lines().rev();
+    assert_eq!(tail.next(), Some("heavy: r1 failed exit 3"), "{stderr}");
+    assert_eq!(tail.next(), Some(named.as_str()), "{stderr}");
+}
+
+#[test]
+fn a_socket_not_named_sock_names_no_output_path() {
+    let h = Harness::new(&["ada"], 1).start(None);
+    let secrets = tempfile::tempdir().unwrap();
+    let credential = run_r1_to_a_failed_end(&h, secrets.path());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = elsewhere.path().join("other");
+    std::os::unix::fs::symlink(h.socket(), &other).unwrap();
+    let out = heavy_on(&other, &credential, &["wait", "r1"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    let mut tail = stderr.lines().rev();
+    assert_eq!(tail.next(), Some("heavy: r1 failed exit 3"), "{stderr}");
+    let unknown = format!(
+        "heavy: r1 output not known: --socket {} is not a state folder's sock",
+        other.display()
+    );
+    assert_eq!(tail.next(), Some(unknown.as_str()), "{stderr}");
+    assert!(!stderr.contains("output.log"), "{stderr}");
 }
 
 #[test]

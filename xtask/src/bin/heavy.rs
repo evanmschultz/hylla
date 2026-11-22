@@ -30,7 +30,10 @@
 //! for no service, or a service gone before the end; 75 for a result of a run not yet finished; 77
 //! for a denial; 124 for a wait that timed out; 64 for a usage error; 1 for a service error. A
 //! program may return any of these itself, so the last stderr line, `heavy: r<N> <state> exit
-//! <code>`, is the authoritative result.
+//! <code>`, is the authoritative result. The line before it names the asker's own run's output
+//! file, `heavy: r<N> output <path>`, under the folder of the `--socket` path as given, which
+//! is not resolved; it says when no file is there, and with a `--socket` not named `sock` it says
+//! the path is not known. stdout is the same with or without that line.
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
@@ -46,7 +49,8 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "macos")]
 mod cli {
     use std::collections::BTreeMap;
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
 
@@ -57,7 +61,8 @@ mod cli {
     use xtask::heavy_queue::outbox::EventId;
     use xtask::heavy_queue::protocol::{self, Client, ListView, Op, Reply, RunRow, exit};
     use xtask::heavy_queue::serve;
-    use xtask::heavy_queue::store::RunId;
+    use xtask::heavy_queue::service::SOCKET_FILE;
+    use xtask::heavy_queue::store::{self, RunId};
 
     /// The socket in the state folder the queue's config names on this Mac; `--socket` points
     /// elsewhere.
@@ -346,7 +351,14 @@ folder's path (on stderr at the start).";
                         return print_submitted(&reply);
                     };
                     print_submitted(&reply);
-                    wait_for(client, &credential, id, submit.timeout, submit.json)
+                    wait_for(
+                        client,
+                        &socket,
+                        &credential,
+                        id,
+                        submit.timeout,
+                        submit.json,
+                    )
                 }))
             }
             "wait" => {
@@ -354,7 +366,7 @@ folder's path (on stderr at the start).";
                 let flags = Flags::parse(flags, &["--timeout", "--json"])?;
                 let credential = credential()?;
                 Ok(with_client(&socket, |client| {
-                    wait_for(client, &credential, id, flags.timeout, flags.json)
+                    wait_for(client, &socket, &credential, id, flags.timeout, flags.json)
                 }))
             }
             "result" => {
@@ -363,7 +375,7 @@ folder's path (on stderr at the start).";
                 let credential = credential()?;
                 Ok(with_client(&socket, |client| {
                     match client.call(&Op::RunResult { credential, id }) {
-                        Ok(reply) => print_result(&reply, flags.json),
+                        Ok(reply) => print_result(&reply, &socket, flags.json),
                         Err(e) => client_error(&e),
                     }
                 }))
@@ -585,8 +597,31 @@ folder's path (on stderr at the start).";
         }
     }
 
+    /// The line that names run `id`'s output file, found under the folder of `socket` as given,
+    /// with no link resolved. The path is known only when `socket` is named as a state folder's
+    /// own socket file.
+    fn output_line(socket: &Path, id: RunId) -> String {
+        let dir = socket
+            .parent()
+            .filter(|_| socket.file_name() == Some(OsStr::new(SOCKET_FILE)));
+        let Some(dir) = dir else {
+            return format!(
+                "heavy: {id} output not known: --socket {} is not a state folder's {SOCKET_FILE}",
+                socket.display()
+            );
+        };
+        let path = store::output_path_in(dir, id);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                format!("heavy: {id} output {}", path.display())
+            }
+            _ => format!("heavy: {id} no output file at {}", path.display()),
+        }
+    }
+
     fn wait_for(
         client: &mut Client,
+        socket: &Path,
         credential: &Credential,
         id: RunId,
         timeout: Option<u64>,
@@ -622,6 +657,7 @@ folder's path (on stderr at the start).";
                     eprintln!("heavy: {id} {held}");
                 }
                 let code = protocol::exit_code(&reply);
+                eprintln!("{}", output_line(socket, *id));
                 eprintln!("{}", protocol::end_line(*id, *state, code));
                 code
             }
@@ -634,7 +670,7 @@ folder's path (on stderr at the start).";
         }
     }
 
-    fn print_result(reply: &Reply, json: bool) -> i32 {
+    fn print_result(reply: &Reply, socket: &Path, json: bool) -> i32 {
         match reply {
             Reply::RunResult { run } => {
                 if json {
@@ -647,6 +683,7 @@ folder's path (on stderr at the start).";
                     eprintln!("heavy: {} {held}", run.id);
                 }
                 let code = protocol::exit_code(reply);
+                eprintln!("{}", output_line(socket, run.id));
                 eprintln!("{}", protocol::end_line(run.id, run.state, code));
                 code
             }
