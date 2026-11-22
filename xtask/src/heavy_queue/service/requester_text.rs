@@ -3,8 +3,9 @@
 //! A stored reason reaches a requester only when it is exactly one of the service's fixed texts,
 //! or one of them with the fixed unrecorded-end suffix. A reason built from a fixed head and a
 //! detail (a dispatch denial, a start's doubt, why the scheduler stopped, what an operator job
-//! waited on past its `max_wait_secs`) keeps its detail only in a record that carries [`TEXTS`]:
-//! an older service stored paths there. Every other reason shows as a fixed text built from the
+//! waited on past its `max_wait_secs`, how many live runs an operator job drained past its
+//! `max_drain_secs`) keeps its detail only in a record that carries [`TEXTS`]: an older service
+//! stored paths there. Every other reason shows as a fixed text built from the
 //! run's state. An ended notice's body is built from the
 //! run's number, holder, state, exit code and that shown reason, never read from the notices file.
 //! A notice shown to a principal with a grant names the session and card stored with it, which are
@@ -100,6 +101,7 @@ fn shown(stored: &str, checked: bool) -> Option<String> {
         (START_FAILED, "; "),
         (SCHEDULER_DOWN, ": "),
         (operator_job::JOB_WAITED_TOO_LONG, ": "),
+        (operator_job::JOB_DRAINED_TOO_LONG, ": "),
     ];
     for (head, separator) in heads {
         let Some(detail) = stored
@@ -206,6 +208,12 @@ mod tests {
         assert_eq!(
             shown(&gave_up, false),
             Some(format!("{}: {DETAIL}", operator_job::JOB_WAITED_TOO_LONG))
+        );
+        let drained = format!("{}: 1", operator_job::JOB_DRAINED_TOO_LONG);
+        assert_eq!(shown(&drained, true), Some(drained.clone()));
+        assert_eq!(
+            shown(&drained, false),
+            Some(format!("{}: {DETAIL}", operator_job::JOB_DRAINED_TOO_LONG))
         );
         let stopped = format!("{SCHEDULER_DOWN}: /PATHMARK-9d02/x; {END_UNRECORDED}");
         assert_eq!(

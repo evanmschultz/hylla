@@ -161,8 +161,11 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
                  is not counted in the run limit, waits to start until no ordinary run is live \
                  and its floor, if it declares one, holds, and holds every session's admission \
                  from its request until its hold lifts (its end, its marker gone and its output \
-                 closed); a job still waiting to start after {}s is cancelled and its hold lifts",
-                job.max_wait_secs
+                 closed); a job still waiting to start after {}s is cancelled and its hold lifts, \
+                 and while live ordinary runs drain that wait does not count; a job that has \
+                 waited {}s in all on live runs to end is cancelled and its hold lifts, and those \
+                 runs go on",
+                job.max_wait_secs, job.max_drain_secs
             ),
             Form::Beside(marker) => format!(
                 "heavy: operator job {name} (beside): requesters {requesters}; takes no slot and \

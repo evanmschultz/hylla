@@ -39,6 +39,9 @@
 //! - `max_wait_secs`: optional, [`DEFAULT_MAX_WAIT_SECS`] unless set, 1 to
 //!   [`MAX_WAIT_SECS_MAX`]: how long the job may wait to start before the service gives up on it
 //!   (below).
+//! - `max_drain_secs`: optional, [`DEFAULT_MAX_DRAIN_SECS`] unless set, 1 to
+//!   [`MAX_DRAIN_SECS_MAX`]: how long a strict job may wait in all on live ordinary runs to end
+//!   before the service gives up on it (below).
 //! - `floor_volume` and `floor_gib`: optional, both or neither. The job waits to start while
 //!   the volume that holds `floor_volume` has less than `floor_gib` GiB free, or its free space
 //!   cannot be read. With neither set, no free space is checked before the start.
@@ -72,18 +75,26 @@
 //! waits leaves the wait only by its start, by the console's `clear-job`, which cancels it with
 //! [`JOB_CLEARED`], by an operator's `clear-job` act over the socket, which cancels it with
 //! [`JOB_CLEARED_BY_OPERATOR`], by the scheduler's stop, which cancels it as it cancels a queued
-//! run, or by its `max_wait_secs`. A strict job that waits holds every session, so it may not
+//! run, or by one of its two limits. A strict job that waits holds every session, so it may not
 //! wait forever on what no run will end: its `max_wait_secs` count only while nothing it waits on
 //! is a live ordinary run (one recorded running and not yet ended), as when it waits only on
 //! leftover records, a run still starting, its standing marker or its floor. While it waits on a
-//! live run, that run drains: nothing new is admitted, the limit's clock stands still, every
+//! live run, that run drains: nothing new is admitted, the wait limit's clock stands still, every
 //! session's hold reads [`drain_hold`] with how many live runs are left, and the console's `held`
-//! names them. A hung ordinary run there is ended by the operator's `stop-run`. Once the counted time reaches the limit, the scheduler's
-//! next look that finds something to wait on and no live run cancels the job with
-//! [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold lifts and ordinary admission goes on.
-//! Its requester's wait ends with that reason, and the audit's `operator-job-cancelled` line says
-//! `max-wait`. The same limit holds for a beside job, which never drains.
-//! A restart cancels it as a queued run, so its requester asks again. Nothing starts once the
+//! names them. A hung ordinary run there is ended by the operator's `stop-run`. Once the counted
+//! time reaches the wait limit, the scheduler's next look that finds something to wait on and no
+//! live run cancels the job with [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold lifts and
+//! ordinary admission goes on. Its requester's wait ends with that reason, and the audit's
+//! `operator-job-cancelled` line says `max-wait`.
+//!
+//! A drain holds every session too, so it has its own limit, `max_drain_secs`, counted over all
+//! the time the job waited on live runs. Once that time reaches the limit, the scheduler's next
+//! look that still finds a live run cancels the job with [`JOB_DRAINED_TOO_LONG`] and how many
+//! live runs were left, and the hold lifts. The live runs go on untouched, and ordinary admission
+//! goes on beside them. The audit's `operator-job-drain-expired` line names those runs, and its
+//! `operator-job-cancelled` line says `max-drain`. The wait limit holds for a beside job too,
+//! which never drains.
+//! A restart cancels a job that waits as a queued run, so its requester asks again. Nothing starts once the
 //! service's stop has begun, and the stop names a start already under way, as it names an
 //! ordinary run's. No requester can cancel a job; only an operator's act can.
 //!
@@ -273,6 +284,15 @@ pub const JOB_WAITED_TOO_LONG: &str = "the operator job waited to start past its
 pub const DEFAULT_MAX_WAIT_SECS: u64 = 600;
 /// The longest `max_wait_secs` a job may set.
 pub const MAX_WAIT_SECS_MAX: u64 = 86_400;
+/// The head of the end reason of a strict job that waited on live runs to end past its
+/// `max_drain_secs`; how many live runs were left follows after `: `. It names no run, as no
+/// answer to a session names another session's runs; the audit does.
+pub const JOB_DRAINED_TOO_LONG: &str = "the operator job waited on live runs to end past its \
+     max_drain_secs, so it was cancelled and its hold lifted; live runs left";
+/// How long a strict job may wait in all on live runs to end, unless it sets `max_drain_secs`.
+pub const DEFAULT_MAX_DRAIN_SECS: u64 = 1800;
+/// The longest `max_drain_secs` a job may set.
+pub const MAX_DRAIN_SECS_MAX: u64 = 86_400;
 /// The end reason of a job whose program exited and whose marker, if it declares one, is gone.
 pub const ENDED_BY_EXIT_AND_MARKER: &str =
     "ended by exit code and marker; not a process-group proof";
@@ -339,6 +359,8 @@ pub struct OperatorJob {
     pub max_secs: Option<u64>,
     #[serde(default = "default_max_wait_secs")]
     pub max_wait_secs: u64,
+    #[serde(default = "default_max_drain_secs")]
+    pub max_drain_secs: u64,
     #[serde(default)]
     pub floor_volume: Option<PathBuf>,
     #[serde(default)]
@@ -354,6 +376,10 @@ fn default_marker_wait_secs() -> u64 {
 
 fn default_max_wait_secs() -> u64 {
     DEFAULT_MAX_WAIT_SECS
+}
+
+fn default_max_drain_secs() -> u64 {
+    DEFAULT_MAX_DRAIN_SECS
 }
 
 /// What the service starts for one job: the program, its arguments, its folder and its whole
@@ -552,6 +578,12 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
                 job.max_wait_secs
             ));
         }
+        if !(1..=MAX_DRAIN_SECS_MAX).contains(&job.max_drain_secs) {
+            return Err(format!(
+                "has `{table}.max_drain_secs` {}; it must be 1 to {MAX_DRAIN_SECS_MAX}",
+                job.max_drain_secs
+            ));
+        }
         match (&job.floor_volume, job.floor_gib) {
             (None, None) => {}
             (Some(volume), Some(gib)) => {
@@ -675,12 +707,14 @@ pub enum Phase {
         waits: Option<String>,
         accepted: Instant,
         /// The live ordinary runs a strict job waited on at the last look: admitted and not yet
-        /// ended. While any is, nothing new is admitted and the wait limit does not count.
+        /// ended. While any is, nothing new is admitted, the wait limit does not count and the
+        /// drain limit does.
         drains: Vec<RunId>,
         /// The last look, on the monotonic clock.
         looked: Instant,
-        /// How much of the time since `accepted` the limit did not count: each span from a look
-        /// that found a run to drain to the next look.
+        /// How much of the time since `accepted` the wait limit did not count: each span from a
+        /// look that found a run to drain to the next look. It is the job's whole drain time, which
+        /// its `max_drain_secs` bounds.
         paused: Duration,
     },
     /// The job is being started, or its program runs.
@@ -1688,6 +1722,30 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let line = format!("requesters = [\"orch\"]\nmax_wait_secs = {secs}");
             let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
             assert_eq!(config.operator_jobs["gate"].max_wait_secs, secs);
+        }
+    }
+
+    #[test]
+    fn max_drain_secs_defaults_to_1800_and_zero_or_over_the_bound_is_refused() {
+        let config = Config::parse(&operator_text()).unwrap();
+        assert_eq!(
+            config.operator_jobs["gate"].max_drain_secs,
+            DEFAULT_MAX_DRAIN_SECS
+        );
+        assert_eq!(DEFAULT_MAX_DRAIN_SECS, 1800);
+        for secs in [0, MAX_DRAIN_SECS_MAX + 1] {
+            let line = format!("requesters = [\"orch\"]\nmax_drain_secs = {secs}");
+            let text = with(r#"requesters = ["orch"]"#, &line);
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("operator_jobs.gate.max_drain_secs"),
+                "{secs}: {err}"
+            );
+        }
+        for secs in [1, MAX_DRAIN_SECS_MAX] {
+            let line = format!("requesters = [\"orch\"]\nmax_drain_secs = {secs}");
+            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            assert_eq!(config.operator_jobs["gate"].max_drain_secs, secs);
         }
     }
 

@@ -17,9 +17,11 @@
 //! shows queued with its fixed text in list and wait, refuses a second request, and is cancelled
 //! by `clear-job`, by the scheduler's stop and by a restart; nothing starts once a stop has begun.
 //! A strict job behind a live run drains: it is never cancelled at its `max_wait_secs`, every
-//! session's hold shows the drain with a count only, the console names the run, and the job starts
-//! once the run ends. A beside job behind its floor is cancelled once its `max_wait_secs` pass;
-//! its requester cannot cancel it. A strict job behind a run a restart found alive starts once the
+//! session's hold shows the drain with a count only and the console names the run; the job starts
+//! once the run ends, or at its `max_drain_secs` it is cancelled with a count only, its hold lifts
+//! and new ordinary runs start beside the live one.
+//! A beside job behind its floor is cancelled once its `max_wait_secs` pass; its requester cannot
+//! cancel it. A strict job behind a run a restart found alive starts once the
 //! console frees that run, or once the scheduler's tick frees it when its child is gone, with no
 //! console act; while the child lives the tick cannot free it, and the job gives up at its
 //! `max_wait_secs` and ordinary admission reopens. A hold a restart keeps is written on its run's
@@ -39,10 +41,10 @@ use super::reconcile_tests::{OTHER as OTHER_CLAIM, console};
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::operator_job::{
-    DEFAULT_MAX_WAIT_SECS, ENDED_BY_EXIT_AND_MARKER, Form, JOB_BUSY, JOB_CLEARED, JOB_MARKER_HOLDS,
-    JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE, MARKER_STANDS,
-    NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, Spawned,
-    drain_hold,
+    DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS, ENDED_BY_EXIT_AND_MARKER, Form, JOB_BUSY,
+    JOB_CLEARED, JOB_DRAINED_TOO_LONG, JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS,
+    JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN,
+    OperatorJob, Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, Spawned, drain_hold,
 };
 use crate::heavy_queue::protocol::CAPACITY_HELD;
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -143,6 +145,7 @@ fn harness_job(
             marker_wait_secs: 1,
             max_secs: None,
             max_wait_secs: DEFAULT_MAX_WAIT_SECS,
+            max_drain_secs: DEFAULT_MAX_DRAIN_SECS,
             floor_volume: None,
             floor_gib: None,
             requesters: vec![ORCH.into()],
@@ -1279,8 +1282,9 @@ fn cancelled_with(h: &Harness, id: RunId) -> String {
 }
 
 #[test]
-fn a_strict_job_behind_a_live_run_drains_and_is_never_cancelled_at_its_max_wait() {
-    let h = harness(exits_3, false);
+fn a_strict_job_behind_a_live_run_drains_until_its_max_drain_secs() {
+    const LIMIT: u64 = 900;
+    let h = harness_job(exits_3, false, |_, job| job.max_drain_secs = LIMIT);
     let run = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![run]);
     let job = accepted(&h, "k1");
@@ -1288,18 +1292,12 @@ fn a_strict_job_behind_a_live_run_drains_and_is_never_cancelled_at_its_max_wait(
     until("the drain hold", || {
         h.list_as("bo").hold == Some(drain_hold(1))
     });
-    for secs in [
-        DEFAULT_MAX_WAIT_SECS,
-        2 * DEFAULT_MAX_WAIT_SECS,
-        10 * DEFAULT_MAX_WAIT_SECS,
-    ] {
-        look_after(&h, secs);
-        assert!(
-            job_waits(&h),
-            "{secs}s on, the job still waits behind the live run"
-        );
-    }
-    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    look_after(&h, LIMIT - 1);
+    assert!(
+        job_waits(&h),
+        "short of its max_drain_secs, the job still waits"
+    );
+    assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
     assert_eq!(h.runner.starts(), vec![run], "nothing new is admitted");
 
     // Every session sees the drain and how many runs are left, never which.
@@ -1317,16 +1315,63 @@ fn a_strict_job_behind_a_live_run_drains_and_is_never_cancelled_at_its_max_wait(
     let detail = active(&h).unwrap().detail();
     assert!(detail.contains("are live and drain"), "{detail}");
 
-    // The live run ends: the job starts and ends, and the held run goes on.
+    // At its max_drain_secs the job is cancelled with a count only and its hold lifts.
+    look_after(&h, LIMIT);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(JOB_DRAINED_TOO_LONG) && reason.ends_with('1'),
+        "{reason}"
+    );
+    assert!(!reason.contains(&run.to_string()), "{reason}");
+    let expired = audit_lines(&h, "operator-job-drain-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["id"], job.to_string());
+    assert_eq!(expired[0]["runs"], serde_json::json!([run.to_string()]));
+    assert_eq!(expired[0]["max_drain_secs"], LIMIT);
+    assert_eq!(expired[0]["drained_s"], LIMIT);
+    let cancelled: Vec<Value> = audit_lines(&h, "operator-job-cancelled")
+        .into_iter()
+        .filter(|line| line["id"] == job.to_string())
+        .collect();
+    assert_eq!(cancelled.len(), 1, "{cancelled:?}");
+    assert_eq!(cancelled[0]["by"], "max-drain");
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+
+    // Ordinary admission reopens while the live run still runs, and nothing of the job started.
+    assert_eq!(h.wait_starts(2), vec![run, second]);
+    assert_eq!(starts(&root(&h)), 0);
+    h.runner.finish(run);
+    h.runner.finish(second);
+}
+
+#[test]
+fn a_strict_job_that_drains_still_never_gives_up_at_its_max_wait() {
+    let h = harness_job(exits_3, false, |_, job| {
+        job.max_wait_secs = 60;
+        job.max_drain_secs = 1800;
+    });
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    let job = accepted(&h, "k1");
+    until("the drain hold", || {
+        h.list_as("ada").hold == Some(drain_hold(1))
+    });
+    look_after(&h, 600);
+    assert!(
+        job_waits(&h),
+        "ten times its max_wait_secs on, the job still waits behind the live run"
+    );
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
+
+    // The live run ends: the job starts and ends.
     h.runner.finish(run);
     assert!(matches!(
         h.wait(ORCH, job),
         Reply::End { code: Some(3), .. }
     ));
     assert_eq!(starts(&root(&h)), 1);
-    assert_eq!(h.wait_starts(2), vec![run, second]);
-    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
-    h.runner.finish(second);
 }
 
 #[test]

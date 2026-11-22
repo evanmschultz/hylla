@@ -220,9 +220,11 @@ impl Shared {
     }
 
     /// Starts the operator job that waits to start once nothing it waits on remains, or records
-    /// what it still waits on, or gives up on it once its `max_wait_secs` have counted. The limit
-    /// counts only while nothing it waits on is a live ordinary run: a run that drains is no hang
-    /// of the job's, and a hung one is ended by the operator's `stop-run`. The scheduler calls it
+    /// what it still waits on, or gives up on it once its `max_wait_secs` have counted or its
+    /// `max_drain_secs` have drained. The wait limit counts only while nothing it waits on is a
+    /// live ordinary run: a run that drains is no hang of the job's, and a hung one is ended by the
+    /// operator's `stop-run`. The drain limit counts only while it waits on a live run, so a drain
+    /// that never ends does not hold every session for good. The scheduler calls it
     /// under the service's lock on every tick. Nothing starts once a stop has begun or the
     /// scheduler has stopped.
     pub(super) fn start_pending_job(self: &Arc<Self>, inner: &mut Inner) {
@@ -230,8 +232,8 @@ impl Shared {
     }
 
     /// [`Shared::start_pending_job`] at unix second `now`, which the records take, and at `at` on
-    /// the monotonic clock, which the wait limit is measured on. Tests pass an `at` past the
-    /// job's `max_wait_secs`, so no test sleeps for the limit.
+    /// the monotonic clock, which both limits are measured on. Tests pass an `at` past the job's
+    /// `max_wait_secs` or `max_drain_secs`, so no test sleeps for a limit.
     pub(super) fn start_pending_job_at(self: &Arc<Self>, inner: &mut Inner, now: u64, at: Instant) {
         let Some(Active {
             id,
@@ -252,7 +254,7 @@ impl Shared {
             return;
         };
         let (waits, drains) = self.job_waits(inner, id, declared);
-        let mut counted = Duration::ZERO;
+        let (mut counted, mut drain_time) = (Duration::ZERO, Duration::ZERO);
         if let Some(Active {
             phase:
                 Phase::Pending {
@@ -275,9 +277,12 @@ impl Shared {
             counted = at
                 .saturating_duration_since(*accepted)
                 .saturating_sub(*paused);
+            drain_time = *paused;
         }
         if let Some(waits) = waits {
-            if drains.is_empty() && counted >= Duration::from_secs(declared.max_wait_secs) {
+            if !drains.is_empty() && drain_time >= Duration::from_secs(declared.max_drain_secs) {
+                self.give_up_drained(inner, id, &drains, declared.max_drain_secs, drain_time);
+            } else if drains.is_empty() && counted >= Duration::from_secs(declared.max_wait_secs) {
                 self.give_up_pending(inner, id, &waits, declared.max_wait_secs);
             }
             return;
@@ -418,8 +423,8 @@ impl Shared {
         };
         if !live.is_empty() {
             waits.push(format!(
-                "runs {} are live and drain: nothing new is admitted until they end, and the wait \
-                 limit does not count meanwhile",
+                "runs {} are live and drain: nothing new is admitted until they end; the wait \
+                 limit does not count meanwhile, and the drain limit does",
                 named(&live)
             ));
         }
@@ -470,6 +475,31 @@ impl Shared {
             cut_to(waits, AUDIT_DETAIL_MAX)
         );
         self.cancel_pending(inner, id, &reason, "max-wait");
+    }
+
+    /// Ends the operator job run `id`, which has waited on the live runs `runs` to end for
+    /// `drained` in all, at least its `limit`, cancelled with
+    /// [`operator_job::JOB_DRAINED_TOO_LONG`] and how many runs were left, and lifts its hold. The
+    /// runs go on untouched; only the audit names them.
+    fn give_up_drained(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        runs: &[RunId],
+        limit: u64,
+        drained: Duration,
+    ) {
+        self.audit.write(
+            "operator-job-drain-expired",
+            json!({
+                "id": id.to_string(),
+                "max_drain_secs": limit,
+                "drained_s": drained.as_secs(),
+                "runs": runs.iter().map(RunId::to_string).collect::<Vec<_>>(),
+            }),
+        );
+        let reason = format!("{}: {}", operator_job::JOB_DRAINED_TOO_LONG, runs.len());
+        self.cancel_pending(inner, id, &reason, "max-drain");
     }
 
     /// Records the submitted notice of an operator job's run; a failure is audited, and the next
@@ -1221,13 +1251,24 @@ impl Shared {
             format!("operator job {job} run {id}: {detail}"),
             format!("  form: {}", active.form.describe()),
         ];
-        if let Phase::Pending { drains, .. } = &active.phase
+        if let Phase::Pending { drains, paused, .. } = &active.phase
             && !drains.is_empty()
         {
             let ids: Vec<String> = drains.iter().map(RunId::to_string).collect();
+            let limit = self.config.operator_jobs.get(job).map_or_else(
+                || "its max_drain_secs is not known".to_string(),
+                |declared| {
+                    let left = declared.max_drain_secs.saturating_sub(paused.as_secs());
+                    format!(
+                        "its max_drain_secs of {}s cancels the job {left}s after the last look if \
+                         they still run",
+                        declared.max_drain_secs
+                    )
+                },
+            );
             lines.push(format!(
-                "  drains: {} live runs: {}; nothing new is admitted and the wait limit does not \
-                 count until they end; the operator's stop-run ends a hung one",
+                "  drains: {} live runs: {}; {limit}; nothing new is admitted and the wait limit \
+                 does not count until they end; the operator's stop-run ends a hung one",
                 drains.len(),
                 ids.join(", ")
             ));
