@@ -67,8 +67,9 @@ mod cli {
     const CREDENTIAL_FILE_ENV: &str = "HEAVY_CREDENTIAL_FILE";
 
     const USAGE: &str = "usage: heavy [--socket <path>] <command>
-  serve                             (no --socket; started in the main checkout, it reads
-                                    .hylla/heavy-queue.toml there and serves until quit)
+  serve [--config <toml>]           (no --socket; started in the main checkout, it reads
+                                    .hylla/heavy-queue.toml there, or the named config, and
+                                    serves until quit)
   serve-fixture --config <toml>     (no --socket; see serve-fixture --help)
   accept --reservation <slot folder> --line <holder line> --install-root <absolute path>
                                     (no --socket; orch's live acceptance of serve-fixture under
@@ -289,14 +290,22 @@ folder's path (on stderr at the start).";
         };
         match command.as_str() {
             "serve" => {
-                if socket_named || !rest.is_empty() {
-                    return Err("serve takes no argument and no --socket; it reads \
-                                .hylla/heavy-queue.toml in the folder it is started in"
-                        .into());
+                if socket_named {
+                    return Err(
+                        "serve takes no --socket; its socket lies in its state folder".into(),
+                    );
+                }
+                let config = match rest {
+                    [] => None,
+                    [flag, config] if flag == "--config" => Some(Path::new(config)),
+                    _ => return Err("serve takes --config <toml>, or nothing".into()),
+                };
+                if config.is_some_and(|config| !config.is_absolute()) {
+                    return Err("serve --config takes an absolute path".into());
                 }
                 let main = std::env::current_dir()
                     .map_err(|e| Stop::Usage(format!("cannot read the current folder: {e}")))?;
-                Ok(serve::serve(&main))
+                Ok(serve::serve(&main, config))
             }
             "serve-fixture" => {
                 if socket_named {

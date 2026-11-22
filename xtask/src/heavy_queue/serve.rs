@@ -128,10 +128,11 @@ fn start_lines(config: &Config, issuer: &FileIssuer) -> Vec<String> {
     lines
 }
 
-/// Serves from the main checkout at `main` until the operator's console ends. Returns the exit
-/// code: 0 after a stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else.
-pub fn serve(main: &Path) -> i32 {
-    let path = main.join(CONFIG_FILE);
+/// Serves from the main checkout at `main` until the operator's console ends, with the config at
+/// `config`, or the checkout's own [`CONFIG_FILE`] when none is named. Returns the exit code: 0
+/// after a stop, [`CONFIG_REFUSED`] for a config or a limit refused, 1 for anything else.
+pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
+    let path = config.map_or_else(|| main.join(CONFIG_FILE), Path::to_path_buf);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) => {
