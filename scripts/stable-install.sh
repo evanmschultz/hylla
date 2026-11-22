@@ -1037,8 +1037,10 @@ recover_transaction() {
   test -f "$JOURNAL" && ! test -L "$JOURNAL" || return 1
   record=$(<"$JOURNAL") || return 1
   read -r id mode had extra <<< "$record"
-  [[ $id =~ $ID_RE ]] && [[ $mode =~ ^(both|cli|app)$ ]] && [[ $had =~ ^[01]$ ]] && test "$record" = "$id $mode $had" || return 1
+  [[ $id =~ $ID_RE && $mode =~ ^(both|cli|app)$ && $had =~ ^[01]$ ]] || return 1
+  [[ $extra =~ ^[0-9]+:[0-9]+\ [0-9]+:[0-9]+\ [0-9]+:[0-9]+$ ]] && test "$record" = "$id $mode $had $extra" || return 1
   INSTALL_ID=$id; transaction_paths
+  verify_stage_dirs "$extra" || return 1
   if test "$mode" != cli; then
     app_runs && return 1
     restore_component "$TX_APP" "$APP" || return 1
@@ -1048,8 +1050,19 @@ recover_transaction() {
   if test "$had" = 0 && ! present "$TX_RECORD/new" && present "$BACKUPS_REAL/installed-release.json"; then
     mv -- "$BACKUPS_REAL/installed-release.json" "$TX_RECORD/rejected" || return 1
   fi
-  mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen" || return 1
-  discard_transaction_dirs
+  mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen"
+}
+
+stage_id() { test -d "$1" && ! test -L "$1" && stat -f '%d:%i' -- "$1"; }
+verify_stage_dirs() {
+  local ids=$1 policy=${2:-required} dir
+  local -a expected; read -r -a expected <<< "$ids"
+  local i=0
+  for dir in "$TX_APP" "$TX_CLI" "$TX_RECORD"; do
+    if present "$dir"; then test "$(stage_id "$dir")" = "${expected[i]}" || return 1
+    else test "$policy" = remaining || return 1; fi
+    i=$((i+1))
+  done
 }
 
 discard_transaction_dirs() {
@@ -1066,8 +1079,12 @@ publish_component() {
 finish_reopen() {
   local pending="$BACKUPS_REAL/.install-reopen" record id mode had state
   test -f "$pending" && ! test -L "$pending" || return 6
-  record=$(<"$pending"); read -r id mode had <<< "$record"
-  [[ $id =~ $ID_RE && $mode =~ ^(app|cli|both)$ && $had =~ ^[01]$ ]] && test "$record" = "$id $mode $had" || return 6
+  local ids
+  record=$(<"$pending"); read -r id mode had ids <<< "$record"
+  [[ $id =~ $ID_RE && $mode =~ ^(app|cli|both)$ && $had =~ ^[01]$ ]] && test "$record" = "$id $mode $had $ids" || return 6
+  [[ $ids =~ ^[0-9]+:[0-9]+\ [0-9]+:[0-9]+\ [0-9]+:[0-9]+$ ]] || return 6
+  INSTALL_ID=$id; transaction_paths
+  verify_stage_dirs "$ids" remaining && discard_transaction_dirs || return 6
   app_state; state=$?
   if test "$state" = 1 && test "$mode" != cli; then open -g "$APP" && sleep 5 || return 8; fi
   app_observed || return 8
@@ -1101,10 +1118,8 @@ install_main() {
 
   # Every later failure is reported through the log, so a log that cannot be written stops here.
   touch "$LOG" || { echo "cannot write the log file $LOG" >&2; exit 2; }
-  # A lock that is already there is said now, before the person is asked to quit the app.
-  LOCK_PATH="$BACKUPS_REAL/$LOCK_NAME"
-  if present "$LOCK_PATH"; then
-    lock_held_why
+  # Retain exclusive ownership from recovery checks and planning through reopen.
+  if ! lock_take; then
     say "ABORT: $WHY; nothing done"
     echo "$WHY" >&2
     exit 7
@@ -1172,16 +1187,9 @@ install_main() {
     reopen
     exit 2
   fi
-  # The lock is taken only now, before the first step that makes a folder in the backups folder
-  # or moves the app: the wait for the quit holds none. A lock lost here belongs to another
-  # install that saw the same quit and may be moving the app, so this run does not reopen it.
-  if ! lock_take; then
-    say "ABORT: $WHY; this run changed nothing and leaves the app to the install that holds the lock. If none runs, clear the lock and open Hylla by hand"
-    echo "$WHY" >&2
-    exit 7
-  fi
-
-  # A competing installer may have finished during the quit wait.
+  # A renamed backup root would no longer be protected by our descriptor.
+  /usr/bin/perl -e 'open my $d,"<&=9" or exit 1; my @a=stat($d); my @b=lstat($ARGV[0]); exit !(@a && @b && $a[0]==$b[0] && $a[1]==$b[1])' "$BACKUPS_REAL" || { reopen || exit 8; exit 7; }
+  # Recheck inputs after the quit wait.
   if present "$installed"; then
     test -f "$installed" && ! test -L "$installed" && test "$(<"$installed")" = "$old_receipt" || { reopen || exit 8; exit 2; }
   else test -z "$old_receipt" || { reopen || exit 8; exit 2; }; fi
@@ -1283,13 +1291,14 @@ install_main() {
   test "$plan" = app || old_cli_src=$src
   test "$plan" = cli || old_mac_src=$src
   printf '{"format":1,"hylla_source_commit":"%s","mac_source_commit":"%s","hylla_sha256":"%s","mac_program_sha256":"%s","mac_bundle_sha256":"%s","ios_build_number":"%s"}\n' "$old_cli_src" "$old_mac_src" "$cli_hash" "$mac_hash" "$bundle_hash" "$ios" > "$TX_RECORD/new" || { discard_transaction_dirs; reopen; exit 5; }
-  printf '%s %s %s\n' "$INSTALL_ID" "$plan" "$had" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { discard_transaction_dirs; reopen; exit 5; }
+  local aid cid rid
+  aid=$(stage_id "$TX_APP") && cid=$(stage_id "$TX_CLI") && rid=$(stage_id "$TX_RECORD") || { reopen; exit 5; }
+  printf '%s %s %s %s %s %s\n' "$INSTALL_ID" "$plan" "$had" "$aid" "$cid" "$rid" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { discard_transaction_dirs; reopen; exit 5; }
   if { test "$plan" = cli || publish_component "$TX_APP" "$APP"; } &&
      { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
      verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
      publish_complete "$PREV" "$INSTALL_ID" && mv -- "$JOURNAL" "$BACKUPS_REAL/.install-reopen"; then
     swap_ok=1
-    discard_transaction_dirs
   else
     say 'Publication incomplete; restoring the prior release'
     recover_transaction && reopen

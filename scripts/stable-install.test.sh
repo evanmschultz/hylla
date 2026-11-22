@@ -939,9 +939,8 @@ t_a_old_app_marker_needs_its_two_sizes() (
   want_state "stable-$S1" invalid
 )
 
-# In an install the lock is taken once, after the quit is seen and before the first folder is
-# made, so the wait for the quit holds no lock.
-t_g_install_takes_the_lock_only_after_the_quit() (
+# The owner keeps its lock while waiting for the app; denied contenders cannot request quit.
+t_g_install_takes_the_lock_before_the_quit() (
   setup
   local from quit lock first_write takes
   from="$(grep -nE '^install_main\(\) \{$' "$SCRIPT" | cut -d: -f1)"
@@ -952,7 +951,7 @@ t_g_install_takes_the_lock_only_after_the_quit() (
   # shellcheck disable=SC2016
   first_write="$(awk -v from="$from" 'NR > from && /^[[:space:]]*mkdir .*"\$B"/ { print NR; exit }' "$SCRIPT")"
   test -n "$first_write" || fail 'could not locate backup directory creation'
-  test "$quit" -lt "$lock" || fail "the lock is taken before the quit is seen"
+  test "$lock" -lt "$quit" || fail "quit wait outside the lock"
   test "$lock" -lt "$first_write" || fail "the lock is taken after the first folder is made"
 )
 
@@ -1806,7 +1805,16 @@ with socket.socket(socket.AF_UNIX) as server:
   local rev
   rev=$(git -C "$HERE" rev-parse HEAD) || fail revision
   bash "$HERE/stable-release-receipt.sh" "$rev" "$new_cli" "$new_app" 12 > "$CASE/release.json" || fail 'producer'
-  (main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null || fail 'paired install'
+  # Pause the normal owner just before the real socket request. A second normal entry
+  # must refuse without invoking its request function or changing the fake running app.
+  mkfifo "$CASE/owner-go" || fail fifo
+  (eval "$(declare -f ask_app | sed '1s/ask_app/owned_request/')"; ask_app() { touch "$CASE/owner-ready"; read -r _ < "$CASE/owner-go"; owned_request; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json") </dev/null &
+  local owner=$! contender=0
+  for ((i=0;i<300;i++)); do test -f "$CASE/owner-ready" && break; command sleep 0.01; done
+  want_here "$CASE/owner-ready"
+  (ask_app() { touch "$CASE/contender-asked"; exit 90; }; main "$new_app" "$new_cli" "$CASE/second.log" "$CASE/release.json") </dev/null || contender=$?
+  printf 'go\n' > "$CASE/owner-go"; wait "$owner" || fail 'paired install'
+  want_rc "$contender" 7; want_gone "$CASE/contender-asked"
   wait "$peer" || fail 'fixture request failed'
   test "$(<"$APP_BIN")" = new-app && test "$(<"$CLI")" = new-cli || fail 'parts not swapped'
   test -f "$CASE/running" || fail 'app not reopened'
@@ -1855,7 +1863,7 @@ t_recover_every_publication_boundary() (
     local root="$CASE/crash-$step"; mkdir -p "$root/app" "$root/cli" "$root/backup" || fail mkdir
     APP="$root/app/Hylla.app"; CLI="$root/cli/hylla"; BACKUPS_REAL="$root/backup"; INSTALL_ID=$ID1
     transaction_paths; mkdir "$TX_APP" "$TX_CLI" "$TX_RECORD" || fail staging
-    printf '%s both 1\n' "$INSTALL_ID" > "$JOURNAL"
+    printf '%s both 1 %s %s %s\n' "$INSTALL_ID" "$(stage_id "$TX_APP")" "$(stage_id "$TX_CLI")" "$(stage_id "$TX_RECORD")" > "$JOURNAL"
     i=0
     for n in app cli receipt; do
       case $n in app) live=$APP; dir=$TX_APP;; cli) live=$CLI; dir=$TX_CLI;; receipt) live=$BACKUPS_REAL/installed-release.json; dir=$TX_RECORD;; esac
@@ -1916,6 +1924,20 @@ t_mixed_revision_policy() (
   compatible_sources "$a" "$b" || fail 'docs-only split refused'
   if compatible_sources "$b" "$c"; then fail 'migration split accepted'; fi
   if compatible_sources "$b" 0000000000000000000000000000000000000000; then fail 'unknown commit accepted'; fi
+)
+
+t_reopen_cleans_only_recorded_stages() (
+  setup
+  APP="$CASE/Hylla.app"; CLI="$CASE/hylla"; INSTALL_ID=$ID1; transaction_paths
+  mkdir "$TX_APP" "$TX_CLI" "$TX_RECORD" || fail staging
+  printf '%s both 1 %s %s %s\n' "$ID1" "$(stage_id "$TX_APP")" "$(stage_id "$TX_CLI")" "$(stage_id "$TX_RECORD")" > "$BK/.install-reopen"
+  app_state() { return 0; }
+  mv "$TX_APP" "$CASE/original" && mkdir "$TX_APP" && touch "$TX_APP/unrelated" || fail replacement
+  local rc=0; (main --recover) || rc=$?; want_rc "$rc" 6
+  want_here "$TX_APP/unrelated"; want_here "$BK/.install-reopen"; want_here "$TX_CLI"
+  mv "$TX_APP" "$CASE/foreign" && mv "$CASE/original" "$TX_APP" || fail restore
+  (main --recover) || fail recovery
+  want_gone "$TX_APP"; want_gone "$TX_CLI"; want_gone "$TX_RECORD"; want_gone "$BK/.install-reopen"; want_here "$CASE/foreign/unrelated"
 )
 
 FAILS=0
