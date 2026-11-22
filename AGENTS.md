@@ -182,7 +182,22 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - Only orch touches main: the gate, pushes, pull requests, merges, new branches, worktrees (always
   with worktrunk) and installs. A builder commits on its own branch in the worktree orch gave it,
   and changes no other git state. Every other agent uses read-only git.
-- Never use `git worktree add` or `git worktree remove`, `wt merge` or `wt step push`.
+- Worktrunk (`wt`) makes, lists and removes worktrees and copies their ignored files. Only orch
+  runs a `wt` command that changes anything; any agent may run `wt list` and `wt ... --help`.
+  Plain git does the rest. Worktrunk has no fetch, push or pull-request command: orch fetches with
+  `git fetch origin`, and one fetch serves every worktree.
+- Never use `git worktree add` or `git worktree remove`. Never use `wt merge`, or `wt step` with
+  `push`, `rebase`, `squash`, `commit`, `prune`, `relocate`, `promote` or `for-each`. They move
+  main with no pull request, rewrite history, write a commit message no one wrote, remove or move
+  a standing worktree, or run in every worktree at once.
+- A worktree is a standing slot: the next branch starts in the same folder, so the folder's name
+  is often not its branch. Name a worktree by its absolute path in `wt remove` and every `git -C`
+  command. `wt switch --create` and `wt step copy-ignored` take a branch. `wt list --format json`
+  shows the branch and state of each.
+- Worktrunk runs the hooks in `.config/wt.toml` unasked only when the developer has approved them
+  (`wt config approvals list`). Orch's `--yes` skips that check, so orch reads the list before it
+  makes a worktree. After a change to that file, orch asks him to approve them again.
+  (Developer, 2026-11-22, on card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f.)
 - Land through a pull request. The local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then orch merges. Hosted CI is off by the
   developer's ruling, so the local gate stands alone.
