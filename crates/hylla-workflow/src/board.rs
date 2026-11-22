@@ -1,5 +1,4 @@
-//! Kanban board = versioned PURE fold of workflow events → column state
-//! (WAVE2 W4, DL-10 OQ6).
+//! Kanban board = versioned PURE fold of workflow events → column state.
 //!
 //! The board is a deterministic projection: [`Board::fold`] over any ordered
 //! event slice yields the same result as replaying the durable log (so a FE can
