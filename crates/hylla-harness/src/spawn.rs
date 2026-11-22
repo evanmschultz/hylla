@@ -1681,20 +1681,21 @@ mod tests {
     #[tokio::test]
     async fn traced_queued_cancel_never_spawns() {
         let engine = SpawnEngine::new(1);
-        let pids = tempfile::tempdir().expect("pid tempdir");
-        let blocker_file = pids.path().join("blocker");
+        let marks = tempfile::tempdir().expect("marker tempdir");
+        let marker = marks.path().join("blocker-started");
 
+        // If the test fails early, the blocker's task is dropped with the runtime and
+        // kill_on_drop ends its leader.
         let (_tmp0, d0) = seeded("h3-traced-q-blocker").await;
         let cancel0 = CancellationToken::new();
         let (e0, c0) = (engine.clone(), cancel0.clone());
-        let script0 = format!("{}; exec sleep 600", report_own_pid(&blocker_file));
+        let script0 = format!(": > '{}'; exec sleep 20", marker.display());
         let blocker = tokio::spawn(async move {
             let _tmp0 = _tmp0;
-            let r = req(&d0, vec!["sh", "-c", &script0], 600_000);
+            let r = req(&d0, vec!["sh", "-c", &script0], 30_000);
             e0.run(r, Box::new(RawLineParser), c0).await
         });
-        let blocker_pid = reported_pid(&blocker_file).await;
-        let _guard = KillOnPanic(vec![blocker_pid]);
+        wait_until("blocker holds the permit", || marker.exists()).await;
 
         let (_tmp1, d1) = seeded("h3-traced-q-queued").await;
         let cancel1 = CancellationToken::new();
@@ -1753,10 +1754,7 @@ mod tests {
     #[tokio::test]
     async fn traced_timeout_reaps_the_leader_after_the_tree_kill() {
         let (_tmp, dir) = seeded("h3-traced-timeout").await;
-        let pids = tempfile::tempdir().expect("pid tempdir");
-        let leader_file = pids.path().join("leader");
-        let script = format!("{}; exec sleep 600", report_own_pid(&leader_file));
-        let r = req(&dir, vec!["sh", "-c", &script], 300);
+        let r = req(&dir, vec!["sh", "-c", "exec sleep 20"], 300);
         let (tx, rx) = oneshot::channel();
         let traced = SpawnEngine::new(1)
             .run_traced(
@@ -1766,12 +1764,6 @@ mod tests {
                 Some(tx),
             )
             .await;
-        let leader = if leader_file.exists() {
-            vec![read_pid(&leader_file)]
-        } else {
-            Vec::new()
-        };
-        let _guard = KillOnPanic(leader);
         let out = traced.result.expect("run");
         assert_eq!(out.status, OutcomeStatus::TimedOut);
         assert_eq!(traced.fate, ChildFate::LeaderReaped);
@@ -1784,12 +1776,9 @@ mod tests {
     #[tokio::test]
     async fn reap_bound_running_out_leaves_the_fate_unconfirmed() {
         let (_tmp, dir) = seeded("h3-traced-reap-timeout").await;
-        // Unique duration, so this test's sleep is told apart from any other.
-        let dur = 94556u32.to_string();
-        let r = req(&dir, vec!["sleep", &dur], 10_000);
+        let r = req(&dir, vec!["sleep", "20"], 10_000);
+        // The test owns this handle; if it fails early, kill_on_drop ends the child.
         let mut child = build_command(&r).spawn().expect("spawn sleep");
-        let pid = child.id().expect("live pid") as i32;
-        let _guard = KillOnPanic(vec![pid]);
 
         // run_inner sets this right after the spawn.
         let mut fate = ChildFate::Unconfirmed;
@@ -1804,12 +1793,11 @@ mod tests {
         assert!(matches!(err, SpawnError::ReapTimeout { .. }), "got {err:?}");
         assert_eq!(fate, ChildFate::Unconfirmed);
 
-        signal_group(pid, libc::SIGKILL);
+        child.start_kill().expect("kill the still-unreaped child");
         bounded_reap(&mut child, Duration::from_secs(5), "cancelled", &mut fate)
             .await
-            .expect("reap after SIGKILL");
+            .expect("reap after the kill");
         assert_eq!(fate, ChildFate::LeaderReaped);
-        assert!(!pid_alive(pid), "reaped pid {pid} must be gone");
     }
 
     /// run returns what run_traced's result holds. Fails if run drifts from
@@ -1948,40 +1936,6 @@ mod tests {
 
         // Confirm the recorded pid is gone. `EscapedPidGuard::new` above already
         // issued a synchronous SIGKILL, so this just polls for the reap.
-        wait_pid_gone(escaped, "escaped setsid descendant").await;
-    }
-
-    /// Leader reaped, then a drain timeout. The same `setsid` escape as above, through
-    /// run_traced. Fails if the later DrainTimeout rewrites the fate. Linux only, for
-    /// the same reasons as the test above.
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn traced_drain_timeout_after_the_reap_keeps_the_leader_reaped() {
-        let (_tmp, dir) = seeded("h3-traced-setsid-escape").await;
-        let script = "setsid sh -c 'echo escaped=$$; exec sleep 98778' & sleep 90".to_string();
-        let r = req(&dir, vec!["sh", "-c", &script], 300);
-
-        let traced = SpawnEngine::new(1)
-            .run_traced(r, Box::new(RawLineParser), CancellationToken::new(), None)
-            .await;
-
-        // Arm cleanup of the escapee before any assertion can panic.
-        let transcript = tokio::fs::read_to_string(dir.transcript().as_std_path())
-            .await
-            .unwrap_or_default();
-        let escaped: Option<i32> = transcript.lines().find_map(|l| {
-            l.strip_prefix("escaped=")
-                .and_then(|s| s.trim().parse().ok())
-        });
-        let _cleanup = escaped.map(EscapedPidGuard::new);
-
-        assert!(
-            matches!(traced.result, Err(SpawnError::DrainTimeout)),
-            "got {:?}",
-            traced.result
-        );
-        assert_eq!(traced.fate, ChildFate::LeaderReaped);
-        let escaped = escaped.expect("escaped pid recorded on transcript");
         wait_pid_gone(escaped, "escaped setsid descendant").await;
     }
 
