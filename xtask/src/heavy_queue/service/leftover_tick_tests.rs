@@ -4,12 +4,15 @@
 //! still lives, or a group that still lists a member, keeps the slot tick after tick with no audit
 //! line, and a group that cannot be read is audited once; a run that ended with its slot kept as
 //! group-live, cancelled, or cancelled while its group still had members, under a live service, is
-//! freed once its group empties; a run held as no-eof is never freed by the tick; and a
-//! replacement lock on the slot is never removed.
+//! freed once its group empties; a run held as no-eof is never freed by the tick; a run a restart
+//! left whose output file a process outside its group still holds is not freed until that process
+//! ends; and a replacement lock on the slot is never removed.
 
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::admission_tests::Harness;
+use super::admission_tests::{Harness, OutputProbe};
+use super::console::OUTPUT_HELD;
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
 use crate::heavy_queue::fixture_runner as fixture;
@@ -131,6 +134,113 @@ fn a_restart_left_run_whose_child_is_gone_is_freed_on_the_next_tick_and_its_slot
     assert_eq!(freed[0]["slot"], "/fake-slot-0");
     assert_eq!(freed[0]["freed_now"], true);
     assert_eq!(freed[0]["evidence"]["pid_start_now"], START + 1);
+    assert!(outcomes(&h, a).is_empty(), "no console act");
+    h.runner.finish(b);
+}
+
+/// A process outside a run's group that keeps the run's output file as its stdout, under the
+/// shared lock a service takes before a spawn, as a process that left the run's group would keep
+/// it: `/bin/sleep` in a session of its own. It is killed and reaped when dropped, whatever the
+/// test does, and nothing else is ever signalled.
+pub(super) struct OutputHolder(std::process::Child);
+
+impl OutputHolder {
+    /// Makes the output file at `output`, takes the shared lock on its open and starts the holder
+    /// with that open as its stdout; the test keeps no descriptor of it.
+    pub(super) fn start(output: &Path) -> Self {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(output)
+            .unwrap();
+        // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
+        // call.
+        assert_eq!(
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+            0
+        );
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30")
+            .stdin(Stdio::null())
+            .stdout(file)
+            .stderr(Stdio::null());
+        crate::heavy_queue::command_runner::own_session(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        drop(cmd);
+        Self(child)
+    }
+}
+
+impl Drop for OutputHolder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_restart_left_run_whose_output_a_process_outside_its_group_holds_is_not_freed_by_the_tick() {
+    let mut h = ticking();
+    child_lives(&h);
+    let (a, a_line) = lost_run(&mut h, |_| {});
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let holder = OutputHolder::start(
+        &h.service
+            .as_ref()
+            .unwrap()
+            .shared
+            .lock()
+            .store
+            .output_path(a),
+    );
+    let b = h.submit("bo", "k1");
+
+    // The child and its group end; a process that left the group still holds the output file.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(releases(&h).is_empty());
+    assert!(events(&h, "leftover-freed").is_empty());
+    assert_eq!(h.runner.starts(), vec![a]);
+    let failed = events(&h, "leftover-check-failed");
+    assert_eq!(
+        failed.len(),
+        1,
+        "audited once, however many ticks: {failed:?}"
+    );
+    assert_eq!(failed[0]["id"], a.to_string());
+    assert_eq!(failed[0]["step"], "refused");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(OUTPUT_HELD), "{error}");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  output: a process holds the file now"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "frees it: reconcile {a} attest, on your word, only after you checked that no \
+             process holds the run's output file (lsof on its output.log)"
+        )),
+        "{shown}"
+    );
+
+    // The holder ends: the next tick frees the slot and the next run takes it.
+    drop(holder);
+    assert_eq!(h.wait_starts(2), vec![a, b], "a tick frees the slot");
+    assert_eq!(releases(&h), vec![a_line]);
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let freed = events(&h, "leftover-freed");
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["kind"], "restart-group-ended");
+    assert_eq!(freed[0]["evidence"]["output_free"], true);
     assert!(outcomes(&h, a).is_empty(), "no console act");
     h.runner.finish(b);
 }

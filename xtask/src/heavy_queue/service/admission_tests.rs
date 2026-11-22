@@ -308,6 +308,18 @@ pub(super) struct ProcState {
     pub(super) starts: HashMap<i32, u64>,
     /// The groups whose listing cannot be read whole.
     pub(super) unreadable: Vec<i32>,
+    /// How a run's output file reads.
+    pub(super) outputs: OutputProbe,
+}
+
+/// How the stand-in table reads a run's output file.
+#[derive(Default, Clone, Copy)]
+pub(super) enum OutputProbe {
+    /// Every output file reads free, so a test that makes no output file keeps its proof.
+    #[default]
+    Free,
+    /// The real probe of the file's lock.
+    Real,
 }
 
 impl Processes for FakeProcesses {
@@ -321,6 +333,14 @@ impl Processes for FakeProcesses {
 
     fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32> {
         Ok(self.state.lock().unwrap().starts.get(&pid).copied())
+    }
+
+    fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        let outputs = self.state.lock().unwrap().outputs;
+        match outputs {
+            OutputProbe::Free => Ok(true),
+            OutputProbe::Real => crate::heavy_queue::command_runner::output_free_at(path),
+        }
     }
 }
 

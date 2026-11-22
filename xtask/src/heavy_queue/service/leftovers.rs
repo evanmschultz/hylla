@@ -3,12 +3,12 @@
 //! own check ([`super::console`]) and its own free, under the lock the scheduler already holds.
 //!
 //! Three kinds qualify. A run a restart found spawning or running, with its pid, group and start
-//! time recorded, is freed once its group lists empty and no process has that pid with that start
-//! time. A run a restart found admitting started nothing, since only the spawning write comes
-//! before a start; its lock is found by a search of the slot locks when its record names none. A
-//! run that ended with its slot kept as `group-live`, `cancelled` or `cancelled; group-live`, with
-//! its pid, group and start time recorded, is freed on the same proof as the first kind, restart or
-//! not.
+//! time recorded, is freed once its group lists empty, no process has that pid with that start
+//! time, and no process holds its output file. A run a restart found admitting started nothing,
+//! since only the spawning write comes before a start; its lock is found by a search of the slot
+//! locks when its record names none. A run that ended with its slot kept as `group-live`,
+//! `cancelled` or `cancelled; group-live`, with its pid, group and start time recorded, is freed
+//! once its group lists empty and no process has that pid with that start time.
 //!
 //! Never here: a run held because its output stayed open after its group was empty (`no-eof`),
 //! held as not our child, as an uncertain watch or as a spawn not recorded; a release that failed;
@@ -20,9 +20,12 @@
 //! it is freed or its record shows another kind. A check that waits (a child that lives, a group
 //! with members) writes nothing. The audit gets one `leftover-freed` line for each free, with the
 //! run, its slot, the kind of proof and the readings, and one `leftover-check-failed` line the
-//! first time a check of a run fails. A lock whose line is gone is recorded free; a replacement
-//! lock on the slot is never touched, and nothing is ever signalled. The proof is weaker than a
-//! runner's: a process that left the run's group is not seen.
+//! first time a check of a run fails, a held output file among them. A lock whose line is gone is
+//! recorded free; a replacement lock on the slot is never touched, and nothing is ever signalled.
+//! For a run a restart left, a process that left the run's group is seen while it keeps the
+//! child's stdout, since that stdout carries the lock the service took on the output file; only
+//! `reconcile <run id> attest` at the console frees such a run then. For a run kept under a live
+//! service, a process that left its group is not seen.
 
 use super::console::{FreeFailed, assess, group_kept};
 use super::*;

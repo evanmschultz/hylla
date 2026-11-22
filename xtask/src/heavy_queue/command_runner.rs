@@ -634,12 +634,9 @@ impl HeldOutput {
     /// waits (a FIFO put at the path fails at once), only while that open names the same regular
     /// file.
     pub(super) fn append(&self, line: &str) -> io::Result<()> {
-        let mut file = File::options()
-            .append(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.path)?;
+        let mut file = open_regular(&self.path, File::options().append(true))?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.dev() != self.dev || meta.ino() != self.ino {
+        if meta.dev() != self.dev || meta.ino() != self.ino {
             return Err(io::Error::other("the output path names another file"));
         }
         file.write_all(line.as_bytes())
@@ -658,6 +655,42 @@ impl HeldOutput {
             thread::sleep(left.min(GROUP_POLL));
         }
     }
+}
+
+/// Opens `path` with `options`, following no symlink and never waiting (a FIFO put at the path
+/// opens at once), and only when it names a regular file.
+fn open_regular(path: &Path, options: &mut fs::OpenOptions) -> io::Result<File> {
+    let file = options
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the output path names no regular file"));
+    }
+    Ok(file)
+}
+
+/// Whether no process holds a lock on the output file at `path`: an exclusive lock on a new
+/// open of it is granted at once. A run's child keeps the shared lock its service took on its
+/// stdout for as long as any process holds a descriptor of that open, so the lock outlives a
+/// restart of the service. `Ok(false)` when a lock is held; `Err` when the path is gone, is a
+/// symlink or names no regular file, or when the lock cannot be asked for. A gone file is not
+/// free: an unlinked file can still be held. The probe's own lock goes with its descriptor on
+/// return.
+pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
+    let file = open_regular(path, File::options().read(true))
+        .map_err(|e| format!("cannot open the run's output file: {e}"))?;
+    // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
+    // call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        return Ok(false);
+    }
+    Err(format!(
+        "cannot ask for the lock on the run's output file: {e}"
+    ))
 }
 
 /// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.
@@ -2118,5 +2151,72 @@ mod tests {
             "the watch ended and was joined"
         );
         runner.join_owners(PATIENCE).unwrap();
+    }
+
+    #[test]
+    fn the_output_probe_counts_a_symlink_a_fifo_a_gone_file_and_a_held_file_as_not_free() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "a closed regular file is free"
+        );
+
+        let held = File::open(&output).unwrap();
+        // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open.
+        assert_eq!(
+            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+            0
+        );
+        assert_eq!(
+            output_free_at(&output),
+            Ok(false),
+            "a held file is not free"
+        );
+        drop(held);
+        // A child that another test forks holds a copy of the descriptor until its exec closes it.
+        let patience = Instant::now() + Duration::from_secs(10);
+        while output_free_at(&output) != Ok(true) && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "its lock went with its descriptor"
+        );
+
+        let link = dir.path().join("link.log");
+        std::os::unix::fs::symlink(&output, &link).unwrap();
+        assert!(output_free_at(&link).is_err(), "a symlink is not followed");
+
+        let fifo = dir.path().join("fifo.log");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid C string that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // On a thread, so a probe that blocked on the FIFO fails here instead of hanging the test.
+        let (sent, got) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sent.send(output_free_at(&fifo));
+        });
+        let probed = got
+            .recv_timeout(PATIENCE)
+            .expect("the probe blocked on a FIFO");
+        assert!(
+            probed
+                .as_ref()
+                .is_err_and(|e| e.contains("no regular file")),
+            "a FIFO opens at once and is refused: {probed:?}"
+        );
+
+        let gone = dir.path().join("gone.log");
+        assert!(
+            output_free_at(&gone).is_err(),
+            "a gone file is not proven free"
+        );
     }
 }

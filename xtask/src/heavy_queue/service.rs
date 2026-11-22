@@ -335,8 +335,9 @@ pub trait Slots: Send + Sync {
     /// carries another line; an error when the lock cannot be read.
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String>;
     /// The slot whose lock carries a line `owns` accepts, with that exact line, or `None` when no
-    /// lock does. An error when a lock cannot be read, or stands with no holder line, so a lock
-    /// that may be the one sought is never missed; slots that cannot be searched always err.
+    /// lock does and every lock was read. An error when no lock carries the line and some lock
+    /// cannot be read or stands with no holder line, so a lock that may be the one sought is never
+    /// taken as gone; slots that cannot be searched always err.
     fn find_line(
         &self,
         _owns: &dyn Fn(&str) -> bool,
@@ -350,8 +351,8 @@ pub trait Slots: Send + Sync {
     }
 }
 
-/// What the console reads of the process table to free the slot of a run a restart found live.
-/// It reads only and sends no signal.
+/// What the console reads of the process table, and of a run's output file, to free the slot of a
+/// run a restart found live. It reads only and sends no signal.
 pub trait Processes: Send + Sync {
     /// Whether one whole listing of process group `pgid` reads empty; `None` when none could be
     /// read whole.
@@ -359,6 +360,9 @@ pub trait Processes: Send + Sync {
     /// The start time of process `pid` in microseconds since the epoch, as a spawn record takes
     /// it; `Ok(None)` when no process has that pid, the errno of a read that failed otherwise.
     fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32>;
+    /// Whether no process holds a lock on the run output file at `path`, as
+    /// `command_runner::output_free_at` reads it.
+    fn output_free(&self, path: &Path) -> std::result::Result<bool, String>;
 }
 
 /// The process table itself.
@@ -375,6 +379,10 @@ impl Processes for ProcessTable {
             Err(libc::ESRCH) => Ok(None),
             Err(errno) => Err(errno),
         }
+    }
+
+    fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        super::command_runner::output_free_at(path)
     }
 }
 

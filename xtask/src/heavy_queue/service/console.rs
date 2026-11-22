@@ -9,7 +9,8 @@
 //!
 //! `held` lists every ended run whose slot lock is still held: why, its recorded proof, and
 //! whether a reconcile may free it; for a run a restart found live, also its recorded pid and
-//! group, whether the group lists empty now, and which command would free it.
+//! group, whether the group lists empty now, whether a process holds its output file now, and
+//! which command would free it.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
 //! proves nothing about the run. A reconcile frees the lock of a run that ended under this service
 //! only on proof the service recorded when it learned it: the runner was never invoked (the
@@ -23,23 +24,26 @@
 //! lock and recording it is finished by the next one, which finds the line gone. Every attempt
 //! audits its intent, its evidence and its outcome.
 //!
-//! A run a restart found live keeps its slot, since its child may still work. A reconcile frees
-//! it, read at the moment of the command, once the child its record names (pid, process group and
-//! start time) is gone: its group lists empty and no process has that pid with that start time. A
-//! pid with another start time is another process. This is weaker than a runner's proof: a child
-//! that left the group is not seen. A run whose spawn was never recorded, or whose group number
-//! the kernel gave to new processes, is freed only by `reconcile <run id> attest`, on the
-//! operator's word, audited as attested; it still refuses while a process with the recorded pid
-//! and start time lives. A run a restart found admitting started nothing, since only the
-//! spawning write comes before a start, so a reconcile frees it on that proof; when its record
-//! names no lock line, the slot locks are searched for a line in its holder form, and a search
-//! that cannot read every lock refuses. A recorded lock line not in the run's holder form is
+//! A run a restart found live keeps its slot, since its child may still work. A reconcile frees it,
+//! read at the moment of the command, once the child its record names (pid, process group and start
+//! time) is gone: its group lists empty, no process has that pid with that start time, and no
+//! process holds the run's output file. A pid with another start time is another process. The
+//! service took a shared lock on the output file's open before the spawn, and the child's stdout
+//! carries it into every process that inherits it, so the lock outlives a restart: a process that
+//! left the group but keeps that stdout is seen, and the plain form refuses while it lives. A
+//! process that left the group and closed its stdout is not seen. A run whose spawn was never
+//! recorded, or whose group number the kernel gave to new processes, is freed only by `reconcile
+//! <run id> attest`, on the operator's word, audited as attested; it still refuses while a process
+//! with the recorded pid and start time lives. A run a restart found admitting started nothing,
+//! since only the spawning write comes before a start, so a reconcile frees it on that proof; when
+//! its record names no lock line, the slot locks are searched for a line in its holder form, and a
+//! search that cannot read every lock refuses. A recorded lock line not in the run's holder form is
 //! refused. Nothing is ever signalled.
 //!
 //! A run that ended with its slot kept because its group still had members (`group-live`),
-//! because a cancel left it so (`cancelled`), or both (`cancelled; group-live`), with its pid, group and start time recorded, is
-//! freed by a reconcile on the same proof as a run a restart found live: its group lists empty and
-//! no process has that pid with that start time. It has no attested form.
+//! because a cancel left it so (`cancelled`), or both (`cancelled; group-live`), with its pid,
+//! group and start time recorded, is freed by a reconcile on its group's proof: its group lists empty and no process has that pid
+//! with that start time. Its output file is not probed. It has no attested form.
 //!
 //! The scheduler frees the runs these plain proofs cover on its own, on each tick, through the
 //! same check and the same free (`super::leftovers`). `held` says, while it does, whether the
@@ -72,6 +76,10 @@ const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-job <run
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
 /// The most of an unparsable run id the audit keeps, so one long input line cannot bloat it.
 const INPUT_KEPT: usize = 64;
+/// Why a plain reconcile of a run a restart found live refuses when its group is gone but its
+/// output file is still held.
+pub(super) const OUTPUT_HELD: &str = "a process outside the run's group still holds its output \
+                                      file, so some of its work may still run";
 /// What the audit says of a lock freed on the operator's word.
 const ATTESTED: &str =
     "the operator attested that no process of the run remains; this is not evidence";
@@ -399,6 +407,10 @@ impl Shared {
             }
             if meta.interrupted.is_some() && !self.operator_run(&inner, meta) {
                 lines.push(format!("  restart: {}", self.child_reading(meta)));
+                if matches!(meta.interrupted, Some(State::Spawning | State::Running)) {
+                    let output = inner.store.output_path(meta.id);
+                    lines.push(format!("  output: {}", self.output_reading(&output)));
+                }
                 lines.push(format!("  frees it: {}", self.freed_by(&inner, meta)));
             }
         }
@@ -422,6 +434,15 @@ impl Shared {
         format!("recorded pid {pid}, group {pgid}; the group {listing} now")
     }
 
+    /// What the probe of a run's output file at `output` says now.
+    fn output_reading(&self, output: &Path) -> String {
+        match self.processes.output_free(output) {
+            Ok(true) => "no process holds the file now".to_string(),
+            Ok(false) => "a process holds the file now".to_string(),
+            Err(e) => e,
+        }
+    }
+
     /// The console command that would free run `meta`'s lock now, if one would.
     fn freed_by(&self, inner: &Inner, meta: &Meta) -> String {
         let id = meta.id;
@@ -429,7 +450,13 @@ impl Shared {
             format!("reconcile {id}")
         } else if assess(self, inner, meta, true).is_ok() {
             // The plain form refused: the attested one is true only once the operator checked.
+            let output_held = matches!(meta.interrupted, Some(State::Spawning | State::Running))
+                && self.processes.output_free(&inner.store.output_path(id)) != Ok(true);
             match (meta.child_pid, meta.pgid, meta.child_start_time) {
+                (Some(_), Some(_), Some(_)) if output_held => format!(
+                    "reconcile {id} attest, on your word, only after you checked that no process \
+                     holds the run's output file (lsof on its output.log)"
+                ),
                 (Some(_), Some(pgid), Some(_)) => format!(
                     "reconcile {id} attest, on your word, only after you checked group {pgid} \
                      holds none of the run's processes"
@@ -877,6 +904,7 @@ fn assess_restarted(
                 "child_start_time": meta.child_start_time,
                 "group_empty": group_empty,
                 "pid_start_now": start_now,
+                "output_free": shared.processes.output_free(&inner.store.output_path(id)).ok(),
             }),
             attested: true,
         });
@@ -895,7 +923,14 @@ fn assess_restarted(
         start,
         start_now,
     };
-    group_ended(shared, meta, (slot, line), &child, Some(was))
+    let output = inner.store.output_path(id);
+    group_ended(
+        shared,
+        meta,
+        (slot, line),
+        &child,
+        Some((was, output.as_path())),
+    )
 }
 
 /// The start time the process table gives the pid of run `meta`'s recorded child now, or why a
@@ -921,16 +956,18 @@ fn child_start_now(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u
 
 /// The plain proof that run `meta`'s recorded `child` is gone, read now: no process has its pid
 /// with its start time (already read into `child`), and its group lists empty. `lock` is the
-/// run's exact slot and lock line. `was` is the live state a restart found the run in; only such
-/// a run has the attested form, so only its refusals name that form.
+/// run's exact slot and lock line. `restart` is the live state a restart found the run in, with
+/// the run's output file; only such a run has the attested form, so only its refusals name that
+/// form, and only its proof also needs no process to hold that file.
 fn group_ended(
     shared: &Shared,
     meta: &Meta,
     lock: (PathBuf, String),
     child: &Child,
-    was: Option<State>,
+    restart: Option<(State, &Path)>,
 ) -> std::result::Result<Plan, String> {
     let id = meta.id;
+    let was = restart.map(|(was, _)| was);
     let Child {
         pid,
         pgid,
@@ -977,6 +1014,9 @@ fn group_ended(
             });
         }
     }
+    if let Some((_, output)) = restart {
+        output_released(shared, id, output)?;
+    }
     let evidence = match was {
         Some(was) => json!({
             "kind": "restart-group-ended",
@@ -986,6 +1026,7 @@ fn group_ended(
             "child_start_time": start,
             "group_empty": true,
             "pid_start_now": start_now,
+            "output_free": true,
         }),
         None => json!({
             "kind": "held-group-ended",
@@ -1002,6 +1043,22 @@ fn group_ended(
         evidence,
         attested: false,
     })
+}
+
+/// Refuses, with why, unless no process holds `output`, the output file of run `id`, which a
+/// restart found live: a process that left the run's group keeps the lock the child's stdout
+/// carries while it holds that stdout.
+fn output_released(shared: &Shared, id: RunId, output: &Path) -> std::result::Result<(), String> {
+    match shared.processes.output_free(output) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "{OUTPUT_HELD}; wait for it to end, then type reconcile {id} again; if it is none of \
+             the run's, check by hand, then type reconcile {id} attest"
+        )),
+        Err(e) => Err(format!(
+            "{e}, so a process may still hold it; check by hand, then type reconcile {id} attest"
+        )),
+    }
 }
 
 /// The lock of run `meta`, which a restart found admitting, so it started nothing: the lock

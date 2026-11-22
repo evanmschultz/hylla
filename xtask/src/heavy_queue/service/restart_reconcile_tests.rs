@@ -5,10 +5,13 @@
 //! typing changes nothing; a run whose spawn was never recorded is freed only by the attested
 //! form, which refuses while the child lives; a replacement lock on the slot is never removed; a
 //! run found admitting started nothing and is freed by the plain form, its lock found by a search
-//! when its record names none, or recorded free when no lock carries its line; and a recorded
-//! lock line not in the run's holder form is refused.
+//! when its record names none, or recorded free when no lock carries its line; a recorded lock
+//! line not in the run's holder form is refused; and while a process outside the run's group
+//! holds its output file, the plain form refuses and the attested form frees.
 
-use super::admission_tests::Harness;
+use super::admission_tests::{Harness, OutputProbe};
+use super::console::OUTPUT_HELD;
+use super::leftover_tick_tests::OutputHolder;
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
@@ -456,4 +459,51 @@ fn a_recorded_lock_line_not_in_the_runs_holder_form_is_refused() {
     }
     assert!(releases(&h).is_empty());
     assert!(meta(&h, a).lock_released_at.is_none());
+}
+
+#[test]
+fn a_plain_reconcile_refuses_while_a_process_holds_the_output_and_the_attested_form_frees() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    // The child and its group are gone; a process that left the group holds the output file.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let holder = OutputHolder::start(
+        &h.service
+            .as_ref()
+            .unwrap()
+            .shared
+            .lock()
+            .store
+            .output_path(a),
+    );
+
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains(OUTPUT_HELD), "{out}");
+    assert!(out.contains(&format!("reconcile {a} attest")), "{out}");
+    assert!(releases(&h).is_empty());
+    assert!(meta(&h, a).lock_released_at.is_none());
+    let held = console(&h, "held\n");
+    assert!(
+        held.contains("  output: a process holds the file now"),
+        "{held}"
+    );
+    assert!(
+        held.contains(&format!(
+            "frees it: reconcile {a} attest, on your word, only after you checked that no \
+             process holds the run's output file (lsof on its output.log)"
+        )),
+        "{held}"
+    );
+
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(&h), vec![a_line]);
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert_eq!(outcomes(&h, a), vec!["refused", "released"]);
+    assert_eq!(last(&h, "reconcile-outcome", a)["attested"], true);
+    let evidence = last(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert_eq!(evidence["evidence"]["output_free"], false, "{evidence}");
+    drop(holder);
 }
