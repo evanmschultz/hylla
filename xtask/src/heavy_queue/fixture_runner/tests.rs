@@ -1639,14 +1639,102 @@ fn a_logged_run_whose_child_record_failed_is_held_and_never_released() {
         (held, Some(GROUP_LIVE))
     );
     assert_eq!(
-        unlogged_end(Final::Cancelled(Some(0)), Some(CANCELLED), true),
-        (Final::Cancelled(Some(0)), Some(CANCELLED))
+        unlogged_end(Final::Cancelled(Some(0)), Some(NO_EOF), true),
+        (Final::Cancelled(Some(0)), Some(NO_EOF))
     );
     // Control: a run whose records were all persisted keeps its release.
     assert_eq!(
         unlogged_end(Final::Released(0), None, false),
         (Final::Released(0), None)
     );
+}
+
+#[test]
+fn a_winning_cancel_over_a_run_kept_for_a_reason_beyond_its_group_records_the_compound() {
+    // Each run ends with a cancel accepted before its exit; its own evidence keeps the claim.
+    let no_eof = || Fake::new(&[CANCEL, NONE, EXIT, NONE]);
+    let not_reaped = || {
+        let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF]);
+        sys.reap = Err(libc::ECHILD);
+        sys
+    };
+    let unwatched = Watch {
+        watch: Err(libc::EBADF),
+        ..watch(true)
+    };
+    let mismatch = Watch {
+        identity: Identity::Mismatch,
+        ..watch(true)
+    };
+    let cases: [(&str, Fake, Watch); 5] = [
+        (NO_EOF, no_eof(), watch(true)),
+        (NOT_OUR_CHILD, not_reaped(), watch(true)),
+        (
+            NOT_OUR_CHILD,
+            Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+            mismatch,
+        ),
+        (WATCH_UNCERTAIN, Fake::new(&[CANCEL, EXIT, EOF]), unwatched),
+        (
+            SPAWN_UNRECORDED,
+            Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+            watch(false),
+        ),
+    ];
+    for (reason, mut sys, w) in cases {
+        let owned = own(&mut sys, &w, BOUND);
+        assert!(
+            matches!(owned.end, Final::Cancelled(_)),
+            "{reason}: {:?}",
+            owned.end
+        );
+        assert_eq!(owned.held, Some(reason));
+        let (end, held) = unlogged_end(owned.end.clone(), owned.held, true);
+        assert_eq!((&end, held), (&owned.end, Some(reason)), "{reason}");
+        assert_eq!(cancelled_reason(held), format!("{CANCELLED}; {reason}"));
+    }
+
+    // A logged run whose child record was not saved: the cancel keeps `child-unlogged`.
+    let owned = own_logged(
+        &mut Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+        &watch(true),
+        BOUND,
+    );
+    assert_eq!(owned.end, Final::Cancelled(Some(0)));
+    assert_eq!(owned.held, None);
+    let (end, held) = unlogged_end(owned.end, owned.held, true);
+    assert_eq!(end, Final::Cancelled(Some(0)));
+    assert_eq!(held, Some(CHILD_UNLOGGED));
+    assert_eq!(
+        cancelled_reason(held),
+        format!("{CANCELLED}; {CHILD_UNLOGGED}")
+    );
+}
+
+#[test]
+fn a_winning_cancel_over_a_clean_or_group_kept_end_records_what_it_did() {
+    // A clean end with its records saved: plain `cancelled`.
+    let owned = own_logged(
+        &mut Fake::new(&[CANCEL, NONE, EXIT, EOF]),
+        &watch(true),
+        BOUND,
+    );
+    let (end, held) = unlogged_end(owned.end, owned.held, false);
+    assert_eq!(end, Final::Cancelled(Some(0)));
+    assert_eq!(held, None);
+    assert_eq!(cancelled_reason(held), CANCELLED);
+
+    // The group still live: `cancelled; group-live`, whether or not the child record was saved.
+    for unlogged in [false, true] {
+        let mut sys = Fake::new(&[CANCEL, NONE, EXIT, EOF])
+            .groups(vec![Group::Pids(vec![77])])
+            .infos(77, &[Ok(info(SRUN))]);
+        let owned = own_logged(&mut sys, &watch(true), BOUND);
+        let (end, held) = unlogged_end(owned.end, owned.held, unlogged);
+        assert_eq!(end, Final::Cancelled(Some(0)), "unlogged {unlogged}");
+        assert_eq!(held, Some(GROUP_LIVE), "unlogged {unlogged}");
+        assert_eq!(cancelled_reason(held), format!("{CANCELLED}; {GROUP_LIVE}"));
+    }
 }
 
 #[test]

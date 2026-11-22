@@ -950,9 +950,12 @@ fn an_operators_stop_job_kills_a_job_that_ignores_sigterm_once_after_the_grace()
     let evidence = audit_lines(&h, "job-stop-evidence");
     assert_eq!(evidence[0]["sigkill_armed"], true, "{evidence:?}");
     assert_eq!(evidence[0]["sigkill_grace_ms"], 200);
+    // The service's own record of the kill, so a program that merely exits 137 cannot pass.
     let ended = audit_lines(&h, "operator-job-ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["stopped_by"], "operator", "{ended:?}");
     assert_eq!(ended[0]["sigkill_sent"], true);
+    assert_eq!(ended[0]["proof"], KILLED_BY_OPERATOR);
 }
 
 #[test]
@@ -1052,7 +1055,8 @@ fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it(
     assert_eq!(kills[0]["outcome"], "sigkill-sent");
     assert_eq!(kills[0]["by"], format!("operator:{ORCH}"));
     assert_eq!(kills[0]["reason"], KILL_WHY);
-    // The end's audit keeps who sent the SIGTERM the SIGKILL followed.
+    // The end's audit keeps who sent the SIGTERM the SIGKILL followed, and the service's own
+    // record of the kill, so a program that merely exits 137 cannot pass.
     let ended = audit_lines(&h, "operator-job-ended");
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["stopped_by"], "max-secs");

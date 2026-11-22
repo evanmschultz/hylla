@@ -104,15 +104,16 @@
 //! [`Runner::cancel`] only posts to the run's owner, through the run's decision, as the fixture
 //! runner does: a cancel and the run's own completion race on one lock, and the first wins. A
 //! cancel of a run its owner already decided cancelled, at the output bound or the run limit, is
-//! posted too, so the owner still hears it. Only the owner signals. It sends one SIGTERM to the
+//! posted too, so the owner still hears it, and it sets a flag on the run, so an owner that polls
+//! for the exit tells it from its own decision. Only the owner signals. It sends one SIGTERM to the
 //! run's own process group, and only while every check holds: the leader is not yet reaped and no
 //! exit is pending, its pid is above 1 and not ours, its group is its own pid and not ours, and the
 //! process table still names us its parent, with the recorded start time and group. Once the
 //! leader is reaped, nothing is signalled, so a cancel that comes after the leader's exit still
 //! ends the run cancelled, its slot held, and sends nothing. A cancel, the output bound and the run
 //! limit are the only causes of a SIGTERM, and a run gets one SIGTERM at most. A run whose spawn
-//! could not be recorded is not signalled: it runs to its own end and ends held
-//! (`spawn-unrecorded`).
+//! could not be recorded is not signalled, by a cancel or anything else: it runs to its own end and
+//! ends held (`spawn-unrecorded`).
 //!
 //! # The run limit and the one SIGKILL
 //!
@@ -185,7 +186,7 @@ use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -554,6 +555,7 @@ impl CommandRunner {
             StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot make a kqueue: {e}"))
         })?);
         let decision = Arc::new(Decision::default());
+        let stop_run = Arc::new(AtomicBool::new(false));
         let mut sys = RealSys::new(Arc::clone(&kq), Arc::clone(&decision));
         // Before the spawn, so a kernel that would reap the child for us refuses with nothing
         // started.
@@ -637,6 +639,7 @@ impl CommandRunner {
                 Live {
                     kq: Arc::clone(&kq),
                     decision,
+                    stop_run: Arc::clone(&stop_run),
                 },
             );
         // A failed record still returns ok: the owner then ends the run held, so no early end
@@ -666,6 +669,7 @@ impl CommandRunner {
                 kill: kill_group_now,
             },
             live: Arc::clone(&self.live),
+            stop_run,
             detached: Arc::clone(&self.detached),
             unproven: Arc::clone(&self.unproven),
             signals: Arc::clone(&self.signals),
@@ -710,8 +714,8 @@ impl Runner for CommandRunner {
     }
 
     /// Ok only when the cancel won the run's decision, or found the run already decided
-    /// cancelled, so the run then ends cancelled; an error when the run is not live here, its
-    /// completion already won, or the post failed.
+    /// cancelled and posted to its owner, so the run then ends cancelled; an error when the run
+    /// is not live here, its completion already won, or a post failed. See [`accept_cancel`].
     fn cancel(&self, id: RunId) -> Result<(), String> {
         let live = self
             .live
@@ -720,22 +724,34 @@ impl Runner for CommandRunner {
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("run {id} is not live here"))?;
-        let posted = Cell::new(false);
-        live.decision
-            .cancel(|| {
-                posted.set(true);
-                live.kq.cancel()
-            })
-            .map_err(|e| format!("run {id}: {e}"))?;
-        // A run its owner already decided cancelled, at the output bound or the run limit, gets
-        // this cancel posted too, so its owner still arms the cancel's SIGKILL.
-        if !posted.get() {
-            live.kq
-                .cancel()
-                .map_err(|e| format!("run {id}: cannot post the cancel: {e}"))?;
-        }
-        Ok(())
+        accept_cancel(&live.decision, &live.stop_run, || live.kq.cancel())
+            .map_err(|e| format!("run {id}: {e}"))
     }
+}
+
+/// Puts an operator's cancel to the run's `decision` and, once it is accepted, sets `stop_run`.
+/// A run its owner already decided cancelled, at the output bound or the run limit, gets the
+/// cancel posted too, so an owner on the kqueue still arms the cancel's SIGKILL. An owner that
+/// polls cannot read the post, so the flag tells it this cancel from its own decision; the flag is
+/// set before that second post, so a failed post still leaves a polling owner its SIGKILL. That
+/// failure is an error that says the cancel was accepted.
+fn accept_cancel(
+    decision: &Decision,
+    stop_run: &AtomicBool,
+    post: impl Fn() -> io::Result<()>,
+) -> Result<(), String> {
+    let posted = Cell::new(false);
+    decision.cancel(|| {
+        posted.set(true);
+        post()
+    })?;
+    stop_run.store(true, Ordering::SeqCst);
+    if !posted.get() {
+        post().map_err(|e| {
+            format!("the cancel is accepted, but its post to the run's owner failed: {e}")
+        })?;
+    }
+    Ok(())
 }
 
 /// A child started as this runner starts a run, for a caller that owns the child itself: the
@@ -1154,11 +1170,13 @@ fn spawn_held_watch(
         })
 }
 
-/// A live run as a cancel reaches it: its owner's kqueue and its decision.
+/// A live run as a cancel reaches it: its owner's kqueue, its decision, and the flag an accepted
+/// cancel sets.
 #[derive(Clone)]
 struct Live {
     kq: Arc<Kqueue>,
     decision: Arc<Decision>,
+    stop_run: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Default)]
@@ -1170,6 +1188,9 @@ struct Seen {
     kill_at: Option<(Instant, KillCause)>,
     /// The owner tried the run's SIGKILL, sent or not, so it never tries again.
     kill_tried: bool,
+    /// Set once an operator's `stop-run` was accepted ([`Runner::cancel`]), so an owner that
+    /// polls tells it from a decision the output bound or the run limit made itself.
+    stop_run: Arc<AtomicBool>,
 }
 
 /// What an owner came to.
@@ -1214,6 +1235,8 @@ struct OwnerTask {
     output: HeldOutput,
     limits: Limits,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
+    /// The run's [`Live::stop_run`].
+    stop_run: Arc<AtomicBool>,
     detached: Arc<AtomicUsize>,
     unproven: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
@@ -1229,6 +1252,7 @@ impl OwnerTask {
         let max = self.limits.output.max;
         let limit = self.limits.run.unwrap_or_default();
         let mut heard = |note: Note| match note {
+            Note::Reaped(code) => noted.set(code),
             Note::OutputPassed(size, signal) => {
                 report.output_passed(size, max, signal == Signal::Sent, signal.errno());
             }
@@ -1244,7 +1268,7 @@ impl OwnerTask {
                 &self.output_end,
                 &self.output,
                 self.limits,
-                &noted,
+                &self.stop_run,
                 &mut heard,
             )
         }));
@@ -1303,9 +1327,10 @@ impl OwnerTask {
     }
 }
 
-/// What an owner hears besides the end, each at most once per run: the output bound's act with
-/// its size, the run limit's act, and the try at the run's SIGKILL.
+/// What an owner hears besides the end, each at most once per run: the reap's exit code, the
+/// output bound's act with its size, the run limit's act, and the try at the run's SIGKILL.
 enum Note {
+    Reaped(Option<i32>),
     OutputPassed(u64, Signal),
     RunLimit {
         signal: Signal,
@@ -1352,18 +1377,22 @@ impl Due {
 /// output bound or the run limit, and with one SIGKILL at most after the grace, for an accepted
 /// cancel or the run limit; reaps, waits for the group to empty and for no process to hold the
 /// output, and says how the run ends.
-/// `noted` gets the exit code as soon as the reap gives it, so an owner that panics after still
-/// reports it. `note` hears the bound's act, the limit's act and the SIGKILL's try.
+/// `stop_run` is the run's [`Live::stop_run`]. `note` hears the exit code as soon as the reap
+/// gives it, so an owner that panics after still reports it, and the bound's act, the limit's act
+/// and the SIGKILL's try.
 fn own(
     sys: &mut dyn Sys,
     w: &Watch,
     output_end: &mpsc::Receiver<io::Result<()>>,
     output: &HeldOutput,
     limits: Limits,
-    noted: &Cell<Option<i32>>,
+    stop_run: &Arc<AtomicBool>,
     note: &mut dyn FnMut(Note),
 ) -> Ended {
-    let mut seen = Seen::default();
+    let mut seen = Seen {
+        stop_run: Arc::clone(stop_run),
+        ..Seen::default()
+    };
     let mut uncertain = false;
     match w.watch {
         Ok(()) => {}
@@ -1396,7 +1425,7 @@ fn own(
     };
     // From here on nothing is signalled: once reaped, the pid may be reused.
     let code = waited.ok().and_then(exit_code);
-    noted.set(code);
+    note(Note::Reaped(code));
     let pgid = match w.identity {
         Identity::Proven(info) if waited.is_ok() => Some(info.pgid),
         Identity::Proven(_) | Identity::Mismatch | Identity::Unreadable => None,
@@ -1427,8 +1456,10 @@ fn own(
 
 /// Waits for the exit when the kqueue cannot tell it: a reap that does not wait, every
 /// [`GROUP_POLL`], the one SIGTERM for a cancel the decision accepted, and the timed acts of
-/// `due` on their schedule. A decision the bound or the limit made itself is not a cancel's.
-/// Only this poll reaps, so the pid stays the run's while a signal's checks run. The reap's
+/// `due` on their schedule. A decision the bound or the limit made itself is not a cancel's; an
+/// operator's `stop-run` accepted after it is ([`Seen::stop_run`]), and gets its SIGKILL armed.
+/// Only this poll reaps, so the pid stays the run's while a signal's checks run, and once it has
+/// reaped, or its reap failed, the run counts as exited, so nothing after it signals. The reap's
 /// result.
 fn poll_exit(
     sys: &mut dyn Sys,
@@ -1441,12 +1472,15 @@ fn poll_exit(
 ) -> Result<Wait, i32> {
     let mut cancel_tried = false;
     loop {
-        match sys.try_reap(w.pid) {
-            Ok(Some(wait)) => return Ok(wait),
-            Ok(None) => {}
-            Err(e) => return Err(e),
+        if let Some(reaped) = sys.try_reap(w.pid).transpose() {
+            seen.exit = true;
+            return reaped;
         }
-        if !cancel_tried && !due.bounded && !due.limited && sys.decision().cancelled() {
+        let operator = seen.stop_run.load(Ordering::SeqCst);
+        if !cancel_tried
+            && (operator || (!due.bounded && !due.limited))
+            && sys.decision().cancelled()
+        {
             cancel_tried = true;
             signal_for_cancel(sys, w, seen, limits.grace);
         }
@@ -1773,8 +1807,9 @@ impl Signal {
     }
 }
 
-/// The proof a signal to the run's group stands on, read now: the leader is unreaped and no exit
-/// is pending, so its pid, and with it the group id, cannot have been reused; its pid is above 1
+/// The proof a signal to the run's group stands on, read now: the start recorded the run, as a
+/// spawn whose record failed is never signalled; the leader is unreaped and no exit is pending,
+/// so its pid, and with it the group id, cannot have been reused; its pid is above 1
 /// and not ours; its group is its own pid and not ours; and the process table still names us its
 /// parent, with the recorded start time and group. Only the run's owner, which alone reaps the
 /// child and has not yet, calls it. `Err` says why nothing may be sent.
@@ -1785,6 +1820,9 @@ fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillPro
     let Identity::Proven(recorded) = w.identity else {
         return Err(Signal::Refused);
     };
+    if !w.recorded {
+        return Err(Signal::Refused);
+    }
     loop {
         match sys.next_event(Some(Duration::ZERO)) {
             Ok(Some(Event::Exit)) => {
@@ -3017,13 +3055,13 @@ mod tests {
             kill: counted_kills::send,
         };
         let mut heard = Vec::new();
-        let noted = Cell::new(None);
         let mut hear = |note: Note| {
             if let Note::OutputPassed(size, signal) = note {
                 heard.push((size, signal == Signal::Sent));
             }
         };
-        let ended = own(sys, w, output_end, output, limits, &noted, &mut hear);
+        let stop_run = Arc::default();
+        let ended = own(sys, w, output_end, output, limits, &stop_run, &mut hear);
         (ended, heard)
     }
 
@@ -3416,6 +3454,204 @@ mod tests {
         assert!(seen.kill_at.is_none(), "no SIGKILL was armed: {seen:?}");
         assert!(!seen.kill_tried);
         assert_eq!(seen.signals, 1);
+    }
+
+    /// What an owner's `note` heard of its SIGKILL: each try, with its cause.
+    type HeardKills = Vec<(KillCause, Result<KillProof, Signal>)>;
+
+    /// The SIGKILL a refusing kernel would give: `killpg` fails, and nothing is sent.
+    fn refused_send(_pgid: i32) -> Result<(), i32> {
+        Err(libc::EPERM)
+    }
+
+    /// Polls a proven stand-in run that lives for `running` reaps after the output bound's
+    /// SIGTERM decided it cancelled, with the kqueue failed, and `stop_run` set when an operator's
+    /// stop-run was accepted after that. The SIGKILL waits `grace`. What the poll left in `seen`
+    /// and what `note` heard of the SIGKILL.
+    fn poll_after_the_bound(stop_run: bool, grace: Duration, running: usize) -> (Seen, HeardKills) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 100);
+        let mut sys = Kernel::new(&[]);
+        sys.running = running;
+        sys.table = Ok(INFO);
+        assert!(sys.decision.cancel_if_open(), "the bound decided the run");
+        let mut seen = Seen {
+            signals: 1,
+            stop_run: Arc::new(AtomicBool::new(stop_run)),
+            ..Seen::default()
+        };
+        let limits = Limits { grace, ..KILL_ONLY };
+        let mut due = Due {
+            bounded: true,
+            ..kill_due_only()
+        };
+        let mut heard = Vec::new();
+        let mut hear = |note: Note| {
+            if let Note::Kill(cause, tried) = note {
+                heard.push((cause, tried));
+            }
+        };
+        let waited = poll_exit(
+            &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+        );
+        assert_eq!(waited, Ok(Wait::Exited(0)));
+        assert_eq!(seen.signals, 1, "no second SIGTERM");
+        assert!(seen.exit, "the reap counts as the exit");
+        (seen, heard)
+    }
+
+    #[test]
+    fn a_poll_arms_and_sends_the_sigkill_of_an_operators_stop_after_the_bounds_sigterm_once() {
+        // The run lives for two polls: the SIGKILL is due at the first, and never sent twice.
+        let (seen, heard) = poll_after_the_bound(true, Duration::ZERO, 2);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        let (cause, tried) = &heard[0];
+        assert_eq!(*cause, KillCause::StopRun, "the operator's SIGKILL");
+        let proof = tried.as_ref().expect("the SIGKILL was sent");
+        assert_eq!((proof.pid, proof.pgid, proof.ppid), (NO_PID, NO_PID, 100));
+        assert_eq!(
+            counted_kills::sent(),
+            [NO_PID],
+            "one SIGKILL, to the run's group"
+        );
+        assert_eq!(seen.kills, 1);
+        assert!(seen.kill_tried && seen.kill_at.is_none(), "{seen:?}");
+    }
+
+    #[test]
+    fn an_operators_stop_whose_post_fails_after_the_bound_still_gets_its_sigkill_on_the_poll() {
+        let failing = || Err(io::Error::from_raw_os_error(libc::EBADF));
+        // An open run: the post is the cancel itself, so its failure refuses the cancel.
+        let open = Decision::default();
+        let flag = AtomicBool::new(false);
+        let refused = accept_cancel(&open, &flag, failing).unwrap_err();
+        assert!(refused.contains("cannot post the cancel"), "{refused}");
+        assert!(!open.cancelled() && !flag.load(Ordering::SeqCst));
+        // A run the bound already decided: the cancel is accepted before the post fails.
+        let bounded = Decision::default();
+        assert!(bounded.cancel_if_open());
+        let posts = Cell::new(0);
+        let counted = || {
+            posts.set(posts.get() + 1);
+            failing()
+        };
+        let accepted = accept_cancel(&bounded, &flag, counted).unwrap_err();
+        assert!(accepted.contains("the cancel is accepted"), "{accepted}");
+        assert_eq!(posts.get(), 1, "one post, after the bound's decision");
+        assert!(flag.load(Ordering::SeqCst), "set though the post failed");
+        let (seen, heard) = poll_after_the_bound(flag.load(Ordering::SeqCst), Duration::ZERO, 2);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].0, KillCause::StopRun);
+        assert!(heard[0].1.is_ok(), "{heard:?}");
+        assert_eq!(seen.kills, 1);
+    }
+
+    #[test]
+    fn a_poll_arms_an_operators_sigkill_after_the_bounds_sigterm_only_for_after_its_grace() {
+        let asked = Instant::now();
+        let (seen, heard) = poll_after_the_bound(true, RUN_KILL_GRACE, 1);
+        let (at, cause) = seen.kill_at.expect("the SIGKILL is armed");
+        assert_eq!(cause, KillCause::StopRun);
+        assert!(at >= asked + RUN_KILL_GRACE, "it is due after its grace");
+        assert!(heard.is_empty(), "nothing is tried before then: {heard:?}");
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_poll_with_no_operators_stop_after_the_bounds_sigterm_never_sends_a_sigkill() {
+        let (seen, heard) = poll_after_the_bound(false, Duration::ZERO, 2);
+        assert!(heard.is_empty(), "{heard:?}");
+        assert!(seen.kill_at.is_none() && !seen.kill_tried, "{seen:?}");
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_leader_the_poll_reaped_gets_no_sigkill_when_its_grace_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        // The wait returns at the first poll; the table still proves the leader, as it would for
+        // a pid reused at once, and the armed SIGKILL is due.
+        let mut sys = Kernel::new(&[]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            kill_at: Some((Instant::now(), KillCause::StopRun)),
+            ..Seen::default()
+        };
+        let mut due = kill_due_only();
+        let mut notes = 0;
+        let mut hear = |_: Note| notes += 1;
+        let waited = poll_exit(
+            &mut sys, &PROVEN, &mut seen, &output, KILL_ONLY, &mut due, &mut hear,
+        );
+        assert_eq!(waited, Ok(Wait::Exited(0)));
+        assert_eq!(notes, 0, "nothing is heard after the reap");
+        assert!(seen.exit, "the reap counts as the exit");
+        // The grace ends after the reap: a look and a try send nothing.
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(heard.is_empty(), "{heard:?}");
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_spawn_whose_record_failed_gets_no_sigterm_or_sigkill_from_a_cancel() {
+        let unrecorded = Watch {
+            recorded: false,
+            ..PROVEN
+        };
+        // The control: the same run recorded passes every check and reaches killpg, which fails
+        // for a group no process has.
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen::default();
+        assert!(matches!(
+            signal_group(&mut sys, &PROVEN, &mut seen),
+            Signal::KillFailed(_)
+        ));
+        // Unrecorded, the cancel's SIGTERM is refused before killpg, and nothing is armed.
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        assert!(sys.decision.cancel(|| Ok(())).is_ok());
+        let mut seen = Seen::default();
+        assert_eq!(
+            signal_group(&mut sys, &unrecorded, &mut seen),
+            Signal::Refused
+        );
+        signal_for_cancel(&mut sys, &unrecorded, &mut seen, Duration::ZERO);
+        assert_eq!(seen.signals, 0);
+        assert!(seen.kill_at.is_none(), "{seen:?}");
+        // Nor does a SIGKILL go, even with a SIGTERM counted.
+        let mut seen = Seen {
+            signals: 1,
+            ..Seen::default()
+        };
+        assert_eq!(
+            kill_group(&mut sys, &unrecorded, &mut seen, counted_kills::send),
+            Err(Signal::Refused)
+        );
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn a_sigkill_the_send_refuses_is_not_counted_as_sent() {
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            ..Seen::default()
+        };
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, refused_send),
+            Err(Signal::KillFailed(libc::EPERM))
+        );
+        assert_eq!(seen.kills, 0, "the end says killed only for a SIGKILL sent");
     }
 
     #[test]
