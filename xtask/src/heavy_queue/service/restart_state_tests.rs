@@ -34,7 +34,10 @@
 //!   the tick frees it. A run whose output passed the bound refuses its holder's runs at once, and
 //!   the refusal lifts with its claim.
 //! - A run that ended with its slot kept for its group (`group-live`, `cancelled`, a stop at the
-//!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A release
+//!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A run that
+//!   ended with its slot kept because its output stayed open (`no-eof`, alone or after
+//!   `cancelled; `) is freed by the tick once its child is gone, its group lists empty and no
+//!   process holds its output file, on the proof a restart-left run's output gets. A release
 //!   that failed is freed by a plain reconcile. Every other kept reason the runners and the
 //!   service write has no recorded proof: a plain reconcile refuses and names
 //!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
@@ -105,7 +108,7 @@ use std::any::Any;
 use std::sync::atomic::AtomicU64;
 
 use super::admission_tests::{Harness, OutputProbe};
-use super::console::{OUTPUT_HELD, group_kept};
+use super::console::{OUTPUT_HELD, group_kept, output_kept};
 use super::leftover_tick_tests::{
     OutputHolder, PGID, PID, START, child_lives, grow_output, lost_run, tick,
 };
@@ -446,16 +449,18 @@ impl KeptFor {
         }
     }
 
-    /// Whether the tick frees the kept slot once the run's group empties.
+    /// Whether the tick frees the kept slot once the run's group empties: for a run kept for
+    /// `no-eof`, once no process holds its output file too.
     const fn tick_frees(self) -> bool {
         match self {
             Self::GroupLive
             | Self::Cancelled
             | Self::CancelledGroupLive
             | Self::OutputStopped
-            | Self::RunLimited => true,
-            Self::NoEof
-            | Self::NotExited
+            | Self::RunLimited
+            | Self::NoEof
+            | Self::CancelledNoEof => true,
+            Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
             | Self::WatchUncertain
@@ -464,7 +469,6 @@ impl KeptFor {
             | Self::StartFailed
             | Self::Dropped
             | Self::ReleaseFailed
-            | Self::CancelledNoEof
             | Self::CancelledNotExited
             | Self::CancelledNotOurChild
             | Self::CancelledWatchUncertain
@@ -478,8 +482,7 @@ impl KeptFor {
     /// Whether only the attested form frees the kept slot: no recorded proof covers it.
     const fn attest_frees(self) -> bool {
         match self {
-            Self::NoEof
-            | Self::NotExited
+            Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
             | Self::WatchUncertain
@@ -487,7 +490,6 @@ impl KeptFor {
             | Self::OwnerFailed
             | Self::StartFailed
             | Self::Dropped
-            | Self::CancelledNoEof
             | Self::CancelledNotExited
             | Self::CancelledNotOurChild
             | Self::CancelledWatchUncertain
@@ -500,6 +502,8 @@ impl KeptFor {
             | Self::CancelledGroupLive
             | Self::OutputStopped
             | Self::RunLimited
+            | Self::NoEof
+            | Self::CancelledNoEof
             | Self::ReleaseFailed => false,
         }
     }
@@ -1142,7 +1146,8 @@ fn ended_kept(why: KeptFor) {
     let a = end_kept(&h, why);
     let recorded = meta(&h, a);
     assert_eq!(recorded.held, Some(why.held()), "{recorded:?}");
-    assert_eq!(group_kept(recorded.held.as_deref()), why.tick_frees());
+    let held = recorded.held.as_deref();
+    assert_eq!(group_kept(held) || output_kept(held), why.tick_frees());
     restart_ticking(&mut h);
     let started = start_line(&h, a);
     assert!(

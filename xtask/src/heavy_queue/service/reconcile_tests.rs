@@ -14,6 +14,11 @@
 //! recorded child or group still runs, and while a lock folder with no holder file stands, naming
 //! that folder; once a person removed it, the same command frees the record.
 //!
+//! A run kept for `no-eof` is refused by the plain form while its child lives, while its group
+//! lists a member, or while a process outside its group holds its output file, and freed by the
+//! plain form on its output's proof once that process ends; with no identity file beside its
+//! output, the plain form refuses and the attested form frees it.
+//!
 //! A run kept for its group whose group number a new process took is refused by the plain form,
 //! which names the attested form, and is freed by the attested form on the operator's word. While
 //! its leader lives, or its leader is gone but its group lists members, the attested form refuses;
@@ -26,10 +31,13 @@
 
 use std::io::Cursor;
 
-use super::admission_tests::{Harness, heard_of, held_ids};
+use super::admission_tests::{Harness, OutputProbe, heard_of, held_ids};
+use super::console::OUTPUT_HELD;
+use super::leftover_tick_tests::{OutputHolder, child_lives};
 use super::lock_slots_tests::{refuse_remove_dir, start_with, write_half_then_fail};
 use super::operator_job_tests::{exits_3, harness, job_run_left_in};
 use super::*;
+use crate::heavy_queue::command_runner::OUTPUT_ID_MISSING;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::lock_slots::GateClock;
 use crate::heavy_queue::operator_job::{DEFAULT_HELD_LIMIT_SECS, Group, Held, request_hash};
@@ -566,7 +574,7 @@ fn plain_names_attest(h: &Harness, id: RunId) {
 #[test]
 fn an_ended_run_kept_with_no_proof_is_freed_on_the_operators_word_once_its_child_is_gone() {
     let h = Harness::start(&["ada", "bo"]);
-    let (a, a_line) = ended_held(&h, fixture::NO_EOF);
+    let (a, a_line) = ended_held(&h, fixture::WATCH_UNCERTAIN);
     let b = h.submit("bo", "k1");
     assert_eq!(h.runner.starts(), vec![a], "both slots are claimed");
 
@@ -602,11 +610,109 @@ fn an_ended_run_kept_with_no_proof_is_freed_on_the_operators_word_once_its_child
     assert_eq!(outcome["attested"], true, "{outcome}");
     let evidence = &last_of(&h, "reconcile-evidence", a)["evidence"];
     assert_eq!(evidence["kind"], "attested", "{evidence}");
-    assert_eq!(evidence["overrode"], fixture::NO_EOF, "{evidence}");
+    assert_eq!(evidence["overrode"], fixture::WATCH_UNCERTAIN, "{evidence}");
     assert_eq!(evidence["child_pid"], PID, "{evidence}");
     assert_eq!(evidence["group_empty"], true, "{evidence}");
     assert!(evidence["pid_start_now"].is_null(), "{evidence}");
     h.runner.finish(b);
+}
+
+#[test]
+fn a_plain_reconcile_of_a_run_held_as_no_eof_refuses_while_its_output_is_held_and_frees_after() {
+    let h = Harness::start(&["ada", "bo"]);
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let (a, a_line) = ended_held(&h, fixture::NO_EOF);
+    // The child still lives.
+    child_lives(&h);
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains("still lives"), "{out}");
+    // The child is gone, but its group still lists a member.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.starts.clear();
+        procs.groups.insert(PGID, vec![PID + 1]);
+    }
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("process group {PGID} still lists members")),
+        "{out}"
+    );
+    h.processes.state.lock().unwrap().groups.clear();
+    // The child is gone and its group lists empty; a process that left the group holds the output.
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    let holder = OutputHolder::start(&output);
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains(OUTPUT_HELD), "{out}");
+    assert!(
+        out.contains(&format!("then type reconcile {a} attest")),
+        "{out}"
+    );
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    drop(holder);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![a_line]);
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert_eq!(
+        outcomes(&h, a),
+        vec!["refused", "refused", "refused", "released"]
+    );
+    let outcome = last_of(&h, "reconcile-outcome", a);
+    assert_eq!(outcome["attested"], false, "{outcome}");
+    let evidence = &last_of(&h, "reconcile-evidence", a)["evidence"];
+    assert_eq!(evidence["kind"], "held-output-free", "{evidence}");
+    assert_eq!(evidence["held"], fixture::NO_EOF, "{evidence}");
+    assert_eq!(evidence["child_pid"], PID, "{evidence}");
+    assert!(evidence["pid_start_now"].is_null(), "{evidence}");
+    assert_eq!(evidence["group_empty"], true, "{evidence}");
+    assert_eq!(evidence["output_free"], true, "{evidence}");
+}
+
+#[test]
+fn a_run_held_as_no_eof_with_no_identity_file_is_refused_by_the_plain_form_and_attest_frees() {
+    let h = Harness::start(&["ada", "bo"]);
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let (a, a_line) = ended_held(&h, fixture::NO_EOF);
+    // The child and its group are gone; no identity file stands beside the output.
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    fs::write(&output, "").unwrap();
+    let _ = fs::remove_file(crate::heavy_queue::store::output_id_path(&output));
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains(OUTPUT_ID_MISSING), "{out}");
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![a_line]);
+    assert_eq!(outcomes(&h, a), vec!["refused", "released"]);
+    let evidence = &last_of(&h, "reconcile-evidence", a)["evidence"];
+    assert_eq!(evidence["kind"], "attested", "{evidence}");
+    assert_eq!(evidence["overrode"], fixture::NO_EOF, "{evidence}");
 }
 
 #[test]
@@ -929,7 +1035,7 @@ fn a_plain_refusal_says_the_attested_form_refuses_too_when_the_line_is_not_the_r
     // The fake's short line is not in a holder form.
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    h.runner.finish_held(a, fixture::NO_EOF);
+    h.runner.finish_held(a, fixture::WATCH_UNCERTAIN);
     assert!(matches!(h.wait("ada", a), Reply::End { .. }));
 
     let out = reconcile(&h, a);

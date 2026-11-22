@@ -13,16 +13,18 @@
 //! waiting run beside a lost one queues too, and the hold names both; a waiting run whose group
 //! number went to a new process counts lost at the next read, so the queued run ends with the
 //! fixed text; restart-left runs whose children and groups are gone while a process outside each
-//! group holds its output count lost and deny; and restart-left runs with no spawn recorded in
+//! group holds its output count lost and deny, as do runs kept for no-eof in the same state, until
+//! those processes end and the tick frees them; and restart-left runs with no spawn recorded in
 //! every slot still deny.
 //!
 //! The waiting limit, with time passed as unix seconds to the `_at` reads and as ends planted in
 //! the records: restart-left runs waiting in every slot are waiting a second before the limit,
 //! so a submit queues, and at the limit the queued run ends with the fixed text, the next submit
 //! is denied and one episode line names each run as past the limit; once the tick frees a slot
-//! the next submit is admitted. Runs that ended with their slots kept for their groups wait
-//! within the limit and are lost past it. A minute short of the limit on the service's own clock,
-//! the queued head stays queued and a submit queues. A run past the limit beside one within it
+//! the next submit is admitted. Runs that ended with their slots kept for their groups, or kept
+//! for no-eof while a process is left in their groups, wait within the limit and are lost past
+//! it. A minute short of the limit on the service's own clock, the queued head stays queued and a
+//! submit queues. A run past the limit beside one within it
 //! queues a submit, and the hold names it as counted lost until the scheduler frees it, apart from
 //! the runs only an operator's act frees. A second restart keeps the end the first one wrote, so
 //! the limit's clock does not move. An end planted in the future is lost one limit after the
@@ -350,7 +352,7 @@ fn runs_a_restart_left_building_in_every_slot_queue_a_submit_until_the_tick_free
         &h,
         "cy",
         &[
-            "waiting for 2 restart-left or group-kept runs to end",
+            "waiting for 2 restart-left or kept runs to end",
             SLOTS_COME_BACK,
         ],
     );
@@ -391,7 +393,7 @@ fn a_restart_left_run_still_building_beside_a_lost_one_queues_and_the_hold_names
         &h,
         "cy",
         &[
-            "waiting for 1 restart-left or group-kept run to end",
+            "waiting for 1 restart-left or kept run to end",
             SLOTS_COME_BACK,
             "1 more is held by a run only an operator's act frees",
         ],
@@ -420,11 +422,7 @@ fn a_waiting_run_whose_group_number_went_to_a_new_process_counts_lost_and_ends_t
     let mut h = counted_ticking();
     let (a, b) = one_waiting_one_lost(&mut h);
     let c = h.submit("cy", "k1");
-    hold_naming(
-        &h,
-        "cy",
-        &["waiting for 1 restart-left or group-kept run to end"],
-    );
+    hold_naming(&h, "cy", &["waiting for 1 restart-left or kept run to end"]);
 
     // Ada's child is gone and its pid now leads a new process's group, which lists members.
     h.processes
@@ -475,7 +473,7 @@ fn restart_left_runs_whose_output_an_outside_process_holds_in_every_slot_deny() 
     hold_naming(
         &h,
         "cy",
-        &["waiting for 2 restart-left or group-kept runs to end"],
+        &["waiting for 2 restart-left or kept runs to end"],
     );
     assert!(episodes(&h).is_empty(), "both still build");
 
@@ -580,7 +578,7 @@ fn waiting_claims_in_every_slot_count_lost_at_the_waiting_limit_until_the_tick_f
         &h,
         "cy",
         &[
-            "waiting for 2 restart-left or group-kept runs to end",
+            "waiting for 2 restart-left or kept runs to end",
             bounded.as_str(),
         ],
     );
@@ -599,7 +597,7 @@ fn waiting_claims_in_every_slot_count_lost_at_the_waiting_limit_until_the_tick_f
         State::Queued,
         "a submit short of the limit queues, not denied"
     );
-    head_hold_with(&h, "waiting for 2 restart-left or group-kept runs to end");
+    head_hold_with(&h, "waiting for 2 restart-left or kept runs to end");
     assert_eq!(
         meta(&h, c).state,
         State::Queued,
@@ -701,7 +699,7 @@ fn runs_kept_for_their_groups_wait_within_the_waiting_limit_and_are_lost_past_it
     hold_naming(
         &h,
         "cy",
-        &["waiting for 2 restart-left or group-kept runs to end"],
+        &["waiting for 2 restart-left or kept runs to end"],
     );
     assert!(episodes(&h).is_empty());
 
@@ -722,6 +720,126 @@ fn runs_kept_for_their_groups_wait_within_the_waiting_limit_and_are_lost_past_it
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert_eq!(lost[0]["runs"], past_limit(a, b));
     assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+}
+
+#[test]
+fn runs_kept_for_no_eof_wait_within_the_waiting_limit_and_are_lost_past_it() {
+    let h = ticking_with_limit(Some(LIMIT));
+    // Each run's child is gone, and a process is left in its group, so its proof can still come in.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish_held(id, NO_EOF);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+        let recorded = meta(&h, id);
+        assert_eq!(recorded.held.as_deref(), Some(NO_EOF), "{recorded:?}");
+        assert!(
+            recorded.interrupted.is_none(),
+            "not restart-left: {recorded:?}"
+        );
+    }
+    let first = meta(&h, a)
+        .ended_at
+        .unwrap()
+        .min(meta(&h, b).ended_at.unwrap());
+
+    let wait = wait_at(&h, first + LIMIT - 1).expect("both wait within the limit");
+    assert_eq!(wait.waiting, vec![a, b]);
+    assert!(wait.lost.is_empty(), "{wait:?}");
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued, "queued, not denied");
+    hold_naming(
+        &h,
+        "cy",
+        &["waiting for 2 restart-left or kept runs to end"],
+    );
+    assert!(episodes(&h).is_empty());
+
+    let since = unix_now() - LIMIT;
+    end_at(&h, a, since);
+    end_at(&h, b, since);
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(ALL_SLOTS_LOST));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    assert_eq!(denied(&h, "cy", "k2"), ALL_SLOTS_LOST);
+    let at_limit = lost_at(&h, since + LIMIT).expect("both are lost at the limit");
+    assert_eq!(at_limit.past_limit, vec![a, b]);
+    let lost = episodes(&h);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0]["runs"], past_limit(a, b));
+    assert!(
+        meta(&h, a).lock_released_at.is_none(),
+        "the limit frees nothing"
+    );
+    assert!(
+        meta(&h, b).lock_released_at.is_none(),
+        "the limit frees nothing"
+    );
+    assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+}
+
+#[test]
+fn runs_kept_for_no_eof_whose_output_an_outside_process_holds_in_every_slot_deny_until_it_ends() {
+    let h = counted_ticking();
+    // A process is left in each run's group until the holders stand, so no tick frees a run first.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish_held(id, NO_EOF);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+
+    // Both groups end; a process outside each group holds its output.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = |id| {
+        h.service
+            .as_ref()
+            .unwrap()
+            .shared
+            .lock()
+            .store
+            .output_path(id)
+    };
+    let holders = [
+        OutputHolder::start(&output(a)),
+        OutputHolder::start(&output(b)),
+    ];
+    children_gone(&h);
+
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    assert_eq!(h.list_as("cy").hold.as_deref(), Some(ALL_SLOTS_LOST));
+    let lost = episodes(&h);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0]["ids"], ids(&[a, b]));
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(meta(&h, b).lock_released_at.is_none());
+    assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+
+    // The holders end: the tick frees both slots, and the denial lifts.
+    drop(holders);
+    until("the tick frees the slots", || {
+        meta(&h, a).lock_released_at.is_some() && meta(&h, b).lock_released_at.is_some()
+    });
+    let d = h.submit("cy", "k2");
+    assert_eq!(h.wait_starts(3), vec![a, b, d], "a freed slot admits it");
+    assert_eq!(events(&h, "all-slots-lost-ended").len(), 1);
+    h.runner.finish(d);
 }
 
 #[test]
@@ -775,7 +893,7 @@ fn a_run_past_the_waiting_limit_beside_one_within_it_queues_and_the_scheduler_st
         &h,
         "cy",
         &[
-            "waiting for 1 restart-left or group-kept run to end",
+            "waiting for 1 restart-left or kept run to end",
             "1 more waited past the limit and counts as lost until the scheduler frees it",
         ],
     );

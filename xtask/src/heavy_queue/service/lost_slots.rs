@@ -10,8 +10,10 @@
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
 //! claim is one of its candidates, its plain proof applies ([`super::leftovers::proof_of`]), and
 //! no reading refuses that proof for good. That covers a run a restart found admitting, one a
-//! restart found spawning or running with its spawn recorded, and one that ended with its slot
-//! kept for its group (`group-live`, `cancelled`, a stop at the output bound or at its run limit).
+//! restart found spawning or running with its spawn recorded, one that ended with its slot kept
+//! for its group (`group-live`, `cancelled`, a stop at the output bound or at its run limit), and
+//! one that ended with its slot kept because its output stayed open (`no-eof`, alone or after
+//! `cancelled; `).
 //! A process table reading that fails keeps it waiting, since the tick reads again.
 //!
 //! Every other counted claim is lost: only an operator's act frees it. That is a claim with no
@@ -21,14 +23,15 @@
 //! stands: a recorded lock line not in the run's holder form, a recorded pid or group that cannot
 //! be a run's child, a group whose leader's pid has another start time while the group lists
 //! members (the kernel gave the group's number to a new process, whose end nothing ties to the
-//! run), a restart-left run whose child and group are gone while a process outside its group holds
-//! its output (only `reconcile <run id> attest` frees it then, as a run held `no-eof` waits for the
-//! console), and a restart-left admitting run whose lock no search of the slot locks names or reads
-//! whole.
+//! run), a restart-left run or one kept for `no-eof` whose child and group are gone while a
+//! process outside its group holds its output or the probe cannot prove that file free (only
+//! `reconcile <run id> attest` frees it then, or the tick once that process ends), and a
+//! restart-left admitting run whose lock no search of the slot locks names or reads whole.
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
-//! restart wrote, which a later restart keeps; for a run kept for its group, the end it took.
+//! restart wrote, which a later restart keeps; for a run that ended under the service with its
+//! slot kept (for its group or for `no-eof`), the end it took.
 //! When that end is later than the first second this service counted the claim (an end in the
 //! future, or a clock stepped back), the count starts at that first sighting instead
 //! ([`waiting_start`]), so every waiting claim reaches the limit. A sighting later than the clock
@@ -66,6 +69,7 @@
 //! `all-slots-lost-ended` audit line when it ends. Every session's list shows the same text as
 //! its hold, and `held` at the console names the runs.
 
+use super::console::output_kept;
 use super::leftovers::{Proof, proof_of};
 use super::*;
 
@@ -199,7 +203,7 @@ impl SlotsWait {
         let waiting = self.waiting.len();
         let runs = if waiting == 1 { "run" } else { "runs" };
         let mut text = format!(
-            "waiting for {waiting} restart-left or group-kept {runs} to end; {SLOTS_COME_BACK}; \
+            "waiting for {waiting} restart-left or kept {runs} to end; {SLOTS_COME_BACK}; \
              past {}s a waiting run counts as lost",
             self.limit_secs
         );
@@ -358,16 +362,18 @@ impl Shared {
                 meta.lock_line.is_some() || matches!(self.find_holder_line(meta), Ok(Ok(Some(_))))
             }
             Some(Proof::ChildGone) => {
+                let probes_output = meta.interrupted.is_some() || output_kept(meta.held.as_deref());
                 !self.group_refused_for_good(meta)
-                    && !(meta.interrupted.is_some() && self.output_held_outside(inner, meta))
+                    && !(probes_output && self.output_held_outside(inner, meta))
             }
         }
     }
 
     /// Whether a process outside run `meta`'s group holds its output now, while its recorded
-    /// child is gone and its group lists empty. The tick refuses a restart-left run then, and only
-    /// the attested reconcile frees it. An output the probe cannot prove free (replaced, or with no
-    /// identity file) counts the same: the tick refuses it every time.
+    /// child is gone and its group lists empty. The tick refuses a restart-left run, or one kept
+    /// for `no-eof`, then, and only the attested reconcile frees it until that process ends. An
+    /// output the probe cannot prove free (replaced, or with no identity file) counts the same:
+    /// the tick refuses it every time.
     fn output_held_outside(&self, inner: &Inner, meta: &Meta) -> bool {
         let (Some(pid), Some(pgid), Some(start)) =
             (meta.child_pid, meta.pgid, meta.child_start_time)
