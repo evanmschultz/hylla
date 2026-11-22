@@ -52,7 +52,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use xxhash_rust::xxh64::xxh64;
 
-use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsError};
+use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsDb, SettingsError};
 
 use crate::def::{
     Arm, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, Subscription,
@@ -796,6 +796,24 @@ pub enum EngineError {
     /// Reading or writing a gate's durable continuation state failed.
     #[error("gate continuation store failed: {0}")]
     GateStore(#[source] SettingsError),
+    /// Reading the run's event log before a drive failed. The drive is refused: a log that
+    /// cannot be read cannot show that no agent of the run may still be running.
+    #[error("reading the workflow event log failed: {0}")]
+    EventLog(#[source] SettingsError),
+    /// The run has a step whose agent's end is unknown: that agent may still run, so the run
+    /// is not driven again, neither fresh nor by a resume.
+    #[error(
+        "run {run_id:?} has a step whose agent's end is unknown (step {step_key:?}, event \
+         {event}), so the run is not driven again"
+    )]
+    EndUnknown {
+        /// The refused run.
+        run_id: String,
+        /// The step whose agent's end is unknown.
+        step_key: Option<String>,
+        /// The `step_failed` event that recorded it.
+        event: String,
+    },
     /// [`Engine::resume`] named a gate that is not waiting — never opened, or
     /// already answered or expired. Refused, never re-armed.
     #[error("run {run_id:?} has no waiting gate at step {step_key:?} (gate is {state})")]
@@ -1052,11 +1070,20 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// never leaves a phantom forever-in-flight run). `Err` is reserved for INFRA
     /// failures (cache io, event persist, invalid def); a failed/cancel run is a
     /// successful `Ok(RunReport)` with the matching [`RunStatus`].
+    ///
+    /// # Errors
+    /// Infra failures as above; [`EngineError::EndUnknown`] when the run's log holds a step
+    /// whose agent's end is unknown, and [`EngineError::EventLog`] when the log cannot be read
+    /// to tell: both refuse the drive before `run_started`, so nothing is logged or spawned.
     pub async fn run(&self, spec: RunSpec, cancel: CancelToken) -> Result<RunReport, EngineError> {
         self.drive(spec, cancel).await.result
     }
 
     /// [`Self::run`], also reporting whether THIS drive logged the run's `run_started`.
+    ///
+    /// # Errors
+    /// In [`Driven::result`], as [`Self::run`]; the [`EngineError::EndUnknown`] and
+    /// [`EngineError::EventLog`] refusals report [`RunStart::NotStarted`].
     pub async fn drive(&self, spec: RunSpec, cancel: CancelToken) -> Driven {
         let mut start = RunStart::NotStarted;
         let result = self.drive_inner(spec, cancel, &mut start).await;
@@ -1090,6 +1117,9 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         // the run outright rather than failing mid-run at the arm that names it.
         let hook_kinds = Arc::new(HookKindRegistry::with_shipped(&spec.definition.hook_kinds)?);
         check_arm_hook_kinds(&spec.definition.graph, &hook_kinds)?;
+        // Last door: a run with an agent of unknown end may still have that agent running, so
+        // nothing of this drive is logged and no step is spawned.
+        refuse_unknown_end(self.emitter.settings(), &spec.run_id).await?;
         let content_hash = format!("{:016x}", spec.definition.content_hash());
         let resumed_by = spec.caused_by.clone();
 
@@ -1229,7 +1259,9 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// answer is recorded); [`EngineError::GateNotWaiting`] when `gate` names no
     /// waiting gate of this run; [`EngineError::GateExpired`] past the declared
     /// deadline; [`EngineError::GateWorkflowMismatch`] under another definition;
-    /// otherwise as [`Self::run`].
+    /// [`EngineError::EndUnknown`] when the run has a step whose agent's end is unknown and
+    /// [`EngineError::EventLog`] when the log cannot be read to tell, both checked before the
+    /// answer is recorded, so the gate stays waiting; otherwise as [`Self::run`].
     pub async fn resume(
         &self,
         spec: RunSpec,
@@ -1243,6 +1275,11 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// [`Self::resume`], also reporting whether THIS drive logged the run's `run_started`. A
     /// resume refused at the gate — including one that lost the answer to a concurrent resume —
     /// reports [`RunStart::NotStarted`], whatever that other drive went on to log.
+    ///
+    /// # Errors
+    /// In [`Driven::result`], as [`Self::resume`]. The [`EngineError::EndUnknown`] and
+    /// [`EngineError::EventLog`] refusals come first, before the gate is read or answered, and
+    /// report [`RunStart::NotStarted`].
     pub async fn drive_resume(
         &self,
         spec: RunSpec,
@@ -1250,6 +1287,13 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         answer: Value,
         cancel: CancelToken,
     ) -> Driven {
+        // Before the answer: a refused resume must leave the waiting gate and its answer unspent.
+        if let Err(refused) = refuse_unknown_end(self.emitter.settings(), &spec.run_id).await {
+            return Driven {
+                start: RunStart::NotStarted,
+                result: Err(refused),
+            };
+        }
         match self.answer_gate(&spec, gate, answer).await {
             Ok(answered) => self.drive(spec.resumed_by(answered), cancel).await,
             Err(refused) => Driven {
@@ -1323,6 +1367,32 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             return Err(not_waiting("settled concurrently"));
         }
         Ok(answered.id)
+    }
+}
+
+/// The `step_failed` payload key the leaf runner sets to `true` when an agent is not proven
+/// gone. Written by the leaf runner and read by [`refuse_unknown_end`].
+const END_UNKNOWN_KEY: &str = "end_unknown";
+
+/// Refuses a drive of `run_id` when its log holds a `step_failed` marked `end_unknown: true`:
+/// that agent may still run, and another drive would start a second one beside it. A failed
+/// read refuses too.
+///
+/// # Errors
+/// [`EngineError::EndUnknown`] naming the first such step and event; [`EngineError::EventLog`]
+/// when the log cannot be read.
+pub async fn refuse_unknown_end(settings: &SettingsDb, run_id: &str) -> Result<(), EngineError> {
+    let marked = settings
+        .event_first_marked(run_id, EventName::StepFailed.wire(), END_UNKNOWN_KEY)
+        .await
+        .map_err(EngineError::EventLog)?;
+    match marked {
+        None => Ok(()),
+        Some(found) => Err(EngineError::EndUnknown {
+            run_id: run_id.to_string(),
+            step_key: found.step_key,
+            event: found.event_id,
+        }),
     }
 }
 
@@ -2340,7 +2410,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                 ctx.emit(
                     EventName::StepFailed,
                     Some(key_str.clone()),
-                    json!({ "attempts": attempt + 1, "error": detail, "end_unknown": true }),
+                    json!({ "attempts": attempt + 1, "error": detail, END_UNKNOWN_KEY: true }),
                 )
                 .await?;
                 return Err(StepOrEngine::Step(StepFailure {
@@ -4299,6 +4369,326 @@ mod tests {
             .find(|e| e.name == EventName::StepFailed)
             .expect("step_failed emitted");
         assert_eq!(failed.payload.get("end_unknown"), None);
+    }
+
+    // ---- A run with an agent of unknown end is never driven again ----
+
+    /// One settings store and one step cache that outlive the engines driving over them, so a
+    /// second drive sees exactly what the first one left, as a restarted process would.
+    struct SharedStores {
+        _tmp: TmpDir,
+        cache: StepCache,
+        db: SettingsDb,
+        emitter: Arc<EventEmitter>,
+    }
+
+    impl SharedStores {
+        async fn new() -> Self {
+            let (tmp, cache) = cache_dir();
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            Self {
+                _tmp: tmp,
+                cache,
+                db,
+                emitter,
+            }
+        }
+
+        /// A fresh engine over these stores, with `max_retries` retries left.
+        fn engine<S: AgentSpawner + 'static>(&self, spawner: S, max_retries: u32) -> Engine<S> {
+            Engine::new(
+                spawner,
+                self.cache.clone(),
+                self.emitter.clone(),
+                2,
+                RetryPolicy {
+                    max_retries,
+                    base_backoff_ms: 1,
+                    max_backoff_ms: 4,
+                },
+            )
+        }
+
+        /// How many rows of `run_id` carry each of `names`, in that order.
+        async fn counts(&self, run_id: &str, names: &[&str]) -> Vec<usize> {
+            let rows = all_rows(&self.db, run_id).await;
+            names
+                .iter()
+                .map(|name| rows.iter().filter(|r| r.name == *name).count())
+                .collect()
+        }
+
+        /// Appends a `step_failed` of `run_id` at `step` marked as an agent of unknown end.
+        async fn mark_unknown_end(&self, run_id: &str, workflow: &str, step: &str) -> Event {
+            self.emitter
+                .emit_caused(
+                    EventName::StepFailed,
+                    None,
+                    Some(run_id.to_string()),
+                    Some(workflow.to_string()),
+                    Some(step.to_string()),
+                    json!({ "attempts": 1, "error": "reap ran out", END_UNKNOWN_KEY: true }),
+                )
+                .await
+                .expect("append the marked step_failed")
+        }
+    }
+
+    /// The events a started drive logs before any step ends.
+    const DRIVE_ROWS: [&str; 4] = [
+        "run_started",
+        "step_scheduled",
+        "step_started",
+        "agent_spawned",
+    ];
+
+    fn one_step_def(id: &str) -> WorkflowDefinition {
+        def(
+            id,
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        )
+    }
+
+    /// A second drive of a run whose agent's end is unknown is refused before it logs or spawns
+    /// anything. Fails without the refusal in `drive_inner`: the second drive reports
+    /// `Started` and the spawner is called a second time.
+    #[tokio::test]
+    async fn a_run_with_an_unknown_end_is_not_driven_again() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unknown-end-again";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let spawner = || EndUnknownSpawner {
+            calls: calls.clone(),
+            cancel_first: false,
+        };
+        let first = stores
+            .engine(spawner(), 2)
+            .run(
+                spec(run_id, one_step_def("wf-unknown-end")),
+                CancelToken::new(),
+            )
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Failed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let failed = row_for(&all_rows(&stores.db, run_id).await, "step_failed", "s").clone();
+        let before = stores.counts(run_id, &DRIVE_ROWS).await;
+
+        let second = stores
+            .engine(spawner(), 2)
+            .drive(
+                spec(run_id, one_step_def("wf-unknown-end")),
+                CancelToken::new(),
+            )
+            .await;
+        assert_eq!(second.start, RunStart::NotStarted, "{:?}", second.result);
+        match second.result {
+            Err(EngineError::EndUnknown {
+                run_id: refused,
+                step_key,
+                event,
+            }) => {
+                assert_eq!(refused, run_id);
+                assert_eq!(step_key.as_deref(), Some("s"));
+                assert_eq!(event, failed.id, "the refusal names the marked step_failed");
+            }
+            other => panic!("expected the unknown-end refusal, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no second agent");
+        assert_eq!(
+            stores.counts(run_id, &DRIVE_ROWS).await,
+            before,
+            "nothing logged"
+        );
+    }
+
+    /// A refused resume leaves the waiting gate and its answer unspent. Fails without the
+    /// refusal in `drive_resume`: the answer is logged as `human_gate_resumed` and the gate row
+    /// is settled `answered`, although the drive after it is refused.
+    #[tokio::test]
+    async fn a_refused_resume_does_not_spend_the_waiting_gate() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unknown-end-resume";
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let first = stores
+            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+        stores
+            .mark_unknown_end(run_id, &definition.id, "elsewhere")
+            .await;
+        let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(
+            gate_before.as_ref().map(|g| g.status),
+            Some(GateStatus::Waiting)
+        );
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let refused = stores
+            .engine(fake, 0)
+            .drive_resume(
+                spec(run_id, definition),
+                "ask",
+                json!("ship it"),
+                CancelToken::new(),
+            )
+            .await;
+        assert_eq!(refused.start, RunStart::NotStarted);
+        assert!(
+            matches!(refused.result, Err(EngineError::EndUnknown { .. })),
+            "{:?}",
+            refused.result
+        );
+        let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(gate_after, gate_before, "the gate row is untouched");
+        let gate_after = gate_after.expect("the gate row stays");
+        assert_eq!(gate_after.answer, None);
+        assert_eq!(gate_after.settled_event, None);
+        assert_eq!(
+            stores.counts(run_id, &["human_gate_resumed"]).await,
+            [0_usize]
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+    }
+
+    /// A refused plain drive does not expire a gate past its deadline. Fails without the
+    /// refusal in `drive_inner`: the drive reaches the gate, logs `human_gate_expired` and
+    /// settles the row `expired`.
+    #[tokio::test]
+    async fn a_refused_drive_does_not_expire_the_waiting_gate() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unknown-end-expiry";
+        let definition = gate_def(30, GateExpiry::Fail);
+        let first = stores
+            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+        stores
+            .mark_unknown_end(run_id, &definition.id, "elsewhere")
+            .await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(
+            gate_before.as_ref().map(|g| g.status),
+            Some(GateStatus::Waiting)
+        );
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let refused = stores
+            .engine(fake, 0)
+            .drive(spec(run_id, definition), CancelToken::new())
+            .await;
+        assert_eq!(refused.start, RunStart::NotStarted);
+        assert!(
+            matches!(refused.result, Err(EngineError::EndUnknown { .. })),
+            "{:?}",
+            refused.result
+        );
+        let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(gate_after, gate_before, "the gate row is untouched");
+        assert_eq!(
+            stores.counts(run_id, &["human_gate_expired"]).await,
+            [0_usize]
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+    }
+
+    /// Control: a run that failed in the ordinary way is driven again and spawns again. Fails if
+    /// the refusal catches every `step_failed`: the second drive is refused unstarted.
+    #[tokio::test]
+    async fn a_run_that_failed_in_the_ordinary_way_is_driven_again() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-ordinary-failure-again";
+        let first_fake = FakeHarness::new(|_| Behavior::Fail);
+        let first_spawns = first_fake.spawns.clone();
+        let first = stores
+            .engine(first_fake, 0)
+            .run(
+                spec(run_id, one_step_def("wf-ordinary")),
+                CancelToken::new(),
+            )
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Failed);
+        assert_eq!(first_spawns.load(Ordering::SeqCst), 1);
+
+        let second_fake = FakeHarness::new(|_| Behavior::Fail);
+        let second_spawns = second_fake.spawns.clone();
+        let second = stores
+            .engine(second_fake, 0)
+            .drive(
+                spec(run_id, one_step_def("wf-ordinary")),
+                CancelToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(second.start, RunStart::Started(_)),
+            "{:?}",
+            second.result
+        );
+        let report = second.result.expect("the second drive runs");
+        assert_eq!(report.status, RunStatus::Failed);
+        assert_eq!(
+            second_spawns.load(Ordering::SeqCst),
+            1,
+            "the step spawns again"
+        );
+    }
+
+    /// Control: on the same shared stores, a resume of an unmarked waiting gate settles it
+    /// `answered` and drives the run on. Fails if the refusal fires without a marked row.
+    #[tokio::test]
+    async fn an_unmarked_waiting_gate_still_resumes() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unmarked-resume";
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let first = stores
+            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let resumed = stores
+            .engine(fake, 0)
+            .drive_resume(
+                spec(run_id, definition),
+                "ask",
+                json!("ship it"),
+                CancelToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(resumed.start, RunStart::Started(_)),
+            "{:?}",
+            resumed.result
+        );
+        let report = resumed.result.expect("the resume drives the run");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+        let gate = stores
+            .db
+            .gate_get(run_id, "ask")
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(gate.status, GateStatus::Answered);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "only the step after the gate"
+        );
     }
 
     #[tokio::test]
