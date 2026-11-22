@@ -307,13 +307,16 @@ impl Slots for LockSlots {
 
 impl LockSlots {
     /// The slot of `dirs` whose lock carries a line `owns` accepts, with that line, as
-    /// [`Slots::find_line`] says.
+    /// [`Slots::find_line`] says. A lock that cannot be read does not stop the search of the
+    /// others: a line found elsewhere is the answer. When no lock carries such a line and one could
+    /// not be read, the answer is an error naming it, since that lock may be the one sought.
     pub(super) fn find_in(
         &self,
         dirs: &[PathBuf],
         owns: &dyn Fn(&str) -> bool,
     ) -> Result<Option<(PathBuf, String)>, String> {
         self.volume_ready().map_err(|doubt| doubt.named())?;
+        let mut unknown = Vec::new();
         for slot in dirs {
             let holder = slot.join(HOLDER_FILE);
             match fs::read_to_string(&holder) {
@@ -321,18 +324,22 @@ impl LockSlots {
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => match fs::symlink_metadata(slot) {
                     // A take cut off before its holder file may be the one sought.
-                    Ok(_) => {
-                        return Err(format!(
-                            "the lock folder {} stands with no holder file, so whose it is \
-                             cannot be told",
-                            slot.display()
-                        ));
-                    }
+                    Ok(_) => unknown.push(format!(
+                        "the lock folder {} stands with no holder file, so whose it is cannot be \
+                         told",
+                        slot.display()
+                    )),
                     Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("cannot read {}: {e}", slot.display())),
+                    Err(e) => unknown.push(format!("cannot read {}: {e}", slot.display())),
                 },
-                Err(e) => return Err(format!("cannot read {}: {e}", holder.display())),
+                Err(e) => unknown.push(format!("cannot read {}: {e}", holder.display())),
             }
+        }
+        if !unknown.is_empty() {
+            return Err(format!(
+                "no readable lock carries the line, and the search is not complete: {}",
+                unknown.join("; ")
+            ));
         }
         // A volume that went away during the reads also reads as no lock.
         self.volume_ready().map_err(|doubt| doubt.named())?;
@@ -689,6 +696,60 @@ mod tests {
         assert_eq!(fs::read_dir(&dirs[1]).unwrap().count(), 0);
         let err = s.holds(&dirs[1], "other pid=1 token=x\n").unwrap_err();
         assert!(err.contains("stands with no holder file"), "{err}");
+    }
+
+    /// The line a queue take writes for `holder`, made by hand.
+    fn queue_line_of(holder: &str) -> String {
+        format!("{holder} pid=7 token=00000000000000ff\n")
+    }
+
+    #[test]
+    fn a_search_goes_past_a_lock_folder_with_no_holder_file_and_finds_the_line_beyond_it() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        fs::create_dir(&dirs[0]).unwrap();
+        fs::write(
+            dirs[0].join(heavy_run::HOLDER_TEMP),
+            queue_line_of("ada run=r1"),
+        )
+        .unwrap();
+        let line = queue_line_of("ada run=r1");
+        held_by(&dirs[1], &line);
+        let owns = |found: &str| heavy_run::is_holder_line_of(found, "ada run=r1");
+        assert_eq!(
+            s.find_line(&owns),
+            Ok(Some((dirs[1].clone(), line.clone())))
+        );
+        assert!(dirs[0].is_dir(), "the holder-less folder stays");
+        assert_eq!(holder_of(&dirs[1]), line, "a search frees nothing");
+    }
+
+    #[test]
+    fn a_search_that_finds_no_line_past_a_holder_less_folder_says_it_is_not_complete() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        fs::create_dir(&dirs[0]).unwrap();
+        fs::write(
+            dirs[0].join(heavy_run::HOLDER_TEMP),
+            queue_line_of("ada run=r1"),
+        )
+        .unwrap();
+        let other = queue_line_of("bo run=r2");
+        held_by(&dirs[1], &other);
+        let owns = |found: &str| heavy_run::is_holder_line_of(found, "ada run=r1");
+        let err = s.find_line(&owns).unwrap_err();
+        assert!(err.contains("not complete"), "{err}");
+        assert!(err.contains("stands with no holder file"), "{err}");
+        assert!(err.contains(dirs[0].to_str().unwrap()), "{err}");
+        assert!(dirs[0].is_dir(), "the holder-less folder stays");
+        assert_eq!(
+            fs::read_dir(&dirs[0]).unwrap().count(),
+            1,
+            "the temporary file stays"
+        );
+        assert_eq!(holder_of(&dirs[1]), other, "the other lock stays");
     }
 
     #[test]
