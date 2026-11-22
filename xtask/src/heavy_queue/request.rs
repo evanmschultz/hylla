@@ -18,15 +18,25 @@
 //! the bound worktree chooses that, and can change the chain between the dispatch check and the
 //! spawn.
 //!
-//! A run never sees the operator's Cargo home, home or temporary folder: the reader names one
-//! working directory and one environment ([`JobEnv`]) for the run, with an owned, empty `HOME`, an
-//! owned `CARGO_HOME` and an owned `TMPDIR` under the service's `state_dir` ([`RunHome`]) and
-//! `CARGO_NET_OFFLINE=true`, and checks cargo's config against exactly those. The check admits
-//! only that working directory and that environment, and [`Admitted::command`] starts the run with
-//! them and nothing else, so what was checked and what runs cannot differ. A job whose
-//! dependencies are not verified offline inputs is never qualified
-//! ([`Facts::dependency_inputs`]); no repository job has such inputs yet, so the production reader
-//! marks every one unqualified.
+//! The reader names one working directory and one environment ([`JobEnv`]) for the run and checks
+//! cargo's config against exactly those. The check admits only that working directory and that
+//! environment, and [`Admitted::command`] starts the run with them and nothing else, so what was
+//! checked and what runs cannot differ. The config's `run_env` decides what that environment is.
+//!
+//! Sealed, the default: a run never sees the operator's Cargo home, home or temporary folder. It
+//! gets an owned, empty `HOME`, an owned `CARGO_HOME` and an owned `TMPDIR` under the service's
+//! `state_dir` ([`RunHome`]) and `CARGO_NET_OFFLINE=true`. A job whose dependencies are not
+//! verified offline inputs is never qualified ([`Facts::dependency_inputs`]); no repository job has
+//! such inputs yet, so the production reader marks every one unqualified.
+//!
+//! Operator: a run gets the service's own `HOME`, and when the service has them its `CARGO_HOME`,
+//! `RUSTUP_HOME` and `TMPDIR` ([`OPERATOR_ENV`]), and the network, as a plain `cargo xtask
+//! heavy-run` gives. Nothing is sealed: the run reads and writes the operator's Cargo home and may
+//! fetch dependencies. The owned folders are still named and made, but the environment does not
+//! point at them. The reader proves the jobs cap against the Cargo home the run really uses
+//! ([`JobEnv::cargo_home`]). This keeps honest agents in order; it does not defend against a
+//! hostile process of the service's user, which can change the operator's Cargo home or the
+//! checkout between the check and the start.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,13 +45,18 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::config::{Config, EXCLUDED_CI_JOBS};
+use super::config::{Config, EXCLUDED_CI_JOBS, RunEnv};
 
-/// The environment keys the child takes from the service's own environment. `HOME` and `TMPDIR`
-/// are never among them: the run gets an owned, empty home, so no cargo it starts can find the
-/// operator's Cargo home, and an owned temporary folder, so it shares no writable folder with the
-/// operator or another run.
+/// The environment keys the child takes from the service's own environment in every mode. `HOME`
+/// and `TMPDIR` are never among them: a sealed run gets an owned, empty home, so no cargo it starts
+/// can find the operator's Cargo home, and an owned temporary folder, so it shares no writable
+/// folder with the operator or another run.
 pub const BASE_ENV: [&str; 3] = ["USER", "LOGNAME", "LANG"];
+
+/// The keys a run under `run_env = "operator"` takes from the service's own environment besides
+/// [`BASE_ENV`], each only when the service has it. `RUSTUP_TOOLCHAIN` is never among them: the
+/// checkout's toolchain files and the argv rules pick the toolchain.
+pub const OPERATOR_ENV: [&str; 4] = ["HOME", "CARGO_HOME", "RUSTUP_HOME", "TMPDIR"];
 
 /// The folder under the config's `state_dir` that holds every run's owned folders.
 pub const RUN_HOMES_DIR: &str = "homes";
@@ -101,7 +116,8 @@ pub struct Facts {
     /// path the requester never hears. Any entry denies the request first: doubt never admits a
     /// run.
     pub unreadable: Vec<String>,
-    /// The service's own environment; only the [`BASE_ENV`] keys are taken from it.
+    /// The service's own environment as the reader read it. A run takes only the [`BASE_ENV`] keys
+    /// from it, and under `run_env = "operator"` the [`OPERATOR_ENV`] keys too.
     pub service_env: Vec<(String, String)>,
     /// The run's controlled working directory and environment, as the reader computed them and
     /// checked cargo's config against, or why it could not.
@@ -118,17 +134,21 @@ pub struct Facts {
     /// here. The requester hears the one reason a missing registration gets, and this goes only
     /// to the denial's [`Denied::detail`].
     pub holder_unproven: Option<String>,
-    /// Whether the job's dependencies come from verified offline inputs, or why not. A job whose
-    /// inputs are not proven is never qualified to run. A reader that qualifies a repository job
-    /// must also prove every cargo config above the run's working directory, which the production
-    /// reader never reads, since a folder there may be the operator's home.
+    /// Whether the job may run with the dependencies it will use, or why not. Sealed, a job's
+    /// dependencies must come from verified offline inputs, and a reader that qualifies a
+    /// repository job must also prove every cargo config above the run's working directory, which
+    /// the production reader never reads, since a folder there may be the operator's home. Under
+    /// `run_env = "operator"` a run uses the operator's own Cargo home and network, so the
+    /// production reader qualifies a repository job.
     pub dependency_inputs: Result<(), String>,
 }
 
 /// The folders the service owns for one run: its `CARGO_HOME`, its `HOME` and its `TMPDIR`, under
 /// `<state_dir>/homes/<holder>/key-<key>`. A key names one run of its holder, so the path is
 /// known before the run has a number, and the submit check, the dispatch recheck and the start
-/// all name the same folders. The `key-` prefix keeps a key of `.` or `..` a plain name.
+/// all name the same folders. The `key-` prefix keeps a key of `.` or `..` a plain name. Under
+/// `run_env = "operator"` the service still makes and removes them, but the run's environment does
+/// not name them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunHome {
     pub root: PathBuf,
@@ -166,16 +186,18 @@ impl RunHome {
 pub struct JobEnv {
     /// Where the run starts. Cargo reads the config of this folder and of every folder above it.
     pub cwd: PathBuf,
-    /// The run's environment before the request's extras: the [`BASE_ENV`] keys the service has,
-    /// `PATH` from config, the owned `CARGO_HOME`, `HOME` and `TMPDIR`, and
-    /// `CARGO_NET_OFFLINE=true`.
+    /// The run's environment before the request's extras: the [`BASE_ENV`] keys the service has
+    /// and `PATH` from config. Sealed, also the owned `CARGO_HOME`, `HOME` and `TMPDIR`, and
+    /// `CARGO_NET_OFFLINE=true`; under `run_env = "operator"`, the [`OPERATOR_ENV`] keys the
+    /// service has instead.
     pub env: BTreeMap<String, String>,
     pub home: RunHome,
 }
 
 impl JobEnv {
     /// The run of `request` started in `cwd` by a service whose own environment is
-    /// `service_env`. Only the [`BASE_ENV`] keys are taken from it; no other value is looked at.
+    /// `service_env`. Only the [`BASE_ENV`] keys are taken from it, and under
+    /// `run_env = "operator"` the [`OPERATOR_ENV`] keys too; no other value is looked at.
     pub fn new(
         config: &Config,
         request: &Request,
@@ -183,17 +205,48 @@ impl JobEnv {
         service_env: &[(String, String)],
     ) -> Self {
         let home = RunHome::of(&config.state_dir, &request.holder, &request.key);
+        let taken: &[&str] = match config.run_env {
+            RunEnv::Sealed => &[],
+            RunEnv::Operator => {
+                // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+                &OPERATOR_ENV
+            }
+        };
         let mut env: BTreeMap<String, String> = service_env
             .iter()
-            .filter(|(k, _)| BASE_ENV.contains(&k.as_str()))
+            .filter(|(k, _)| BASE_ENV.contains(&k.as_str()) || taken.contains(&k.as_str()))
             .cloned()
             .collect();
         env.insert("PATH".into(), config.path.clone());
-        env.insert("CARGO_HOME".into(), home.cargo_home().display().to_string());
-        env.insert("HOME".into(), home.home().display().to_string());
-        env.insert("TMPDIR".into(), home.tmp().display().to_string());
-        env.insert("CARGO_NET_OFFLINE".into(), "true".into());
+        if config.run_env == RunEnv::Sealed {
+            env.insert("CARGO_HOME".into(), home.cargo_home().display().to_string());
+            env.insert("HOME".into(), home.home().display().to_string());
+            env.insert("TMPDIR".into(), home.tmp().display().to_string());
+            env.insert("CARGO_NET_OFFLINE".into(), "true".into());
+        }
         Self { cwd, env, home }
+    }
+
+    /// The Cargo home cargo uses for this run: `CARGO_HOME` when the environment sets it, else
+    /// `.cargo` in `HOME`. Either must be absolute. Cargo would resolve a relative `CARGO_HOME`
+    /// from the run's folder, and with neither key set it asks the system for the user's home,
+    /// which this does not follow, so both cases are refused.
+    pub fn cargo_home(&self) -> Result<PathBuf, String> {
+        // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+        if let Some(cargo) = self.env.get("CARGO_HOME") {
+            let cargo = PathBuf::from(cargo);
+            if !cargo.is_absolute() {
+                return Err("the run's CARGO_HOME is not an absolute path".into());
+            }
+            return Ok(cargo);
+        }
+        match self.env.get("HOME").map(Path::new) {
+            Some(home) if home.is_absolute() => Ok(home.join(".cargo")),
+            Some(_) => Err("the run's HOME is not an absolute path".into()),
+            None => Err(
+                "the run has neither CARGO_HOME nor HOME, so its Cargo home is not known".into(),
+            ),
+        }
     }
 }
 
@@ -381,6 +434,8 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
         &facts.service_env,
     )
     .map_err(Denied::new)?;
+    // Under run_env = "operator" this admits the service's own home, Cargo home and network.
+    // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
     let job = check_job(config, request, facts, &cwd)?;
     let env = child_env(&request.env, job)?;
     // Last, so a job that passes every other check is named unqualified for this alone.
@@ -398,8 +453,10 @@ pub fn check(config: &Config, request: &Request, facts: &Facts) -> Result<Admitt
 }
 
 /// The reader's run environment, started where the argv check says the run starts, and exactly
-/// the one the owned folders and the allow-list give: a reader that put anything else there is
-/// refused.
+/// the one [`JobEnv::new`] gives for the config's `run_env`: a reader that put anything else there
+/// is refused. Under `run_env = "operator"` each [`OPERATOR_ENV`] path it takes from the service
+/// must be absolute, since a relative one would resolve from the requester's checkout, and its
+/// Cargo home must be known.
 fn check_job<'a>(
     config: &Config,
     request: &Request,
@@ -414,13 +471,37 @@ fn check_job<'a>(
         return deny("the run would not start in the folder its cargo config was read from");
     }
     if *job != JobEnv::new(config, request, job.cwd.clone(), &facts.service_env) {
-        return deny(
-            "the run's environment is not the allow-list's keys with its own owned CARGO_HOME, \
-             HOME and TMPDIR, and CARGO_NET_OFFLINE",
-        );
+        return deny(match config.run_env {
+            RunEnv::Sealed => SEALED_ENV_DIFFERS,
+            RunEnv::Operator => OPERATOR_ENV_DIFFERS,
+        });
+    }
+    if config.run_env == RunEnv::Operator {
+        // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+        let relative = OPERATOR_ENV.iter().find(|key| {
+            job.env
+                .get(**key)
+                .is_some_and(|v| !Path::new(v).is_absolute())
+        });
+        if let Some(key) = relative {
+            return deny(format!(
+                "no controlled run environment: the run's {key} is not an absolute path"
+            ));
+        }
+        if let Err(why) = job.cargo_home() {
+            return deny(format!("no controlled run environment: {why}"));
+        }
     }
     Ok(job)
 }
+
+/// Why a sealed run's environment is refused when it is not the one [`JobEnv::new`] gives.
+const SEALED_ENV_DIFFERS: &str = "the run's environment is not the allow-list's keys with its own \
+     owned CARGO_HOME, HOME and TMPDIR, and CARGO_NET_OFFLINE";
+
+/// Why an operator run's environment is refused when it is not the one [`JobEnv::new`] gives.
+const OPERATOR_ENV_DIFFERS: &str = "the run's environment is not the allow-list's keys with the \
+     service's own HOME, CARGO_HOME, RUSTUP_HOME and TMPDIR";
 
 /// The checkout is the holder's one bound worktree, whose configured path resolves to itself, a
 /// live worktree, and neither main nor the gate's.
@@ -903,7 +984,8 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             return deny(format!("cargo flag {} needs a value", echo(name)));
         }
     }
-    // With CARGO_NET_OFFLINE=true in every run's env, --locked runs as --frozen.
+    // --locked keeps Cargo.lock as it is in every mode. A sealed run also has
+    // CARGO_NET_OFFLINE=true, so there --locked runs as --frozen.
     if !locked {
         return deny("cargo needs --locked or --frozen");
     }
@@ -1997,5 +2079,249 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown field `cwd`"), "{err}");
+    }
+
+    /// The config with `run_env = "operator"`.
+    fn operator_config() -> Config {
+        let mut config = config();
+        config.run_env = RunEnv::Operator;
+        config
+    }
+
+    /// A made-up service environment for an operator run: never the test process's own.
+    fn operator_service_env() -> Vec<(String, String)> {
+        [
+            ("HOME", "/Users/u"),
+            ("CARGO_HOME", "/Users/u/.cargo"),
+            ("RUSTUP_HOME", "/Users/u/.rustup"),
+            ("RUSTUP_TOOLCHAIN", "nightly"),
+            ("CARGO_NET_OFFLINE", "true"),
+            ("TMPDIR", "/tmp/u"),
+            ("USER", "u"),
+            ("LOGNAME", "u"),
+            ("LANG", "C"),
+            ("SECRET", "s"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .to_vec()
+    }
+
+    /// [`facts`] as a reader gives them for an operator run of [`request`] in `ADA`.
+    fn operator_facts() -> Facts {
+        let service_env = operator_service_env();
+        let job = JobEnv::new(
+            &operator_config(),
+            &request(CARGO_OK),
+            ADA.into(),
+            &service_env,
+        );
+        Facts {
+            service_env,
+            job: Ok(job),
+            ..facts()
+        }
+    }
+
+    #[test]
+    fn the_default_run_env_is_sealed() {
+        assert_eq!(config().run_env, RunEnv::Sealed);
+    }
+
+    #[test]
+    fn an_operator_run_gets_the_services_home_and_cargo_home_and_no_offline_flag() {
+        let admitted = check(&operator_config(), &request(CARGO_OK), &operator_facts()).unwrap();
+        let env = &admitted.env;
+        let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "CARGO_HOME",
+                "HOME",
+                "LANG",
+                "LOGNAME",
+                "PATH",
+                "RUSTUP_HOME",
+                "TMPDIR",
+                "USER"
+            ]
+        );
+        assert_eq!(env["HOME"], "/Users/u");
+        assert_eq!(env["CARGO_HOME"], "/Users/u/.cargo");
+        assert_eq!(env["RUSTUP_HOME"], "/Users/u/.rustup");
+        assert_eq!(env["TMPDIR"], "/tmp/u");
+        assert_eq!(env["PATH"], config().path);
+        let home = RunHome::of(&config().state_dir, "ada", "build-1");
+        assert_eq!(admitted.home, home, "the owned folders are still named");
+        let owned = home.root.display().to_string();
+        assert!(
+            !env.values().any(|v| v.starts_with(&owned)),
+            "no owned folder reaches the env: {env:?}"
+        );
+    }
+
+    #[test]
+    fn an_operator_run_with_no_cargo_home_set_uses_cargo_in_home() {
+        let mut service_env = operator_service_env();
+        service_env.retain(|(k, _)| k != "CARGO_HOME");
+        let job = JobEnv::new(
+            &operator_config(),
+            &request(CARGO_OK),
+            ADA.into(),
+            &service_env,
+        );
+        assert!(!job.env.contains_key("CARGO_HOME"), "{job:?}");
+        assert_eq!(job.cargo_home(), Ok(PathBuf::from("/Users/u/.cargo")));
+        let facts = Facts {
+            service_env,
+            job: Ok(job),
+            ..facts()
+        };
+        let checked = check(&operator_config(), &request(CARGO_OK), &facts);
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    #[test]
+    fn an_operator_run_whose_cargo_home_is_not_known_is_denied() {
+        for (removed, value) in [
+            (&["CARGO_HOME", "HOME"][..], None),
+            (&["CARGO_HOME"][..], Some(("HOME", "relative/home"))),
+            (&[][..], Some(("CARGO_HOME", "relative/cargo"))),
+            (&[][..], Some(("CARGO_HOME", ""))),
+        ] {
+            let mut service_env = operator_service_env();
+            service_env.retain(|(k, _)| !removed.contains(&k.as_str()));
+            if let Some((key, value)) = value {
+                service_env.retain(|(k, _)| k != key);
+                service_env.push((key.into(), value.into()));
+            }
+            let job = JobEnv::new(
+                &operator_config(),
+                &request(CARGO_OK),
+                ADA.into(),
+                &service_env,
+            );
+            let facts = Facts {
+                service_env,
+                job: Ok(job),
+                ..facts()
+            };
+            let why = denied(&operator_config(), &request(CARGO_OK), &facts);
+            assert!(
+                why.contains("no controlled run environment"),
+                "{removed:?}: {why}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_run_with_a_relative_or_empty_home_folder_is_denied() {
+        for (key, value) in [
+            ("HOME", "relative/home"),
+            ("RUSTUP_HOME", "relative/rustup"),
+            ("RUSTUP_HOME", ""),
+            ("TMPDIR", "relative/tmp"),
+            ("TMPDIR", ""),
+        ] {
+            let mut service_env = operator_service_env();
+            service_env.retain(|(k, _)| k != key);
+            service_env.push((key.into(), value.into()));
+            let job = JobEnv::new(
+                &operator_config(),
+                &request(CARGO_OK),
+                ADA.into(),
+                &service_env,
+            );
+            let facts = Facts {
+                service_env,
+                job: Ok(job),
+                ..facts()
+            };
+            let why = denied(&operator_config(), &request(CARGO_OK), &facts);
+            let expected =
+                format!("no controlled run environment: the run's {key} is not an absolute path");
+            assert_eq!(why, expected, "{key} = {value:?}");
+        }
+    }
+
+    #[test]
+    fn an_operator_request_cannot_add_home_cargo_home_or_an_unlisted_key() {
+        for key in [
+            "HOME",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "TMPDIR",
+            "CARGO_NET_OFFLINE",
+            "PATH",
+            "SECRET",
+        ] {
+            let mut req = request(CARGO_OK);
+            req.env.insert(key.into(), "/elsewhere".into());
+            let why = denied(&operator_config(), &req, &operator_facts());
+            assert!(why.contains("is not allowed; only"), "{key}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_sealed_job_under_operator_and_an_operator_job_under_sealed_are_denied() {
+        let why = denied(&operator_config(), &request(CARGO_OK), &facts());
+        assert_eq!(why, OPERATOR_ENV_DIFFERS);
+        let why = denied(&config(), &request(CARGO_OK), &operator_facts());
+        assert_eq!(why, SEALED_ENV_DIFFERS);
+        for (key, value) in [
+            ("CARGO_NET_OFFLINE", "true"),
+            ("RUSTUP_TOOLCHAIN", "nightly"),
+            ("HOME", "/Users/other"),
+            ("SECRET", "s"),
+        ] {
+            let mut facts = operator_facts();
+            facts
+                .job
+                .as_mut()
+                .unwrap()
+                .env
+                .insert(key.into(), value.into());
+            let why = denied(&operator_config(), &request(CARGO_OK), &facts);
+            assert_eq!(why, OPERATOR_ENV_DIFFERS, "{key}");
+        }
+    }
+
+    #[test]
+    fn an_operator_run_keeps_every_argv_rule_and_refuses_playwright_and_knip() {
+        let config = operator_config();
+        let facts = operator_facts();
+        for (argv, why) in [
+            (&["cargo", "build"][..], "--locked or --frozen"),
+            (&["cargo", "+nightly", "check"][..], "toolchain override"),
+            (&["cargo", "build", "-j", "4"][..], "is not allowed"),
+            (&["cargo", "xtask", "ci-job", "lint"][..], "not admitted"),
+            (&["playwright", "test"][..], "proven only for cargo"),
+            (&["knip"][..], "proven only for cargo"),
+        ] {
+            let reason = denied(&config, &request(argv), &facts);
+            assert!(reason.contains(why), "{argv:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn the_dispatch_recheck_admits_an_operator_run_as_its_submit_did() {
+        let config = operator_config();
+        let submit = check(&config, &request(CARGO_OK), &operator_facts()).unwrap();
+        let dispatch = check(&config, &request(CARGO_OK), &operator_facts()).unwrap();
+        assert_eq!(submit, dispatch);
+        // A service whose Cargo home moved between the two checks admits another run, so the
+        // whole-Admitted comparison at dispatch sees the change.
+        let mut service_env = operator_service_env();
+        service_env.retain(|(k, _)| k != "CARGO_HOME");
+        service_env.push(("CARGO_HOME".into(), "/Users/u/other-cargo".into()));
+        let job = JobEnv::new(&config, &request(CARGO_OK), ADA.into(), &service_env);
+        let moved = Facts {
+            service_env,
+            job: Ok(job),
+            ..facts()
+        };
+        let dispatch = check(&config, &request(CARGO_OK), &moved).unwrap();
+        assert_ne!(submit, dispatch);
+        assert_eq!(dispatch.env["CARGO_HOME"], "/Users/u/other-cargo");
     }
 }

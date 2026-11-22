@@ -77,6 +77,13 @@
 //! env keys a run gets, and the one jobs key the check refuses, are read from its env, by name,
 //! and the run's own folders must not exist yet, since the service makes them fresh at admission.
 //!
+//! Under `run_env = "operator"` the run's environment holds the service's own `HOME`, and when it
+//! has them its `CARGO_HOME`, `RUSTUP_HOME` and `TMPDIR`, and no `CARGO_NET_OFFLINE`: nothing is
+//! sealed. The reader then takes those keys from the service's env too, and reads the config files
+//! of the Cargo home the run really uses ([`check_operator_cargo_home`]) in place of proving the
+//! owned one empty. It reads nothing else there and nothing else of the operator's home. The run's
+//! owned folders are still named and must still not exist yet.
+//!
 //! Jobs and build folder: cargo run in a checkout reads its `.cargo/config.toml`, and the tracked
 //! one includes `../.hylla/cargo-build.toml` (relative to `.cargo`), which the worktree hook writes
 //! with `[build] target-dir` and `jobs`. Cargo ranks the including file's own keys over an
@@ -98,11 +105,20 @@
 //! and cargo reads every one of them for a run in the checkout whatever `CARGO_HOME` says. That is
 //! one more reason no repository job is qualified here: a reader that qualifies one must start its
 //! run where no folder above it can be the operator's. The run's owned `CARGO_HOME` must hold no
-//! config file at all.
+//! config file at all. Under `run_env = "operator"` the folders above the checkout are still never
+//! read. Their `build.jobs` and `target-dir` rank below the checkout's own, but an alias or an
+//! `[env]` there reaches the run unproven, as it does for a plain `cargo xtask heavy-run`. So an
+//! `[env] CARGO_BUILD_JOBS` there reaches every process cargo starts for the run, and a cargo that
+//! such a process starts in turn (`cargo xtask` is `cargo run`) takes it over the checkout's cap:
+//! there the admitted jobs cap is not proven. This includes `.cargo` in the operator's home when
+//! the checkout lies below it and `CARGO_HOME` names another folder.
 //!
 //! Rustup picks the cargo that runs from a toolchain file in the checkout, when the configured
 //! cargo is its proxy. So the checkout's `rust-toolchain` and `rust-toolchain.toml` must match the
-//! main checkout's byte for byte, either present in both or absent in both.
+//! main checkout's byte for byte, either present in both or absent in both. Under
+//! `run_env = "operator"` rustup also reads the run's `RUSTUP_HOME`, whose `settings.toml` may hold
+//! a directory override that ranks above those files. The reader never reads it, so there the
+//! toolchain that runs is not proven.
 //!
 //! Any other shape, or a file that cannot be read or parsed, proves no cap, and the reason says
 //! which, naming the file by its path inside the checkout. A parse error is reported by its file,
@@ -164,9 +180,11 @@
 //! system resources at either look makes the scan unavailable, as elsewhere. Every other holder is
 //! untouched. That check is evidence for its own moment only: it does not bind a later process
 //! start to the folder checked, since a writer with the service user's rights can move the folder
-//! just after it. A reader that qualifies a repository job must therefore start the run in the
-//! verified folder itself (from its handle, for example by `fchdir(2)`), which this reader does
-//! not do; no repository job starts here. Nothing here proves who the requester is. A
+//! just after it. A run that must hold against such a writer would have to start in the verified
+//! folder itself (from its handle, for example by `fchdir(2)`), which this reader does not give:
+//! sealed, no repository job starts here; under `run_env = "operator"` a repository job starts by
+//! the checkout's path, which keeps honest agents in order and does not defend against a hostile
+//! process of the service's user. Nothing here proves who the requester is. A
 //! folder the walk already holds, renamed out of its root by a writer with the service user's
 //! rights, lets the next names be looked up there. And everything inside the roots is a mutable
 //! input owned by that same user: such a writer may change it between two looks.
@@ -181,9 +199,11 @@
 //! the service user's rights can move a folder between the check and a later use. Live submissions
 //! stay off for that reason too. Open limit: a checkout's own files have no owner check yet.
 //!
-//! Dependencies: a repository job is qualified only with separately provisioned, verified
+//! Dependencies: sealed, a repository job is qualified only with separately provisioned, verified
 //! read-only dependency inputs. None exist yet, so this reader marks every repository job
-//! unqualified ([`NO_OFFLINE_INPUTS`]); nothing here fetches or copies dependencies. A reader made
+//! unqualified ([`NO_OFFLINE_INPUTS`]); nothing here fetches or copies dependencies. Under
+//! `run_env = "operator"` a repository job is qualified: the run fetches what it needs into the
+//! operator's own Cargo home, as a plain `cargo xtask heavy-run` does. A reader made
 //! by [`GitFactsReader::fixture_job_only`] qualifies the request instead, for a service whose
 //! runner is the fixture runner: that runner ignores the request's program and builds only its own
 //! dependency-free package in its own folders, so no repository dependency and no checkout config
@@ -208,9 +228,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use super::config::Config;
+use super::config::{Config, RunEnv};
 use super::request::{
-    BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, Request, RunHome,
+    BASE_ENV, Facts, JOBS_ENV, JobEnv, JobsCap, NO_OFFLINE_INPUTS, OPERATOR_ENV, Request, RunHome,
     UNREADABLE_ENTRY_MAX, cut_to, own_build_folder, toml_jobs,
 };
 use super::service::{FactsReader, effective_uid};
@@ -306,7 +326,8 @@ enum JobKind {
 
 impl GitFactsReader {
     /// A reader for the main checkout at `main`, taking the service's environment from this
-    /// process at each read: only the keys a run gets and the jobs key the check refuses.
+    /// process at each read: only the keys a run gets and the jobs key the check refuses
+    /// ([`service_env_keys`]).
     pub fn new(main: impl Into<PathBuf>) -> Self {
         Self {
             main: main.into(),
@@ -330,16 +351,18 @@ impl GitFactsReader {
         self
     }
 
-    /// The service's environment, only the keys [`service_env_keys`] names: each is read by
-    /// name, and no other value is.
-    fn service_env(&self) -> Vec<(String, String)> {
+    /// The service's environment, only the keys [`service_env_keys`] names for `run_env`: each is
+    /// read by name, and no other value is.
+    fn service_env(&self, run_env: RunEnv) -> Vec<(String, String)> {
+        // Under run_env = "operator" this reads the service's own home, Cargo home and rustup home.
+        // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
         match &self.env {
             Some(env) => env
                 .iter()
-                .filter(|(k, _)| service_env_keys().any(|key| key == k.as_str()))
+                .filter(|(k, _)| service_env_keys(run_env).any(|key| key == k.as_str()))
                 .cloned()
                 .collect(),
-            None => service_env_keys()
+            None => service_env_keys(run_env)
                 .filter_map(|key| {
                     let value = std::env::var_os(key)?;
                     Some((key.to_string(), value.to_string_lossy().into_owned()))
@@ -349,11 +372,22 @@ impl GitFactsReader {
     }
 }
 
-/// The service's env keys the reader takes: those a run gets and the one the check refuses. The
-/// operator's `HOME` and `CARGO_HOME` are not among them, so neither is ever read or reaches a
-/// run.
-fn service_env_keys() -> impl Iterator<Item = &'static str> {
-    BASE_ENV.into_iter().chain([JOBS_ENV])
+/// The service's env keys the reader takes for `run_env`: those a run gets and the one the check
+/// refuses. Sealed, the operator's `HOME` and `CARGO_HOME` are not among them, so neither is ever
+/// read or reaches a run. Under `run_env = "operator"` the [`OPERATOR_ENV`] keys are, since the
+/// run gets them.
+fn service_env_keys(run_env: RunEnv) -> impl Iterator<Item = &'static str> {
+    let operator: &'static [&'static str] = match run_env {
+        RunEnv::Sealed => &[],
+        RunEnv::Operator => {
+            // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+            &OPERATOR_ENV
+        }
+    };
+    BASE_ENV
+        .into_iter()
+        .chain(operator.iter().copied())
+        .chain([JOBS_ENV])
 }
 
 impl FactsReader for GitFactsReader {
@@ -407,7 +441,7 @@ impl GitFactsReader {
             place,
             entry,
         } = *hooks;
-        let service_env = self.service_env();
+        let service_env = self.service_env(config.run_env);
         let mut unreadable = Vec::new();
         let main = match Authorized::of(&self.main) {
             Ok(main) => Some(main),
@@ -555,8 +589,15 @@ impl GitFactsReader {
                         let jobs = jobs_cap(from, &build).and_then(|cap| {
                             let job = job.as_ref().map_err(Clone::clone)?;
                             check_outer_configs(checkout, &job.cwd)?;
-                            check_owned_cargo_home(&job.home)
-                                .map_err(|why| outside(&mut unreadable, why))?;
+                            match config.run_env {
+                                RunEnv::Sealed => {
+                                    check_owned_cargo_home(&job.home)
+                                        .map_err(|why| outside(&mut unreadable, why))?;
+                                }
+                                RunEnv::Operator => {
+                                    check_operator_cargo_home(job, &mut unreadable)?;
+                                }
+                            }
                             check_toolchain(&main_checkout, checkout, &mut unreadable)?;
                             Ok(cap)
                         });
@@ -598,9 +639,14 @@ impl GitFactsReader {
             job,
             bound,
             holder_unproven,
-            dependency_inputs: match self.job {
-                JobKind::Repository => Err(NO_OFFLINE_INPUTS.to_string()),
-                JobKind::Fixture => Ok(()),
+            dependency_inputs: match (self.job, config.run_env) {
+                (JobKind::Repository, RunEnv::Sealed) => Err(NO_OFFLINE_INPUTS.to_string()),
+                (JobKind::Repository, RunEnv::Operator) => {
+                    // The run uses the operator's own Cargo home and network.
+                    // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+                    Ok(())
+                }
+                (JobKind::Fixture, _) => Ok(()),
             },
         }
     }
@@ -1923,6 +1969,62 @@ fn check_owned_cargo_home(home: &RunHome) -> Result<(), String> {
     Ok(())
 }
 
+/// The Cargo home a run under `run_env = "operator"` really uses ([`JobEnv::cargo_home`]) proves
+/// no cap of its own: its `config` and `config.toml`, the only files cargo reads there for config,
+/// set no `build.jobs` and pass the rules for a config above the checkout ([`check_outer`]). Its
+/// `build.jobs` and `build.target-dir` would rank below the checkout's own, but a jobs setting
+/// there is refused all the same: the cap comes only from the checkout's config. Each file is read
+/// from the Cargo home folder with the bounded, non-blocking reader ([`read_bounded`]), so a file
+/// there that is a link out of it, has a second name or is over the read cap is refused. A Cargo
+/// home that does not exist holds no config. A file that cannot be read goes to `unreadable`,
+/// since its path is the operator's; a reason the requester hears names the file only as the
+/// service's Cargo home file, never its path or a value in it. Its `credentials.toml` is never
+/// read. Nothing here holds against a writer with the service user's rights, who can change the
+/// file between this read and the run.
+fn check_operator_cargo_home(job: &JobEnv, unreadable: &mut Vec<String>) -> Result<(), String> {
+    // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
+    let dir = job.cargo_home()?;
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(());
+        }
+        Err(e) => {
+            let why = format!("the Cargo home {} cannot be read ({e})", dir.display());
+            return Err(outside(unreadable, why));
+        }
+    }
+    let root = Root::cargo_home(&dir);
+    for name in ["config", "config.toml"] {
+        let path = dir.join(name);
+        let shown = format!("the service's Cargo home {name}");
+        let text = match read_bounded_string(&path, root) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                let why = format!("{} cannot be read ({e})", path.display());
+                return Err(outside(unreadable, why));
+            }
+        };
+        let table = text
+            .parse::<toml::Table>()
+            .map_err(|e| unparsed(&shown, &text, e.span().map(|span| span.start)))?;
+        match table.get("build") {
+            None => {}
+            Some(toml::Value::Table(build)) if !build.contains_key("jobs") => {}
+            Some(toml::Value::Table(_)) => {
+                return Err(format!(
+                    "{shown} sets build.jobs; the jobs cap comes only from the checkout's cargo \
+                     config"
+                ));
+            }
+            Some(_) => return Err(format!("{shown} has a build that is not a table")),
+        }
+        check_outer(Path::new(&shown), &table)?;
+    }
+    Ok(())
+}
+
 /// Whether anything stands at `path`; a dangling link counts. The caller names the path. Only for
 /// the run's owned folders under the operator's `state_dir`: a checkout's paths go through
 /// [`kind_inside`].
@@ -2086,6 +2188,18 @@ impl<'a> Root<'a> {
         Self {
             dir,
             name: "the worktree",
+            relative: false,
+            pinned: false,
+            held: None,
+        }
+    }
+
+    /// The Cargo home a run under `run_env = "operator"` uses: only its config files are read
+    /// there ([`check_operator_cargo_home`]).
+    fn cargo_home(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            name: "the run's Cargo home",
             relative: false,
             pinned: false,
             held: None,
@@ -3753,10 +3867,203 @@ mod tests {
     #[test]
     fn every_repository_job_is_unqualified_with_no_verified_offline_inputs() {
         let mut t = tree();
+        assert_eq!(t.config.run_env, RunEnv::Sealed, "sealed is the default");
         let ada = t.lane("ada");
         let facts = t.read("ada", &ada);
         assert_eq!(facts.dependency_inputs, Err(NO_OFFLINE_INPUTS.to_string()));
         assert_eq!(t.denied("ada", &ada), unqualified());
+    }
+
+    impl Tree {
+        /// Sets `run_env = "operator"` and a made-up service environment whose `HOME`,
+        /// `CARGO_HOME`, `RUSTUP_HOME` and `TMPDIR` lie in the tree, never the test process's own.
+        /// Gives the Cargo home, made empty.
+        fn operator(&mut self) -> PathBuf {
+            self.config.run_env = RunEnv::Operator;
+            let home = self.root.join("home");
+            let cargo = self.root.join("cargo-home");
+            let rustup = self.root.join("rustup");
+            let tmp = self.root.join("tmp");
+            fs::create_dir_all(&cargo).unwrap();
+            self.env = vec![
+                ("HOME".into(), home.display().to_string()),
+                ("CARGO_HOME".into(), cargo.display().to_string()),
+                ("RUSTUP_HOME".into(), rustup.display().to_string()),
+                ("RUSTUP_TOOLCHAIN".into(), "nightly".into()),
+                ("CARGO_NET_OFFLINE".into(), "true".into()),
+                ("TMPDIR".into(), tmp.display().to_string()),
+                ("LANG".into(), "C".into()),
+                ("SECRET".into(), "s".into()),
+            ];
+            cargo
+        }
+    }
+
+    #[test]
+    fn an_operator_repository_job_qualifies_with_the_services_home_and_cargo_home() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let cargo = t.operator();
+        let facts = t.read("ada", &ada);
+        assert!(facts.unreadable.is_empty(), "{:?}", facts.unreadable);
+        assert_eq!(facts.dependency_inputs, Ok(()));
+        let keys: Vec<&str> = facts.service_env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["HOME", "CARGO_HOME", "RUSTUP_HOME", "TMPDIR", "LANG"]
+        );
+        let admitted = t.check("ada", &ada).unwrap();
+        let env = &admitted.env;
+        let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "CARGO_HOME",
+                "HOME",
+                "LANG",
+                "PATH",
+                "RUSTUP_HOME",
+                "TMPDIR"
+            ]
+        );
+        assert_eq!(env["HOME"], t.root.join("home").display().to_string());
+        assert_eq!(env["CARGO_HOME"], cargo.display().to_string());
+        assert_eq!(env["PATH"], t.config.path);
+        let owned = t.config.state_dir.display().to_string();
+        assert!(
+            !env.values().any(|v| v.starts_with(&owned)),
+            "no owned folder reaches the env: {env:?}"
+        );
+        assert_eq!(
+            admitted.home,
+            RunHome::of(&t.config.state_dir, "ada", "k1"),
+            "the owned folders are still named"
+        );
+        assert_eq!(admitted.cwd, ada);
+        assert_eq!(admitted.env, facts.job.unwrap().env);
+    }
+
+    #[test]
+    fn an_operator_request_cannot_add_home_or_cargo_home() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        t.operator();
+        for key in ["HOME", "CARGO_HOME", "CARGO_NET_OFFLINE", "SECRET"] {
+            let mut req = request_for("ada", &ada);
+            req.env.insert(key.into(), "/elsewhere".into());
+            let facts = t.reader().read(&t.config, &req);
+            let why = request::check(&t.config, &req, &facts).unwrap_err().reason;
+            assert!(why.contains("is not allowed; only"), "{key}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_dispatch_recheck_reads_an_operator_run_as_its_submit_did() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        t.operator();
+        let submit = t.check("ada", &ada).unwrap();
+        let dispatch = t.check("ada", &ada).unwrap();
+        assert_eq!(submit, dispatch);
+        // A service whose Cargo home moved between the two reads admits another run, so the
+        // whole-Admitted comparison at dispatch sees the change.
+        let moved = t.root.join("cargo-moved");
+        fs::create_dir_all(&moved).unwrap();
+        for (k, v) in &mut t.env {
+            if k == "CARGO_HOME" {
+                *v = moved.display().to_string();
+            }
+        }
+        let dispatch = t.check("ada", &ada).unwrap();
+        assert_ne!(submit, dispatch);
+        assert_eq!(dispatch.env["CARGO_HOME"], moved.display().to_string());
+    }
+
+    #[test]
+    fn a_jobs_setting_or_an_unproven_key_in_the_operators_cargo_home_is_refused() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let cargo = t.operator();
+        for name in ["config.toml", "config"] {
+            for (text, why) in [
+                ("[build]\njobs = 4\n", "sets build.jobs"),
+                ("[build]\njobs = \"default\"\n", "sets build.jobs"),
+                ("build = 3\n", "has a build that is not a table"),
+                ("[alias]\nnextest = \"b\"\n", "sets alias.nextest"),
+                ("[env]\nCARGO_BUILD_JOBS = \"8\"\n", "CARGO_BUILD_JOBS"),
+                ("include = [\"more.toml\"]\n", "includes other files"),
+                ("[build\n", "cannot be parsed"),
+            ] {
+                fs::write(cargo.join(name), text).unwrap();
+                let denied = t.check("ada", &ada).unwrap_err();
+                assert!(denied.reason.contains(why), "{name} {text:?}: {denied:?}");
+                let label = format!("the service's Cargo home {name}");
+                assert!(denied.reason.contains(&label), "{denied:?}");
+                let shown = t.root.display().to_string();
+                assert!(!denied.reason.contains(&shown), "{denied:?}");
+                fs::remove_file(cargo.join(name)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_operator_cargo_home_config_that_sets_no_jobs_or_none_at_all_is_admitted() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let cargo = t.operator();
+        fs::write(
+            cargo.join("config.toml"),
+            "[net]\ngit-fetch-with-cli = true\n[build]\ntarget-dir = \"/elsewhere\"\n",
+        )
+        .unwrap();
+        assert!(t.check("ada", &ada).is_ok());
+        fs::remove_dir_all(&cargo).unwrap();
+        assert!(
+            t.check("ada", &ada).is_ok(),
+            "a missing Cargo home holds no config"
+        );
+    }
+
+    #[test]
+    fn an_operator_run_with_no_cargo_home_set_reads_cargo_in_home() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        t.operator();
+        t.env.retain(|(k, _)| k != "CARGO_HOME");
+        let in_home = t.root.join("home").join(".cargo");
+        fs::create_dir_all(&in_home).unwrap();
+        fs::write(in_home.join("config.toml"), "[build]\njobs = 4\n").unwrap();
+        let facts = t.read("ada", &ada);
+        assert!(!facts.job.unwrap().env.contains_key("CARGO_HOME"));
+        let why = t.denied("ada", &ada);
+        assert!(why.contains("sets build.jobs"), "{why}");
+        fs::remove_file(in_home.join("config.toml")).unwrap();
+        assert!(t.check("ada", &ada).is_ok());
+    }
+
+    #[test]
+    fn an_operator_run_with_no_known_cargo_home_is_denied() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        t.operator();
+        t.env.retain(|(k, _)| k != "CARGO_HOME" && k != "HOME");
+        let why = t.denied("ada", &ada);
+        assert!(why.contains("neither CARGO_HOME nor HOME"), "{why}");
+    }
+
+    #[test]
+    fn an_operator_cargo_home_config_linked_outside_it_tells_only_the_operator() {
+        let mut t = tree();
+        let ada = t.lane("ada");
+        let cargo = t.operator();
+        let outside = t.root.join("elsewhere.toml");
+        fs::write(&outside, "[build]\njobs = 64\n").unwrap();
+        std::os::unix::fs::symlink(&outside, cargo.join("config.toml")).unwrap();
+        let detail = t.denied_unread("ada", &ada);
+        assert!(
+            detail.contains(&cargo.join("config.toml").display().to_string()),
+            "{detail}"
+        );
     }
 
     #[test]
