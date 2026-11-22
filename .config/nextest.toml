@@ -104,6 +104,15 @@ filter = '''package(=hylla-sessions) & (
 )'''
 test-group = 'timing'
 
+# Agent start: a 1.5 s deadline must fall after the agent's first heartbeat, and its end is judged
+# by a heartbeat file that must not grow for 1 s.
+[[profile.default.overrides]]
+filter = '''package(=hylla-runtime) & kind(lib) & (
+    test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)
+    | test(=agent_start::tests::a_stop_through_the_handle_ends_the_agent_and_leaves_no_process)
+)'''
+test-group = 'timing'
+
 # TWO THREADS: a test that starts a language server or a compile does more than one thread of
 # work, so it takes two of the run's slots. The foundation's own weight is above.
 
