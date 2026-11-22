@@ -543,16 +543,20 @@ impl Shared {
     }
 
     /// Whether `meta` is an operator job's run, whose hold `clear-job` owns: the job that holds
-    /// admission, a run of an operator, or a slotless run of a name that is no holder.
+    /// admission, a run of an operator, or a run whose record says it is a job's: it started
+    /// beside, or its kept hold is one a job's end or a restart wrote. The record decides once the
+    /// operator left the config, so an ordinary claim whose holder left it stays ordinary.
     pub(super) fn operator_run(&self, inner: &Inner, meta: &Meta) -> bool {
         inner
             .operator
             .as_ref()
             .is_some_and(|active| active.id == meta.id)
             || self.config.operators.contains_key(&meta.holder)
-            || (!self.config.holders.contains_key(&meta.holder)
-                && meta.slot.is_none()
-                && meta.lock_line.is_none())
+            || meta.beside
+            || meta
+                .held
+                .as_deref()
+                .is_some_and(operator_job::Held::is_record_text)
     }
 
     /// Frees run `id`'s held lock on its recorded proof, or, when `attest`, on the operator's word
@@ -873,7 +877,10 @@ pub(super) fn assess(
     }
     let Some(evidence) = meta.evidence.clone() else {
         let way_out = if shared.operator_run(inner, meta) {
-            String::new()
+            format!(
+                "; it is an operator job's run, so clear-job {} owns its hold",
+                meta.id
+            )
         } else if let Some(why) = attest_bar(meta) {
             format!("; reconcile {} attest refuses too: {why}", meta.id)
         } else {

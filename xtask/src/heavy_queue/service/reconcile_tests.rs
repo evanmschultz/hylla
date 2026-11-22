@@ -18,14 +18,21 @@
 //! which names the attested form, and is freed by the attested form on the operator's word. While
 //! its leader lives, or its leader is gone but its group lists members, the attested form refuses;
 //! once its group lists empty, it sends the operator back to the plain form.
+//!
+//! A claim with no slot stays ordinary when its holder left the config, and the attested form
+//! frees it. An operator job's kept record is refused by both forms, which name `clear-job`; a
+//! job's run found admitting after its operator left the config started nothing and is freed by
+//! a search of the slot locks.
 
 use std::io::Cursor;
 
 use super::admission_tests::{Harness, heard_of, held_ids};
 use super::lock_slots_tests::{refuse_remove_dir, start_with, write_half_then_fail};
+use super::operator_job_tests::{exits_3, harness, job_run_left_in};
 use super::*;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::lock_slots::GateClock;
+use crate::heavy_queue::operator_job::{DEFAULT_HELD_LIMIT_SECS, Group, Held, request_hash};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 use crate::heavy_run::{HOLDER_FILE, LOCK_DIRS, LockOps};
 
@@ -991,4 +998,142 @@ fn a_lock_folder_with_no_holder_file_stops_the_attested_reconcile_until_a_person
     );
     assert!(meta(&h, a).lock_released_at.is_some());
     assert_eq!(outcomes(&h, a), vec!["refused", "refused", "released"]);
+}
+
+#[test]
+fn an_ordinary_claim_with_no_slot_whose_holder_left_the_config_is_freed_on_the_operators_word() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().panic_take_once = true;
+    let a = h.submit("ada", "k1");
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    h.config.holders.remove("ada");
+    h.restart();
+
+    // The record names no job, so the claim stays an ordinary one and the plain form names the
+    // attested form.
+    plain_names_attest(&h, a);
+    let held = console(&h, "held\n");
+    assert!(
+        held.contains(&format!("frees it: reconcile {a} attest, on your word")),
+        "{held}"
+    );
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    let evidence = &last_of(&h, "reconcile-evidence", a)["evidence"];
+    assert_eq!(evidence["searched"], true, "{evidence}");
+    assert_eq!(outcomes(&h, a), vec!["refused", "released"]);
+}
+
+#[test]
+fn an_operator_jobs_kept_record_is_sent_to_clear_job_by_both_forms() {
+    let h = Harness::start(&["ada", "bo"]);
+    // A job's end as the service writes it, of a requester that is neither a holder nor an
+    // operator here, and of no job the service keeps now: only its record says it is a job's.
+    let kept = Held {
+        marker: None,
+        marker_unknown: true,
+        group: Group::Reaped,
+        output_open: false,
+        since: 0,
+        limit_secs: DEFAULT_HELD_LIMIT_SECS,
+        expired: false,
+    }
+    .record_text("gate");
+    let spec = RunSpec {
+        holder: "orch".into(),
+        key: "k1".into(),
+        session: "orch-session".into(),
+        grant: None,
+        request_hash: request_hash("gate", "orch", "k1"),
+        checkout: "/repo/main".into(),
+        argv: vec!["/bin/gate".into()],
+        env_keys: Vec::new(),
+    };
+    let job = {
+        let mut inner = h.service.as_ref().unwrap().shared.lock();
+        let now = unix_now();
+        let Ok(Submitted::New(id)) = inner.store.submit(&spec, now) else {
+            panic!("the run was not submitted");
+        };
+        for state in [State::Admitting, State::Spawning, State::Running] {
+            inner
+                .store
+                .set_state(id, state, Change::default(), now)
+                .unwrap();
+        }
+        let end = Change {
+            code: Some(3),
+            held: Some(kept.clone()),
+            ..Change::default()
+        };
+        inner.store.set_state(id, State::Failed, end, now).unwrap();
+        id
+    };
+    let recorded = meta(&h, job);
+    assert!(
+        recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+
+    let out = reconcile(&h, job);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(!out.contains("to free it on your word"), "{out}");
+    assert!(
+        out.contains(&format!("clear-job {job} owns its hold")),
+        "{out}"
+    );
+    let out = attest(&h, job);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains(&format!("clear-job {job} owns its hold")),
+        "{out}"
+    );
+    let held = console(&h, "held\n");
+    assert!(
+        !held.contains(&format!("frees it: reconcile {job} attest")),
+        "{held}"
+    );
+    assert!(meta(&h, job).lock_released_at.is_none());
+    assert_eq!(meta(&h, job).held.as_deref(), Some(kept.as_str()));
+    assert_eq!(outcomes(&h, job), vec!["refused", "refused"]);
+}
+
+#[test]
+fn a_job_run_found_admitting_whose_operator_left_the_config_is_freed_by_a_search() {
+    let mut h = harness(exits_3, false);
+    let job = job_run_left_in(&h, &[State::Admitting], false);
+    h.config.operators.clear();
+    h.config.operator_jobs.clear();
+    h.restart();
+    // Nothing on its record names a job, and it started nothing, so it is freed as any run found
+    // admitting is: no lock carries a line of it, and the search frees only the record.
+    assert!(events(&h, "operator-job-leftover").is_empty());
+    let recorded = meta(&h, job);
+    assert_eq!(recorded.interrupted, Some(State::Admitting), "{recorded:?}");
+    assert!(recorded.lock_released_at.is_none(), "{recorded:?}");
+    let out = reconcile(&h, job);
+    assert!(
+        out.contains(&format!(
+            "{job}: its lock no longer carried the run's line; recorded free"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, job).lock_released_at.is_some());
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    let evidence = &last_of(&h, "reconcile-evidence", job)["evidence"];
+    assert_eq!(evidence["kind"], "restart-never-spawned", "{evidence}");
+    assert_eq!(evidence["searched"], true, "{evidence}");
+    assert_eq!(outcomes(&h, job), vec!["released"]);
 }

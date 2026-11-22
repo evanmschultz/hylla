@@ -47,9 +47,10 @@
 //!   after its take: the start line and `held` name it, and `reconcile <run> attest` finds its
 //!   line by a search of the slot locks and frees it. Its slot is held meanwhile; the other admits.
 //! - A run kept for its group whose holder has left the config is freed as any such run is. A
-//!   claim that names no slot whose holder has left the config is named by `held` alone, and no
-//!   act or tick frees it, since the console reads it as an operator job's run that the restart
-//!   keeps no job for; the other slot admits meanwhile.
+//!   claim that names no slot whose holder has left the config stays an ordinary claim, since its
+//!   record names no job: `held` names it, the tick does not free it, a plain reconcile refuses
+//!   and names `reconcile <run> attest`, which finds its line by a search of the slot locks and
+//!   frees it; the other slot admits meanwhile.
 //! - A release that worked but whose record failed leaves its record open on a free lock: no tick
 //!   frees it, and a plain reconcile records it free. An admission that failed after its take
 //!   keeps its slot with the proof that the runner was never called, and a plain reconcile frees
@@ -1556,18 +1557,37 @@ fn holder_left_the_config() {
 }
 
 /// The claim [`stopped_while_admitting`] leaves, with no slot named, after ada left the config.
-/// The console reads such a claim as an operator job's (`operator_run`), and the restart keeps no
-/// job for it, so no act and no tick frees it: that free is not asserted here.
+/// Its record names no job, so it stays an ordinary claim: a plain reconcile refuses and names the
+/// attested form, which finds the run's line by a search of the slot locks and frees it.
 fn holder_left_the_config_slotless() {
     let mut h = ordinary();
-    let (a, _) = stopped_while_admitting(&h);
+    let (a, line) = stopped_while_admitting(&h);
     h.config.holders.remove("ada");
     restart_ticking(&mut h);
     named_in_held(&h, a);
     free_second_slot(&h);
     let b = admitted_at_once(&h, "bo", "k1");
     never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let c = admitted_at_once(&h, "cy", "k1");
     h.runner.finish(b);
+    h.runner.finish(c);
 }
 
 /// Takes on the production lock folders fail while set, leaving their folder.
