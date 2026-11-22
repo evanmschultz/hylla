@@ -633,7 +633,16 @@ pub mod run {
         }
     }
 
+    /// Whether a drive may have logged events of its own, so its projection drains the log at
+    /// the end. A start whose append failed may have stored the row, so it counts as started.
+    pub(crate) fn started_run(start: &RunStart) -> bool {
+        !matches!(start, RunStart::NotStarted)
+    }
+
     /// [`run_admitted_projected`], handing back both legs rather than one result.
+    ///
+    /// A drive refused before it started the run projects nothing: the log then holds only
+    /// what earlier drives wrote, and their own projection already placed it.
     pub async fn drive_projected(
         admitted: &AdmittedRun,
         composition: RunComposition,
@@ -654,7 +663,7 @@ pub mod run {
         let drive = async {
             let driven = run_admitted_started(admitted, composition, cancel).await;
             // A closed receiver means the projection already failed; that error is returned below.
-            let _ = done_tx.send(());
+            let _ = done_tx.send(started_run(&driven.0));
             driven
         };
         let ((start, report), projected) =
@@ -803,7 +812,7 @@ pub mod run {
             let spec = RunSpec::admitted(admitted, composition.hook_seed);
             let driven = engine.drive_resume(spec, gate, answer, cancel).await;
             // A closed receiver means the projection already failed; that error is returned below.
-            let _ = done_tx.send(());
+            let _ = done_tx.send(started_run(&driven.start));
             driven
         };
         let (driven, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
@@ -1086,7 +1095,9 @@ pub mod run {
     /// [`DeclaredRunError::Unaudited`], which carries the report, and one the board could not
     /// follow is [`DeclaredRunError::Unprojected`], which carries it too. A drive that ends on an
     /// error after starting the run is audited too, and that error is returned; when its audit
-    /// also fails, [`DeclaredRunError::FailedUnaudited`] carries both.
+    /// also fails, [`DeclaredRunError::FailedUnaudited`] carries both. A run whose log holds a
+    /// step whose agent's end is unknown is [`DeclaredRunError::Runtime`] carrying `EndUnknown`
+    /// (or `EventLog` when the log cannot be read to tell), refused before anything is composed.
     pub async fn run_declared(
         host: &DeclaredRunHost,
         token: &str,
@@ -1116,6 +1127,11 @@ pub mod run {
             snapshot,
         )
         .await?;
+        // After authority and ancestry, before compose: a run whose agent's end is unknown
+        // starts no route probe, builds no spawner and opens no board.
+        hylla_workflow::refuse_unknown_end(&host.settings, admitted.run_id())
+            .await
+            .map_err(RuntimeError::from)?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
         let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
         audit_drive(host, &admitted, drive).await
@@ -2051,6 +2067,18 @@ impl RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a drive refused before `run_started` skips the final drain; a start whose append
+    /// failed may have stored the row, so its events are drained like a started one's.
+    #[test]
+    fn only_a_drive_that_did_not_start_skips_the_drain() {
+        use hylla_workflow::{EventId, RunStart};
+        assert!(!run::started_run(&RunStart::NotStarted));
+        assert!(run::started_run(&RunStart::Unknown));
+        assert!(run::started_run(&RunStart::Started(EventId(
+            "started".to_owned()
+        ))));
+    }
 
     /// Error must cross task/thread boundaries (engine runs on tokio) and be usable as a source.
     #[test]
