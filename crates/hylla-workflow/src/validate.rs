@@ -1,5 +1,5 @@
-//! Static, per-delta validator for a [`WorkflowDefinition`] (INV-212's
-//! definition-shape carve-out, tillsyn §2.1).
+//! Static, per-delta validator for the definition shape of a
+//! [`WorkflowDefinition`].
 //!
 //! [`validate`] returns *all* violations as typed `{code, path, message}`
 //! records (never a string-matched blob) so a FE/MCP editor can pin each error

@@ -18,8 +18,8 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 use hylla_harness::{
-    AgentRoute, ApiConfig, AuthMode, ConfigSeed, HarnessKind, OutputMode, SpawnCredentials,
-    SpawnEngine, WorkflowAgentSpawner,
+    AgentRoute, ApiConfig, AuthMode, ChildFate, ConfigSeed, HarnessKind, OutputMode,
+    PreparedAgentRun, SpawnCredentials, SpawnEngine, WorkflowAgentSpawner,
 };
 use hylla_harness::{Policy, ToolDef, UpstreamCommand};
 use hylla_workflow::{
@@ -85,9 +85,9 @@ fn capture_mcp_config_and_emit(capture: &Utf8Path, lines: &[&str]) -> String {
 
 /// Emit a valid transcript, then `chmod 000` the run's transcript file (at
 /// `../transcript.ndjson` relative to the seeded `workspace/` cwd). The engine's
-/// already-open write fd is unaffected, but spawn_one's later post-terminal READ is
-/// refused EACCES — deterministically exercising the retain-on-infra-error leg
-/// (FINDING 2); the child exits naturally so the engine returns `Ok` first.
+/// already-open write fd is unaffected, but the spawner's later post-terminal read is
+/// refused EACCES. This drives the retain-on-infra-error leg every time; the child exits
+/// naturally so the engine returns `Ok` first.
 fn emit_then_seal_transcript(lines: &[&str]) -> String {
     let mut parts: Vec<String> = lines
         .iter()
@@ -1315,4 +1315,279 @@ async fn success_missing_terminal_text_promotes_missing_result_not_ok() {
         "no answer is zero bytes, recorded"
     );
     assert_eq!(run.workflow_run_id.as_deref(), Some("wf-run-1"));
+}
+
+// --- prepare, then run -----------------------------------------------------
+
+/// A `sh` line that leaves `marker` behind, so a test can tell whether the child ever ran.
+fn touch_marker(marker: &Utf8Path) -> String {
+    format!(": > {}", sh_quote(marker.as_str()))
+}
+
+/// A prepared run hands back its own workspace: it exists, lies below the spawner's base, and is
+/// not the base. Fails if prepare names the base, or a folder it never seeded.
+#[tokio::test]
+async fn prepare_hands_back_an_existing_workspace_below_the_base() {
+    let script = emit_script(&[INIT_LINE, RESULT_OK], None);
+    let (_tmp, base, _audit, spawner) = harness(HashMap::new(), 1).await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/prep"),
+        )
+        .await
+        .expect("prepared");
+
+    let workspace = prepared.workspace();
+    assert!(workspace.is_dir(), "workspace exists: {workspace}");
+    assert!(workspace.starts_with(&base), "below the base: {workspace}");
+    assert_ne!(
+        workspace,
+        base.as_path(),
+        "the run's own folder, not the base"
+    );
+    assert!(
+        workspace.starts_with(base.join("runs").join(prepared.run_id())),
+        "inside the run's own tree: {workspace}"
+    );
+}
+
+/// Two prepares on one base give two runs. Fails if prepare reuses a run id or a workspace.
+#[tokio::test]
+async fn two_prepares_on_one_base_give_two_workspaces_and_run_ids() {
+    let script = emit_script(&[INIT_LINE, RESULT_OK], None);
+    let (_tmp, _base, _audit, spawner) = harness(HashMap::new(), 1).await;
+    let profile = claude_wrapper_profile(&script, 30_000);
+
+    let first = spawner
+        .prepare_route(
+            route(profile.clone(), authority_base()),
+            req("enrichment", "root/a"),
+        )
+        .await
+        .expect("first prepared");
+    let second = spawner
+        .prepare_route(
+            route(profile, authority_base()),
+            req("enrichment", "root/b"),
+        )
+        .await
+        .expect("second prepared");
+
+    assert_ne!(first.run_id(), second.run_id());
+    assert_ne!(first.workspace(), second.workspace());
+}
+
+/// Dropping a prepared run without running it removes its tree and starts no process. A control
+/// run of the same kind of script proves the marker works, and gives a started child time to
+/// write. Fails if the tree outlives the drop, the dropped run's marker appears, or the control's
+/// marker never does.
+#[tokio::test]
+async fn dropping_a_prepared_run_removes_its_tree_and_starts_nothing() {
+    let marker_dir = tempfile::tempdir().expect("marker tempdir");
+    let marker = Utf8PathBuf::from_path_buf(marker_dir.path().join("ran")).expect("utf8");
+    let control_marker =
+        Utf8PathBuf::from_path_buf(marker_dir.path().join("control")).expect("utf8");
+    let marked = |m: &Utf8Path| {
+        format!(
+            "{}; {}",
+            touch_marker(m),
+            emit_script(&[INIT_LINE, RESULT_OK], None)
+        )
+    };
+    let script = marked(marker.as_path());
+    let (_tmp, base, _audit, spawner) = harness(HashMap::new(), 1).await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/drop"),
+        )
+        .await
+        .expect("prepared");
+    let tree = base.join("runs").join(prepared.run_id());
+    assert!(tree.is_dir(), "precondition: the tree was seeded");
+
+    drop(prepared);
+
+    assert!(!tree.exists(), "the dropped run's tree is removed");
+    assert!(!marker.exists(), "no process ever started");
+
+    let control = spawner
+        .prepare_route(
+            route(
+                claude_wrapper_profile(&marked(control_marker.as_path()), 30_000),
+                authority_base(),
+            ),
+            req("enrichment", "root/control"),
+        )
+        .await
+        .expect("control prepared");
+    let end = control.run(CancelToken::new(), None).await;
+    end.result.expect("control run ok");
+    assert!(
+        control_marker.exists(),
+        "control: a run that starts writes its marker"
+    );
+    assert!(
+        !marker.exists(),
+        "the dropped run never started, even later"
+    );
+}
+
+/// A prepared run with a succeeding child reaps its leader, gives the output spawn_route gives,
+/// and sends the spawned notice. Fails if run drifts from spawn_route, loses the fate, or never
+/// fires the notice.
+#[tokio::test]
+async fn running_a_prepared_run_reaps_the_leader_and_matches_spawn_route() {
+    let script = emit_script(&[INIT_LINE, TOOL_T1, RES_T1, RESULT_OK], None);
+    let (_tmp, base, _audit, spawner) = harness(HashMap::new(), 1).await;
+    let profile = claude_wrapper_profile(&script, 30_000);
+
+    let via_route = spawner
+        .spawn_route(
+            route(profile.clone(), authority_base()),
+            req("enrichment", "root/route"),
+            CancelToken::new(),
+        )
+        .await
+        .expect("spawn_route ok");
+
+    let prepared = spawner
+        .prepare_route(
+            route(profile, authority_base()),
+            req("enrichment", "root/prepared"),
+        )
+        .await
+        .expect("prepared");
+    let run_id = prepared.run_id().to_owned();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let end = prepared.run(CancelToken::new(), Some(tx)).await;
+
+    assert_eq!(end.fate, ChildFate::LeaderReaped);
+    let out = end.result.expect("run ok");
+    assert_eq!(out.output, via_route.output);
+    assert_eq!(out.audit_run_id.as_deref(), Some(run_id.as_str()));
+    assert!(rx.await.is_ok(), "the spawned notice was sent");
+    assert!(
+        !base.join("runs").join(&run_id).exists(),
+        "the promoted run's tree is GC'd"
+    );
+}
+
+/// A prepared run whose program cannot start never spawns, sends no notice, and fails as
+/// spawn_route fails. Fails if the fate claims a child, the notice fires, or the error kind
+/// differs from spawn_route's.
+#[tokio::test]
+async fn a_program_that_cannot_start_never_spawns_and_sends_no_notice() {
+    let missing_dir = tempfile::tempdir().expect("missing tempdir");
+    let missing = missing_dir.path().join("no-such-program");
+    let mut profile = claude_wrapper_profile("unused", 30_000);
+    profile.prefix = vec![missing.to_str().expect("utf8").to_owned()];
+    let (_tmp, base, _audit, spawner) = harness(HashMap::new(), 1).await;
+
+    let via_route = spawner
+        .spawn_route(
+            route(profile.clone(), authority_base()),
+            req("enrichment", "root/route"),
+            CancelToken::new(),
+        )
+        .await;
+    assert!(
+        matches!(via_route, Err(AgentSpawnError::Spawn(_))),
+        "precondition: spawn_route fails before a process, got {via_route:?}"
+    );
+
+    let prepared = spawner
+        .prepare_route(
+            route(profile, authority_base()),
+            req("enrichment", "root/prepared"),
+        )
+        .await
+        .expect("prepared");
+    let run_id = prepared.run_id().to_owned();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let end = prepared.run(CancelToken::new(), Some(tx)).await;
+
+    assert_eq!(end.fate, ChildFate::NeverSpawned);
+    assert!(
+        matches!(end.result, Err(AgentSpawnError::Spawn(_))),
+        "the same error kind as spawn_route, got {:?}",
+        end.result
+    );
+    assert!(rx.await.is_err(), "a closed channel, never a notice");
+    for result in [&via_route.map(|_| ()), &end.result.map(|_| ())] {
+        assert!(
+            matches!(result, Err(AgentSpawnError::Spawn(m)) if m.contains("no-such-program")),
+            "both fail to start the missing program, got {result:?}"
+        );
+    }
+    assert!(
+        !base.join("runs").join(&run_id).exists(),
+        "the unspawned run's tree is removed"
+    );
+}
+
+/// A success with no terminal text fails after the leader was reaped, and the fate still says
+/// so. Fails if the later disposition error rewrites the engine's fate.
+#[tokio::test]
+async fn a_missing_terminal_text_after_a_reaped_leader_keeps_the_fate() {
+    let script = emit_script(&[INIT_LINE, RESULT_OK_NO_TEXT], None);
+    let (_tmp, _base, _audit, spawner) = harness(HashMap::new(), 1).await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/missing"),
+        )
+        .await
+        .expect("prepared");
+    let end = prepared.run(CancelToken::new(), None).await;
+
+    assert!(
+        matches!(end.result, Err(AgentSpawnError::FailedAudited { .. })),
+        "precondition: a missing text fails, got {:?}",
+        end.result
+    );
+    assert_eq!(end.fate, ChildFate::LeaderReaped);
+}
+
+/// A transcript that cannot be read after the leader was reaped fails with the tree retained,
+/// and the fate still says the leader was reaped. Fails if the read error rewrites the fate.
+#[tokio::test]
+async fn a_transcript_read_failure_after_a_reaped_leader_keeps_the_fate() {
+    let script = emit_then_seal_transcript(&[INIT_LINE, RESULT_OK]);
+    let (_tmp, _base, _audit, spawner) = harness(HashMap::new(), 1).await;
+
+    let prepared = spawner
+        .prepare_route(
+            route(claude_wrapper_profile(&script, 30_000), authority_base()),
+            req("enrichment", "root/seal"),
+        )
+        .await
+        .expect("prepared");
+    let end = prepared.run(CancelToken::new(), None).await;
+
+    assert!(
+        matches!(&end.result, Err(AgentSpawnError::Spawn(m)) if m.contains("rundir retained at")),
+        "precondition: the read fails with the tree retained, got {:?}",
+        end.result
+    );
+    assert_eq!(end.fate, ChildFate::LeaderReaped);
+}
+
+/// A prepared run, and the futures that make and drive it, can move between threads. Fails to
+/// compile if any of them stops being `Send`.
+#[test]
+fn a_prepared_run_and_its_futures_are_send() {
+    fn is_send<T: Send>() {}
+    fn prepare_is_send(spawner: &WorkflowAgentSpawner, r: AgentRoute) -> impl Send + 'static {
+        spawner.prepare_route(r, req("enrichment", "root/send"))
+    }
+    fn run_is_send(prepared: PreparedAgentRun) -> impl Send + 'static {
+        prepared.run(CancelToken::new(), None)
+    }
+    is_send::<PreparedAgentRun>();
+    let _ = (prepare_is_send, run_is_send);
 }

@@ -1,4 +1,4 @@
-# hylla-harness — headless external-harness runner (INV-200, INV-204): tuple model,
+# hylla-harness — headless external-harness runner: tuple model,
 # isolated run dirs, spawn engine, per-harness adapters, output parsers, lagom gate seam.
 # Reads NO std::env (hylla-config = sole env authority); no hylla-settings dep (typed serde
 # boundary instead — see H8).
@@ -30,7 +30,7 @@ hylla-model = { path = "../hylla-model" }
 # out to kill(1) misparses the negative-pgid group target on Linux util-linux
 # (needs `--`), silently leaking forked descendants → the CI hang (2026-07-14).
 libc = "=0.2.186"
-# transcript promotion to audit.db on run completion (§14.5); output sink, not a
+# transcript promotion to audit.db on run completion; output sink, not a
 # config-input dep — does not breach H8 (which bars hylla-settings config reads).
 hylla-audit = { path = "../hylla-audit" }
 # W9-E: the production AgentSpawner impl plugs INTO hylla-workflow's port. One-way
@@ -48,7 +48,7 @@ hylla-agent-skill = { path = "../hylla-agent-skill" }
 # child audit run id = UUIDv7 (RunMeta pk). Reuses the workspace uuid pin; v7
 # feature added here (workspace enables v4+serde — features union additively).
 uuid = { workspace = true, features = ["v7"] }
-# real transcript xxHash64 for RunMeta.transcript_xxh64 (§14.5). Workspace pin.
+# real transcript xxHash64 for RunMeta.transcript_xxh64. Workspace pin.
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]
