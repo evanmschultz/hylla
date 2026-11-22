@@ -1,0 +1,20 @@
+#!/bin/bash
+# Only for the private install fixture. Model signatures as a trailer so signing changes
+# receipt hashes and remains verifiable after staging renames the executable or bundle.
+set -eu
+path="${!#}"
+case "$path" in "$FIXTURE_SIGN_ROOT"/*) ;; *) exit 99 ;; esac
+if test -d "$path"; then path="$path/Contents/MacOS/Hylla"; fi
+case "$1" in
+  --force)
+    test "$4" = 'fixture signing identity' && test "$5" = --identifier || exit 2
+    printf '\nfixture-signature:%s:%s\n' "$6" "$FIXTURE_SIGN_TEAM" >> "$path" ;;
+  --verify|-dv|-dr)
+    line=$(tail -n 1 "$path"); case "$line" in fixture-signature:*:*) ;; *) exit 1 ;; esac
+    sig=${line#fixture-signature:}; id=${sig%:*}; team=${sig##*:}
+    case "$1" in
+      -dv) printf 'Identifier=%s\nTeamIdentifier=%s\n' "$id" "$team"; test "$team" != adhoc || printf 'Signature=adhoc\n' ;;
+      -dr) printf 'designated => identifier "%s"\n' "$id" ;;
+    esac ;;
+  *) exit 2 ;;
+esac

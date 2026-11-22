@@ -3,7 +3,7 @@
 # its data, swaps in the new app and command-line program, and reopens Hylla in the background.
 # After a passed swap it offers to remove older ways back, so that exactly one is kept.
 #
-#   scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>
+#   scripts/stable-install.sh <signed Hylla.app> <signed hylla> <log> <post-sign receipt> <team>
 #   scripts/stable-install.sh --clean-only [--offer-unmarked]
 #
 # --clean-only does no install step at all (no quit, no backup, no swap): it only runs the
@@ -105,8 +105,11 @@ receipt_parts() {
   ' "${2:-incoming}" < "$1"
 }
 
+verify_team() { /bin/bash "$INSTALL_SCRIPTS/sign-stable.sh" --check "$@"; }
+
 verify_incoming() {
   local received actual source ios cli_sha mac_sha bundle_sha
+  verify_team "$release_team" "$3" "$2" || return 1
   received=$(receipt_parts "$1") || return 1
   read -r source ios cli_sha mac_sha bundle_sha <<< "$received"
   actual=$(release_receipt "$source" "$2" "$3" "$ios" | receipt_parts /dev/stdin) || return 1
@@ -1086,7 +1089,7 @@ discard_transaction_dirs() {
 publish_component() {
   local dir=$1 live=$2
   if present "$live"; then mv -- "$live" "$dir/old" || return 1; fi
-  mv -- "$dir/new" "$live"
+  mv -- "${3:-$dir/new}" "$live"
 }
 
 finish_reopen() {
@@ -1116,7 +1119,7 @@ recover_entry() {
 }
 
 install_main() {
-  local swap_ok=0 plan=both cli_change=1 mac_change=1
+  local release_team=${5:?expected signing team} swap_ok=0 plan=both cli_change=1 mac_change=1
   local incoming src ios cli_hash mac_hash bundle_hash old_cli_src old_mac_src installed old_receipt='' prior verified
   incoming=$(receipt_parts "$4") && verify_incoming "$4" "$2" "$1" || { echo 'Invalid incoming release' >&2; exit 2; }
   read -r src ios cli_hash mac_hash bundle_hash <<< "$incoming"
@@ -1300,7 +1303,7 @@ install_main() {
   if present "$installed"; then cp -p "$installed" "$PREV/installed-release.json" || { reopen; exit 5; }; had=1; fi
   transaction_paths
   mkdir -m 700 -- "$TX_RECORD" "$TX_APP" "$TX_CLI" || { reopen; exit 5; }
-  if test "$plan" != cli; then stage_app="$TX_APP/new"; ditto "$NEW_APP" "$stage_app" || { discard_transaction_dirs; reopen; exit 5; }; fi
+  if test "$plan" != cli; then stage_app="$TX_APP/new.app"; ditto "$NEW_APP" "$stage_app" || { discard_transaction_dirs; reopen; exit 5; }; fi
   if test "$plan" != app; then stage_cli="$TX_CLI/new"; cp -p "$NEW_CLI" "$stage_cli" || { discard_transaction_dirs; reopen; exit 5; }; fi
   verify_incoming "$4" "$stage_cli" "$stage_app" && test "$(receipt_parts "$4")" = "$incoming" || { discard_transaction_dirs; reopen; exit 5; }
   test "$plan" = app || old_cli_src=$src
@@ -1309,7 +1312,7 @@ install_main() {
   local aid cid rid
   aid=$(stage_id "$TX_APP") && cid=$(stage_id "$TX_CLI") && rid=$(stage_id "$TX_RECORD") || { reopen; exit 5; }
   printf '%s %s %s %s %s %s\n' "$INSTALL_ID" "$plan" "$had" "$aid" "$cid" "$rid" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { discard_transaction_dirs; reopen; exit 5; }
-  if { test "$plan" = cli || publish_component "$TX_APP" "$APP"; } &&
+  if { test "$plan" = cli || publish_component "$TX_APP" "$APP" "$stage_app"; } &&
      { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
      verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
      publish_complete "$PREV" "$INSTALL_ID" && mv -- "$JOURNAL" "$STATE/.install-reopen"; then
@@ -1331,7 +1334,7 @@ install_main() {
 }
 
 usage() {
-  echo "usage: $0 <new Hylla.app> <new hylla program> <log file> <release receipt>" >&2
+  echo "usage: $0 <new Hylla.app> <new hylla program> <log file> <release receipt> <expected team>" >&2
   echo "       $0 --clean-only [--offer-unmarked]" >&2
 }
 
@@ -1352,11 +1355,11 @@ main() {
       exit $?
       ;;
   esac
-  if test "$#" -ne 4; then
+  if test "$#" -ne 5 || ! [[ $5 =~ ^[A-Z0-9]{10}$ ]]; then
     usage
     exit 64
   fi
-  install_main "$1" "$2" "$3" "$4"
+  install_main "$1" "$2" "$3" "$4" "$5"
 }
 
 # Sourcing (the tests do) defines the functions and runs nothing.

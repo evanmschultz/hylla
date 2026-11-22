@@ -17,10 +17,6 @@
 # files signed by whatever the identity was, so use them only after a pass.
 set -uo pipefail
 
-APP_ID=app.hylla
-SESSIONS_ID=app.hylla.sessions
-CLI_ID=app.hylla.cli
-
 usage() {
   echo "usage: $0 <identity> <team id> <Hylla.app> <hylla program>" >&2
   echo "       $0 --check <team id> <Hylla.app> <hylla program>" >&2
@@ -78,6 +74,12 @@ check_all() {
   return "$ok"
 }
 
+# Production always uses Apple's verifier; a sourced fixture can replace this function locally.
+codesign() { /usr/bin/codesign "$@"; }
+
+sign_main() {
+local IDENTITY TEAM APP CLI ENTITLEMENTS
+local APP_ID=app.hylla SESSIONS_ID=app.hylla.sessions CLI_ID=app.hylla.cli
 test "$#" -eq 4 || usage
 if test "$1" = "--check"; then
   TEAM="$2" APP="$3" CLI="$4"
@@ -94,7 +96,7 @@ case "$IDENTITY" in ""|"-") echo "name a signing identity, not an ad hoc one" >&
 test -d "$APP" || { echo "no app at $APP" >&2; exit 2; }
 test -f "$APP/Contents/MacOS/hylla-sessions" || { echo "no sessions program in $APP" >&2; exit 2; }
 test -f "$CLI" || { echo "no program at $CLI" >&2; exit 2; }
-ENTITLEMENTS="$(cd "$(dirname "$0")/.." && pwd)/app/src-tauri/entitlements.plist"
+ENTITLEMENTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/app/src-tauri/entitlements.plist"
 test -f "$ENTITLEMENTS" || { echo "no entitlements at $ENTITLEMENTS" >&2; exit 2; }
 
 # A timestamp would ask Apple's server over the network; a stable build on this Mac needs none.
@@ -105,3 +107,5 @@ sign --identifier "$CLI_ID" "$CLI" || exit 3
 
 check_all "$TEAM" "$APP" "$CLI" || exit 3
 print_requirements "$APP/Contents/MacOS/hylla-sessions" "$APP" "$CLI" || exit 3
+}
+if test "${BASH_SOURCE[0]}" = "$0"; then sign_main "$@"; fi
