@@ -1,11 +1,11 @@
-//! The builtin-tool floor a route DECLARES (DL-304 item 1).
+//! The builtin-tool floor a route DECLARES.
 //!
 //! A compiled constant a user cannot override is a hardcode-nothing violation even
 //! when its value is the one we want, so the floor arrives as data: the route's
 //! `deny_set_ref` names an editable deny set in `settings.db`, the resolve layer
 //! reads it, and the adapter stamps exactly what it was handed.
 //!
-//! DL-197 splits what a deny set buys. CONTEXT MINIMALITY needs the adapter to
+//! What a deny set buys splits in two. CONTEXT MINIMALITY needs the adapter to
 //! actually REMOVE the tool from the advertised set; AUTHORITY GATING is the
 //! lagom seal plus pinned arguments and never deny-by-name. A harness whose only
 //! deny surface is an approval gate therefore buys the first of those NOTHING,
@@ -35,7 +35,7 @@ use serde_json::{Map, Value};
 /// asset it came from.
 ///
 /// EMPTY IS LEGAL AND MEANS EMPTY — a spawned agent with its harness's full
-/// builtin surface, shell included (DL-304 item 1a). It is never a stand-in for
+/// builtin surface, shell included. It is never a stand-in for
 /// "undeclared": an absent `deny_set_ref` never reaches this type, because the
 /// resolve layer refuses it.
 ///
@@ -116,7 +116,7 @@ impl BuiltinDenySet {
         &self.settings
     }
 
-    /// Argv tokens a declaration may pass through to this harness (DL-375). A
+    /// Argv tokens a declaration may pass through to this harness. A
     /// dash-led entry covers the flag it names whatever value is ATTACHED to it
     /// with `=`; a bare entry covers that token verbatim. Case is not folded —
     /// a short flag and its opposite case are different flags.
@@ -224,10 +224,10 @@ pub(crate) fn shipped_floor(name: &str) -> BuiltinDenySet {
     floor
 }
 
-/// The env switches a floor's `[settings.env]` may set (DL-387 item 4, amending
-/// DL-164 for these names only). Each turns a harness feature OFF and carries no
-/// secret, so its value may live in a tracked file. Every other name stays
-/// refused: a declared env value has its home in the environment, never on disk.
+/// The env switches a floor's `[settings.env]` may set. Each turns a harness
+/// feature OFF and carries no secret, so its value may live in a tracked file.
+/// Every other name stays refused: a declared env value has its home in the
+/// environment, never on disk.
 ///
 /// Each is Claude Code's own variable (code.claude.com/docs/en/env-vars).
 pub const FLOOR_ENV_SWITCHES: [&str; 5] = [

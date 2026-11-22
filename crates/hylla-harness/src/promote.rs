@@ -1,4 +1,4 @@
-//! Transcript promotion to `audit.db` + crash-safe idempotency (INV-213).
+//! Transcript promotion to `audit.db` + crash-safe idempotency.
 //!
 //! A finished run's rundir transcript is the ground-truth tool-call stream; it must land in the
 //! durable [`audit.db`](hylla_audit) BEFORE the isolated rundir is GC'd, and the promotion must
@@ -72,7 +72,7 @@ pub enum PromoteError {
 }
 
 /// Outcome of one startup recovery sweep: EVERY rundir that recovered PLUS EVERY
-/// per-dir failure — nothing silently dropped (SPEC §1.1.22 NO SILENT CAPS). A
+/// per-dir failure — nothing silently dropped (NO SILENT CAPS). A
 /// corrupt/failed marker for one run must neither abort the sweep NOR hide the
 /// runs that DID recover, so the caller receives both lists and decides policy
 /// (log, alert, re-drive). Returning only the first error (and discarding the
@@ -107,7 +107,7 @@ struct PromotionMarker {
 /// for `result_digest` / `result_bytes` / `is_error`. A call with no result yet
 /// (crashed mid-tool) still records — never dropped (fail-loud); its result
 /// fields read empty. The row count therefore equals the transcript's tool-call
-/// count — INV-213 says the FULL stream persists.
+/// count — the FULL stream persists.
 ///
 /// `base_ts_ms` stamps every record: the normalized stream carries no per-event
 /// wall clock, so audit ordering is by `seq` (exact) and `ts_ms` is the coarse
@@ -233,7 +233,7 @@ pub async fn promote_on_completion(
 /// (a crash between promote-completion and rundir GC) and, for each, re-drive the
 /// idempotent promotion, clear the marker, and GC the rundir. Returns a
 /// [`RecoveryReport`] carrying EVERY recovered `(run_id, report)` AND EVERY per-dir
-/// failure — NO SILENT recovery (SPEC §1.1.22): a partial sweep never discards the
+/// failure — NO SILENT recovery: a partial sweep never discards the
 /// runs that DID land nor buries failures past the first.
 ///
 /// A missing `<base>/runs` dir (nothing ran yet) recovers nothing — an empty report.
