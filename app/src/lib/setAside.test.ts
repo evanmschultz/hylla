@@ -64,6 +64,34 @@ describe("setAside", () => {
     ]);
   });
 
+  it.each([
+    "",
+    "  \n",
+  ])("keeps editor copy %j through reload without changing board blank handling", async (text) => {
+    const { drafts, store } = loaded();
+    const owner = "editor//w/note.txt";
+    const key = await setAsideKept(
+      drafts,
+      owner,
+      text,
+      "box-text",
+      "editor-copy",
+    );
+    expect(key).not.toBeNull();
+    expect(await setAsideKept(drafts, CARD, text, "box-text")).toBeNull();
+    // Ownership spelling alone must not opt a board caller into editor semantics.
+    expect(
+      await setAsideKept(drafts, "editor/board-card", text, "box-text"),
+    ).toBeNull();
+    const reopened = new DeviceDrafts(store);
+    await reopened.load();
+    expect(asidesOf(reopened, owner, "editor-copy")).toEqual([
+      { key, text, from: "box-text" },
+    ]);
+    expect(asidesOf(reopened, CARD)).toEqual([]);
+    expect(asidesOf(reopened, "editor/board-card")).toEqual([]);
+  });
+
   it("sets nothing aside for blank words", () => {
     const { drafts } = loaded();
     expect(setAside(drafts, CARD, "", "box-text")).toBe(null);
