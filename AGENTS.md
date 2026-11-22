@@ -162,6 +162,9 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   While a gate round runs it waits for that round to end, because a moved main voids the round.
   In the same turn orch merges main into every worktree and tells every session, with the new
   words.
+- A change to the install script alone (`scripts/stable-install.sh` and its test file) needs no
+  gate round either: it is not core logic. Its own script tests run, a verifier reads it, and it
+  lands by its own pull request. (Developer, 2026-11-21.)
 - Land through a pull request: the local gate passes on the exact commit
   (`cargo xtask ci-job changed --base origin/main`), then merge. Hosted CI is off by the
   developer's ruling: the local gate on the exact commit stands alone.
