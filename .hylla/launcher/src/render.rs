@@ -15,12 +15,18 @@ fn constitution_md(out: &mut String, c: &Constitution) {
     }
 }
 
-/// AGENTS.md for `role`: the shared constitution, then each constitution for the role.
-pub fn agents_md(doc: &Document, role: &str) -> String {
+/// The shared constitution alone: what every agent loads, whatever its role.
+pub fn shared_md_light(doc: &Document) -> String {
     let mut out = String::new();
     for c in doc.constitutions.iter().filter(|c| c.shared) {
         constitution_md(&mut out, c);
     }
+    out
+}
+
+/// AGENTS.md for `role`: the shared constitution, then each constitution for the role.
+pub fn agents_md(doc: &Document, role: &str) -> String {
+    let mut out = shared_md_light(doc);
     for c in doc
         .constitutions
         .iter()
