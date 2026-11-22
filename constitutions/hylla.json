@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "79e00398de5aec44d3e52649f5121917deaaf5b25a5021a6539282127ff89986",
+  "digest": "24dc5adbf17c91047a3d4c044d17372d262f5aca104c73909ff203c9ab6c88d0",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -44,7 +44,7 @@
         {
           "id": "shared-communicate-through-the-board-only",
           "title": "shared: communicate through the board only",
-          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nAcknowledge addressed channel items after reading them.\n\nSource: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).",
+          "body": "All agent communication uses Hylla's board, logged and auditable. Board data uses MCP only. SendMessage and ListAgents remain denied.\n\nAcknowledge addressed channel items after reading them.\n\nImmediately before dispatching a code-only helper, the parent reads its current assignment and gives the helper its assignment, version and scope. The helper uses the parent’s check and makes no board calls. The parent rechecks the assignment before accepting the result.\n\nSource: developer answer A on f3f1bf26-c5de-4616-a01d-ef50db1c5c17.\n\nSource: developer on q-docs-cleanup-round2-2026-10-24 (links build the board graph).",
           "source": "card constitution-shared-board-draft"
         },
         {
