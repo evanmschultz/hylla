@@ -477,8 +477,8 @@ impl AgentSpawner for WorkflowAgentSpawner {
 }
 
 /// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future): prepare it, run it,
-/// and hand back its result, read with its child's fate by [`port_result`]. See the module docs
-/// for the six-step lifecycle.
+/// and hand back its result, read with its child's fate by [`AgentRunEnd::into_port_result`].
+/// See the module docs for the six-step lifecycle.
 async fn spawn_one(
     host: SpawnHost,
     route: AgentRoute,
@@ -486,24 +486,7 @@ async fn spawn_one(
     cancel: CancelToken,
 ) -> Result<AgentOutcome, AgentSpawnError> {
     let prepared = prepare_one(host, route, req).await?;
-    port_result(prepared.run(cancel, None).await)
-}
-
-/// The port's result for one run's end. A child whose end is not proven gives
-/// [`AgentSpawnError::EndUnknown`] with the run's own error text, so the caller never starts a
-/// second agent beside it; every other fate gives the result as it is.
-///
-/// An unconfirmed child comes with an engine error, which [`finish`] returns before it promotes
-/// anything, so the `Ok` arm is defensive; it still names the audit run in the text.
-fn port_result(end: AgentRunEnd) -> Result<AgentOutcome, AgentSpawnError> {
-    match (end.fate, end.result) {
-        (ChildFate::Unconfirmed, Err(err)) => Err(AgentSpawnError::EndUnknown(err.to_string())),
-        (ChildFate::Unconfirmed, Ok(outcome)) => Err(AgentSpawnError::EndUnknown(format!(
-            "the run returned (audit {}), but its child was not seen to end",
-            outcome.audit_run_id.as_deref().unwrap_or("none")
-        ))),
-        (ChildFate::LeaderReaped | ChildFate::NeverSpawned, result) => result,
-    }
+    prepared.run(cancel, None).await.into_port_result()
 }
 
 /// One agent run made ready and not yet started: its own seeded tree, its minted and verified
@@ -540,6 +523,30 @@ pub struct AgentRunEnd {
     /// What the engine says became of the child process. A transcript, promotion, audit or
     /// parse error after the engine returned changes [`Self::result`], never this.
     pub fate: ChildFate,
+}
+
+impl AgentRunEnd {
+    /// The result to hand a workflow engine for this run, read with its child's fate.
+    ///
+    /// A caller that drives [`PreparedAgentRun::run`] itself uses this, so its engine sees what
+    /// [`WorkflowAgentSpawner`] would return for the same run. A child whose end is not proven
+    /// ([`ChildFate::Unconfirmed`]) gives [`AgentSpawnError::EndUnknown`], whatever the run
+    /// returned: the engine never retries it, so no second agent starts beside a child that may
+    /// still live. A reaped or never-started child gives the result as it is, its audit run id
+    /// intact.
+    ///
+    /// An unconfirmed child comes with an engine error, which the promote leg returns before it
+    /// promotes anything, so the `Ok` arm is defensive; it still names the audit run in the text.
+    pub fn into_port_result(self) -> Result<AgentOutcome, AgentSpawnError> {
+        match (self.fate, self.result) {
+            (ChildFate::Unconfirmed, Err(err)) => Err(AgentSpawnError::EndUnknown(err.to_string())),
+            (ChildFate::Unconfirmed, Ok(outcome)) => Err(AgentSpawnError::EndUnknown(format!(
+                "the run returned (audit {}), but its child was not seen to end",
+                outcome.audit_run_id.as_deref().unwrap_or("none")
+            ))),
+            (ChildFate::LeaderReaped | ChildFate::NeverSpawned, result) => result,
+        }
+    }
 }
 
 impl PreparedAgentRun {
@@ -1322,7 +1329,7 @@ mod tests {
             result: Err(AgentSpawnError::Spawn("reap timed out".into())),
             fate: ChildFate::Unconfirmed,
         };
-        match port_result(end) {
+        match end.into_port_result() {
             Err(AgentSpawnError::EndUnknown(detail)) => {
                 assert!(detail.contains("reap timed out"), "{detail}");
             }
@@ -1338,7 +1345,7 @@ mod tests {
             result: Ok(outcome()),
             fate: ChildFate::Unconfirmed,
         };
-        match port_result(end) {
+        match end.into_port_result() {
             Err(AgentSpawnError::EndUnknown(detail)) => {
                 assert!(detail.contains("audit-1"), "{detail}");
             }
@@ -1351,26 +1358,29 @@ mod tests {
     #[test]
     fn a_known_child_fate_keeps_the_result() {
         for fate in [ChildFate::LeaderReaped, ChildFate::NeverSpawned] {
-            let ok = port_result(AgentRunEnd {
+            let ok = AgentRunEnd {
                 result: Ok(outcome()),
                 fate,
-            });
+            }
+            .into_port_result();
             assert_eq!(ok.expect("an outcome"), outcome(), "{fate:?}");
-            let err = port_result(AgentRunEnd {
+            let err = AgentRunEnd {
                 result: Err(AgentSpawnError::Spawn("exec failed".into())),
                 fate,
-            });
+            }
+            .into_port_result();
             match err {
                 Err(AgentSpawnError::Spawn(m)) => assert_eq!(m, "exec failed", "{fate:?}"),
                 other => panic!("{fate:?}: expected Spawn, got {other:?}"),
             }
-            let audited = port_result(AgentRunEnd {
+            let audited = AgentRunEnd {
                 result: Err(AgentSpawnError::FailedAudited {
                     detail: "agent failed".into(),
                     audit_run_id: "audit-2".into(),
                 }),
                 fate,
-            });
+            }
+            .into_port_result();
             match audited {
                 Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => {
                     assert_eq!(audit_run_id, "audit-2", "{fate:?}");
