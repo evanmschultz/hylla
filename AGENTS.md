@@ -94,6 +94,19 @@ if old.
 - Do not fix it yourself beyond the module you are already touching, unless orch or the developer
   says so in words.
 
+## Nothing is dropped: the queue keeps us honest
+
+Developer's order, 2026-11-21, on card
+q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-19.
+
+- Every open question, owed step and later refinement gets a card and a queue row, through orch,
+  linked to the cards it touches.
+- A question is asked and answered before its work can start. Until then keep moving on the rest,
+  in the order of his priorities.
+- The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
+  grilling in time, with what we learned.
+- Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
+
 ## Talking
 
 - All communication goes through the board. Chat is three to five words plus a card's title and
