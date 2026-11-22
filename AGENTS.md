@@ -20,6 +20,10 @@ product feature. This file holds what must be in view at every start.
   touches. (The launcher will put those titles into the first prompt; this line goes then.)
   Write a memory card rarely. A lasting thing found in memory moves to AGENTS.md or a
   constitution only with the developer's yes.
+- At every start, read the glossary on the board: card `glossary-2026-11-16` and the cards it
+  links. Use its words. If it has no word for a thing you must name, ask the developer on your own
+  Q card. (The launcher will put the glossary's titles and summaries into the first prompt; this
+  line goes then.)
 - Code location: use graphify, then read the current bytes.
 - HYLLA.md and SPEC.md are deleted. Whenever you touch a file, in any crate or the front end,
   clean every citation of them in that file (`SPEC INV-…`, `SPEC §…`, `HYLLA §…`, a bare `§…`, the
@@ -105,6 +109,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
 - The queue row reminds its owner, or orch, to bring him the question, the wayfinding or the
   grilling in time, with what we learned.
 - Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it.
+- An answer or a new idea of his does not change the order of work. He often speaks of things
+  several steps ahead. It changes what we build, not when. Give it a card and a queue row, as
+  above, and keep the order. An answer unblocks its piece; the piece keeps its place in the queue.
+- Only he changes the order, in words. One exception: orch may run a small queued piece beside
+  big pieces when a heavy slot is free and it slows nothing. (Developer, 2026-11-21, on card
+  q-fable4-workflow-step-agents-and-agent-types-2026-11-21.)
 
 ## Talking
 

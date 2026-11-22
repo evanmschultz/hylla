@@ -1,4 +1,4 @@
-//! Harness profile — the tuple config (INV-204) that fully
+//! Harness profile — the tuple config that fully
 //! describes ONE external headless harness (claude / codex / omp / any).
 //!
 //! Load-bearing design IP:
@@ -89,7 +89,7 @@ pub struct ApiConfig {
 /// The runner materializes a CLEAN per-run config directory at
 /// [`Self::config_dir`] and writes [`Self::mcp_seed`] into it BEFORE first run,
 /// so a spawned harness sees zero parent MCP servers (defeats omp's
-/// `~/.claude`+`~/.codex` auto-inherit; INV-200's falsifier is a spawned run
+/// `~/.claude`+`~/.codex` auto-inherit; the falsifier is a spawned run
 /// seeing any parent MCP server).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +106,7 @@ pub struct ConfigSeed {
     pub mcp_seed: Value,
 }
 
-/// The complete per-harness tuple config (INV-204) — one row in
+/// The complete per-harness tuple config — one row in
 /// `settings.db`, fully user-customizable and FE-editable.
 ///
 /// Field set:
@@ -134,7 +134,7 @@ pub struct HarnessProfile {
     /// Resolved SPAWN-TIME environment for the child (may carry the API-key
     /// VALUE the caller pulled from env/keychain). `#[serde(skip)]`: NEVER
     /// serialized — a persisted profile holds no `env`, so no secret can leak
-    /// into `settings.db` (INV-205: a declared env VALUE is refused, never
+    /// into `settings.db` (a declared env VALUE is refused, never
     /// stored). The caller re-injects
     /// it at spawn; empty on a freshly-deserialized profile. Manual
     /// [`fmt::Debug`] prints the KEYS only — values are redacted, so a log line
@@ -211,7 +211,7 @@ pub enum HarnessProfileError {
     #[error("harness profile cmd must not be empty")]
     EmptyCmd,
     /// `timeout_ms` is `0` — a run must carry a positive deadline; unbounded
-    /// is never implied silently (SPEC §1.1.22 NO SILENT CAPS).
+    /// is never implied silently (NO SILENT CAPS).
     #[error("harness profile timeout_ms must be greater than zero")]
     ZeroTimeout,
     /// `auth_mode == ApiKey` but `key_env_var` is empty — the key's env-var

@@ -1,4 +1,4 @@
-//! Declarative typed-DAG workflow definition (INV-209).
+//! Declarative typed-DAG workflow definition.
 //!
 //! The definition is the FE-renderable, serde-JSON skeleton persisted in
 //! `settings.db` and statically validated ([`fn@crate::validate`]) before a run.
@@ -229,7 +229,7 @@ pub struct Arm {
 
 /// A declared fan-out: one agent per item a feed tool yields, until it yields
 /// none it has not already tried. The engine knows no tool and no process; every
-/// name here is the definition's (DL-311).
+/// name here is the definition's.
 ///
 /// Each item's agent is handed the prompt `context_tool` renders for it, and its
 /// mint pins `bind` to that item, so the agent writes that item only.
@@ -251,7 +251,7 @@ pub struct ForEach {
     pub retry: Option<ItemRetry>,
 }
 
-/// A fan-out's per-item retry (DL-311 item 3). An item fails when its agent
+/// A fan-out's per-item retry. An item fails when its agent
 /// fails, or finishes while the feed still offers the item — nothing it wrote
 /// was accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -299,7 +299,7 @@ impl ForEach {
     }
 }
 
-/// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
+/// The FIVE executable node primitives, internally tagged by `kind`.
 /// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
 /// serde layer *only* so the validator can reject its absence as a typed error
@@ -307,8 +307,7 @@ impl ForEach {
 ///
 /// A COMPOSITE (`judge`, `fusion`, anything a user names) is NOT a variant here:
 /// it is a [`CompositeDef`] resolved away by [`CompositeLibrary::resolve`] before
-/// the engine sees the graph, so a new composite needs an edit, never a recompile
-/// (DL-196).
+/// the engine sees the graph, so a new composite needs an edit, never a recompile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
@@ -457,7 +456,7 @@ pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_
 
 /// JSON Schema (draft 2020-12, via `schemars` 1.x) for the [`WorkflowDefinition`]
 /// wire — the GENERATED artifact FE editors / MCP tool docs contract against
-/// (GENERATED TOOL DOCS invariant, SPEC §1.1.26). Derived straight from the serde
+/// (GENERATED TOOL DOCS invariant). Derived straight from the serde
 /// types so it can never drift from the wire: `#[serde(deny_unknown_fields)]`
 /// surfaces as `"additionalProperties": false`, the internally-tagged [`Node`]
 /// (`tag = "kind"`, snake_case) as a `oneOf` of `kind`-const subschemas.
@@ -516,7 +515,7 @@ pub fn executable_node_kinds() -> Result<BTreeSet<String>, SchemaShapeError> {
 pub const COMPOSITE_KIND: &str = "composite";
 
 /// A named, user-editable composition — the definition asset `judge`/`fusion`
-/// ship as instead of compiled `Node` variants (DL-196).
+/// ship as instead of compiled `Node` variants.
 ///
 /// `body` is typed [`Graph`], so a composite is expressed in the five primitives
 /// BY CONSTRUCTION: there is no variant for it to smuggle a sixth kind through.

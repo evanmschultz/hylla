@@ -25,7 +25,7 @@
 //!   `transcript.ndjson` with `push_line`, then `finalize` for a
 //!   *content-level* [`RunOutcome`] whose status ∈ {`Success`, `Failed`,
 //!   `SchemaInvalid`}, and (claude) read [`ClaudeJsonParser::mcp_servers`] to
-//!   assert a clean seeded profile saw zero parent servers (the §14.1 isolation
+//!   assert a clean seeded profile saw zero parent servers (the isolation
 //!   acceptance).
 //!
 //! # Two invariants, load-bearing
