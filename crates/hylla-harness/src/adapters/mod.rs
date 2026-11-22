@@ -4,7 +4,7 @@
 //!
 //! ## What an adapter does
 //!
-//! [`HarnessAdapter::prepare`] turns a [`HarnessProfile`] (INV-204's declared
+//! [`HarnessAdapter::prepare`] turns a [`HarnessProfile`] (the declared
 //! tuple) plus a [`SeededRunDir`] (proof the per-run isolated tree exists)
 //! plus the prompt into a [`PreparedSpawn`]: the exact
 //! [`SpawnRequest`] the H3 spawn engine executes, PLUS the credential-free
@@ -23,7 +23,7 @@
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
 //! path or an isolation env var the default cannot know.
 //!
-//! ## Isolation contract (INV-200)
+//! ## Isolation contract
 //!
 //! Each harness runs HEADLESS in the seeded per-run dir. ZERO parent-config
 //! inheritance is the TARGET; how far each adapter gets is stated per harness.
@@ -152,8 +152,7 @@ pub enum AdapterError {
     MissingMcpSeed,
     /// omp's isolated-profile seed is absent — [`crate::profile::ConfigSeed::config_dir`]
     /// is empty, so the caller never finalized the profile for a run and omp
-    /// would fall back to auto-inheriting `~/.claude`+`~/.codex`. Hard fail
-    /// (INV-200).
+    /// would fall back to auto-inheriting `~/.claude`+`~/.codex`. Hard fail.
     #[error("omp config_dir is empty: refusing to spawn without a seeded isolated profile")]
     OmpUnseeded,
     /// omp's `profile.cwd` points outside the seeded run tree. omp auto-inherits
@@ -161,7 +160,7 @@ pub enum AdapterError {
     /// isolation: it MUST be the seeded run workspace where Hylla controls the
     /// clean seed. An external cwd would put the seed outside the run tree
     /// (clobbering the user's real `.mcp.json`) AND let omp inherit that dir's
-    /// parent config — the exact escape this lane prevents. Hard fail (INV-200).
+    /// parent config — the exact escape this lane prevents. Hard fail.
     #[error(
         "omp cwd escapes the run tree: cwd must be the seeded run workspace (isolation not guaranteed)"
     )]
@@ -183,7 +182,7 @@ pub enum AdapterError {
     /// `profile.env` under `api.key_env_var` — the caller never injected the
     /// spawn-time secret, so the run cannot authenticate. Carries the env-var
     /// NAME only (never the value), fail-loud rather than spawn unauthenticated
-    /// (SPEC §12 credential hygiene). Unit W9-B.
+    /// (credential hygiene). Unit W9-B.
     #[error("api-key auth requires the resolved value of env var {env_var} in profile.env")]
     MissingApiKeyValue {
         /// The env-var NAME whose resolved value was expected (never a value).
@@ -208,7 +207,7 @@ pub enum AdapterError {
     /// exposes no per-tool deny surface at all (codex: the shipped mitigation is
     /// an OS sandbox plus whole-feature switches, not a tool-name list).
     ///
-    /// DL-197: where a declaration cannot be honoured, Hylla FAILS LOUD rather
+    /// Where a declaration cannot be honoured, Hylla FAILS LOUD rather
     /// than pretend it was. Accepting the list and stamping nothing would hand
     /// back a tool policy nobody enforces.
     #[error(
@@ -246,7 +245,7 @@ pub enum AdapterError {
     /// The key is the NARROWEST one the adapter actually writes, dotted where it
     /// sits inside an object (`permissions.deny`): reserving a whole object would
     /// put every sibling key out of a route's reach, and a capability a user
-    /// cannot declare is a §1 violation even when the compiled value is right.
+    /// cannot declare is a defect even when the compiled value is right.
     #[error("declared settings key `{key}` collides with a key the {kind:?} adapter generates")]
     FloorSettingsCollision {
         /// The harness the declaration targeted.
@@ -255,7 +254,7 @@ pub enum AdapterError {
         key: String,
     },
     /// The floor's `[settings.env]` carries a value for a name off the fixed
-    /// switch list, or a switch set to anything but `"1"` (DL-387 item 4).
+    /// switch list, or a switch set to anything but `"1"`.
     #[error(transparent)]
     FloorEnv(#[from] crate::deny::FloorEnvError),
     /// A declared token is dash-prefixed but names no flag (`--`, `-`, `--=`). A bare `--` ends
@@ -274,7 +273,7 @@ pub enum AdapterError {
         /// The declaration that carried it.
         declared_by: ArgOrigin,
     },
-    /// The run tree carries no agent-protocol file (DL-41) at the dest every claude route seeds.
+    /// The run tree carries no agent-protocol file at the dest every claude route seeds.
     /// Spawning anyway would hand the agent no protocol, with no error and no log.
     #[error("no agent protocol at {path}: refusing to spawn an agent that would have none")]
     AgentProtocolMissing {
@@ -283,7 +282,7 @@ pub enum AdapterError {
     },
     /// Two of the declarations composing one argv name the same flag. argv is
     /// last-wins in every harness we spawn, so one of them would take effect and
-    /// the other would vanish — the silent precedence §8 bans, in whichever
+    /// the other would vanish — a silent precedence Hylla refuses, in whichever
     /// direction the two happen to be ordered.
     ///
     /// Flags are matched on their letters alone, so a camelCase alias
@@ -309,7 +308,7 @@ pub enum AdapterError {
     },
     /// A declared argv token the floor does not vouch for.
     ///
-    /// REFUSE-UNLESS-VOUCHED on EVERY harness route (DL-375 item 1), because the other direction is
+    /// REFUSE-UNLESS-VOUCHED on EVERY harness route, because the other direction is
     /// an enumeration and an enumeration of known-bad spellings is not a guard. Measured against
     /// codex-cli 0.157.0, at least eight argv spellings reach the state `$CODEX_HOME/config.toml`
     /// pins, `--ignore-user-config` discarding the generated file whole. Measured against
@@ -317,7 +316,7 @@ pub enum AdapterError {
     /// hook twice — outside the tool surface `--tools ""` governs. Patching those buys the next
     /// one; refusing by default buys the ones nobody has met.
     ///
-    /// NOT THE CAPABILITY BOUNDARY (DL-375 item 3, DL-197): this is what a DECLARATION may carry
+    /// NOT THE CAPABILITY BOUNDARY: this is what a DECLARATION may carry
     /// into a spawn. The boundary is the lagom seal plus pinned arguments.
     #[error(
         "{declared_by} token `{arg}` may reach the generated {kind:?} isolation; \
@@ -483,12 +482,12 @@ pub(crate) fn vouch_key(arg: &str) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
-/// Refuse one declared token the floor does not vouch for (DL-375 item 1).
+/// Refuse one declared token the floor does not vouch for.
 ///
 /// A dash-led vouch entry covers the flag it names under [`vouch_key`], whatever value spelling is
 /// attached to it; a bare entry covers that token verbatim, which is what a program name, a
 /// subcommand and a `prefix` word are. An EMPTY vouch set refuses everything, so an asset that
-/// never reached the field fails loud rather than running ungated (DL-375 item 4).
+/// never reached the field fails loud rather than running ungated.
 pub(crate) fn vouch_token(
     token: &str,
     deny: &BuiltinDenySet,
@@ -681,7 +680,7 @@ pub trait HarnessAdapter {
     /// [`SeededRunDir`] by type-state (unit H2). `profile` is assumed already
     /// [`HarnessProfile::validate`]d by the caller.
     ///
-    /// `deny` is the route's DECLARED builtin-tool deny set (DL-304 item 1),
+    /// `deny` is the route's DECLARED builtin-tool deny set,
     /// stamped into the generated config VERBATIM. No adapter may substitute,
     /// widen or narrow it: a compiled deny value a user cannot override is the
     /// hardcode-nothing violation this argument exists to remove. An adapter with no
