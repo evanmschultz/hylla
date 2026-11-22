@@ -1,5 +1,4 @@
-//! Production [`AgentSpawner`] — the workflow→harness keystone (unit W9-E,
-//! SPEC §1.1.30 / §14.1 / §14.5).
+//! Production [`AgentSpawner`] — the workflow→harness keystone (unit W9-E).
 //!
 //! [`WorkflowAgentSpawner`] is the ONE concrete impl of `hylla-workflow`'s
 //! [`AgentSpawner`] port: every `agent`/`judge`/`fusion`/`audit` leaf the engine
@@ -17,7 +16,7 @@
 //!    request's [`SpawnAuthority`] needs no check: it is non-optional, so an
 //!    unauthorized request cannot be built.
 //! 2. **Fresh child run id** — a unique UUIDv7 (the audit `run_id`), seeding its
-//!    OWN [`RunDir`] (zero parent-config inheritance, §14.1).
+//!    OWN [`RunDir`] (zero parent-config inheritance).
 //! 3. **Authority mint** — [`compile_authority_overlay`] pins
 //!    `artifact_id`+`branch`+`version_pin=snapshot:<N>` on every kept tool;
 //!    [`mint_and_seed`] persists the [`MintRecord`] + a `.mcp.json` seed
@@ -107,13 +106,13 @@ pub struct AgentRoute {
     /// `settings.db`; the per-spawn overlay only ever NARROWS it.
     pub base_policy: Policy,
     /// The route's DECLARED builtin-tool deny set, the one its `deny_set_ref`
-    /// names (DL-304 item 1). Reaches the adapter verbatim.
+    /// names. Reaches the adapter verbatim.
     ///
     /// This is a SECOND, WEAKER mechanism than [`Self::base_policy`], and the two
     /// must not be read as one. The sealed policy governs Hylla's OWN MCP tools
     /// and is enforced server-side with pinned arguments; this list governs the
     /// harness's BUILTIN tools, which never reach Hylla at all, and is enforced
-    /// only by the harness itself refusing the call (DL-197).
+    /// only by the harness itself refusing the call.
     pub deny_tools: BuiltinDenySet,
     /// Live `tools/list` [`ToolDef`]s the authority compiler reads to detect the
     /// authority shape and lagom `validate` confirms pins against.
@@ -148,8 +147,8 @@ pub struct AgentRoute {
     pub effort: Option<String>,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
-    /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
-    /// SPEC §6.14): rendered onboarding/agent-protocol skills the caller (a wiring crate that
+    /// Extra OPAQUE files seeded into the run tree BEFORE spawn (usage-skills wiring):
+    /// rendered onboarding/agent-protocol skills the caller (a wiring crate that
     /// MAY dep `hylla-mcp`) rendered and handed down as bytes. This crate stays content-agnostic
     /// (no `hylla-mcp` edge). Empty = no extra seeds. Each dest is RunDir-relative and
     /// containment-checked at [`SeededRunDir::seed_extra`].
@@ -234,8 +233,7 @@ pub enum WorkflowSpawnError {
     /// transcript could not be read for promotion) struck AFTER the child produced
     /// output but BEFORE promotion. The rundir tree is RETAINED (Drop-GC disarmed)
     /// so the audit trail is not lost — recovery re-drives it where a durable marker
-    /// exists, else this RETAINED `rundir` path IS the surface. NO DATA LOSS
-    /// (SPEC §1.1.22).
+    /// exists, else this RETAINED `rundir` path IS the surface. NO DATA LOSS.
     #[error("post-terminal infra failure; rundir retained at {rundir}: {cause}")]
     RetainedAfterTerminal {
         /// The retained rundir root (fsync'd transcript + configs intact).
@@ -487,7 +485,7 @@ async fn spawn_one(
         .await
         .map_err(as_spawn)?;
 
-    // (2b) Seed the route's extra OPAQUE files (rendered usage skills, DL-88) into the run tree
+    // (2b) Seed the route's extra OPAQUE files (rendered usage skills) into the run tree
     // DURABLY, still in the seed leg BEFORE any process is spawned. A containment reject
     // (absolute/`..`-escaping dest) returns early ⇒ `seeded` Drop-GCs (no process ever ran).
     seeded
@@ -887,7 +885,7 @@ fn inputs_is_empty(inputs: &Value) -> bool {
 }
 
 /// The seeded per-harness config dir forced onto the profile (all config targets
-/// live under the run tree — §14.1 isolation).
+/// live under the run tree — isolation).
 fn run_config_dir(kind: HarnessKind, run: &SeededRunDir) -> Utf8PathBuf {
     match kind {
         HarnessKind::Claude => run.claude(),

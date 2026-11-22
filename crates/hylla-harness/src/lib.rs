@@ -1,4 +1,4 @@
-//! Headless harness runner (INV-200): profile, rundir, spawn, adapters,
+//! Headless harness runner: profile, rundir, spawn, adapters,
 //! parse, gate. The shipped default profiles are hylla-settings' `seed/harness_profiles.json`.
 //!
 //! ## Settings boundary (unit H8)

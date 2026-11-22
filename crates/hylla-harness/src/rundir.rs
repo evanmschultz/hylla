@@ -1,6 +1,6 @@
 //! Per-run isolated directory layout + seed-before-spawn type-state guarantee (unit H2).
 //!
-//! INV-200: thinking/summary harnesses run HEADLESS in ISOLATED per-run dirs — zero
+//! Thinking/summary harnesses run HEADLESS in ISOLATED per-run dirs — zero
 //! parent-config inheritance (defeats omp `~/.claude`+`~/.codex` MCP auto-inherit). `RunDir`
 //! owns the on-disk layout under a CALLER-supplied `base` (this module reads no `std::env` —
 //! `hylla-config` is the sole env authority; the harness caller resolves+injects `base`).
@@ -64,7 +64,7 @@ pub enum RunDirError {
 ///
 /// Layout: `<base>/runs/<run_id>/{workspace/, claude/, codex-home/, omp-profile/, lagom/,
 /// transcript.ndjson}` (workspace = harness cwd; claude/codex-home/omp-profile = per-harness
-/// generated config dirs, INV-200 isolation matrix; lagom = mint-record scratch; transcript
+/// generated config dirs, the isolation matrix; lagom = mint-record scratch; transcript
 /// = raw NDJSON, verbatim received lines).
 #[derive(Debug, Clone)]
 pub struct RunDir {
@@ -91,7 +91,7 @@ impl RunDir {
     }
 
     /// Harness working directory (spawn `cwd`; omp Isolated tier layers generated `.claude/`
-    /// + `.mcp.json` here via dir inheritance, INV-200).
+    /// + `.mcp.json` here via dir inheritance).
     pub fn workspace(&self) -> Utf8PathBuf {
         self.root.join("workspace")
     }
@@ -284,7 +284,7 @@ impl SeededRunDir {
     }
 
     /// Materialize every caller-supplied [`ExtraSeedFile`] DURABLY under the seeded run tree,
-    /// BEFORE any process spawn (DL-88 usage-skills wiring, SPEC §6.14 / §14.1). Each file's
+    /// BEFORE any process spawn (usage-skills wiring). Each file's
     /// [`ExtraSeedFile::dest`] is RunDir-relative and CONTAINMENT-checked against the run root —
     /// an absolute dest or any `..` escape is a typed fail-loud [`ExtraSeedError`], never a write
     /// outside the isolated tree. Content is OPAQUE bytes (a rendered usage skill, an
@@ -376,7 +376,7 @@ impl Drop for SeededRunDir {
 
 /// Minimal per-harness process-spawn parameters, buildable ONLY from a `SeededRunDir`
 /// (type-state gate — see module docs). Placeholder shape for H2: proves + exercises the
-/// seed-before-spawn guarantee; the harness-adapter unit (INV-204, `HarnessAdapter::prepare`)
+/// seed-before-spawn guarantee; the harness-adapter unit (`HarnessAdapter::prepare`)
 /// owns argv/env/io construction per harness and is expected to extend or replace this type.
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
@@ -398,8 +398,8 @@ impl From<&SeededRunDir> for SpawnSpec {
     }
 }
 
-/// One extra file the caller seeds into a run tree BEFORE spawn (DL-88 usage-skills wiring,
-/// SPEC §6.14). `dest` is RunDir-RELATIVE (joined under the seeded root, per-harness convention
+/// One extra file the caller seeds into a run tree BEFORE spawn (usage-skills wiring).
+/// `dest` is RunDir-RELATIVE (joined under the seeded root, per-harness convention
 /// composed off the layout helpers — e.g. `claude/…`, `workspace/…`); `bytes` are OPAQUE
 /// content the harness never interprets (a rendered onboarding/agent-protocol skill). Opaque by
 /// design so `hylla-harness` NEVER depends on `hylla-mcp` — the content renderer sits above this
@@ -428,7 +428,7 @@ impl fmt::Debug for ExtraSeedFile {
 #[derive(Debug, Error)]
 pub enum ExtraSeedError {
     /// The dest was ABSOLUTE — an extra seed dest MUST be RunDir-relative so it can never point
-    /// outside the isolated tree. Fail-loud (§14.1 isolation-by-construction).
+    /// outside the isolated tree. Fail-loud (isolation-by-construction).
     #[error("extra-seed dest {dest} must be run-dir-relative, got an absolute path")]
     AbsoluteDest {
         /// The offending absolute dest as supplied.

@@ -1,4 +1,4 @@
-//! Headless spawn engine (INV-200).
+//! Headless spawn engine.
 //!
 //! Drives ONE external harness process to a terminal [`RunOutcome`] under three
 //! hard invariants:
@@ -16,7 +16,7 @@
 //!   the harness forked) die with it, rather than leaking. (Caveat: a descendant
 //!   that deliberately `setsid`/`setpgid`s itself into a NEW group leaves this
 //!   group and structurally escapes `killpg` — an inherent process-group
-//!   teardown limit, not covered here; §14.1 isolation assumes non-daemonizing
+//!   teardown limit, not covered here; isolation assumes non-daemonizing
 //!   children. Such an escapee that keeps a stdout write end open does NOT hang
 //!   the run: the post-teardown drain is bounded and fails loud with
 //!   [`SpawnError::DrainTimeout`]; the leader reap is separately bounded by
@@ -66,7 +66,7 @@ const KILL_GRACE: Duration = Duration::from_millis(300);
 /// fail-loud ([`SpawnError::DrainTimeout`]) over an unbounded await.
 const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Upper bound on the post-signal reap wait (DL-37). After [`tree_kill`] SIGKILLs
+/// Upper bound on the post-signal reap wait. After [`tree_kill`] SIGKILLs
 /// the group the leader should be reapable near-instantly; this backstops a leader
 /// wedged in an uninterruptible (D) state so a teardown can never hang the run
 /// forever — fail-loud ([`SpawnError::ReapTimeout`]) over an unbounded
@@ -80,7 +80,7 @@ const READ_CHUNK: usize = 8 * 1024;
 
 /// Bound on retained child stderr. A looping agent can emit stderr without
 /// limit, so the capture is capped and the overflow COUNTED — never dropped
-/// silently (SPEC §1.1.22). Named here so the bound a caller reads about in
+/// silently. Named here so the bound a caller reads about in
 /// [`CapturedStderr::truncated_bytes`] has one definition.
 const STDERR_TAIL_LIMIT: usize = 64 * 1024;
 
@@ -122,7 +122,7 @@ impl<T> std::future::Future for AbortOnDropJoinHandle<T> {
 
 /// Folds a harness's raw stdout lines into normalized [`RunEvent`]s.
 ///
-/// Real seam (SPEC §1.1.22 fail-loud, §14.1 output_mode parsers): H5 supplies
+/// Real seam (fail-loud output_mode parsers): H5 supplies
 /// one impl per [`crate::profile::OutputMode`] — claude stream-json, codex JSONL,
 /// plaintext. The spawn engine is parser-agnostic: it owns the process
 /// lifecycle + verbatim transcript and hands each COMPLETE line (trailing
@@ -186,7 +186,7 @@ pub struct SpawnRequest {
     pub cwd: Utf8PathBuf,
     /// Hard wall-clock deadline in milliseconds. On expiry the process group is
     /// tree-killed and the run reports [`OutcomeStatus::TimedOut`]. Must be `> 0`
-    /// (no silent "unbounded", SPEC §1.1.22) — `0` → [`SpawnError::ZeroTimeout`].
+    /// (no silent "unbounded") — `0` → [`SpawnError::ZeroTimeout`].
     pub timeout_ms: u64,
     /// Transcript sink — child stdout is appended here verbatim. Normally the
     /// seeded run dir's [`SeededRunDir::transcript`] (exists + fsynced).
@@ -214,7 +214,7 @@ impl std::fmt::Debug for SpawnRequest {
 impl SpawnRequest {
     /// Build a request from a validated [`HarnessProfile`] against a
     /// [`SeededRunDir`]. argv = `prefix ++ [cmd] ++ headless_cmd ++ args`
-    /// (VERBATIM join — the prefix is never split/quoted; INV-204 parses no
+    /// (VERBATIM join — the prefix is never split/quoted; the engine parses no
     /// shell and injects no flag the user did not write). cwd =
     /// `profile.cwd` or the seeded workspace; transcript = the seeded run's
     /// transcript file (so the seed-before-spawn type-state guarantee carries
@@ -251,7 +251,7 @@ pub enum SpawnError {
     #[error("spawn request argv is empty")]
     EmptyArgv,
     /// [`SpawnRequest::timeout_ms`] was `0` — a run must carry a positive
-    /// deadline (SPEC §1.1.22 NO SILENT CAPS).
+    /// deadline (NO SILENT CAPS).
     #[error("spawn request timeout_ms must be greater than zero")]
     ZeroTimeout,
     /// The child process failed to start (exec error: not found, EACCES, …).
@@ -281,7 +281,7 @@ pub enum SpawnError {
     /// (uninterruptible state) or the group signal was lost. Distinct from
     /// [`DrainTimeout`](Self::DrainTimeout): this bounds the WAIT-for-exit, that bounds the
     /// post-teardown stdout drain — two independent hang surfaces, two typed
-    /// failures (DL-37). `disposition` records which race arm forced the teardown
+    /// failures. `disposition` records which race arm forced the teardown
     /// (`"timed_out"` / `"cancelled"`) for operator triage.
     #[error("child reap did not complete within {timeout_ms}ms after {disposition} teardown")]
     ReapTimeout {
@@ -482,7 +482,7 @@ impl SpawnEngine {
                     tree_kill(pgid).await;
                 }
                 // Reap the (now-killed) child so it isn't left a zombie — BOUNDED
-                // (DL-37): a leader wedged past SIGKILL must not hang the run
+                // because a leader wedged past SIGKILL must not hang the run
                 // forever. On elapse abort+join the drain (it may be blocked on a
                 // still-open pipe) so it can never outlive this call, then fail
                 // loud with the teardown disposition.
@@ -599,7 +599,7 @@ impl TermReason {
     }
 }
 
-/// Reap `child`, BOUNDED by `timeout` (DL-37). Returns the exit status once the
+/// Reap `child`, BOUNDED by `timeout`. Returns the exit status once the
 /// (already-signalled) child is reaped, or [`SpawnError::ReapTimeout`] tagged with
 /// `disposition` if the wait outlives the bound — never an unbounded `child.wait()`
 /// that a wedged leader could hang forever. The caller owns any drain-abort on the
@@ -760,7 +760,7 @@ async fn tree_kill(_pgid: i32) {}
 /// group form is NOT portable — macOS `/bin/kill` accepts it, but Linux
 /// util-linux `kill` misparses the leading-dash pgid as an option cluster (needs
 /// `--`), so the group signal SILENTLY FAILED there and forked descendants
-/// orphaned to PID 1 and survived, hanging the run (a §14.1 orphan-reap defect).
+/// orphaned to PID 1 and survived, hanging the run (an orphan-reap defect).
 /// `killpg` is identical on macOS + Linux, atomic (no pgid-reuse race against a
 /// spawned subprocess), and needs no PATH/`sh`.
 ///
