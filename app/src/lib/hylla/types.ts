@@ -668,7 +668,7 @@ export interface ProviderSetting {
   /**
    * Structured-output constraint as the operator's own JSON TEXT. Hylla picks
    * no schema, so absence means nothing is constrained; a value that is not a
-   * JSON object is a loud backend refusal.
+   * JSON object, or that carries a key, is a loud backend refusal.
    */
   response_format?: string;
 }

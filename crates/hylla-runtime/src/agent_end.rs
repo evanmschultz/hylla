@@ -83,23 +83,7 @@ pub async fn agent_has_ended<L>(
 where
     L: Fn(&[String]) -> HolderObservation,
 {
-    let ended = settings.agent_record_mark_ended(short_id, at.into()).await;
-    let (record, record_end) = match ended {
-        Ok(record) => (record, RecordEnd::EndedNow),
-        Err(SettingsError::AgentStateRefused {
-            found: AgentState::Ended,
-            ..
-        }) => {
-            let record = settings.agent_record_get(short_id).await?.ok_or_else(|| {
-                SettingsError::AgentRecordNotFound {
-                    short_id: short_id.as_str().to_owned(),
-                }
-            })?;
-            (record, RecordEnd::WasEnded)
-        }
-        Err(other) => return Err(other.into()),
-    };
-
+    let (record, record_end) = record_has_ended(settings, short_id, at).await?;
     let queue = settings.board_queue().await?;
     let columns = hylla_work::board_columns(settings).await?;
     let sight = Sight::of(Reader::Agent, &columns);
@@ -122,4 +106,34 @@ where
         record_end,
         marks,
     })
+}
+
+/// Marks the stored record of the agent with `short_id` ended at `at` and frees its name, or
+/// reads it back when it was already ended, keeping its stored end time. It reads and writes
+/// nothing on the board.
+///
+/// # Errors
+/// As the record step of [`agent_has_ended`]: [`SettingsError::AgentRecordNotFound`],
+/// [`SettingsError::AgentStateRefused`] for a starting agent, or
+/// [`SettingsError::UnknownAgentState`]; nothing is written then.
+pub(crate) async fn record_has_ended(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    at: SystemTime,
+) -> Result<(AgentRecord, RecordEnd), SettingsError> {
+    match settings.agent_record_mark_ended(short_id, at.into()).await {
+        Ok(record) => Ok((record, RecordEnd::EndedNow)),
+        Err(SettingsError::AgentStateRefused {
+            found: AgentState::Ended,
+            ..
+        }) => {
+            let record = settings.agent_record_get(short_id).await?.ok_or_else(|| {
+                SettingsError::AgentRecordNotFound {
+                    short_id: short_id.as_str().to_owned(),
+                }
+            })?;
+            Ok((record, RecordEnd::WasEnded))
+        }
+        Err(other) => Err(other),
+    }
 }

@@ -1,19 +1,19 @@
 //! `cargo xtask gate-plan`: which tiers a change set can affect, for the local gate AND for hosted
-//! CI (DL-440, DL-675 item 2, DL-676 item 1). This is the one change map.
+//! CI. This is the one change map.
 //!
 //! The map is declared here and nowhere else: [`RULES`], an ordered path table, plus [`READS`],
 //! the files a package's tests read from outside its own directory. The Cargo half comes from
 //! `cargo metadata`: a changed path inside a Rust package selects that package and every package
 //! that depends on it through a path dependency, across all three Cargo graphs. A root
 //! `Cargo.lock` or `Cargo.toml` change selects only what its resolve or its inheritance reaches
-//! (`cargo_delta`, DL-676 item 5).
+//! (`cargo_delta`).
 //!
 //! A path no rule names selects every tier, so an unknown change is never under-tested. A tier is
 //! skipped only when the map says so, and the plan names every skipped tier with its reason.
 //!
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
-//! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`],
-//! DL-676 items 2-3). Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
+//! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`]).
+//! Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
 //! runs when one of its tiers is selected.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -290,21 +290,6 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("CONNECTIONS_PARADOX_KICKOFF.md"),
         effects: &[Prose],
         why: "planning prose",
-    },
-    Rule {
-        pat: Pat::File("REGRESSION_EVIDENCE.md"),
-        effects: &[Prose],
-        why: "a regression audit's evidence, which no test reads",
-    },
-    Rule {
-        pat: Pat::File("REGRESSION_EVIDENCE.index.txt"),
-        effects: &[Prose],
-        why: "a regression audit's evidence, which no test reads",
-    },
-    Rule {
-        pat: Pat::File("REGRESSION_EVIDENCE.raw.json"),
-        effects: &[Prose],
-        why: "a regression audit's evidence, which no test reads",
     },
     // A test that depends on ignore rules writes its own `.gitignore` into a temp repository.
     Rule {
@@ -880,7 +865,7 @@ pub fn is_prose(rule: &Rule) -> bool {
     rule.effects.iter().all(|e| matches!(e, Prose))
 }
 
-/// A rule whose every effect is a front-end tier: DL-440 runs no cargo test for it.
+/// A rule whose every effect is a front-end tier: no cargo test runs for it.
 pub fn is_front_end(rule: &Rule) -> bool {
     !is_prose(rule)
         && rule.effects.iter().all(|e| {
@@ -900,7 +885,7 @@ pub fn rule_for(path: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.pat.matches(path))
 }
 
-/// Whether the real-app and e2e tiers may run on the base's prebuilt binaries (DL-591 item 3):
+/// Whether the real-app and e2e tiers may run on the base's prebuilt binaries:
 /// only when the map calls every changed path prose or front end, so no byte any binary is built
 /// from differs. A file a crate compiles in has its own rule naming the crate, which is why this
 /// asks the map and never a path's suffix. A file a Tauri crate's checks read holds that crate to
@@ -1018,9 +1003,9 @@ impl Plan {
 }
 
 /// Why the push gate never runs coverage: it reruns every Rust test instrumented, so a push would
-/// run them twice (DL-591 item 2). `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
+/// run them twice. `cargo xtask ci` and `.github/workflows/coverage.yml` keep it.
 pub const COVERAGE_OFF_PUSH: &str = "weekly on GitHub and before a release (`cargo xtask ci`); \
-     the push gate runs the Rust tests once (DL-591)";
+     the push gate runs the Rust tests once";
 
 const FOUNDATION: &str = "hylla-foundation";
 const FE_API: &str = "hylla-fe-api";
@@ -1042,7 +1027,7 @@ const SUITES: [Tier; 11] = [
 ];
 
 /// Each hosted CI job the map selects, and the tiers whose selection runs it. A pull request runs
-/// the job when any of its tiers is selected (DL-675 item 2).
+/// the job when any of its tiers is selected.
 pub const HOSTED: &[(&str, &[Tier])] = &[
     ("lint", &[Tier::Lint, Tier::Clippy]),
     ("test", &[Tier::Tests, Tier::GateTests, Tier::Foundation]),
@@ -1057,8 +1042,8 @@ pub const HOSTED: &[(&str, &[Tier])] = &[
     ),
     ("frontend-static", &[Tier::FrontendStatic]),
     ("frontend-unit", &[Tier::VitestApp, Tier::VitestMobile]),
-    // The browser tier on a Linux runner against the real devserver (DL-676 item 3): on a pull
-    // request one WebKit project (`ci_job::E2E_PR_PROJECT`, DL-716 item 3). One job id for all its
+    // The browser tier on a Linux runner against the real devserver: on a pull
+    // request one WebKit project (`ci_job::E2E_PR_PROJECT`). One job id for all its
     // shards (`ci_job::E2E_SHARDS`): the map selects or skips them together.
     ("e2e", &[Tier::E2e]),
 ];
@@ -1087,7 +1072,7 @@ impl PathJob {
     }
 }
 
-/// DL-675 item 2: a pull request whose paths cannot change what the scans read does not run them.
+/// A pull request whose paths cannot change what the scans read does not run them.
 /// The scheduled daily run is any other event, so it selects every job and still catches an
 /// advisory published with no change.
 pub const PATH_JOBS: &[PathJob] = &[PathJob {
@@ -1105,16 +1090,16 @@ pub const PATH_JOBS: &[PathJob] = &[PathJob {
 
 /// The hosted jobs the map does not select, each with when it runs instead.
 pub const NOT_MAPPED: &[(&str, &str)] = &[
-    ("coverage", "weekly and on dispatch (DL-591 item 2, DL-716)"),
+    ("coverage", "weekly and on dispatch"),
     (
         "cache-warm",
         "every merge into main, weekly, and on dispatch, building the test artifacts only when \
-         its cache key misses; it runs no test (DL-676 item 7, DL-716 item 1)",
+         its cache key misses; it runs no test",
     ),
     (
         "e2e-full",
-        "every other night (DL-741), on dispatch, and before a release publishes: the whole \
-         browser matrix (DL-716 item 3)",
+        "every other night, on dispatch, and before a release publishes: the whole \
+         browser matrix",
     ),
 ];
 
@@ -1142,7 +1127,7 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
 /// drives it through AppKit, which no hosted Linux job can do.
 pub const REAL_APP_LOCAL: &str = "it drives the macOS desktop app, so it stays local";
 
-/// The tiers too heavy for the local gate (DL-676 items 2-3). One a hosted job runs is skipped
+/// The tiers too heavy for the local gate. One a hosted job runs is skipped
 /// locally and left to the pull request's CI; one no hosted job runs stays local, since a check no
 /// gate runs is not one. `--heavy` runs any of them here on demand.
 pub const HEAVY: &[Tier] = &[
@@ -1188,7 +1173,7 @@ pub fn parse_heavy(s: &str) -> Result<BTreeSet<Tier>> {
 
 /// What the local gate runs: the map's decisions, minus each heavy tier a hosted job runs on the
 /// pull request unless `heavy` asks for it here, and minus each tier `stamp` says a passing gate
-/// already ran on this exact tree (DL-676 item 4). Tree-leaks follows the suites that remain.
+/// already ran on this exact tree. Tree-leaks follows the suites that remain.
 pub fn local_decisions(
     p: &Plan,
     heavy: &BTreeSet<Tier>,
@@ -1225,7 +1210,7 @@ pub fn local_decisions(
                         if job == ci_job::E2E {
                             format!(
                                 "; the pull request runs {} only, and the whole matrix runs \
-                                 locally once per batch (DL-683) and every other night in {} (DL-741)",
+                                 locally once per batch and every other night in {}",
                                 ci_job::E2E_PR_PROJECT,
                                 ci_job::E2E_FULL
                             )
@@ -1867,7 +1852,7 @@ pub fn shell(
     ws.sort_by(|a, b| a.name.cmp(&b.name));
     out.push(sh_array("GATE_TEST_SCOPE", &test_scope(p, &ws)));
     // The recipe's nextest runs take the whole machine only in the gate's marked checkout; any
-    // other keeps each config's capped `default` (DL-771). Threads change no verdict, so the
+    // other keeps each config's capped `default`. Threads change no verdict, so the
     // stamp's scope leaves this out.
     let profile: Vec<String> = crate::gate_checkout::nextest_profile(root)
         .iter()
@@ -2565,7 +2550,7 @@ mod tests {
         }
     }
 
-    /// DL-591 item 2: whatever changed, the push gate never selects coverage, which reruns every
+    /// Whatever changed, the push gate never selects coverage, which reruns every
     /// Rust test instrumented, and it names where coverage runs instead.
     #[test]
     fn the_push_gate_runs_the_rust_tests_once() {
@@ -2646,9 +2631,6 @@ mod tests {
         for f in [
             "SECURITY.md",
             "CONNECTIONS_PARADOX_KICKOFF.md",
-            "REGRESSION_EVIDENCE.md",
-            "REGRESSION_EVIDENCE.index.txt",
-            "REGRESSION_EVIDENCE.raw.json",
             ".gitignore",
             ".worktreeinclude",
         ] {
@@ -2814,7 +2796,7 @@ mod tests {
         );
     }
 
-    /// DL-440 item 4: a storage change runs the browser tier, whose server sits on storage.
+    /// A storage change runs the browser tier, whose server sits on storage.
     #[test]
     fn a_storage_change_runs_the_browser_tier_and_both_tauri_crates() {
         let pkgs = real();
@@ -3061,7 +3043,7 @@ mod tests {
     }
 
     /// The plan names the gate's whole-machine nextest profile only in the gate's marked
-    /// checkout; any other gets none, so its runs keep the capped `default` (DL-771).
+    /// checkout; any other gets none, so its runs keep the capped `default`.
     #[test]
     fn the_plan_names_the_gate_profile_only_in_the_marked_checkout() {
         let pkgs = real();
@@ -3186,7 +3168,7 @@ mod tests {
     }
 
     /// The recipe declares no thread or job count, and the partitions run with no budget variable
-    /// in the environment: the checkout's config sets any cap (DL-771).
+    /// in the environment: the checkout's config sets any cap.
     #[test]
     fn the_recipe_leaves_parallelism_to_each_tool() {
         let recipe = recipe();
@@ -3632,8 +3614,8 @@ GATE_FAILURES=''
             inventory.contains("binary(real_app_exit_failure_visual)"),
             "the exit-failure visual tests must run: {filter}"
         );
-        // The filter runs through the load-flake step, which alone re-runs a timeout by id
-        // (DL-600); a bare nextest run of it would fail the gate on one.
+        // The filter runs through the load-flake step, which alone re-runs a timeout by id;
+        // a bare nextest run of it would fail the gate on one.
         assert_eq!(
             recipe.matches("--filter \"$GATE_REALAPP_FILTER\"").count(),
             1,
@@ -3922,7 +3904,7 @@ GATE_FAILURES=''
             }
             if p.dir == "xtask/" {
                 // The gate-tests tier runs xtask's suite for every change that is neither prose
-                // nor front end, which run no cargo test (DL-440), and the pull request's test job
+                // nor front end, which run no cargo test, and the pull request's test job
                 // runs only the packages the map reaches. So a front-end file xtask's TESTS read is
                 // not re-read on a front-end-only change; a check that must hold on one belongs in
                 // `ci-job lint`, which runs for every change that is not prose (as
@@ -4067,7 +4049,7 @@ GATE_FAILURES=''
         }
     }
 
-    /// DL-676 items 2-3: a heavy tier a hosted job runs is skipped locally and named as the pull
+    /// A heavy tier a hosted job runs is skipped locally and named as the pull
     /// request's; `--heavy` brings it back; a heavy tier no hosted job runs stays local.
     #[test]
     fn the_local_gate_leaves_hosted_heavy_tiers_to_the_pull_request() {
@@ -4113,7 +4095,7 @@ GATE_FAILURES=''
         );
         assert!(of_tier(&f, Tier::Foundation).is_err());
         assert!(of_tier(&f, Tier::Tests).is_ok() || of_tier(&f, Tier::GateTests).is_ok());
-        // DL-676 item 3: the e2e matrix is the pull request's; real-app needs the macOS desktop
+        // The e2e matrix is the pull request's; real-app needs the macOS desktop
         // app, so it stays local and says why.
         let fe = local_decisions(&of(&pkgs, &["app/src/App.tsx"]), &BTreeSet::new(), None);
         let e2e = of_tier(&fe, Tier::E2e);
@@ -4122,12 +4104,12 @@ GATE_FAILURES=''
                 .is_err_and(|w| w.starts_with("on the pull request's CI (e2e)")),
             "{e2e:?}"
         );
-        // The pull request runs one project (DL-716 item 3), so the skip says where the rest runs.
+        // The pull request runs one project, so the skip says where the rest runs.
         assert!(
             e2e.as_ref()
                 .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
                     && w.contains(ci_job::E2E_FULL)
-                    && w.contains("DL-683")),
+                    && w.contains("locally once per batch")),
             "{e2e:?}"
         );
         let real = of_tier(&fe, Tier::RealApp);
@@ -4326,7 +4308,7 @@ GATE_FAILURES=''
         }
     }
 
-    /// DL-675 item 2 for the security scans: a pull request runs them only when it changes what
+    /// The security scans: a pull request runs them only when it changes what
     /// they read, or when the map cannot place a path; the daily run is another event and runs them.
     #[test]
     fn deps_security_runs_only_on_what_the_scanners_read() {
@@ -4389,7 +4371,7 @@ GATE_FAILURES=''
         assert_eq!(outputs(&pkgs, &daily)["deps_security"], "true");
     }
 
-    /// DL-676 item 3: the e2e tier is a hosted job's, selected like the local tier.
+    /// The e2e tier is a hosted job's, selected like the local tier.
     #[test]
     fn the_e2e_job_runs_when_the_map_selects_the_e2e_tier() {
         let pkgs = real();
@@ -4525,7 +4507,7 @@ GATE_FAILURES=''
         }
     }
 
-    /// DL-676 item 5: a root lock change selects the members its resolve reaches and not their
+    /// A root lock change selects the members its resolve reaches and not their
     /// Tauri dependents, which resolve from their own locks; a workspace dependency change
     /// selects its inheritors and their dependents; any other manifest change selects
     /// everything.
@@ -4654,7 +4636,7 @@ GATE_FAILURES=''
         }
     }
 
-    /// DL-676 item 4: a tier a passing gate ran on this exact tree is skipped and names the
+    /// A tier a passing gate ran on this exact tree is skipped and names the
     /// stamp; a tier the stamp lacks still runs; a tier asked for with --heavy runs regardless;
     /// with every suite stamped, tree-leaks has nothing to follow.
     #[test]
@@ -4884,7 +4866,7 @@ GATE_FAILURES=''
         );
     }
 
-    /// DL-600 items 2-3 in the recipe: vitest and e2e run through `gate-flakes` with this run's
+    /// Vitest and e2e run through `gate-flakes` with this run's
     /// ledger, so no step reaches the verdict without the re-run rule, and `step()` reads the load
     /// through the xtask the plan built, at the path cargo's alias builds it to.
     #[test]
