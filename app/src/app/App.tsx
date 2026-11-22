@@ -30,7 +30,7 @@ import {
   useEditorFileSync,
 } from "@/modules/editor";
 import { CardFileHome } from "@/modules/editor/lib/cardFileHome";
-import { clearDraft, useDraftNotice } from "@/modules/editor/lib/drafts";
+import { useDraftNotice } from "@/modules/editor/lib/drafts";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import {
   saveActiveEditor,
@@ -869,7 +869,7 @@ export default function App() {
   );
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
-  useDraftNotice(isPhoneBuild(), (path) => {
+  useDraftNotice(true, (path) => {
     openFileTab(path, true);
   });
   useThemeFileEditing({ tabsRef, openFileTab });
@@ -934,24 +934,11 @@ export default function App() {
     handlePathDeleted,
   } = useTabCloseGuards({ tabs, disposeTab, disposePane: closePaneByLeaf });
 
-  const {
-    pendingAppClose,
-    appCloseError,
-    appCloseSaving,
-    appCloseNotSaved,
-    confirmAppClose,
-    cancelAppClose,
-  } =
-    // The phone has no quit to ask about: iOS ends the app without asking.
-    useAppCloseGuard(tabsRef, { enabled: !isPhoneBuild() });
+  // No quit reaches the phone's page: iOS ends the app by itself.
+  useAppCloseGuard({ enabled: !isPhoneBuild() });
 
-  // A file closed with unsaved changes is saved, or reverted (DL-456 item
-  // 4). Revert drops the copy the phone keeps until a save or a revert.
-  const revertAndClose = useCallback(() => {
-    const closing = tabsRef.current.find((t) => t.id === pendingCloseTab);
-    if (closing?.kind === "editor") clearDraft(closing.path);
-    confirmClose();
-  }, [pendingCloseTab, confirmClose]);
+  // A file closed with unsaved changes is saved, or reverted; either way
+  // `confirmClose` drops the recovery copy with the tab.
   const saveAndClose = useCallback(async () => {
     if (pendingCloseTab === null) return;
     const saved = await saveActiveEditor(
@@ -2130,15 +2117,9 @@ export default function App() {
           {isPhoneBuild() ? null : <PairApproval />}
           {/* Agents edit through the desktop's settings.db; the desktop asks. */}
           {isPhoneBuild() ? null : <GddTrustPrompt />}
-          {/* An update quits the desktop without "Quit Hylla?"; it names who
-              asked, and waits while any file is unsaved. */}
-          {isPhoneBuild() ? null : (
-            <UpdatingNotice
-              dirtyEditors={
-                tabs.filter((t) => t.kind === "editor" && t.dirty).length
-              }
-            />
-          )}
+          {/* An update quits the desktop by itself; it names who asked, and
+              keeps a recovery copy of every unsaved file. */}
+          {isPhoneBuild() ? null : <UpdatingNotice />}
 
           {switcherState && (
             <TabSwitcherHud tabs={spaceTabs} state={switcherState} />
@@ -2174,7 +2155,7 @@ export default function App() {
             tabs={tabs}
             pendingCloseTab={pendingCloseTab}
             onCancelClose={cancelClose}
-            onConfirmClose={revertAndClose}
+            onConfirmClose={confirmClose}
             onSaveClose={saveAndClose}
             pendingTerminalCloseTab={pendingTerminalCloseTab}
             onCancelTerminalClose={cancelTerminalClose}
@@ -2182,12 +2163,6 @@ export default function App() {
             pendingDeleteTabs={pendingDeleteTabs}
             onCancelDeleteClose={cancelDeleteClose}
             onConfirmDeleteClose={confirmDeleteClose}
-            pendingAppClose={pendingAppClose}
-            appCloseError={appCloseError}
-            appCloseSaving={appCloseSaving}
-            appCloseNotSaved={appCloseNotSaved}
-            onCancelAppClose={cancelAppClose}
-            onConfirmAppClose={confirmAppClose}
           />
         </div>
       </TooltipProvider>

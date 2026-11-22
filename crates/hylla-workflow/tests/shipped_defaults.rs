@@ -32,8 +32,8 @@ async fn fresh_db(dir: &tempfile::TempDir) -> SettingsDb {
 fn agent_keys(graph: &Graph, out: &mut BTreeSet<PromptKey>) {
     for node in &graph.nodes {
         match node {
-            Node::Agent { prompt, .. } => {
-                out.insert(prompt.clone());
+            Node::Agent { prompt: key, .. } | Node::AgentOfType { task: key, .. } => {
+                out.insert(key.clone());
             }
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 agent_keys(body, out)

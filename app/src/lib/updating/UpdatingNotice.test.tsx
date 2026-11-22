@@ -4,6 +4,7 @@ import type { UnsavedDraft } from "@/features/kanban/boardDraft";
 import { DeviceDrafts, type StoreRecord } from "@/lib/deviceDrafts";
 import { installDeviceDrafts, writeParts } from "@/lib/fieldDraft";
 import { createHyllaClient } from "@/lib/hylla";
+import { useEditorDraft } from "@/modules/editor/lib/drafts";
 import {
   layoutRowIpc,
   deferredLayoutWrite as layoutWriteGate,
@@ -22,10 +23,10 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Profiler } from "react";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -390,32 +391,6 @@ describe("an update's drafts", () => {
 });
 
 describe("an update's drafts, the edges", () => {
-  it("does not let Continue bypass an editor dirtied while saving drafts", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    await savedLayout(false);
-    const app = updateBoundary();
-    vi.mocked(app.client.flushDrafts).mockResolvedValueOnce([LEFT]);
-    const view = render(<UpdatingNotice client={app.client} />);
-    await act(app.ask);
-    await app.paint();
-    await screen.findByRole("button", { name: "Continue" });
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={1} />);
-    const proceed = screen.getByRole("button", { name: "Continue" });
-    expect(proceed.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(proceed);
-    await app.paint();
-    expect(app.client.shown).not.toHaveBeenCalled();
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={0} />);
-    await app.paint();
-    expect(app.client.shown).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    // A new dirty editor before the continuation paints still holds the update.
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
-    await app.paint();
-    expect(app.client.hold).toHaveBeenLastCalledWith(2);
-    expect(app.client.shown).not.toHaveBeenCalled();
-  });
-
   it.each([
     "Not now",
     "called off",
@@ -569,13 +544,9 @@ describe("UpdatingNotice", () => {
     const gate = deferredLayoutWrite();
     ipc.waitSet = gate.promise;
     const app = updateBoundary();
-    const view = render(
-      <UpdatingNotice client={app.client} dirtyEditors={1} />,
-    );
+    render(<UpdatingNotice client={app.client} />);
     try {
       await act(app.ask);
-      expect(app.client.hold).toHaveBeenCalledWith(1);
-      view.rerender(<UpdatingNotice client={app.client} dirtyEditors={0} />);
       await app.paint();
       expect(ipc.sets).toHaveLength(0);
       expect(app.client.shown).not.toHaveBeenCalled();
@@ -596,48 +567,6 @@ describe("UpdatingNotice", () => {
       });
       await waitFor(() => expect(ipc.sets).toHaveLength(1));
       expect(app.client.shown).not.toHaveBeenCalled();
-    } finally {
-      await act(async () => {
-        gate.resolve();
-        await gate.promise;
-      });
-    }
-  });
-
-  it("holds again when an editor becomes dirty during the real layout save, then proceeds after saving", async () => {
-    const ipc = await savedLayout();
-    const gate = deferredLayoutWrite();
-    ipc.waitSet = gate.promise;
-    const app = updateBoundary();
-    const view = render(
-      <UpdatingNotice client={app.client} dirtyEditors={0} />,
-    );
-    try {
-      await act(app.ask);
-      await app.paint();
-      expect(ipc.sets).toHaveLength(0);
-      expect(app.client.shown).not.toHaveBeenCalled();
-
-      view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
-      await act(async () => {
-        gate.resolve();
-        await gate.promise;
-      });
-      await waitFor(() => expect(ipc.sets).toHaveLength(1));
-      expect(app.client.shown).not.toHaveBeenCalled();
-      await waitFor(() => expect(app.client.hold).toHaveBeenCalledWith(2));
-      expect(
-        screen.getByRole("region", { name: "Hylla wants to update" })
-          .textContent,
-      ).toContain("2 files have unsaved changes.");
-      expect(screen.getByRole("button", { name: "Not now" })).not.toBeNull();
-      expect(screen.queryByTestId("updating-notice")).toBeNull();
-
-      view.rerender(<UpdatingNotice client={app.client} dirtyEditors={0} />);
-      await app.paint();
-      await waitFor(() => expect(app.client.shown).toHaveBeenCalledTimes(1));
-      expect(ipc.row?.chosen.primary).toBe("terminals");
-      expect(screen.getByTestId("updating-notice")).not.toBeNull();
     } finally {
       await act(async () => {
         gate.resolve();
@@ -686,64 +615,6 @@ describe("UpdatingNotice", () => {
     expect(ipc.sets).toHaveLength(1);
     expect(toastError).not.toHaveBeenCalled();
     expect(app.client.hold).not.toHaveBeenCalled();
-  });
-
-  it("holds a failed update on Retry while editors are dirty, then saves only when clean", async () => {
-    const ipc = await savedLayout();
-    const writes = recordLayoutWrites();
-    ipc.failSet = "disk full";
-    const app = updateBoundary();
-    const view = render(
-      <UpdatingNotice client={app.client} dirtyEditors={0} />,
-    );
-    await act(() => app.ask("retry installer"));
-    await app.paint();
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain("disk full"),
-    );
-    expect(writes()).toHaveLength(1);
-    expect(ipc.sets).toHaveLength(0);
-    expect(app.client.shown).not.toHaveBeenCalled();
-
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
-    ipc.failSet = null;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    // Check the phase before a frame can conceal a wrong Retry transition.
-    const waiting = screen.getByRole("region", {
-      name: "Hylla wants to update",
-    });
-    expect(waiting.textContent).toContain("Asked by retry installer.");
-    expect(waiting.textContent).toContain("2 files have unsaved changes.");
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.queryByTestId("updating-notice")).toBeNull();
-    expect(writes()).toHaveLength(1);
-    expect(app.client.shown).not.toHaveBeenCalled();
-    await app.paint();
-    expect(app.client.hold).toHaveBeenCalledTimes(1);
-    expect(app.client.hold).toHaveBeenCalledWith(2);
-    expect(writes()).toHaveLength(1);
-    expect(ipc.sets).toHaveLength(0);
-    expect(app.client.shown).not.toHaveBeenCalled();
-
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={1} />);
-    await app.paint();
-    expect(waiting.textContent).toContain("1 file has unsaved changes.");
-    expect(writes()).toHaveLength(1);
-    expect(app.client.shown).not.toHaveBeenCalled();
-
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={0} />);
-    expect(writes()).toHaveLength(1);
-    expect(app.client.shown).not.toHaveBeenCalled();
-    await app.paint();
-    await waitFor(() => expect(app.client.shown).toHaveBeenCalledTimes(1));
-    expect(writes()).toHaveLength(2);
-    expect(ipc.sets).toHaveLength(1);
-    expect(ipc.row?.chosen.primary).toBe("terminals");
-    expect(screen.getByTestId("updating-notice").textContent).toContain(
-      "Asked by retry installer.",
-    );
-    expect(screen.queryByTestId("update-waiting")).toBeNull();
   });
 
   it("lets the person cancel after a rejected save without acknowledging the update", async () => {
@@ -804,39 +675,32 @@ describe("UpdatingNotice", () => {
         if (outcome === "failure") throw new Error("old shown failed");
       });
     }
-    const view = render(<UpdatingNotice client={app.client} />);
+    render(<UpdatingNotice client={app.client} />);
     await act(() => app.ask("old installer"));
     await app.paint();
     const priorShown = stage === "shown" ? 1 : 0;
     expect(app.client.shown).toHaveBeenCalledTimes(priorShown);
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     expect(app.client.decline).toHaveBeenCalledTimes(1);
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={1} />);
     await act(() => app.ask("new installer"));
-    const next = screen.getByRole("region", { name: "Hylla wants to update" });
+    const next = screen.getByTestId("updating-notice");
     expect(next.textContent).toContain("Asked by new installer.");
-    expect(app.client.hold).toHaveBeenCalledTimes(1);
-    expect(app.client.hold).toHaveBeenCalledWith(1);
     await act(async () => {
       old.resolve();
       await old.promise;
     });
-    expect(screen.getByRole("region", { name: "Hylla wants to update" })).toBe(
-      next,
-    );
+    expect(screen.getByTestId("updating-notice")).toBe(next);
     expect(next.textContent).toContain("Asked by new installer.");
-    expect(next.textContent).toContain("1 file has unsaved changes.");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByTestId("updating-notice")).toBeNull();
+    expect(screen.queryByTestId("update-waiting")).toBeNull();
     expect(app.client.shown).toHaveBeenCalledTimes(priorShown);
     expect(app.client.decline).toHaveBeenCalledTimes(1);
-    expect(app.client.hold).toHaveBeenCalledTimes(1);
+    expect(app.client.hold).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
 
     ipc.failSet = null;
     const fresh = deferredLayoutWrite();
     ipc.waitSet = fresh.promise;
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={0} />);
     await app.paint();
     expect(app.client.shown).toHaveBeenCalledTimes(priorShown);
     await act(async () => {
@@ -947,7 +811,7 @@ describe("UpdatingNotice", () => {
   it("declines only once for repeated clicks before rerender", async () => {
     await savedLayout(false);
     const app = updateBoundary();
-    render(<UpdatingNotice client={app.client} dirtyEditors={1} />);
+    render(<UpdatingNotice client={app.client} />);
     await act(app.ask);
     const cancel = screen.getByRole("button", { name: "Not now" });
     await act(() => {
@@ -956,7 +820,7 @@ describe("UpdatingNotice", () => {
       cancel.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(app.client.decline).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("update-waiting")).toBeNull();
+    expect(screen.queryByTestId("updating-notice")).toBeNull();
   });
 
   it.each([
@@ -966,11 +830,10 @@ describe("UpdatingNotice", () => {
     const ipc = await savedLayout(false);
     ipc.failSet = "disk full";
     const app = updateBoundary();
-    const view = render(<UpdatingNotice client={app.client} />);
+    render(<UpdatingNotice client={app.client} />);
     await act(app.ask);
     await app.paint();
     await waitFor(() => expect(screen.getByRole("alert")).not.toBeNull());
-    view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
     const retry = screen.getByRole("button", { name: "Retry" });
     const cancel = screen.getByRole("button", { name: "Not now" });
     const diagnostic = vi.spyOn(console, "error");
@@ -992,59 +855,15 @@ describe("UpdatingNotice", () => {
     }
     expect(errors).toEqual([]);
     expect(diagnostic).not.toHaveBeenCalled();
-    expect(app.client.hold).toHaveBeenCalledTimes(action === "repeat" ? 1 : 0);
+    expect(app.client.hold).not.toHaveBeenCalled();
     expect(app.client.decline).toHaveBeenCalledTimes(
       action === "cancel" ? 1 : 0,
     );
     expect(app.client.shown).not.toHaveBeenCalled();
-    if (action === "repeat") {
-      expect(app.client.hold).toHaveBeenCalledWith(2);
-      expect(screen.getByTestId("update-waiting").textContent).toContain(
-        "2 files have unsaved changes.",
-      );
-    } else {
-      expect(screen.queryByTestId("update-waiting")).toBeNull();
-    }
-  });
-
-  it.each([
-    "post-save dirty",
-    "dirty Retry",
-  ] as const)("logs a rejected hold after %s", async (stage) => {
-    const ipc = await savedLayout(false);
-    const gate = deferredLayoutWrite();
-    ipc.waitSet = gate.promise;
-    ipc.failSet = stage === "dirty Retry" ? "disk full" : null;
-    const app = updateBoundary();
-    const failure = new Error("hold transport failed");
-    vi.mocked(app.client.hold).mockRejectedValue(failure);
-    const diagnostic = vi.spyOn(console, "error");
-    const view = render(<UpdatingNotice client={app.client} />);
-    await act(app.ask);
-    await app.paint();
-    if (stage === "post-save dirty") {
-      view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
-    }
-    await act(async () => {
-      gate.resolve();
-      await gate.promise;
-    });
-    if (stage === "dirty Retry") {
-      await waitFor(() => expect(screen.getByRole("alert")).not.toBeNull());
-      view.rerender(<UpdatingNotice client={app.client} dirtyEditors={2} />);
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    }
-    await waitFor(() =>
-      expect(diagnostic).toHaveBeenCalledWith(
-        "the update was not told files are unsaved:",
-        failure,
-      ),
-    );
-    expect(app.client.hold).toHaveBeenCalledTimes(1);
-    expect(app.client.hold).toHaveBeenCalledWith(2);
-    expect(app.client.shown).not.toHaveBeenCalled();
-    expect(screen.getByTestId("update-waiting").textContent).toContain(
-      "2 files have unsaved changes.",
+    // One Retry starts the update again; a cancel takes everything down.
+    expect(screen.queryByTestId("update-waiting")).toBeNull();
+    expect(screen.queryByTestId("updating-notice") !== null).toBe(
+      action === "repeat",
     );
   });
 
@@ -1055,10 +874,10 @@ describe("UpdatingNotice", () => {
     const failure = new Error("decline transport failed");
     const app = updateBoundary();
     vi.mocked(app.client.decline).mockRejectedValue(failure);
-    render(<UpdatingNotice client={app.client} dirtyEditors={1} />);
+    render(<UpdatingNotice client={app.client} />);
     await act(app.ask);
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
-    expect(screen.queryByTestId("update-waiting")).toBeNull();
+    expect(screen.queryByTestId("updating-notice")).toBeNull();
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(
         "Hylla could not call off the update",
@@ -1107,37 +926,6 @@ describe("UpdatingNotice", () => {
     expect(diagnostic).not.toHaveBeenCalled();
   });
 
-  it("never commits a zero-unsaved waiting surface on a clean request or Retry", async () => {
-    const ipc = await savedLayout(false);
-    ipc.failSet = "disk full";
-    const app = updateBoundary();
-    const waitingCommits: string[] = [];
-    render(
-      <Profiler
-        id="update-phase"
-        onRender={() => {
-          const waiting = screen.queryByTestId("update-waiting");
-          if (waiting?.textContent?.includes("0 files have unsaved changes.")) {
-            waitingCommits.push(waiting.textContent);
-          }
-        }}
-      >
-        <UpdatingNotice client={app.client} />
-      </Profiler>,
-    );
-    await act(app.ask);
-    expect(waitingCommits).toEqual([]);
-    await app.paint();
-    await waitFor(() => expect(screen.getByRole("alert")).not.toBeNull());
-    ipc.failSet = null;
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(waitingCommits).toEqual([]);
-    await app.paint();
-    await waitFor(() => expect(app.client.shown).toHaveBeenCalledTimes(1));
-    expect(app.client.hold).not.toHaveBeenCalled();
-    expect(waitingCommits).toEqual([]);
-  });
-
   it("shows nothing until an update asks to quit the app", async () => {
     const asked: Asked = [];
     desktop(asked);
@@ -1155,7 +943,7 @@ describe("UpdatingNotice", () => {
     const asked: Asked = [];
     desktop(asked);
     await act(async () => {
-      render(<UpdatingNotice dirtyEditors={0} />);
+      render(<UpdatingNotice />);
     });
     // The literal `src-tauri/src/update_now.rs` emits, so a rename fails here.
     await act(async () => {
@@ -1174,54 +962,78 @@ describe("UpdatingNotice", () => {
     });
   });
 
-  it("with files unsaved, holds the update, waits while they are saved, then goes on", async () => {
+  it("with a file unsaved, keeps its recovery copy and goes on, with no hold and nothing asked", async () => {
     const asked: Asked = [];
-    desktop(asked);
-    const view = await act(async () =>
-      render(<UpdatingNotice dirtyEditors={2} />),
+    const kept: StoreRecord[] = [];
+    installDeviceDrafts(
+      DeviceDrafts.loaded(
+        createHyllaClient({ transport: { kind: "tauri" } }),
+        1,
+      ),
     );
+    mockIPC(
+      (cmd, args) => {
+        if (cmd === "app_update_answer") {
+          asked.push({ cmd, args });
+          return null;
+        }
+        if (cmd === "hylla_recovery_write") {
+          kept.push(structuredClone((args as { record: StoreRecord }).record));
+          return { kind: "written" };
+        }
+        if (cmd.startsWith("plugin:event|")) return null;
+        throw new Error(`unanswered command: ${cmd}`);
+      },
+      { shouldMockEvents: true },
+    );
+    // An open file with unsaved changes, as its editor holds it.
+    const editor = renderHook(
+      ({ dirty }) =>
+        useEditorDraft({
+          enabled: true,
+          path: "/w/notes.md",
+          ready: true,
+          failed: false,
+          diskContent: "on disk\n",
+          dirty,
+          apply: () => {},
+        }),
+      { initialProps: { dirty: false } },
+    );
+    act(() => editor.result.current.note("typed, not saved\n"));
+    editor.rerender({ dirty: true });
+    await act(async () => {
+      render(<UpdatingNotice />);
+    });
     await act(async () => {
       await emit("hylla:updating", "stable-install (pid 7)");
     });
     await waitFor(() => expect(asked).toHaveLength(1));
-    const waiting = screen.getByRole("region", {
-      name: "Hylla wants to update",
-    });
-    const held = {
-      text: screen.getByRole("status").textContent,
-      covered: screen.queryByTestId("updating-notice"),
-      answers: answers(asked),
-      inside: waiting.contains(screen.getByRole("button", { name: "Not now" })),
-    };
-    // One saved: still waiting, and the count says so.
-    view.rerender(<UpdatingNotice dirtyEditors={1} />);
-    const oneLeft = screen.getByRole("status").textContent;
-    view.rerender(<UpdatingNotice dirtyEditors={0} />);
-    await waitFor(() => expect(asked).toHaveLength(2));
     expect({
-      held,
-      oneLeft,
-      now: screen.getByTestId("updating-notice") !== null,
       answers: answers(asked),
+      kept: kept.map((record) => [
+        record.key,
+        JSON.parse(String(record.body.draft)).content,
+      ]),
+      covered: screen.queryByTestId("updating-notice") !== null,
+      waiting: screen.queryByTestId("update-waiting"),
+      continues: screen.queryByRole("button", { name: "Continue" }),
     }).toEqual({
-      held: {
-        text: "Asked by stable-install (pid 7).2 files have unsaved changes.Save them, and the update goes on.Your terminals keep running.",
-        covered: null,
-        answers: [{ answer: "held", unsaved: 2 }],
-        inside: true,
-      },
-      oneLeft:
-        "Asked by stable-install (pid 7).1 file has unsaved changes.Save them, and the update goes on.Your terminals keep running.",
-      now: true,
-      answers: [{ answer: "held", unsaved: 2 }, { answer: "shown" }],
+      answers: [{ answer: "shown" }],
+      kept: [["editor//w/notes.md", "typed, not saved\n"]],
+      covered: true,
+      waiting: null,
+      continues: null,
     });
   });
 
-  it("lets the person say not now, which calls the update off and keeps every file", async () => {
+  it("lets the person say not now, which calls the update off", async () => {
     const asked: Asked = [];
     desktop(asked);
+    // The notice never paints, so its own answer cannot come first.
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     await act(async () => {
-      render(<UpdatingNotice dirtyEditors={1} />);
+      render(<UpdatingNotice />);
     });
     await act(async () => {
       await emit("hylla:updating", "an agent's install");
@@ -1229,7 +1041,7 @@ describe("UpdatingNotice", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     });
-    await waitFor(() => expect(asked).toHaveLength(2));
+    await waitFor(() => expect(asked).toHaveLength(1));
     expect({
       waiting: screen.queryByTestId("update-waiting"),
       notice: screen.queryByTestId("updating-notice"),
@@ -1237,20 +1049,21 @@ describe("UpdatingNotice", () => {
     }).toEqual({
       waiting: null,
       notice: null,
-      answers: [{ answer: "held", unsaved: 1 }, { answer: "declined" }],
+      answers: [{ answer: "declined" }],
     });
   });
 
   it("takes the notice down when the app calls the update off", async () => {
     const asked: Asked = [];
     desktop(asked);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     await act(async () => {
-      render(<UpdatingNotice dirtyEditors={3} />);
+      render(<UpdatingNotice />);
     });
     await act(async () => {
       await emit("hylla:updating", "stable-install (pid 7)");
     });
-    expect(screen.queryByTestId("update-waiting")).not.toBeNull();
+    expect(screen.queryByTestId("updating-notice")).not.toBeNull();
     // The literal `src-tauri/src/update_now.rs` emits.
     await act(async () => {
       await emit(
@@ -1258,6 +1071,7 @@ describe("UpdatingNotice", () => {
         "the program that asked stopped waiting",
       );
     });
-    expect(screen.queryByTestId("update-waiting")).toBeNull();
+    expect(screen.queryByTestId("updating-notice")).toBeNull();
+    expect(asked).toEqual([]);
   });
 });

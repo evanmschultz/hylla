@@ -1,5 +1,4 @@
-//! Whether Hylla may open a file to show it: the VS Code model (DL-428,
-//! DL-459, DL-677 item 3).
+//! Whether Hylla may open a file to show it: the VS Code model.
 //!
 //! A file can carry content that attacks the program that opens it, so no
 //! viewer is handed a file's bytes until the owner trusts it. The thing
@@ -9,12 +8,12 @@
 //! about once for its folder ([`SettingsDb::file_trust_grant_folder`]).
 //!
 //! The `file_trust` table keeps the narrower, per-file answers a folder
-//! cannot give: a remembered "Don't open" (DL-428 item 2), and the trust a
-//! person gives a file by attaching it themselves (DL-534 item 1), which must
+//! cannot give: a remembered "Don't open", and the trust a
+//! person gives a file by attaching it themselves, which must
 //! not widen to the whole folder it came from. A per-file answer is about one
 //! path with one content hash; new content at that path drops it. A folder
 //! marked "don't trust" beats any per-file "trusted" except the person's own
-//! attach (DL-680 item 2). [`SettingsDb::file_open_trust`] is the one rule
+//! attach. [`SettingsDb::file_open_trust`] is the one rule
 //! that combines them.
 //!
 //! An answer is made only by a person in the app; an agent's attach grants
@@ -45,7 +44,7 @@ pub enum FileTrust {
 /// One `file_trust` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDecision {
-    /// The row's uuid (DL-321).
+    /// The row's uuid.
     pub uuid: String,
     /// Canonical-absolute path of the file.
     pub path: Utf8PathBuf,
@@ -164,8 +163,8 @@ impl SettingsDb {
     }
 
     /// Records that the person attached the file at `path` with content
-    /// `sha256` themselves (DL-534 item 1): it opens wherever it lives, even
-    /// under a folder marked "don't trust" (DL-680 item 2), and that trust
+    /// `sha256` themselves: it opens wherever it lives, even
+    /// under a folder marked "don't trust", and that trust
     /// never widens to its folder. Replaces any earlier decision for that path.
     ///
     /// THIS IS THE PERSON'S OWN ACT. Only a surface a person attaches on may
@@ -238,12 +237,10 @@ impl SettingsDb {
     /// Whether the owner trusts the file at `path` with content `sha256` to be
     /// opened, in this order:
     /// 1. A remembered "Don't open" about these bytes holds, even inside a
-    ///    trusted folder (DL-428 item 2).
-    /// 2. A file the person attached themselves opens wherever it lives
-    ///    (DL-534 item 1, DL-680 item 2).
+    ///    trusted folder.
+    /// 2. A file the person attached themselves opens wherever it lives.
     /// 3. The deepest trusted-folders row above the file decides, so a folder
-    ///    marked "don't trust" beats an older per-file "trusted" answer
-    ///    (DL-680 item 2).
+    ///    marked "don't trust" beats an older per-file "trusted" answer.
     /// 4. With no folder row, that older per-file "trusted" answer holds.
     ///
     /// With none of these, [`FileTrust::Changed`] when the file was decided on
@@ -273,7 +270,7 @@ impl SettingsDb {
     }
 
     /// The folder a "trust" answer about the file at `path` covers: the
-    /// folder the file lives in (DL-428 item 1).
+    /// folder the file lives in.
     ///
     /// # Errors
     /// [`SettingsError::RelativeTrustPath`], or
@@ -309,7 +306,7 @@ impl SettingsDb {
     }
 
     /// The deepest trusted folder above `path`, when one is; what the trust
-    /// prompt shows as "inside a trusted folder" (DL-428 item 4).
+    /// prompt shows as "inside a trusted folder".
     ///
     /// # Errors
     /// As [`trust_binding`](Self::trust_binding).
@@ -473,7 +470,7 @@ mod tests {
         );
     }
 
-    /// DL-428, DL-459, DL-677 item 3: a file inside a trusted folder opens with
+    /// A file inside a trusted folder opens with
     /// no question, whatever its content, and however deep it sits.
     #[tokio::test]
     async fn a_file_inside_a_trusted_folder_opens_without_asking() {
@@ -507,7 +504,7 @@ mod tests {
         );
     }
 
-    /// DL-428 item 2: "Don't open" stays remembered for that file, even inside
+    /// "Don't open" stays remembered for that file, even inside
     /// a trusted folder; new content at that path is the folder's to decide.
     #[tokio::test]
     async fn a_remembered_dont_open_holds_inside_a_trusted_folder() {
@@ -536,7 +533,7 @@ mod tests {
         );
     }
 
-    /// DL-534 item 1: a file the person attached opens wherever it lives, and
+    /// A file the person attached opens wherever it lives, and
     /// that trust never widens to the folder it came from.
     #[tokio::test]
     async fn a_file_the_person_attached_opens_and_trusts_no_folder() {
@@ -556,7 +553,7 @@ mod tests {
         );
     }
 
-    /// DL-680 item 2: a folder marked "don't trust" beats an older per-file
+    /// A folder marked "don't trust" beats an older per-file
     /// "trusted" answer for a file inside it; with no folder row, the old
     /// answer still holds.
     #[tokio::test]
@@ -579,7 +576,7 @@ mod tests {
         );
     }
 
-    /// DL-680 item 2 with DL-534: the person's own attach opens even under a
+    /// The person's own attach opens even under a
     /// folder marked "don't trust"; a later "Don't open" still holds it back.
     #[tokio::test]
     async fn an_own_attach_opens_under_a_denied_folder() {
@@ -616,7 +613,7 @@ mod tests {
         );
     }
 
-    /// DL-428 item 1: one answer trusts the file's folder, so every other file
+    /// One answer trusts the file's folder, so every other file
     /// in it opens too, and a kept "Don't open" for that file is replaced.
     #[tokio::test]
     async fn trusting_a_file_trusts_its_folder_once() {

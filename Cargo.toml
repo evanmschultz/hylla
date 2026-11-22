@@ -89,7 +89,7 @@ clap = { version = "=4.6.7", features = ["derive"] }
 dirs = "=7.0.0"
 # harness runner (lane; verified crates.io 2026-07-12)
 tokio-util = "=0.7.18"
-url = { version = "=2.5.8", features = ["serde"] }
+url = { version = "=2.5.9", features = ["serde"] }
 # MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
 # ONE tag for both: lagom-proxy reaches lagom-core through lagom's own workspace, so two tags
 # would build two `lagom_core` crates whose `Policy` types do not unify.

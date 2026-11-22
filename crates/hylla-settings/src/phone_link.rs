@@ -68,8 +68,7 @@ pub struct RouteClaim {
 /// attached terminal's size stays the desktop's until the phone takes it — so
 /// an empty `commands` is a phone that starts no terminal. The theme is read
 /// only; changing it stays a declared command. The name is read from the first
-/// screen after pairing, so the phone never calls its computer a second way
-/// (DL-686 item 3).
+/// screen after pairing, so the phone never calls its computer a second way.
 pub const VIEW_AND_TYPE: [&str; 10] = [
     "remote_sessions",
     "theme_authority_snapshot",

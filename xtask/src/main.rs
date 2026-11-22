@@ -114,7 +114,6 @@ mod gate_flakes;
 mod gate_map;
 mod gate_run;
 mod gate_stamp;
-mod heavy_run;
 mod incremental_cap;
 mod job_times;
 mod licences;
@@ -224,7 +223,7 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         // The run's own exit code is the program's, so it leaves through `exit`, not `Result`.
-        Some("heavy-run") => std::process::exit(heavy_run::run(
+        Some("heavy-run") => std::process::exit(xtask::heavy_run::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         )?),

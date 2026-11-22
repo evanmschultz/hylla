@@ -13,7 +13,7 @@
 //! [`ProfileName::parse`], which refuses a key nobody could see or retype, and
 //! Hylla never decides WHICH groups may exist.
 //!
-//! A group is a prompt COMPONENT (DL-378 item 2) and carries a description.
+//! A group is a prompt COMPONENT and carries a description.
 //!
 //! Deleting a group a saved profile names, or templates still reference, is
 //! REFUSED, naming them. Cascading
@@ -112,7 +112,7 @@ impl From<SettingsError> for GroupDeleteError {
 /// create-only outcome.
 #[derive(Debug, Error)]
 pub enum GroupCreateError {
-    /// A group of this name already exists (DL-383 item 2). Refused rather
+    /// A group of this name already exists. Refused rather
     /// than merged, so a create never rewrites what someone else declared.
     #[error("a prompt component named {:?} already exists", name.as_str())]
     AlreadyExists {
@@ -172,8 +172,8 @@ impl SettingsDb {
         created(name, inserted)
     }
 
-    /// Registers `name` with `description`. Names are unique, checked here
-    /// (DL-383 item 2): a taken name is refused and its description kept.
+    /// Registers `name` with `description`. Names are unique, checked here:
+    /// a taken name is refused and its description kept.
     ///
     /// `shipped` is the shipped prompt definitions standing beneath the rows: a
     /// shipped component with no row is a taken name too, since a body write
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(listing.items.len(), 2, "the undescribed row must be listed");
         assert_eq!(missing, vec!["bare"]);
 
-        // DL-383 item 2: names are unique, checked at creation. Both creates
+        // Names are unique, checked at creation. Both creates
         // refuse a taken name and leave the stored description as it was.
         match db.group_create(&described).await {
             Err(GroupCreateError::AlreadyExists { name }) => assert_eq!(name, described),

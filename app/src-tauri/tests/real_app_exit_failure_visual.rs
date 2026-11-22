@@ -1,4 +1,6 @@
-//! Native rendering under a page-local layout IPC fault. This does not prove
+//! Native rendering under a page-local layout IPC fault: an update says the
+//! failure and keeps "Not now" usable; a quit says nothing and still ends the
+//! app. This does not prove
 //! that SQLite fails, nor that a socket update survives a process restart.
 //! Screenshots and axe results need a human read before acceptance.
 //! The inactive-window control reached the bell by trusted Tab but measured
@@ -44,18 +46,35 @@ async fn launch(name: &str) -> (RealApp, tempfile::TempDir, PathBuf) {
          const internals = window.__TAURI_INTERNALS__;
          const original = window.fetch.bind(window);
          const url = (cmd) => internals.convertFileSrc(cmd, 'ipc');
-         window.__exitFault = { writes: 0, quits: 0, shown: 0, declined: 0, reject: null };
+         window.__exitFault = { writes: 0, quits: 0, shown: 0, declined: 0, reject: null,
+           held: [], failWith: null, holdQuit: false, notSaved: null, letQuitGo: null };
+         const refused = (error) => new Response(JSON.stringify(error), {
+           headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'error' }
+         });
          const intercept = (input, options) => {
            const fault = window.__exitFault;
            if (input === url('hylla_ui_layout_set')) {
              fault.writes++;
+             if (fault.failWith !== null) return Promise.resolve(refused(fault.failWith));
              return new Promise((resolve) => {
-               fault.reject = (error) => resolve(new Response(JSON.stringify(error), {
-                 headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'error' }
-               }));
+               fault.held.push((error) => resolve(refused(error)));
+               // Every write still held, so none the page waits on is left out.
+               fault.reject = (error) => {
+                 for (const answer of fault.held.splice(0)) answer(error);
+               };
              });
            }
-           if (input === url('app_quit')) fault.quits++;
+           if (input === url('app_quit')) {
+             fault.quits++;
+             // What the page hands the app's log; absent when all was saved.
+             try { fault.notSaved = JSON.parse(options.body).notSaved ?? null; }
+             catch { fault.notSaved = null; }
+             if (fault.holdQuit) {
+               return new Promise((resolve) => {
+                 fault.letQuitGo = () => resolve(original(input, options));
+               });
+             }
+           }
            if (input === url('app_update_answer')) {
              const args = JSON.parse(options.body);
              if (args.answer === 'shown') fault.shown++;
@@ -301,8 +320,7 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
     assert_eq!(injected, true, "{injected}");
     let hit_areas = app.run_async_with(
         "const done = arguments[arguments.length - 1];
-         const root = document.querySelector('[data-testid=\"quit-ask\"]')
-           ?? document.querySelector(arguments[0]);
+         const root = document.querySelector(arguments[0]);
          if (!root) { done({ ok: false, error: 'missing recovery surface' }); return; }
          const label = (el) => el.hasAttribute('aria-labelledby')
            ? el.getAttribute('aria-labelledby').split(/\\s+/).map(
@@ -317,10 +335,8 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
            return label(el) && r.width > 0 && r.height > 0
              && s.visibility === 'visible' && s.display !== 'none';
          });
-         // Told what it did not save, the question's Quit quits anyway.
-         const expected = root.matches('[data-testid=quit-ask]')
-           ? ['Cancel', root.querySelector('[data-testid=quit-not-saved]') ? 'Quit anyway' : 'Quit']
-           : root.matches('[data-testid=update-waiting]') ? ['Retry', 'Not now'] : ['Not now'];
+         const expected = root.matches('[data-testid=update-waiting]')
+           ? ['Retry', 'Not now'] : ['Not now'];
          const names = buttons.map(label);
          const areas = buttons.map((el) => {
            const r = el.getBoundingClientRect();
@@ -371,8 +387,7 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
                  const el = node.target.length === 1 && typeof node.target[0] === 'string'
                    ? document.querySelector(node.target[0]) : null;
                  // An alert's own text, or a line of a list inside one.
-                 if (!el?.closest('[role=alert]') || !el.closest(
-                   '[data-testid=quit-ask],[data-testid=update-waiting]')
+                 if (!el?.closest('[role=alert]') || !el.closest('[data-testid=update-waiting]')
                    || !checks.some((c) => c.data?.messageKey === 'elmPartiallyObscuring'))
                    return { ok: false, target: node.target, reason: 'unreviewed contrast uncertainty' };
                  const styles = [];
@@ -452,161 +467,111 @@ async fn capture(app: &RealApp, shots: &Path, name: &str, selector: &str) {
             .all(|measurement| measurement["ok"] == true),
         "contrast still needs review; overlap is not a pass: {result}"
     );
-    // aria-hidden-focus stays in the evidence. The native Tab cycle below
-    // checks containment without pretending this inactive window draws rings.
+    // aria-hidden-focus stays in the evidence for the reader.
 }
 
-async fn quit_focus_stays_inside(app: &RealApp, report: &Path) {
-    let count = app
-        .run_async(
-            "const done = arguments[arguments.length - 1];
-         done(document.querySelectorAll('[data-testid=\"quit-ask\"] button').length);",
-        )
-        .await
-        .as_u64()
-        .expect("quit action count");
-    assert!(count >= 2, "quit dialog has no complete action set");
-    for _ in 0..(count * 2 + 2) {
-        key(app, report, "\t", 48).await;
-        let focused = app
-            .run_async(
-                "const done = arguments[arguments.length - 1];
-             const el = document.activeElement;
-             done({ ok: !!el?.closest('[data-testid=\"quit-ask\"]')
-               && !el.closest('[aria-hidden=\"true\"]'), text: el?.outerHTML });",
-            )
-            .await;
-        assert_eq!(
-            focused["ok"], true,
-            "focus escaped into the hidden shell: {focused}"
-        );
-    }
+/// How the layout write a quit waits on ends.
+enum LayoutWrite {
+    /// Refused, with [`FAULT`].
+    Fails,
+    /// Never answered: the page's own bound on its saves ends the wait.
+    NeverAnswers,
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "native visual diagnostic: needs wdio binary and existing HYLLA_REALAPP_SHOT_DIR"]
-async fn real_app_quit_layout_ipc_failure_is_said_and_quit_anyway_ends_the_app() {
-    let (app, data, shots) = launch("quit_layout_ipc_failure_visual").await;
+/// What the page says of a layout write that never answered, by its bound
+/// (`saveBeforeQuit` in `app/src/app/hooks/useAppCloseGuard.ts`).
+const LATE: &str = "No answer within 5 s.";
+
+/// The menu's Quit while every layout write fails or none answers: the page
+/// shows nothing, names what it did not save as it asks the app to quit, and
+/// the app ends. The page's own quit is held at its IPC until the page has
+/// been read, so nothing here depends on how fast the reads are; the driven
+/// build has no bound on a held quit that could end the app meanwhile. The
+/// picture kept is of the app once the page has asked to quit.
+async fn quit_with_a_layout_write_that(ends: LayoutWrite, name: &str) {
+    let (app, data, shots) = launch(name).await;
     let report = data.path().join("key.json");
-    let control = keyboard_focus_control(&app, &report, &shots).await;
-    println!("exit visual: requesting native menu quit");
+    // Before the quit: a refusal answers every layout write at once, those
+    // already held too, so the page meets it and never its bound.
+    let fail_with = match ends {
+        LayoutWrite::Fails => serde_json::json!(FAULT),
+        LayoutWrite::NeverAnswers => serde_json::Value::Null,
+    };
+    let armed = app
+        .run_async_with(
+            "const done = arguments[arguments.length - 1];
+             const f = window.__exitFault;
+             f.holdQuit = true;
+             f.failWith = arguments[0];
+             if (f.failWith !== null && f.reject) {
+               const reject = f.reject; f.reject = null; reject(f.failWith);
+             }
+             done({ ok: true });",
+            serde_json::json!([fail_with]),
+        )
+        .await;
+    assert_eq!(armed["ok"], true, "{name}: {armed}");
+    println!("{name}: requesting native menu quit");
     app.native_input(&report, serde_json::json!({ "kind": "quit_menu_item" }))
         .await;
-    app.until_ok(
-        "Quit question",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
-         done({ ok: !!document.querySelector('[data-testid=\"quit-ask\"]') });",
-    )
-    .await;
-    keyboard_button(
-        &app,
-        &report,
-        "[data-testid=\"quit-ask\"]",
-        "Quit",
-        &control,
-    )
-    .await;
-    pending(&app).await;
-    reject(&app).await;
-    app.until_ok(
-        "visible quit error while the question remains",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
-         const error = document.querySelector('[data-testid=\"quit-ask\"] [role=\"alert\"][data-tone=\"error\"]');
-         done({ ok: !!error && error.getBoundingClientRect().height > 0
-           && error.textContent.includes('Hylla did not quit')
-           && error.textContent.includes('Isolated layout IPC failure')
-           && !!document.querySelector('[data-testid=\"quit-ask\"]')
-           && window.__exitFault.quits === 0 });",
-    )
-    .await;
-    capture(&app, &shots, "quit-layout-ipc-failed", "body").await;
-    quit_focus_stays_inside(&app, &report).await;
-    // Cancel keeps the app; nothing quit.
-    keyboard_button(
-        &app,
-        &report,
-        "[data-testid=\"quit-ask\"]",
-        "Cancel",
-        &control,
-    )
-    .await;
-    app.until_ok(
-        "Cancel clears the question and quits nothing",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
-         done({ ok: !document.querySelector('[data-testid=\"quit-ask\"]')
-           && window.__exitFault.quits === 0 });",
-    )
-    .await;
-    // Asked again, a layout write that never answers holds the quit only
-    // for its bound, then is said, and Quit anyway ends the app.
-    app.native_input(&report, serde_json::json!({ "kind": "quit_menu_item" }))
+    let asked = app
+        .until_ok(
+            "the page to ask the app to quit, held at its IPC",
+            WAIT,
+            "const done = arguments[arguments.length - 1];
+             const f = window.__exitFault;
+             const dialog = document.querySelector('[role=\"alertdialog\"]');
+             done({ ok: f.quits > 0, quits: f.quits, notSaved: f.notSaved,
+               asked: !!dialog, says: dialog?.textContent ?? null });",
+        )
         .await;
-    app.until_ok(
-        "Quit question, asked again",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
-         done({ ok: !!document.querySelector('[data-testid=\"quit-ask\"]')
-           && !document.querySelector('[data-testid=\"quit-not-saved\"]') });",
-    )
-    .await;
-    keyboard_button(
-        &app,
-        &report,
-        "[data-testid=\"quit-ask\"]",
-        "Quit",
-        &control,
-    )
-    .await;
-    pending(&app).await;
-    app.until_ok(
-        "the unanswered layout write said once the bound passes",
-        WAIT,
-        "const done = arguments[arguments.length - 1];
-         const error = document.querySelector('[data-testid=\"quit-not-saved\"]');
-         done({ ok: !!error && error.getAttribute('role') === 'alert'
-           && error.textContent.includes('The window layout. No answer within 5 s.')
-           && window.__exitFault.quits === 0 });",
-    )
-    .await;
-    capture(&app, &shots, "quit-layout-ipc-unanswered", "body").await;
-    keyboard_focus_button(
-        &app,
-        &report,
-        "[data-testid=\"quit-ask\"]",
-        "Quit anyway",
-        &control,
-    )
-    .await;
-    // Return ends this WebView, so its invoke callback may never arrive.
-    // The owned app's exit below, not that callback, proves activation.
-    let sent = app
+    app.screenshot(&shots.join(format!("{name}.png"))).await;
+    assert_eq!(asked["asked"], false, "{name}: the quit showed {asked}");
+    let wanted = match ends {
+        LayoutWrite::Fails => FAULT,
+        LayoutWrite::NeverAnswers => LATE,
+    };
+    assert!(
+        asked["notSaved"]
+            .as_str()
+            .is_some_and(|said| said.contains(wanted)),
+        "{name}: the quit did not name {wanted:?} as not saved: {asked}"
+    );
+    // The app ends on this, so the call may hear nothing back; the app's
+    // exit below is the proof.
+    let released = app
         .try_run_async_with(
             "const done = arguments[arguments.length - 1];
-             window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
-               { event: 'wdio-native-input', payload: { input: arguments[0], report: arguments[1] } })
-               .then(() => done({ ok: true }), (e) => done({ ok: false, error: String(e) }));",
-            serde_json::json!([
-                { "kind": "key", "chars": "\r", "key_code": 36, "window": "main" },
-                report.display().to_string()
-            ]),
+             const f = window.__exitFault;
+             if (!f.letQuitGo) { done({ ok: false }); return; }
+             setTimeout(f.letQuitGo, 0); done({ ok: true });",
+            serde_json::json!([]),
         )
         .await;
-    if let Ok(answer) = &sent {
-        assert_eq!(answer["ok"], true, "native Return: {answer}");
+    if let Ok(answer) = &released {
+        assert_ne!(answer["ok"], false, "{name}: no held quit: {answer}");
     }
-    println!("exit visual: final native Return acknowledgement: {sent:?}");
     let mut app = app.end().await;
     let deadline = std::time::Instant::now() + WAIT;
     while app.alive() {
         assert!(
             std::time::Instant::now() < deadline,
-            "Quit anyway did not end the app within {WAIT:?}"
+            "{name}: the quit did not end the app within {WAIT:?}"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "native visual diagnostic: needs wdio binary and existing HYLLA_REALAPP_SHOT_DIR"]
+async fn real_app_quit_whose_layout_write_fails_asks_nothing_and_ends_the_app() {
+    quit_with_a_layout_write_that(LayoutWrite::Fails, "quit-layout-ipc-failed").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "native visual diagnostic: needs wdio binary and existing HYLLA_REALAPP_SHOT_DIR"]
+async fn real_app_quit_whose_layout_write_never_answers_ends_the_app_after_its_bound() {
+    quit_with_a_layout_write_that(LayoutWrite::NeverAnswers, "quit-layout-ipc-unanswered").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

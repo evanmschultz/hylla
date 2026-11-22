@@ -1,45 +1,58 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BOX, openComment } from "./links-relaunch";
-import { boardDraft } from "./quit-flush";
+import { boardDraft, deviceDraft } from "./quit-flush";
 import { WebDriver } from "./webdriver";
 
 /**
- * AN UPDATE NEVER DROPS AN UNSAVED FILE, ON THE REAL DESKTOP APP (DL-645
- * item 2), asked for the way an install asks: one request on the app's
- * update socket, carrying this launch's token. A file is opened and changed;
- * the request makes the app hold the update and say who asked, without
- * covering the file, and the asker hears it waits. "Not now" refuses the
- * request with the change still there. Asked again and saved, the update
- * goes on: the asker is answered yes, and the app quits.
+ * AN UPDATE NEVER DROPS UNSAVED WORK, ON THE REAL DESKTOP APP, asked for the
+ * way an install asks: one request on the app's update socket, carrying this
+ * launch's token.
+ *
+ * A draft the device could not keep holds the update: the notice names it,
+ * the asker hears it waits, and "Not now" refuses the request with the words
+ * still there. A file with unsaved changes holds nothing: asked with one
+ * open, the update goes on with no question, the asker is answered yes with
+ * no waiting line, the app quits, and the file on disk is as it was. What the
+ * update kept is read by `update-waits-after.test.ts`, on the app opened
+ * again.
  *
  * Nothing here raises the page's own events: the app's socket listener does.
  *
  * Opt-in, as every test that opens a window is
- * (`real_app_update_keeps_shells` runs it on an app of its own, and expects
- * the app to have quit when it ends). Without the app it reports SKIP.
+ * (`real_app_update_keeps_shells` runs it on an app of its own, expects the
+ * app to have quit when it ends, and opens it again). Without the app it
+ * reports SKIP.
  *
- *   HYLLA_REALAPP_WEBDRIVER  the app's WebDriver, http://127.0.0.1:<port>
- *   HYLLA_REALAPP_HOME       the app's HOME, which its file list opens on
- *   HYLLA_REALAPP_DATA_DIR   the app's data directory, which holds its socket
- *   HYLLA_REALAPP_SHOTS      where screenshots go (optional; read them)
+ *   HYLLA_REALAPP_WEBDRIVER          the app's WebDriver, http://127.0.0.1:<port>
+ *   HYLLA_REALAPP_HOME               the app's HOME, which its file list opens on
+ *   HYLLA_REALAPP_DATA_DIR           the app's data directory, which holds its socket
+ *   HYLLA_REALAPP_UPDATE_WAITS_FILE  where this writes what it made, for the
+ *                                    spec that runs on the app opened again
+ *   HYLLA_REALAPP_SHOTS              where screenshots go (optional; read them)
  */
 
 const WEBDRIVER = process.env.HYLLA_REALAPP_WEBDRIVER;
 const HOME = process.env.HYLLA_REALAPP_HOME;
 const DATA = process.env.HYLLA_REALAPP_DATA_DIR;
+const MADE = process.env.HYLLA_REALAPP_UPDATE_WAITS_FILE;
 const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
 const declared =
-  WEBDRIVER !== undefined && HOME !== undefined && DATA !== undefined;
+  WEBDRIVER !== undefined &&
+  HOME !== undefined &&
+  DATA !== undefined &&
+  MADE !== undefined;
 
 const ASKED_BY = "update waits test";
 /** What `settle` in `src-tauri/src/update_now.rs` tells a waiting asker. */
 const WAITING =
-  "1 file has unsaved changes; the person was asked, and the update waits until they are saved";
+  /^\d+ drafts? could not be kept; the person was asked, and the update waits for their choice$/;
+/** Its refusal once the person says not now to a held update. */
+const NOT_NOW =
+  /^the person chose not to update now: \d+ drafts? could not be kept$/;
 
 /** One update request on the app's socket, as an install sends it. */
 type Asked = {
@@ -145,7 +158,6 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
   let wd: WebDriver;
   let root = "";
   let file = "";
-  let report = "";
 
   async function shot(name: string): Promise<void> {
     if (!SHOTS) return;
@@ -158,7 +170,6 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     mkdirSync(root, { recursive: true });
     file = path.join(root, "notes.txt");
     writeFileSync(file, "first line\n");
-    report = path.join(root, "native-input.json");
     wd = await WebDriver.open(WEBDRIVER as string);
     await wd.until("the IPC bridge in the page", async () =>
       (await wd.run<boolean>(
@@ -170,8 +181,8 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     // The shipped auto save also saves when the window loses focus, and this
     // window, behind the developer's work, loses it whenever another app's
     // window moves: the file would be saved under the test, and the update
-    // would find nothing unsaved. Unsaved is this test's premise, so it says
-    // so in the app's own settings.
+    // would have no unsaved file to keep. Unsaved is this test's premise, so
+    // it says so in the app's own settings.
     const off = await wd.invoke("hylla_app_store_set", {
       store: "settings",
       key: "editorAutoSaveMode",
@@ -188,58 +199,10 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
   }, 60_000);
 
   afterAll(async () => {
-    // The app has quit by the end; its WebDriver went with it.
+    // The app has quit by the end; its WebDriver went with it. The file
+    // stays for the spec that runs on the app opened again, which removes it.
     await wd?.close().catch(() => {});
-    if (root) rmSync(root, { recursive: true, force: true });
   });
-
-  /** The waiting panel's words, or null while it is not shown. */
-  const waitingPanel = () =>
-    wd.run<{ title: string; lines: string[]; covers: boolean } | null>(
-      `const panel = document.querySelector('[data-testid="update-waiting"]');
-       if (!panel) return null;
-       const editor = document.querySelector(".cm-content");
-       const box = editor?.getBoundingClientRect();
-       const top = box && document.elementFromPoint(box.left + 10, box.top + 10);
-       return {
-         title: panel.querySelector("h2")?.textContent ?? "",
-         lines: [...panel.querySelectorAll('[role="status"] p')].map((p) => p.textContent ?? ""),
-         covers: !!top && !editor.contains(top),
-       };`,
-    );
-
-  /** The page's answer to a request: held for the person, or gone straight on. */
-  const pageAnswer = () =>
-    wd.until(
-      "the page to answer the update",
-      () =>
-        wd.run<string | null>(
-          `if (document.querySelector('[data-testid="update-waiting"]')) return "held";
-           if (document.querySelector('[data-testid="updating-notice"]')) return "went on, as if nothing were unsaved";
-           return null;`,
-        ),
-      20_000,
-    );
-
-  /** axe-core, run inside the real WKWebView on `selector`. */
-  async function axe(selector: string): Promise<unknown[]> {
-    const require = createRequire(import.meta.url);
-    const source = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
-    await wd.run(`${source}; return true;`);
-    return wd.runAsync<unknown[]>(
-      `const done = arguments[arguments.length - 1];
-       window.axe.run(document.querySelector(arguments[0]), arguments[1])
-         .then((r) => done(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.html) }))))
-         .catch((e) => done([{ id: "axe failed", nodes: [String(e)] }]));`,
-      selector,
-      {
-        runOnly: {
-          type: "tag",
-          values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"],
-        },
-      },
-    );
-  }
 
   const editorHas = (text: string) =>
     wd.until(`"${text}" in the editor`, async () =>
@@ -252,10 +215,10 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
 
   /**
    * Waits until the app itself counts the file as unsaved: the tab says so,
-   * from the same state the update reads. The editor shows a keystroke
-   * before that state has it, and a request asked in between finds nothing
-   * unsaved and quits the app. Then checks nothing saved it meanwhile, so a
-   * quit after this is the app's own fault, never the test's timing.
+   * from the same state the recovery copy reads. The editor shows a
+   * keystroke before that state has it, and a request asked in between
+   * keeps no copy. Then checks nothing saved it meanwhile, so the update
+   * that follows has an unsaved file to keep.
    */
   async function untilUnsaved(onDisk: string): Promise<void> {
     await wd.until("the tab to say the file is unsaved", async () =>
@@ -272,7 +235,7 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     ).toBe(onDisk);
   }
 
-  it("holds a socket request while the file is unsaved, refuses it on Not now, and quits once saved", async () => {
+  it("holds a socket request for a draft it could not keep, refuses it on Not now, and with a file unsaved keeps a copy and quits unasked", async () => {
     // Sent where the board's own composer sends a new card: its declared
     // default recipients, never the person writing, who is refused as a
     // recipient of their own card.
@@ -305,7 +268,10 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     await wd.run(`
       const original = window.fetch.bind(window);
       const write = window.__TAURI_INTERNALS__.convertFileSrc("hylla_recovery_write", "ipc");
-      window.__updateRecoveryFault = { writes: 0 };
+      window.__updateRecoveryFault = {
+        writes: 0,
+        lift: () => { window.fetch = original; },
+      };
       window.fetch = (input, options) => {
         if (input !== write) return original(input, options);
         window.__updateRecoveryFault.writes++;
@@ -349,6 +315,7 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     await wd.until("the recovery request held natively", async () =>
       recovery.waiting.length > 0 ? true : null,
     );
+    expect(recovery.waiting[0]).toMatch(WAITING);
     await wd.run(`
       [...document.querySelectorAll('[data-testid="updating-notice"] button')]
         .find((button) => button.textContent.trim() === "Not now").click();
@@ -360,17 +327,35 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
         REPLY_MS,
         recovery.reply,
       ),
-    ).toMatchObject({ ok: false });
+    ).toMatchObject({ ok: false, error: expect.stringMatching(NOT_NOW) });
     await wd.until("the recovery warning dismissed", async () =>
       (await wd.find('[data-testid="updating-notice"]')) === null ? true : null,
     );
-    expect(
-      await wd.run<string>(
-        "return document.querySelector(arguments[0]).value;",
-        BOX,
-      ),
-    ).toBe(words);
+    const boxValue = () =>
+      wd.run<string>("return document.querySelector(arguments[0]).value;", BOX);
+    expect(await boxValue()).toBe(words);
     expect(outcomes()).toEqual(["accepted", "waiting", "declined"]);
+
+    // The store answers again, and the comment's words are kept on this
+    // device: from here only the file is unsaved.
+    await wd.run("window.__updateRecoveryFault.lift(); return true;");
+    await wd.type(
+      await wd.until("the comment box", () => wd.find(BOX)),
+      " kept",
+    );
+    await wd.until(
+      "the comment's device copy once the store answers",
+      async () => {
+        const value = await boxValue();
+        if (value === words) return null;
+        try {
+          return (await deviceDraft(wd, host)) === value ? true : null;
+        } catch {
+          // No record yet: the write has not answered.
+          return null;
+        }
+      },
+    );
 
     await wd.press("");
     await wd.until("the card detail closed before editing a file", async () =>
@@ -393,97 +378,32 @@ describe.skipIf(!declared)("an update with a file unsaved", () => {
     await editorHas("edited");
     await untilUnsaved("first line\n");
 
-    // Asked on the socket: the app holds the update, and the asker hears so.
-    const first = askToUpdate();
-    expect(await pageAnswer()).toBe("held");
-    await wd.until("the asker to hear it waits", async () =>
-      first.waiting.length > 0 ? true : null,
-    );
-    expect(first.waiting[0]).toBe(WAITING);
-    expect(await waitingPanel()).toEqual({
-      title: "Hylla wants to update",
-      lines: [
-        `Asked by ${ASKED_BY}.`,
-        "1 file has unsaved changes.",
-        "Save them, and the update goes on.",
-        "Your terminals keep running.",
-      ],
-      covers: false,
-    });
-    expect(await axe('[data-testid="update-waiting"]')).toEqual([]);
-    await shot("update-waits-1-unsaved");
+    // Written before the app quits: the spec on the app opened again reads
+    // which file to look for.
+    writeFileSync(MADE as string, JSON.stringify({ root, file }));
 
-    // Not now: the asker is refused, and the change is still there to save.
-    const notNow = await wd.until("Not now", async () =>
-      (await wd.run<boolean>(
-        `const b = [...document.querySelectorAll('[data-testid="update-waiting"] button')]
-           .find((b) => b.textContent === "Not now");
-         b?.setAttribute("data-realapp-not-now", "");
-         return !!b;`,
-      ))
-        ? wd.find("[data-realapp-not-now]")
-        : null,
-    );
-    await wd.click(notNow);
-    expect(
-      await within("the refusal after Not now", REPLY_MS, first.reply),
-    ).toEqual({
-      ok: false,
-      pid: null,
-      notice_shown: null,
-      error: "the person chose not to update now: 1 file has unsaved changes",
-    });
-    await wd.until("the panel to go", async () =>
-      (await waitingPanel()) === null ? true : null,
-    );
-    // With auto save off, the change is still there, unsaved, to save.
-    await editorHas("edited");
-    expect(readFileSync(file, "utf8")).toBe("first line\n");
-    expect(outcomes()).toEqual([
-      "accepted",
-      "waiting",
-      "declined",
-      "accepted",
-      "waiting",
-      "declined",
-    ]);
-
-    // Changed again and asked again, then saved: the asker is answered yes,
-    // and the app quits.
-    await wd.type(editor, "again ");
-    await editorHas("again");
-    await untilUnsaved("first line\n");
-    const second = askToUpdate();
-    expect(await pageAnswer()).toBe("held");
-    await wd.until("the asker to hear it waits again", async () =>
-      second.waiting.length > 0 ? true : null,
-    );
-    await wd.nativeInput(report, {
-      kind: "command_key",
-      chars: "s",
-      key_code: 1,
-    });
-    await warning();
-    await shot("update-recovery-before-continue");
-    await wd.run(`
-      [...document.querySelectorAll('[data-testid="updating-notice"] button')]
-        .find((button) => button.textContent.trim() === "Continue").click();
-      return true;
-    `);
+    // Asked on the socket with the file unsaved: nothing is asked. The update
+    // keeps a recovery copy and goes on, the asker is answered yes with no
+    // waiting line, and the app quits with the file on disk as it was.
+    const unsaved = askToUpdate();
     const answer = await within(
-      "the yes after Continue accepted the recovery loss",
+      "the yes with a file unsaved",
       REPLY_MS,
-      second.reply,
+      unsaved.reply,
     );
     expect(answer).toMatchObject({ ok: true, notice_shown: true, error: null });
+    expect(unsaved.waiting, "an unsaved file held the update").toEqual([]);
     const pid = answer.pid as number;
     expect(pid).toBeGreaterThan(0);
-    expect(readFileSync(file, "utf8")).toContain("again");
     const deadline = Date.now() + 30_000;
     while (alive(pid) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 200));
     }
     expect(alive(pid)).toBe(false);
-    expect(outcomes().slice(6)).toEqual(["accepted", "waiting", "quitting"]);
+    expect(
+      readFileSync(file, "utf8"),
+      "the update wrote the unsaved text to the file",
+    ).toBe("first line\n");
+    expect(outcomes().slice(3)).toEqual(["accepted", "quitting"]);
   }, 180_000);
 });

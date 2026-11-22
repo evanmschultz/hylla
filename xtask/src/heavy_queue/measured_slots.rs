@@ -1,0 +1,1020 @@
+//! Builder slots admitted by measurement: a configured count of lock folders, and admission only
+//! while the machine has room for one more run.
+//!
+//! Each slot is a lock folder [`slot_name`] under the lock root, numbered from 1 to the
+//! configured `max_runs`. A take and a release are heavy-run's own, through the same calls the
+//! fixed slots in [`super::lock_slots`] use, so the holder file holds one line in heavy-run's
+//! format and a release frees a slot only by that exact line. A folder with no holder file or
+//! another holder's line is busy: it is never taken and never removed.
+//!
+//! A release and a holds check accept any slot name in [`MAX_RUNS`], not only the configured
+//! count, so a slot a run took before `max_runs` was lowered can still be read and freed. The live
+//! count reads every one of those names and heavy-run's own lock folders too: a run under
+//! `heavy-run` takes one of the configured runs, so the queue and `heavy-run` together never pass
+//! `max_runs`. Whether they should share one count is open for orch and the developer.
+//!
+//! The lock folders keep honest sessions in order. Any process of the same user can make or remove
+//! them, so they do not defend against a hostile one.
+//!
+//! Admission needs every check to pass: the gate's marker is absent, the build volume is mounted
+//! with the lock root on it and free space at or above the floor (the fixed slots' own checks),
+//! a slot is free, no run was admitted within the settle time, the 1-minute load average is under
+//! `max_load_1m`, and the kernel's memory pressure level is not critical. A take runs every check again
+//! just before its first folder creation. A reading that cannot be taken holds admission: doubt
+//! never admits a run.
+//!
+//! The settle time exists because the 1-minute load is a moving average and a run adds load only
+//! once its children spawn. Without it, every run queued behind the first would read the same calm
+//! load within milliseconds, and up to `max_runs` would start at once.
+//!
+//! A hold reason is shown to every session, so it is fixed words naming the check, never a measured
+//! value. Every hold's detail, which only the operator's audit keeps, starts with all readings in
+//! one fixed form, [`MeasuredSlots::readings_line`], its fields split by one space:
+//! `load1=<x.xx> load5=<x.xx> pressure=<normal|warn|critical|unknown>`
+//! `free_gib=<n.n> live=<k>/<max>`, as one line.
+//! A reading that failed shows `unknown`. Free space is truncated to one decimal, so a value just
+//! under the floor never shows as the floor. When the check has its own detail (a system error, the
+//! free space the floor read, the seconds since the last admission), it follows after `; `. The
+//! floor check reads free space once more for itself, so the two values can differ by what changed
+//! in between. The audit is what a retro reads to find a run that failed under load and passed
+//! again when the machine was quieter. [`MeasuredSlots::admitted_readings`] gives the line that a
+//! successful take's own decision read, for the admission's audit.
+
+use std::fmt;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::heavy_run::{self, LOCK_DIRS, LockOps};
+
+use super::config::Config;
+use super::lock_slots::{self, GIB, LockSlots, Probe, UNREADABLE};
+use super::service::{Hold, Slots, TakeError};
+
+/// How long after an admission nothing more is admitted, so the load can show the new run.
+pub const SETTLE: Duration = Duration::from_secs(30);
+
+/// The slot counts a config may set.
+pub const MAX_RUNS: RangeInclusive<u32> = 1..=16;
+
+/// The lock folder name of slot `n`, counted from 1.
+pub fn slot_name(n: u32) -> String {
+    format!("heavy-queue-{n}.lock")
+}
+
+/// How many runs may hold a slot at once, and the 1-minute load average at or over which nothing
+/// more is admitted. Only [`Limits::new`] makes one, so every value is in range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    max_runs: u32,
+    max_load_1m: f64,
+}
+
+impl Limits {
+    /// The limits, or why not: `max_runs` lies in [`MAX_RUNS`] and `max_load_1m` is a finite
+    /// number above 0.
+    pub fn new(max_runs: u32, max_load_1m: f64) -> Result<Self, String> {
+        if !MAX_RUNS.contains(&max_runs) {
+            return Err(format!(
+                "has `max_runs` {max_runs}, which is not {} to {}",
+                MAX_RUNS.start(),
+                MAX_RUNS.end()
+            ));
+        }
+        if !max_load_1m.is_finite() || max_load_1m <= 0.0 {
+            return Err(format!(
+                "has `max_load_1m` {max_load_1m}, which is not a finite number above 0"
+            ));
+        }
+        Ok(Self {
+            max_runs,
+            max_load_1m,
+        })
+    }
+
+    pub fn max_runs(&self) -> u32 {
+        self.max_runs
+    }
+
+    pub fn max_load_1m(&self) -> f64 {
+        self.max_load_1m
+    }
+}
+
+/// The system's load averages over 1, 5 and 15 minutes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Load {
+    pub one: f64,
+    pub five: f64,
+    pub fifteen: f64,
+}
+
+/// The kernel's memory pressure level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressure {
+    Normal,
+    Warn,
+    Critical,
+}
+
+impl Pressure {
+    /// The level `kern.memorystatus_vm_pressure_level` gives: 1 normal, 2 warn, 4 critical. Any
+    /// other value is not a level.
+    pub fn from_level(level: i32) -> Option<Self> {
+        match level {
+            1 => Some(Self::Normal),
+            2 => Some(Self::Warn),
+            4 => Some(Self::Critical),
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Warn => "warn",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+/// The machine readings admission needs. A test gives its own, so it needs no busy machine.
+/// Free space is read through the fixed slots' [`Probe`], so the floor check and the readings
+/// line have one source.
+pub trait Readings: Send + Sync + fmt::Debug {
+    fn load(&self) -> io::Result<Load>;
+    fn pressure(&self) -> io::Result<Pressure>;
+}
+
+/// The real readings: libc's getloadavg and sysctlbyname on macOS. On other systems every reading
+/// is an error, so nothing is admitted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemReadings;
+
+impl Readings for SystemReadings {
+    fn load(&self) -> io::Result<Load> {
+        system_load()
+    }
+
+    fn pressure(&self) -> io::Result<Pressure> {
+        system_pressure()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn system_load() -> io::Result<Load> {
+    let mut avg = [0.0f64; 3];
+    // SAFETY: `avg` has room for 3 doubles, and getloadavg(3) writes at most the count it is given.
+    let got = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+    if got != 3 {
+        return Err(io::Error::other(format!(
+            "getloadavg gave {got} of 3 samples"
+        )));
+    }
+    if !avg.iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("getloadavg gave {avg:?}"),
+        ));
+    }
+    Ok(Load {
+        one: avg[0],
+        five: avg[1],
+        fifteen: avg[2],
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn system_pressure() -> io::Result<Pressure> {
+    let name = c"kern.memorystatus_vm_pressure_level";
+    let mut level: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: `name` is NUL-terminated, `level` has room for the `len` bytes given, and no
+    // new value is passed, so sysctlbyname(3) only reads the name and fills `level` and `len`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut level).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len != std::mem::size_of::<libc::c_int>() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("the pressure level came back as {len} bytes"),
+        ));
+    }
+    Pressure::from_level(level).ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("{level} is not a memory pressure level"),
+        )
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_load() -> io::Result<Load> {
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "the load is read only on macOS",
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_pressure() -> io::Result<Pressure> {
+    Err(io::Error::new(
+        ErrorKind::Unsupported,
+        "memory pressure is read only on macOS",
+    ))
+}
+
+/// The slots under one lock root, admitted by the fixed slots' checks and by measurement.
+#[derive(Debug)]
+pub struct MeasuredSlots {
+    /// The fixed slots' checks of the gate, the volume, the lock root and the floor, over the same
+    /// config and lock root. Its own two lock folders are never taken here, only counted as live.
+    base: LockSlots,
+    lock_root: PathBuf,
+    disk: PathBuf,
+    limits: Limits,
+    probe: Probe,
+    ops: LockOps,
+    readings: Arc<dyn Readings>,
+    settle: Duration,
+    last: Mutex<Option<Admitted>>,
+}
+
+/// The last successful take: when, its lock line, and the readings its decision read.
+#[derive(Debug)]
+struct Admitted {
+    at: Instant,
+    lock_line: String,
+    readings: String,
+}
+
+/// One set of readings, taken together so a hold's detail shows what its decision read.
+struct Snapshot {
+    load: io::Result<Load>,
+    pressure: io::Result<Pressure>,
+    free: io::Result<u64>,
+    live: io::Result<u32>,
+}
+
+impl Snapshot {
+    fn line(&self, max_runs: u32) -> String {
+        let unknown = || "unknown".to_string();
+        let (load1, load5) = match &self.load {
+            Ok(load) => (format!("{:.2}", load.one), format!("{:.2}", load.five)),
+            Err(_) => (unknown(), unknown()),
+        };
+        let pressure = match &self.pressure {
+            Ok(pressure) => pressure.word(),
+            Err(_) => "unknown",
+        };
+        let free = match &self.free {
+            Ok(free) => tenths_of_gib(*free),
+            Err(_) => unknown(),
+        };
+        let live = match &self.live {
+            Ok(live) => live.to_string(),
+            Err(_) => unknown(),
+        };
+        format!(
+            "load1={load1} load5={load5} pressure={pressure} free_gib={free} live={live}/{max_runs}"
+        )
+    }
+}
+
+/// `bytes` in GiB with one decimal, truncated, so a value under a whole GiB never rounds up to it.
+fn tenths_of_gib(bytes: u64) -> String {
+    let tenths = u128::from(bytes) * 10 / u128::from(GIB);
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+impl MeasuredSlots {
+    /// The slots for `config` and `limits`, under the lock root the checkout at `main` declares in
+    /// heavy-run's file. The error is heavy-run's own refusal, naming the file and what is wrong.
+    pub fn for_checkout(config: &Config, main: &Path, limits: Limits) -> Result<Self, String> {
+        let lock_root = heavy_run::lock_root_in(&main.join(heavy_run::ROOT_FILE))?;
+        Ok(Self::new(config, lock_root, limits))
+    }
+
+    /// The slots for `config` and `limits` under `lock_root`, reading the volumes with
+    /// [`Probe::SYSTEM`] and the machine with [`SystemReadings`], settling for [`SETTLE`].
+    pub fn new(config: &Config, lock_root: PathBuf, limits: Limits) -> Self {
+        Self {
+            base: LockSlots::new(config, lock_root.clone()),
+            lock_root,
+            disk: config.disk.clone(),
+            limits,
+            probe: Probe::SYSTEM,
+            ops: LockOps::SYSTEM,
+            readings: Arc::new(SystemReadings),
+            settle: SETTLE,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Reads the volumes through `probe`, for the floor check and the readings line alike.
+    pub fn with_probe(mut self, probe: Probe) -> Self {
+        self.base = self.base.with_probe(probe);
+        self.probe = probe;
+        self
+    }
+
+    /// Takes locks through `ops`, so a test can make a creation, a write or a cleanup fail.
+    pub fn with_lock_ops(mut self, ops: LockOps) -> Self {
+        self.ops = ops;
+        self
+    }
+
+    /// Reads the load and the memory pressure through `readings`.
+    pub fn with_readings(mut self, readings: Arc<dyn Readings>) -> Self {
+        self.readings = readings;
+        self
+    }
+
+    /// Holds admission for `settle` after each successful take.
+    pub fn with_settle(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
+    }
+
+    pub fn lock_root(&self) -> &Path {
+        &self.lock_root
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// The slots' lock folders, in the order a take tries them: the configured count.
+    pub fn dirs(&self) -> Vec<PathBuf> {
+        (1..=self.limits.max_runs)
+            .map(|n| self.lock_root.join(slot_name(n)))
+            .collect()
+    }
+
+    /// Every slot name any config may set, so a slot taken under a larger count is still known.
+    fn known_dirs(&self) -> Vec<PathBuf> {
+        MAX_RUNS
+            .map(|n| self.lock_root.join(slot_name(n)))
+            .collect()
+    }
+
+    /// Every reading now, in the fixed form the module docs give, for the service's audit.
+    pub fn readings_line(&self) -> String {
+        self.snapshot().line(self.limits.max_runs)
+    }
+
+    /// The readings line the decision of the take that wrote `lock_line` read, if that take is
+    /// the last one. Its live count is the one before the take.
+    pub fn admitted_readings(&self, lock_line: &str) -> Option<String> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        last.as_ref()
+            .filter(|admitted| admitted.lock_line == lock_line)
+            .map(|admitted| admitted.readings.clone())
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            load: self.readings.load(),
+            pressure: self.readings.pressure(),
+            free: (self.probe.free_bytes)(&self.disk),
+            live: self.live(),
+        }
+    }
+
+    /// How many lock folders stand, whoever made them: every slot name in [`MAX_RUNS`] and
+    /// heavy-run's own lock folders.
+    fn live(&self) -> io::Result<u32> {
+        let heavy_run_dirs = LOCK_DIRS.iter().map(|name| self.lock_root.join(name));
+        let mut live = 0;
+        for dir in self.known_dirs().into_iter().chain(heavy_run_dirs) {
+            match fs::symlink_metadata(&dir) {
+                Ok(_) => live += 1,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(live)
+    }
+
+    /// `slot` is one of the slot names any config may set; a lock anywhere else is not this
+    /// queue's.
+    fn own_slot(&self, slot: &Path) -> Result<(), String> {
+        if self.known_dirs().iter().any(|dir| dir == slot) {
+            return Ok(());
+        }
+        Err(format!(
+            "{} is not one of the slots under the lock root {}",
+            slot.display(),
+            self.lock_root.display()
+        ))
+    }
+
+    /// Seconds since the last take, while that is under the settle time.
+    fn settling(&self) -> Option<u64> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let since = last.as_ref()?.at.elapsed();
+        (since < self.settle).then_some(since.as_secs())
+    }
+
+    /// The readings line when admission is open, or why it is held: the fixed slots' checks
+    /// first, then a free slot, the settle time, the load and the memory pressure. Every hold's
+    /// detail starts with the readings line.
+    fn admission(&self) -> Result<String, Hold> {
+        let with_line = |hold: Hold, line: &str| {
+            let detail = match hold.detail {
+                Some(own) => format!("{line}; {own}"),
+                None => line.to_string(),
+            };
+            Hold::with_detail(hold.reason, detail)
+        };
+        let base = self.base.admission_hold();
+        let snapshot = self.snapshot();
+        let line = snapshot.line(self.limits.max_runs);
+        if let Some(hold) = base {
+            return Err(with_line(hold, &line));
+        }
+        let hold = match &snapshot.live {
+            Err(e) => Some(lock_slots::failed_check("a slot's lock", UNREADABLE, e)),
+            Ok(live) if *live >= self.limits.max_runs => Some(Hold::new(format!(
+                "all {} slots busy",
+                self.limits.max_runs
+            ))),
+            Ok(_) => None,
+        };
+        if let Some(hold) = hold {
+            return Err(with_line(hold, &line));
+        }
+        if let Some(since) = self.settling() {
+            let hold = Hold::with_detail(
+                "a run was just admitted; the load has not caught up",
+                format!("since_take_s={since}"),
+            );
+            return Err(with_line(hold, &line));
+        }
+        let hold = match &snapshot.load {
+            Err(e) => Some(Hold::with_detail(
+                "the 1-minute load cannot be read, so nothing is admitted",
+                e.to_string(),
+            )),
+            Ok(load) if !load.one.is_finite() || load.one >= self.limits.max_load_1m => Some(
+                Hold::new("the 1-minute load is at or over the service's limit"),
+            ),
+            Ok(_) => None,
+        };
+        if let Some(hold) = hold {
+            return Err(with_line(hold, &line));
+        }
+        let hold = match &snapshot.pressure {
+            Err(e) => Hold::with_detail(
+                "memory pressure cannot be read, so nothing is admitted",
+                e.to_string(),
+            ),
+            Ok(Pressure::Normal | Pressure::Warn) => return Ok(line),
+            Ok(Pressure::Critical) => Hold::new("memory pressure is critical"),
+        };
+        Err(with_line(hold, &line))
+    }
+}
+
+impl Slots for MeasuredSlots {
+    fn admitted_readings(&self, lock_line: &str) -> Option<String> {
+        MeasuredSlots::admitted_readings(self, lock_line)
+    }
+
+    fn hold(&self) -> Option<Hold> {
+        self.admission().err()
+    }
+
+    fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
+        if !heavy_run::valid_name(holder) {
+            return Err(TakeError::Refused(format!(
+                "{holder:?} cannot name a lock's holder"
+            )));
+        }
+        // The service reads the hold again and shows it, so a hold that set since its check
+        // takes nothing here.
+        let Ok(readings) = self.admission() else {
+            return Ok(None);
+        };
+        let taken = lock_slots::take_from(&self.dirs(), holder, &self.ops)?;
+        if let Some((_, lock_line)) = &taken {
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Admitted {
+                at: Instant::now(),
+                lock_line: lock_line.clone(),
+                readings,
+            });
+        }
+        Ok(taken)
+    }
+
+    fn release(&self, slot: &Path, line: &str) -> Result<(), String> {
+        self.own_slot(slot)?;
+        lock_slots::release_slot(slot, line)
+    }
+
+    fn holds(&self, slot: &Path, line: &str) -> Result<bool, String> {
+        self.own_slot(slot)?;
+        self.base.holds_slot(slot, line)
+    }
+
+    fn find_line(&self, owns: &dyn Fn(&str) -> bool) -> Result<Option<(PathBuf, String)>, String> {
+        self.base.find_in(&self.known_dirs(), owns)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Mutex;
+
+    use crate::heavy_queue::config::tests::GOOD;
+    use crate::heavy_queue::lock_slots::FLOOR_GIB;
+    use crate::heavy_run::HOLDER_FILE;
+
+    /// Readings a test sets: `None` fails the reading; a pressure is a raw kernel level.
+    #[derive(Debug)]
+    struct Fake {
+        load1: Mutex<Option<f64>>,
+        level: Mutex<Option<i32>>,
+    }
+
+    impl Fake {
+        fn calm() -> Arc<Self> {
+            Arc::new(Self {
+                load1: Mutex::new(Some(1.5)),
+                level: Mutex::new(Some(1)),
+            })
+        }
+
+        fn set_load(&self, load1: Option<f64>) {
+            *self.load1.lock().unwrap() = load1;
+        }
+
+        fn set_level(&self, level: Option<i32>) {
+            *self.level.lock().unwrap() = level;
+        }
+    }
+
+    impl Readings for Fake {
+        fn load(&self) -> io::Result<Load> {
+            let one = self
+                .load1
+                .lock()
+                .unwrap()
+                .ok_or_else(|| io::Error::other("getloadavg failed"))?;
+            Ok(Load {
+                one,
+                five: 1.25,
+                fifteen: 1.0,
+            })
+        }
+
+        fn pressure(&self) -> io::Result<Pressure> {
+            let level = self
+                .level
+                .lock()
+                .unwrap()
+                .ok_or_else(|| io::Error::other("sysctlbyname failed"))?;
+            Pressure::from_level(level).ok_or_else(|| io::Error::other("not a level"))
+        }
+    }
+
+    /// An owned folder with a build volume, a lock root and the gate marker's place inside it.
+    struct Place {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        locks: PathBuf,
+        marker: PathBuf,
+        config: Config,
+    }
+
+    fn place() -> Place {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let disk = root.join("disk");
+        let locks = root.join("locks");
+        fs::create_dir(&disk).unwrap();
+        fs::create_dir(&locks).unwrap();
+        let marker = root.join("gate-e2e-running");
+        let mut config = Config::parse(GOOD).unwrap();
+        config.disk = disk.clone();
+        config.gate_marker = marker.clone();
+        config.state_dir = root.join("state");
+        assert_eq!(
+            config.floor_gib, FLOOR_GIB,
+            "the probes below count from this floor"
+        );
+        Place {
+            _tmp: tmp,
+            root,
+            locks,
+            marker,
+            config,
+        }
+    }
+
+    fn hundred(_: &Path) -> io::Result<u64> {
+        Ok(100 * GIB)
+    }
+
+    /// One byte short of the floor.
+    fn scarce(_: &Path) -> io::Result<u64> {
+        Ok(FLOOR_GIB * GIB - 1)
+    }
+
+    /// The owned volume and lock root read as one mounted device, every other folder as the
+    /// boot disk's.
+    fn mounted(path: &Path) -> io::Result<u64> {
+        Ok(if path.ends_with("disk") || path.ends_with("locks") {
+            2
+        } else {
+            1
+        })
+    }
+
+    fn probe(free_bytes: fn(&Path) -> io::Result<u64>) -> Probe {
+        Probe {
+            free_bytes,
+            device: mounted,
+        }
+    }
+
+    fn limits(max_runs: u32) -> Limits {
+        Limits::new(max_runs, 4.0).unwrap()
+    }
+
+    fn slots(p: &Place, max_runs: u32, fake: &Arc<Fake>) -> MeasuredSlots {
+        MeasuredSlots::new(&p.config, p.locks.clone(), limits(max_runs))
+            .with_probe(probe(hundred))
+            .with_readings(Arc::clone(fake) as Arc<dyn Readings>)
+            .with_settle(Duration::ZERO)
+    }
+
+    fn holder_of(dir: &Path) -> String {
+        fs::read_to_string(dir.join(HOLDER_FILE)).unwrap()
+    }
+
+    /// A hold, checked to name no path of the owned folder and no measured value in its reason,
+    /// and to carry the readings line in its detail.
+    fn hold_of(p: &Place, s: &MeasuredSlots) -> Option<Hold> {
+        let hold = s.hold()?;
+        assert!(
+            !hold.reason.contains(p.root.to_str().unwrap()),
+            "the reason names a path: {}",
+            hold.reason
+        );
+        assert!(
+            !hold.reason.contains('='),
+            "the reason holds a value: {}",
+            hold.reason
+        );
+        let detail = hold.detail.as_deref().unwrap_or_default();
+        assert!(detail.starts_with("load1="), "{detail:?}");
+        Some(hold)
+    }
+
+    fn reason_of(p: &Place, s: &MeasuredSlots) -> Option<String> {
+        hold_of(p, s).map(|hold| hold.reason)
+    }
+
+    fn made(p: &Place) -> usize {
+        fs::read_dir(&p.locks).unwrap().count()
+    }
+
+    #[test]
+    fn limits_refuse_a_count_or_load_out_of_range() {
+        for max_runs in [0, 17] {
+            let err = Limits::new(max_runs, 4.0).unwrap_err();
+            assert!(err.contains("max_runs"), "{err}");
+        }
+        for load in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let err = Limits::new(4, load).unwrap_err();
+            assert!(err.contains("max_load_1m"), "{err}");
+        }
+        let ok = Limits::new(16, 12.5).unwrap();
+        assert_eq!((ok.max_runs(), ok.max_load_1m()), (16, 12.5));
+        assert_eq!(Limits::new(1, 0.01).unwrap().max_runs(), 1);
+    }
+
+    #[test]
+    fn admits_up_to_max_runs_and_holds_the_next() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 3, &fake);
+        let dirs = s.dirs();
+        assert_eq!(
+            dirs.iter()
+                .map(|d| d.file_name().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+            [
+                "heavy-queue-1.lock",
+                "heavy-queue-2.lock",
+                "heavy-queue-3.lock"
+            ]
+        );
+        let mut taken = Vec::new();
+        for (n, dir) in dirs.iter().enumerate() {
+            assert!(s.hold().is_none(), "slot {} is free", n + 1);
+            let (slot, line) = s.take(&format!("ada run=r{n}")).unwrap().unwrap();
+            assert_eq!(&slot, dir);
+            assert_eq!(holder_of(&slot), line);
+            taken.push((slot, line));
+        }
+        assert_eq!(reason_of(&p, &s).as_deref(), Some("all 3 slots busy"));
+        assert_eq!(s.take("bo run=r9"), Ok(None));
+        assert_eq!(made(&p), 3, "no fourth lock");
+        for (slot, line) in &taken {
+            s.release(slot, line).unwrap();
+        }
+        assert_eq!(made(&p), 0);
+    }
+
+    #[test]
+    fn holds_at_load_at_or_over_the_limit_and_admits_just_under() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        for load in [4.0, 9.0] {
+            fake.set_load(Some(load));
+            let hold = hold_of(&p, &s).unwrap();
+            assert_eq!(
+                hold.reason,
+                "the 1-minute load is at or over the service's limit"
+            );
+            let detail = hold.detail.unwrap();
+            assert!(detail.contains(&format!("load1={load:.2}")), "{detail}");
+            assert_eq!(s.take("ada run=r1"), Ok(None));
+            assert_eq!(made(&p), 0, "nothing was made");
+        }
+        fake.set_load(Some(3.99));
+        assert!(s.hold().is_none());
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn admits_on_warn_pressure_and_holds_on_critical() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        fake.set_level(Some(2));
+        assert!(s.hold().is_none(), "warn pressure admits");
+        assert!(
+            s.readings_line().contains("pressure=warn"),
+            "{}",
+            s.readings_line()
+        );
+        fake.set_level(Some(4));
+        let hold = hold_of(&p, &s).unwrap();
+        assert_eq!(hold.reason, "memory pressure is critical");
+        let detail = hold.detail.unwrap();
+        assert!(detail.contains("pressure=critical"), "{detail}");
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert_eq!(made(&p), 0);
+        fake.set_level(Some(1));
+        assert!(s.hold().is_none());
+    }
+
+    #[test]
+    fn a_reading_that_fails_holds_admission() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        fake.set_load(None);
+        let hold = hold_of(&p, &s).unwrap();
+        assert!(
+            hold.reason.contains("load cannot be read"),
+            "{}",
+            hold.reason
+        );
+        let detail = hold.detail.unwrap();
+        assert!(
+            detail.starts_with("load1=unknown load5=unknown "),
+            "{detail}"
+        );
+        assert!(detail.ends_with("; getloadavg failed"), "{detail}");
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        fake.set_load(Some(1.0));
+        for level in [None, Some(3), Some(0)] {
+            fake.set_level(level);
+            let hold = hold_of(&p, &s).unwrap();
+            assert!(
+                hold.reason.contains("memory pressure cannot be read"),
+                "{}",
+                hold.reason
+            );
+            assert!(hold.detail.unwrap().contains("pressure=unknown"));
+            assert_eq!(s.take("ada run=r1"), Ok(None));
+        }
+        fn unreadable(_: &Path) -> io::Result<u64> {
+            Err(io::Error::other("statvfs failed"))
+        }
+        fake.set_level(Some(1));
+        let s = s.with_probe(probe(unreadable));
+        let hold = hold_of(&p, &s).unwrap();
+        assert!(hold.reason.contains("cannot be read"), "{}", hold.reason);
+        assert!(hold.detail.unwrap().contains("free_gib=unknown"));
+        assert_eq!(made(&p), 0, "nothing was made");
+    }
+
+    #[test]
+    fn the_floor_and_the_gate_marker_still_hold() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake).with_probe(probe(scarce));
+        let hold = hold_of(&p, &s).unwrap();
+        assert_eq!(
+            hold.reason,
+            "free space on the build volume is below the service's floor"
+        );
+        let detail = hold.detail.unwrap();
+        assert!(detail.contains("free_gib=24.9"), "{detail}");
+        assert!(detail.ends_with("; 24 GiB free"), "{detail}");
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        let s = slots(&p, 2, &fake);
+        fs::write(&p.marker, "").unwrap();
+        let hold = hold_of(&p, &s).unwrap();
+        assert_eq!(hold.reason, "the gate's end-to-end run is on");
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert_eq!(made(&p), 0);
+        fs::remove_file(&p.marker).unwrap();
+        assert!(s.hold().is_none());
+    }
+
+    #[test]
+    fn the_readings_line_has_every_field_in_its_fixed_form() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 3, &fake);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        assert_eq!(
+            s.readings_line(),
+            "load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=1/3"
+        );
+        let keys: Vec<_> = s
+            .readings_line()
+            .split(' ')
+            .map(|field| field.split_once('=').unwrap().0.to_owned())
+            .collect();
+        assert_eq!(keys, ["load1", "load5", "pressure", "free_gib", "live"]);
+        fake.set_load(Some(7.0));
+        let detail = s.hold().unwrap().detail.unwrap();
+        assert_eq!(
+            detail,
+            "load1=7.00 load5=1.25 pressure=normal free_gib=100.0 live=1/3"
+        );
+        s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn a_release_by_the_exact_line_frees_one_slot_and_a_wrong_line_frees_nothing() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        let (a, a_line) = s.take("ada run=r1").unwrap().unwrap();
+        let (b, b_line) = s.take("bo run=r2").unwrap().unwrap();
+        assert_eq!(s.holds(&a, &a_line), Ok(true));
+        for wrong in [b_line.clone(), a_line.trim_end().to_string()] {
+            let err = s.release(&a, &wrong).unwrap_err();
+            assert!(err.contains("not the run's line"), "{err}");
+            assert_eq!(holder_of(&a), a_line, "the lock is untouched");
+        }
+        assert_eq!(made(&p), 2);
+        s.release(&a, &a_line).unwrap();
+        assert!(!a.exists(), "the slot is free");
+        assert_eq!(holder_of(&b), b_line, "the other slot stays");
+        assert_eq!(s.holds(&a, &a_line), Ok(false));
+        let elsewhere = p.root.join(slot_name(1));
+        assert!(s.release(&elsewhere, &a_line).is_err());
+        assert!(s.holds(&elsewhere, &a_line).is_err());
+        s.release(&b, &b_line).unwrap();
+        assert_eq!(made(&p), 0);
+    }
+
+    #[test]
+    fn a_run_just_admitted_holds_the_next_until_the_settle_time_passes() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 3, &fake).with_settle(Duration::from_secs(3600));
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        let hold = hold_of(&p, &s).unwrap();
+        assert_eq!(
+            hold.reason,
+            "a run was just admitted; the load has not caught up"
+        );
+        let detail = hold.detail.unwrap();
+        assert!(detail.contains("; since_take_s="), "{detail}");
+        assert_eq!(s.take("bo run=r2"), Ok(None));
+        assert_eq!(made(&p), 1, "the burst took one slot");
+        s.release(&slot, &line).unwrap();
+        let s = s.with_settle(Duration::ZERO);
+        assert!(s.hold().is_none(), "the settle time has passed");
+        assert_eq!(made(&p), 0);
+    }
+
+    #[test]
+    fn the_admission_keeps_the_readings_its_own_decision_read() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        assert_eq!(s.admitted_readings("any line"), None);
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        fake.set_load(Some(3.0));
+        assert_eq!(
+            s.admitted_readings(&line).as_deref(),
+            Some("load1=1.50 load5=1.25 pressure=normal free_gib=100.0 live=0/2")
+        );
+        assert_eq!(s.admitted_readings("another line"), None);
+        s.release(&slot, &line).unwrap();
+    }
+
+    #[test]
+    fn a_slot_over_a_lowered_count_still_counts_and_can_be_freed() {
+        let p = place();
+        let fake = Fake::calm();
+        let wide = slots(&p, 3, &fake);
+        let taken: Vec<_> = (1..=3)
+            .map(|n| wide.take(&format!("ada run=r{n}")).unwrap().unwrap())
+            .collect();
+        let (first, first_line) = &taken[0];
+        wide.release(first, first_line).unwrap();
+        let narrow = slots(&p, 2, &fake);
+        assert_eq!(reason_of(&p, &narrow).as_deref(), Some("all 2 slots busy"));
+        assert_eq!(narrow.take("bo run=r4"), Ok(None));
+        let (third, third_line) = &taken[2];
+        assert_eq!(third.file_name().unwrap(), "heavy-queue-3.lock");
+        assert_eq!(narrow.holds(third, third_line), Ok(true));
+        narrow.release(third, third_line).unwrap();
+        assert!(narrow.hold().is_none(), "one of two is live");
+        let (second, second_line) = &taken[1];
+        narrow.release(second, second_line).unwrap();
+        assert!(narrow.holds(&p.locks.join(slot_name(17)), "x").is_err());
+        assert_eq!(made(&p), 0);
+    }
+
+    #[test]
+    fn a_heavy_run_lock_counts_as_one_of_the_runs() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 1, &fake);
+        let manual = p.locks.join(LOCK_DIRS[0]);
+        fs::create_dir(&manual).unwrap();
+        assert_eq!(reason_of(&p, &s).as_deref(), Some("all 1 slots busy"));
+        assert!(s.hold().unwrap().detail.unwrap().contains("live=1/1"));
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert!(
+            s.release(&manual, "ada").is_err(),
+            "heavy-run's lock is not the queue's"
+        );
+        assert!(manual.exists());
+        fs::remove_dir(&manual).unwrap();
+        assert!(s.hold().is_none());
+    }
+
+    #[test]
+    fn a_holder_that_is_not_one_line_is_refused_before_any_folder_is_made() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        for holder in ["", "-x", "ada\nforged pid=1"] {
+            assert!(
+                matches!(s.take(holder), Err(TakeError::Refused(_))),
+                "{holder:?}"
+            );
+        }
+        assert_eq!(made(&p), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_readings_return_sane_values() {
+        let load = SystemReadings.load().unwrap();
+        for value in [load.one, load.five, load.fifteen] {
+            assert!(
+                value.is_finite() && (0.0..1000.0).contains(&value),
+                "{load:?}"
+            );
+        }
+        let pressure = SystemReadings.pressure().unwrap();
+        assert!(
+            matches!(
+                pressure,
+                Pressure::Normal | Pressure::Warn | Pressure::Critical
+            ),
+            "{pressure:?}"
+        );
+    }
+}

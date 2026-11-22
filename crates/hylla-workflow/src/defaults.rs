@@ -464,9 +464,10 @@ impl From<SeedError> for ResetError {
     }
 }
 
-/// Every seeded row — language server, harness profile, agent route, composite — whose stored
-/// body is not what this release ships, each with both sides. A row the user removed is not
-/// listed.
+/// Every seeded row — language server, harness profile, agent route, artifact type, language's
+/// unit rules, composite — whose stored body is not what this release ships, each with both
+/// sides. A row the user removed is not listed; for unit rules that means a language removed
+/// whole, while one part removed alone is listed.
 ///
 /// # Errors
 /// A malformed shipped asset, or [`SeedError::Settings`].
@@ -501,12 +502,13 @@ pub async fn reset_to_shipped(db: &SettingsDb, id: &str) -> Result<(), ResetErro
     Ok(())
 }
 
-/// Every agent step's prompt key in `graph`, at any depth.
+/// Every agent step's prompt key and every `agent_of_type` step's task key in `graph`, at
+/// any depth.
 fn prompt_keys(graph: &Graph, out: &mut BTreeSet<PromptKey>) {
     for node in &graph.nodes {
         match node {
-            Node::Agent { prompt, .. } => {
-                out.insert(prompt.clone());
+            Node::Agent { prompt: key, .. } | Node::AgentOfType { task: key, .. } => {
+                out.insert(key.clone());
             }
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 prompt_keys(body, out);

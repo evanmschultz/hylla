@@ -370,7 +370,7 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
     .await;
 }
 
-/// A comment's draft with a picked link survives an app relaunch (DL-576):
+/// A comment's draft with a picked link survives an app relaunch:
 /// `links-relaunch-before.test.ts` picks a link into the draft and quits the
 /// app as it quits; the app starts again on the same data dir, home and
 /// bundle id, and `links-relaunch-after.test.ts` finds the draft whole, picks
@@ -381,17 +381,20 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
 async fn real_app_links_draft_survives_a_relaunch() {
     relaunch_between(
         "real_app_links_draft_survives_a_relaunch",
-        "tests/real-app/links-relaunch-before.test.ts",
-        "tests/real-app/links-relaunch-after.test.ts",
+        [
+            "tests/real-app/links-relaunch-before.test.ts",
+            "tests/real-app/links-relaunch-after.test.ts",
+        ],
         "HYLLA_REALAPP_LINKS_RELAUNCH",
         "HYLLA_REALAPP_LINKS_RELAUNCH_FILE",
         &[],
         Ending::OwnExit,
+        &[],
     )
     .await;
 }
 
-/// What the page stored just before an answered Quit is there after a
+/// What the page stored just before a quit is there after a
 /// relaunch: a localStorage key written the moment before the quit
 /// (`app/tests/real-app/quit-flush.ts`).
 #[cfg(target_os = "macos")]
@@ -419,7 +422,7 @@ async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
     .await;
 }
 
-/// Words typed into a comment box the moment before an answered Quit reach
+/// Words typed into a comment box the moment before a quit reach
 /// the board's copy of the draft, read after a relaunch before the box opens.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
@@ -441,7 +444,7 @@ async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
     .await;
 }
 
-/// Many localStorage writes in a row, the last just before an answered Quit,
+/// Many localStorage writes in a row, the last just before a quit,
 /// are all there after a relaunch, each as its last write left it.
 ///
 /// This measures WebKit's own localStorage flush, which drafts no longer rely
@@ -476,8 +479,8 @@ async fn real_app_quit_after_a_wait_keeps_a_burst_of_stored_writes() {
     .await;
 }
 
-/// Words typed into a comment box are on this device after an answered Quit
-/// pressed in the same script as the last of them, and the relaunched box
+/// Words typed into a comment box are on this device after a quit
+/// started in the same script as the last of them, and the relaunched box
 /// shows them. Each recovery-store write is held at the page's IPC
 /// (`holdRecoveryWrites` in `app/tests/real-app/quit-flush.ts`), so a quit
 /// that ends the app before the store answers loses the last words.
@@ -493,9 +496,9 @@ async fn real_app_quit_at_once_keeps_a_draft_box_on_this_device() {
     .await;
 }
 
-/// A board the page cannot reach: "Quit Hylla?" says which draft it did not
-/// save and why, the app stays open until "Quit anyway", and the words are
-/// on this device after a relaunch.
+/// A board the page cannot reach: the quit asks nothing and ends the app
+/// with the draft not on the board, and the words are on this device after
+/// a relaunch.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -508,9 +511,9 @@ async fn real_app_quit_says_a_draft_an_unreachable_board_did_not_take() {
     .await;
 }
 
-/// A save the board took whose answer never came back: the quit says it had
-/// no answer, never that the words are saved, and the relaunched box takes
-/// the landed words for its own, with no clash.
+/// A save the board took whose answer never came back: the quit ends the app
+/// once its bound passes, and the relaunched box takes the landed words for
+/// its own, with no clash.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -524,7 +527,7 @@ async fn real_app_quit_says_a_draft_whose_save_was_never_answered() {
 }
 
 /// Another device saved newer words first: the quit never writes over them,
-/// says so, and the relaunched box shows both.
+/// and the relaunched box shows both.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -538,8 +541,7 @@ async fn real_app_quit_never_writes_over_another_devices_draft() {
 }
 
 /// The data folder moved away while the app runs, so settings.db and work.db
-/// refuse every write: Quit says the layout and the draft were not saved,
-/// and "Quit anyway" ends the app.
+/// refuse every write: the quit asks nothing and still ends the app.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
@@ -693,8 +695,10 @@ async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
 async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending) {
     relaunch_between(
         test,
-        "tests/real-app/quit-flush-before.test.ts",
-        "tests/real-app/quit-flush-after.test.ts",
+        [
+            "tests/real-app/quit-flush-before.test.ts",
+            "tests/real-app/quit-flush-after.test.ts",
+        ],
         "HYLLA_REALAPP_QUIT_FLUSH",
         "HYLLA_REALAPP_QUIT_FLUSH_FILE",
         &[
@@ -702,8 +706,40 @@ async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending
             ("HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS", Path::new(wait_ms)),
         ],
         ending,
+        &[],
     )
     .await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_editor_recovery_survives_a_relaunch() {
+    relaunch_between(
+        "real_app_editor_recovery_survives_a_relaunch",
+        [
+            "tests/real-app/editor-recovery-before.test.ts",
+            "tests/real-app/editor-recovery-after.test.ts",
+        ],
+        "HYLLA_REALAPP_EDITOR_RECOVERY",
+        "HYLLA_REALAPP_EDITOR_RECOVERY_FILE",
+        &[],
+        Ending::OwnExit,
+        &[
+            ("middle", "tests/real-app/editor-recovery-before.test.ts"),
+            ("keep-empty", "tests/real-app/editor-recovery-after.test.ts"),
+        ],
+    )
+    .await;
+}
+
+#[cfg(target_os = "macos")]
+fn check_relaunch_phase(result: real_app::Ran, app: &mut real_app::Reaped, phase: &str) {
+    if let Err(failure) = std::panic::catch_unwind(|| result.check()) {
+        eprintln!("relaunch phase {phase} failed; stopping its owned app");
+        app.stop();
+        std::panic::resume_unwind(failure);
+    }
 }
 
 /// Runs `before_spec` on an app that the spec quits through its own exit,
@@ -712,16 +748,17 @@ async fn quit_flush_ending(test: &str, mode: &str, wait_ms: &str, ending: Ending
 /// `after`), and both are given `file_env` naming a file the first writes for
 /// the second, and `extra` as well. With [`Ending::Kill`] the first app is
 /// killed once its spec returns, and the time since the spec's last write
-/// (`typedAt` in that file, in ms since the epoch) is logged.
+/// (`typedAt` in that file, in ms since the epoch) is logged. Optional named
+/// intervening phases each run their spec and quit normally before `after`.
 #[cfg(target_os = "macos")]
 async fn relaunch_between(
     test: &str,
-    before_spec: &str,
-    after_spec: &str,
+    [before_spec, after_spec]: [&str; 2],
     phase_env: &str,
     file_env: &str,
     extra: &[(&str, &Path)],
     ending: Ending,
+    intervening_phases: &[(&'static str, &str)],
 ) {
     use std::time::{Duration, Instant};
 
@@ -752,6 +789,7 @@ async fn relaunch_between(
     }
     .run(&base, &home)
     .await;
+    check_relaunch_phase(before, &mut first, "before");
     if ending == Ending::Kill {
         let made: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&made).expect("the first phase's file"))
@@ -782,12 +820,38 @@ async fn relaunch_between(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    before.check();
     assert!(
         made.exists(),
         "the first phase wrote nothing to {}",
         made.display()
     );
+
+    // Each intervening phase quits normally before the next cold read.
+    for &(name, spec) in intervening_phases {
+        let middle = real_app::RealApp::relaunch(&bin, data.path(), first).await;
+        let base = middle.base().to_owned();
+        first = middle.end().await;
+        let middle_env = phase(name);
+        let result = real_app::Specs {
+            test,
+            specs: &[spec],
+            bin: &bin,
+            data: data.path(),
+            env: &middle_env,
+            writer: Writer::Orchestrator,
+        }
+        .run(&base, &home)
+        .await;
+        check_relaunch_phase(result, &mut first, name);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while first.alive() {
+            if Instant::now() > deadline {
+                first.stop();
+                panic!("the middle app did not quit through its own exit within 30s");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
 
     let second = real_app::RealApp::relaunch(&bin, data.path(), first).await;
     let base = second.base().to_owned();
