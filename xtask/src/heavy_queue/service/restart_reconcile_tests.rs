@@ -3,14 +3,21 @@
 //! member; once the group lists empty and no process has the child's pid with its start time, a
 //! reconcile typed twice frees the lock and the next run takes that slot, and a wrong second
 //! typing changes nothing; a run whose spawn was never recorded is freed only by the attested
-//! form, which refuses while the child lives; a replacement lock on the slot is never removed; a
+//! form; the attested form refuses while the child lives, while the group lists members whose
+//! leader is not a new process, and while the group cannot be read whole, and frees once the
+//! group's number went to a new process; a replacement lock on the slot is never removed; a
 //! run found admitting started nothing and is freed by the plain form, its lock found by a search
-//! when its record names none, or recorded free when no lock carries its line; and a recorded
-//! lock line not in the run's holder form is refused.
+//! when its record names none, or recorded free when no lock carries its line; a recorded lock
+//! line not in the run's holder form is refused; and while a process outside the run's group
+//! holds its output file, while that file was replaced at its path, or while its output has no
+//! identity file beside it, the plain form refuses and the attested form frees.
 
-use super::admission_tests::Harness;
+use super::admission_tests::{Harness, OutputProbe};
+use super::console::OUTPUT_HELD;
+use super::leftover_tick_tests::{OutputHolder, replace_output};
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
+use crate::heavy_queue::command_runner::{OUTPUT_ID_MISSING, OUTPUT_REPLACED};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// The child the runner records for a run, in its own process group.
@@ -98,15 +105,21 @@ fn a_run_a_restart_found_live_is_freed_once_its_child_and_group_are_gone() {
     h.processes.state.lock().unwrap().starts.clear();
     let out = reconcile(&h, a);
     assert!(
-        out.contains(&format!("process group {PGID} still lists members")),
+        out.contains(&format!(
+            "process group {PGID} still lists members; wait for them to end"
+        )),
         "{out}"
     );
-    assert!(out.contains(&format!("reconcile {a} attest")), "{out}");
-    let held = console(&h, "held\n");
+    // The members may be the run's work, so the attested form refuses too.
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
     assert!(
-        held.contains(&format!("frees it: reconcile {a} attest, on your word")),
-        "{held}"
+        out.contains(&format!(
+            "{a}: refused, nothing changed: process group {PGID} still lists members"
+        )) && out.contains("a kill by hand comes first"),
+        "{out}"
     );
+    let held = console(&h, "held\n");
+    assert!(held.contains("frees it: no command now"), "{held}");
     assert!(releases(&h).is_empty());
 
     // The group ends, and the pid now names another process: a reused pid is not the child.
@@ -160,7 +173,7 @@ fn a_run_a_restart_found_live_is_freed_once_its_child_and_group_are_gone() {
     assert!(meta(&h, a).lock_released_at.is_some());
     assert_eq!(
         outcomes(&h, a),
-        vec!["refused", "refused", "not-confirmed", "released"]
+        vec!["refused", "refused", "refused", "not-confirmed", "released"]
     );
     let evidence = last(&h, "reconcile-evidence", a);
     assert_eq!(
@@ -259,6 +272,52 @@ fn the_attested_form_refuses_while_the_runs_child_lives() {
     assert!(out.contains("recorded it free on your word"), "{out}");
     assert_eq!(releases(&h), vec![a_line]);
     assert_eq!(outcomes(&h, a), vec!["refused", "refused", "released"]);
+    let evidence = last(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["evidence"]["group_reused"], true, "{evidence}");
+}
+
+#[test]
+fn the_attested_form_refuses_while_the_group_lists_the_runs_members_or_cannot_be_read() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    // The child is gone; a member of its group lives on.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    let attest = format!("reconcile {a} attest\n{a}\n");
+    let out = console(&h, &attest);
+    assert!(
+        out.contains(&format!(
+            "{a}: refused, nothing changed: process group {PGID} still lists members"
+        )) && out.contains("a kill by hand comes first"),
+        "{out}"
+    );
+    h.processes.state.lock().unwrap().unreadable.push(PGID);
+    let out = console(&h, &attest);
+    assert!(
+        out.contains(&format!(
+            "{a}: refused, nothing changed: process group {PGID} cannot be read whole"
+        )),
+        "{out}"
+    );
+    assert!(releases(&h).is_empty());
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.unreadable.clear();
+        procs.groups.clear();
+    }
+    let out = console(&h, &attest);
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(&h), vec![a_line]);
+    assert_eq!(outcomes(&h, a), vec!["refused", "refused", "released"]);
+    let evidence = last(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["evidence"]["group_empty"], true, "{evidence}");
+    assert_eq!(evidence["evidence"]["group_reused"], false, "{evidence}");
 }
 
 #[test]
@@ -289,7 +348,7 @@ fn a_replacement_lock_on_the_slot_of_a_run_a_restart_found_live_is_never_removed
 /// the write that panics on the scheduler thread, and the cancelled end that follows fails to
 /// record, so the run stays admitting; then the whole service crashes and starts again. Returns
 /// the run and its lock line.
-fn cut_off_admitting(h: &mut Harness, panic_at: FailWrite) -> (RunId, String) {
+pub(super) fn cut_off_admitting(h: &mut Harness, panic_at: FailWrite) -> (RunId, String) {
     {
         let mut slots = h.slots.state.lock().unwrap();
         slots.whole_lines = true;
@@ -316,7 +375,7 @@ fn cut_off_admitting(h: &mut Harness, panic_at: FailWrite) -> (RunId, String) {
 }
 
 /// The write of the run's slot and lock line panics, so its lock stands with no line recorded.
-const AT_LOCK_LINE: FailWrite = FailWrite {
+pub(super) const AT_LOCK_LINE: FailWrite = FailWrite {
     into: State::Admitting,
     lock_line: true,
     step: WriteStep::Meta,
@@ -456,4 +515,113 @@ fn a_recorded_lock_line_not_in_the_runs_holder_form_is_refused() {
     }
     assert!(releases(&h).is_empty());
     assert!(meta(&h, a).lock_released_at.is_none());
+}
+
+#[test]
+fn a_plain_reconcile_refuses_while_a_process_holds_the_output_and_the_attested_form_frees() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    // The child and its group are gone; a process that left the group holds the output file.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let holder = OutputHolder::start(
+        &h.service
+            .as_ref()
+            .unwrap()
+            .shared
+            .lock()
+            .store
+            .output_path(a),
+    );
+
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains(OUTPUT_HELD), "{out}");
+    assert!(out.contains(&format!("reconcile {a} attest")), "{out}");
+    assert!(releases(&h).is_empty());
+    assert!(meta(&h, a).lock_released_at.is_none());
+    let held = console(&h, "held\n");
+    assert!(
+        held.contains("  output: a process holds the file now"),
+        "{held}"
+    );
+    assert!(
+        held.contains(&format!(
+            "frees it: reconcile {a} attest, on your word, only after you checked that no \
+             process holds the run's output file (lsof on its output.log)"
+        )),
+        "{held}"
+    );
+
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(&h), vec![a_line]);
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert_eq!(outcomes(&h, a), vec!["refused", "released"]);
+    assert_eq!(last(&h, "reconcile-outcome", a)["attested"], true);
+    let evidence = last(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert_eq!(evidence["evidence"]["output_free"], false, "{evidence}");
+    drop(holder);
+}
+
+/// Types the plain reconcile of run `id`, whose output probe fails with `why`, and checks it
+/// refuses with that text and names the attested form, which then frees `line`.
+fn refused_on_the_probe_then_attested(h: &Harness, id: RunId, line: &str, why: &str) {
+    let out = reconcile(h, id);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(out.contains(why), "{out}");
+    assert!(out.contains(&format!("reconcile {id} attest")), "{out}");
+    assert!(releases(h).is_empty());
+    assert!(meta(h, id).lock_released_at.is_none());
+    let held = console(h, "held\n");
+    assert!(held.contains(&format!("  output: {why}")), "{held}");
+
+    let out = console(h, &format!("reconcile {id} attest\n{id}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert_eq!(releases(h), vec![line.to_string()]);
+    assert!(meta(h, id).lock_released_at.is_some());
+    assert_eq!(outcomes(h, id), vec!["refused", "released"]);
+    let evidence = last(h, "reconcile-evidence", id);
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert!(evidence["evidence"]["output_free"].is_null(), "{evidence}");
+}
+
+#[test]
+fn a_plain_reconcile_refuses_a_replaced_output_file_and_the_attested_form_frees() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    // The child and its group are gone; a process that left the group holds the child's file,
+    // and the path then names a new one.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    let holder = OutputHolder::start(&output);
+    replace_output(&output);
+    refused_on_the_probe_then_attested(&h, a, &a_line, OUTPUT_REPLACED);
+    drop(holder);
+}
+
+#[test]
+fn a_plain_reconcile_refuses_an_output_with_no_identity_file_and_the_attested_form_frees() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = lost_run(&mut h, Some((PID, PGID, START)));
+    // The spawn is recorded, but no identity file stands beside the output; no process holds it.
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    fs::write(&output, "").unwrap();
+    assert!(!crate::heavy_queue::store::output_id_path(&output).exists());
+    refused_on_the_probe_then_attested(&h, a, &a_line, OUTPUT_ID_MISSING);
 }

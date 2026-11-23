@@ -19,6 +19,7 @@
 //! argv = ["cargo", "xtask", "ci-job", "changed", "--base", "origin/main"]
 //! requesters = ["orch"]
 //! marker = "/Volumes/HyllaGate/gate-e2e-running"
+//! max_secs = 10800
 //! [operator_jobs.gate.env]
 //! CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
 //! CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
@@ -34,11 +35,19 @@
 //! - `marker_wait_secs`: optional, [`DEFAULT_MARKER_WAIT_SECS`] unless set, at most
 //!   [`MARKER_WAIT_MAX_SECS`]: how long the service waits for the marker to go once the program
 //!   has exited, and how long it waits for output a process of the job holds open to close.
-//! - `max_secs`: optional, 1 to [`MAX_SECS_MAX`]: how long the program may run before the
-//!   service sends its group the one SIGTERM a stop allows (below).
+//! - `max_secs`: required, 1 to [`MAX_SECS_MAX`]: how long the program may run before the
+//!   service sends its group the one SIGTERM a stop allows (below). Every job holds ordinary
+//!   admission while it is live, a strict job always and a beside job while its marker stands,
+//!   and the limit of that hold counts from its `max_secs`, so the config refuses a job with none.
 //! - `max_wait_secs`: optional, [`DEFAULT_MAX_WAIT_SECS`] unless set, 1 to
 //!   [`MAX_WAIT_SECS_MAX`]: how long the job may wait to start before the service gives up on it
 //!   (below).
+//! - `max_drain_secs`: optional, [`DEFAULT_MAX_DRAIN_SECS`] unless set, 1 to
+//!   [`MAX_DRAIN_SECS_MAX`]: how long a strict job may wait in all on live ordinary runs to end
+//!   before the service gives up on it (below).
+//! - `held_limit_secs`: optional, [`DEFAULT_HELD_LIMIT_SECS`] unless set, 1 to
+//!   [`HELD_LIMIT_SECS_MAX`]: how long a kept hold, or a job still live past its `max_secs`,
+//!   may hold ordinary admission before that hold lifts by itself (below).
 //! - `floor_volume` and `floor_gib`: optional, both or neither. The job waits to start while
 //!   the volume that holds `floor_volume` has less than `floor_gib` GiB free, or its free space
 //!   cannot be read. With neither set, no free space is checked before the start.
@@ -72,18 +81,26 @@
 //! waits leaves the wait only by its start, by the console's `clear-job`, which cancels it with
 //! [`JOB_CLEARED`], by an operator's `clear-job` act over the socket, which cancels it with
 //! [`JOB_CLEARED_BY_OPERATOR`], by the scheduler's stop, which cancels it as it cancels a queued
-//! run, or by its `max_wait_secs`. A strict job that waits holds every session, so it may not
+//! run, or by one of its two limits. A strict job that waits holds every session, so it may not
 //! wait forever on what no run will end: its `max_wait_secs` count only while nothing it waits on
 //! is a live ordinary run (one recorded running and not yet ended), as when it waits only on
 //! leftover records, a run still starting, its standing marker or its floor. While it waits on a
-//! live run, that run drains: nothing new is admitted, the limit's clock stands still, every
+//! live run, that run drains: nothing new is admitted, the wait limit's clock stands still, every
 //! session's hold reads [`drain_hold`] with how many live runs are left, and the console's `held`
-//! names them. A hung ordinary run there is ended by the operator's `stop-run`. Once the counted time reaches the limit, the scheduler's
-//! next look that finds something to wait on and no live run cancels the job with
-//! [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold lifts and ordinary admission goes on.
-//! Its requester's wait ends with that reason, and the audit's `operator-job-cancelled` line says
-//! `max-wait`. The same limit holds for a beside job, which never drains.
-//! A restart cancels it as a queued run, so its requester asks again. Nothing starts once the
+//! names them. A hung ordinary run there is ended by the operator's `stop-run`. Once the counted
+//! time reaches the wait limit, the scheduler's next look that finds something to wait on and no
+//! live run cancels the job with [`JOB_WAITED_TOO_LONG`] and what it waited on, the hold lifts and
+//! ordinary admission goes on. Its requester's wait ends with that reason, and the audit's
+//! `operator-job-cancelled` line says `max-wait`.
+//!
+//! A drain holds every session too, so it has its own limit, `max_drain_secs`, counted over all
+//! the time the job waited on live runs. Once that time reaches the limit, the scheduler's next
+//! look that still finds a live run cancels the job with [`JOB_DRAINED_TOO_LONG`] and how many
+//! live runs were left, and the hold lifts. The live runs go on untouched, and ordinary admission
+//! goes on beside them. The audit's `operator-job-drain-expired` line names those runs, and its
+//! `operator-job-cancelled` line says `max-drain`. The wait limit holds for a beside job too,
+//! which never drains.
+//! A restart cancels a job that waits as a queued run, so its requester asks again. Nothing starts once the
 //! service's stop has begun, and the stop names a start already under way, as it names an
 //! ordinary run's. No requester can cancel a job; only an operator's act can.
 //!
@@ -105,9 +122,9 @@
 //! git and never changes the job's folder; it only starts the program there.
 //!
 //! While a strict job waits to start, runs, or its hold is kept past its end (below), every
-//! session's admission is held with [`JOB_RUNS`], or with [`drain_hold`] while the job waits on
-//! live runs to end; the audit's `held` line names the job. A
-//! request while the job's marker already stands is refused too, as [`JOB_BUSY`] says.
+//! session's admission is held, up to the limit of a hold (below), with [`JOB_RUNS`], or with
+//! [`drain_hold`] while the job waits on live runs to end; the audit's `held` line names the
+//! job. A request while the job's marker already stands is refused too, as [`JOB_BUSY`] says.
 //!
 //! # A beside job
 //!
@@ -121,7 +138,8 @@
 //! or keeps its hold, and a kept hold still needs its evidence or the console's clear before the
 //! job can be asked for again; only the marker of that kept hold holds new ordinary runs. When its
 //! marker is also the config's `gate_marker`, both would hold: the operator job's hold is asked
-//! first, so [`JOB_MARKER_HOLDS`] is the text every session sees.
+//! first, so [`JOB_MARKER_HOLDS`] is the text every session sees until the job's limit lifts its
+//! hold; then the slots' text is.
 //!
 //! A beside job's run records at its start that it was started beside. A restart holds a leftover
 //! beside only when that record says so and the configured job its folder and argv match is
@@ -139,7 +157,8 @@
 //! its audit line say [`ENDED_BY_EXIT_AND_MARKER`], and the hold lifts.
 //!
 //! Otherwise the run ends with its code, or with none, and the hold stays, recorded on the run,
-//! until the evidence [`Held`] names is in:
+//! until the evidence [`Held`] names is in, and holds ordinary admission at most until its limit
+//! (below):
 //!
 //! - A marker that still stands: [`MARKER_STANDS`]. The scheduler reads the marker again each
 //!   tick.
@@ -155,12 +174,44 @@
 //! (the `operator-job-started` audit line names its process group), then remove the marker file.
 //! Nothing else clears it.
 //!
+//! # The limit of a hold
+//!
+//! A kept hold can wait on evidence that never comes, and a program that ignores its one SIGTERM,
+//! or gets none, runs on past its `max_secs`. Each would hold every session, so each has a limit:
+//! the job's `held_limit_secs`, or [`DEFAULT_HELD_LIMIT_SECS`] for a kept hold whose job left
+//! the config. A kept hold's limit counts from its end on the run's record (`ended_at`), or from
+//! its recorded start plus its `max_secs` when that came first, so a job that overran its
+//! `max_secs` gets no fresh limit at its end. A live job's limit counts from its start plus its
+//! `max_secs`, from the moment the service starts it until its recorded start comes back. When the
+//! end could not be written to the record, the limit counts from the moment the service saw the
+//! end. Since every job declares a `max_secs`, no hold of an operator job is without a limit: a
+//! live job's hold is bounded by its start, its `max_secs` and its `held_limit_secs`, and a kept
+//! hold's by its end, or its start plus its `max_secs` when that came first, and its
+//! `held_limit_secs`.
+//!
+//! Once the limit passes, the scheduler's next tick, or the next look at the hold, lifts the hold
+//! on ordinary admission and writes one `operator-hold-expired` audit line with what the hold
+//! still waited on, whether the program was still live, and what the service reads now. Nothing
+//! is signalled and no file is removed. The service still keeps the job: its next request is
+//! refused with [`JOB_BUSY`] until its evidence or the console's clear lifts the record, and the
+//! console's `held` shows the hold as lifted at its limit. A hold the limit lifted while the
+//! program was live stays lifted after the program's end.
+//!
+//! The limit is measured in unix seconds on the record, so a restart keeps its clock. A run a
+//! restart found live has its end recorded at that restart, so its clock starts there at the
+//! latest. Whether a hold was lifted is kept in memory only: a restart past the limit lifts it
+//! again on the next tick and writes the audit line once more, once per start of the service.
+//!
+//! The limit lifts only the operator job's own hold. When the job's marker is also the config's
+//! `gate_marker`, the slots' own hold on that file still stands while the file does, up to the
+//! slots' own limit ([`Config::gate_marker_limit_secs`]).
+//!
 //! # A stop
 //!
-//! A job's program gets at most one signal: one SIGTERM to the group it leads, from the console's
+//! A job's program gets at most one SIGTERM to the group it leads, from the console's
 //! `stop-job`, typed twice, from an operator's `stop-job` act over the socket, or by itself once
 //! the job's `max_secs` pass or its output file passes the bound
-//! ([`super::command_runner::OUTPUT_MAX`]). No SIGKILL is offered.
+//! ([`super::command_runner::OUTPUT_MAX`]).
 //! The SIGTERM is sent only while the program is unreaped and the process table still shows it as
 //! this service's child, leading its own group, with the start time read at the spawn. The job's
 //! thread watches the exit through kqueue and reaps the child only under the same lock a stop
@@ -169,8 +220,9 @@
 //! so the stop and `max_secs` still apply. A program whose identity the process table did not
 //! show at the spawn gets no stop: its `max_secs` and its output bound are each audited once as
 //! a refused stop, and it runs on. A stopped job ends failed, whatever its code, with
-//! [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`], [`STOPPED_AT_MAX_SECS`] or
-//! [`STOPPED_AT_OUTPUT_BOUND`], and its marker and output holds apply as for any end. Once the
+//! [`STOPPED_AT_CONSOLE`], [`STOPPED_BY_OPERATOR`], [`STOPPED_AT_MAX_SECS`],
+//! [`STOPPED_AT_OUTPUT_BOUND`] or, once an operator's SIGKILL was sent, [`KILLED_BY_OPERATOR`],
+//! and its marker and output holds apply as for any end. Once the
 //! bound's SIGTERM is sent, the service appends one last line to the output file,
 //! `[heavy queue: output passed <N> bytes; the run was stopped]`; the job's processes may still
 //! write a little after it. The job's thread reads the file's size every
@@ -178,18 +230,36 @@
 //! between two reads and after the signal. The SIGTERM reaches only the processes still in the
 //! group. No requester can stop a job; only the console and an operator's act can.
 //!
+//! An operator's `stop-job` act also frees a job that ignores its SIGTERM, as `stop-run` frees an
+//! ordinary run. Once the program has had its one SIGTERM, from that act or before it, the act
+//! arms one SIGKILL to the program's own group, after
+//! [`super::command_runner::RUN_KILL_GRACE`]. The job's thread, which holds the child and alone
+//! reaps it, sends it then, once, and only on the proof the command runner's SIGKILL needs, read
+//! again at that moment: the program is not yet reaped and no exit is pending, its pid is above 1
+//! and not ours, its group is its own pid and not ours, and the process table still names this
+//! service its parent, with the start time read at the spawn. A program reaped by then, or whose
+//! exit is pending, gets nothing. One `job-kill` audit line names the proof, or why its checks
+//! sent nothing, with the operator's name and reason. The job then ends through its usual end:
+//! with [`KILLED_BY_OPERATOR`] once the SIGKILL was sent, whoever sent the SIGTERM, which the
+//! end's audit line names; otherwise with the reason of the stop that sent the SIGTERM. An act
+//! that finds the SIGTERM already sent still arms the SIGKILL, and its reply says so. The
+//! console's `stop-job`, the `max_secs` and the output bound send their one SIGTERM and nothing
+//! more. A job a restart left gets no stop at all: this
+//! service is not its parent.
+//!
 //! # A restart
 //!
 //! A restart cannot see a job's exit or its output. A job's run that a restart finds live, or
 //! ended with its hold kept, keeps admission held until one whole listing of its recorded process
-//! group reads empty and its marker is gone. A run found spawning or running, or ended with its
-//! hold kept, keeps it even when its operator is no longer in the config, and holds strictly; with
-//! its job gone from the config too, no marker is known, so the hold waits on the group alone. The
-//! restart writes the hold on the run's record, so the store keeps that record until the hold
-//! lifts, and the start's lines name the hold and the console's way out. The listing reads the
-//! process table and sends no signal. The program leads that group, so an empty group shows at
-//! least that the program ended. A run found admitting started no program, so it is freed. Each
-//! run a restart frees is recorded free and never listed again.
+//! group reads empty and its marker is gone, or until its limit passes (above). A run found
+//! spawning or running, or ended with its hold kept, keeps it even when its operator is no longer
+//! in the config, and holds strictly; with its job gone from the config too, no marker is known,
+//! so the hold waits on the group alone. The restart writes the hold on the run's record, so the
+//! store keeps that record until the hold lifts, and the start's lines name the hold and the
+//! console's way out. The listing reads the process table and sends no signal. The program leads
+//! that group, so an empty group shows at least that the program ended. A run found admitting
+//! started no program, so it is freed. Each run a restart frees is recorded free and never listed
+//! again.
 //!
 //! A run with no recorded process group (its start record failed to write) has no evidence that
 //! can come, and a recorded group whose number the kernel gave to new processes never reads
@@ -273,6 +343,20 @@ pub const JOB_WAITED_TOO_LONG: &str = "the operator job waited to start past its
 pub const DEFAULT_MAX_WAIT_SECS: u64 = 600;
 /// The longest `max_wait_secs` a job may set.
 pub const MAX_WAIT_SECS_MAX: u64 = 86_400;
+/// The head of the end reason of a strict job that waited on live runs to end past its
+/// `max_drain_secs`; how many live runs were left follows after `: `. It names no run, as no
+/// answer to a session names another session's runs; the audit does.
+pub const JOB_DRAINED_TOO_LONG: &str = "the operator job waited on live runs to end past its \
+     max_drain_secs, so it was cancelled and its hold lifted; live runs left";
+/// How long a strict job may wait in all on live runs to end, unless it sets `max_drain_secs`.
+pub const DEFAULT_MAX_DRAIN_SECS: u64 = 1800;
+/// The longest `max_drain_secs` a job may set.
+pub const MAX_DRAIN_SECS_MAX: u64 = 86_400;
+/// How long a kept hold, or a job live past its `max_secs`, may hold ordinary admission, unless
+/// the job sets `held_limit_secs`.
+pub const DEFAULT_HELD_LIMIT_SECS: u64 = 3600;
+/// The longest `held_limit_secs` a job may set.
+pub const HELD_LIMIT_SECS_MAX: u64 = 86_400;
 /// The end reason of a job whose program exited and whose marker, if it declares one, is gone.
 pub const ENDED_BY_EXIT_AND_MARKER: &str =
     "ended by exit code and marker; not a process-group proof";
@@ -306,12 +390,19 @@ pub const STOPPED_AT_MAX_SECS: &str =
 /// The end reason of a job stopped by an operator's `stop-job` act over the socket.
 pub const STOPPED_BY_OPERATOR: &str =
     "stopped by one SIGTERM from an operator's act; not a process-group proof";
+/// The end reason of a job that outlived its one SIGTERM, from whichever stop sent it, and that
+/// an operator's `stop-job` act then sent one SIGKILL after the grace. The audit names who sent
+/// the SIGTERM.
+pub const KILLED_BY_OPERATOR: &str = "stopped by one SIGTERM, then one SIGKILL after the grace \
+     from an operator's act; not a process-group proof";
 /// The end reason of a job stopped once its output file passed the bound.
 pub const STOPPED_AT_OUTPUT_BOUND: &str =
     "stopped by one SIGTERM because its output passed the bound; not a process-group proof";
 /// What a hold whose job left the config waits on, as its marker is not known.
 const MARKER_UNKNOWN: &str =
     "the operator's attested clear, as the job left the config and its marker is not known";
+/// What the audit says a live job's hold waited on when its limit lifted it.
+const STILL_LIVE: &str = "its program's end, as it still runs past its max_secs";
 /// What a hold with no recorded process group waits on.
 const NO_GROUP: &str = "a process group, but none was recorded, so nothing can show the job ended";
 /// How the record of a kept hold begins; the job's name and [`HOLD_UNTIL`] follow.
@@ -339,6 +430,10 @@ pub struct OperatorJob {
     pub max_secs: Option<u64>,
     #[serde(default = "default_max_wait_secs")]
     pub max_wait_secs: u64,
+    #[serde(default = "default_max_drain_secs")]
+    pub max_drain_secs: u64,
+    #[serde(default = "default_held_limit_secs")]
+    pub held_limit_secs: u64,
     #[serde(default)]
     pub floor_volume: Option<PathBuf>,
     #[serde(default)]
@@ -356,6 +451,14 @@ fn default_max_wait_secs() -> u64 {
     DEFAULT_MAX_WAIT_SECS
 }
 
+fn default_max_drain_secs() -> u64 {
+    DEFAULT_MAX_DRAIN_SECS
+}
+
+fn default_held_limit_secs() -> u64 {
+    DEFAULT_HELD_LIMIT_SECS
+}
+
 /// What the service starts for one job: the program, its arguments, its folder and its whole
 /// environment, and what its end waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,6 +471,9 @@ pub struct Prepared {
     pub marker_wait: Duration,
     /// How long the program may run before its one SIGTERM.
     pub max_secs: Option<Duration>,
+    /// How long after the program's one SIGTERM an operator's stop waits before its one SIGKILL.
+    #[cfg(target_os = "macos")]
+    pub kill_grace: Duration,
 }
 
 impl OperatorJob {
@@ -418,8 +524,30 @@ impl OperatorJob {
             marker: self.marker.clone(),
             marker_wait: Duration::from_secs(self.marker_wait_secs),
             max_secs: self.max_secs.map(Duration::from_secs),
+            #[cfg(target_os = "macos")]
+            kill_grace: kill_grace(&self.env),
         }
     }
+}
+
+/// The grace before an operator's SIGKILL: the command runner's own.
+#[cfg(all(target_os = "macos", not(test)))]
+fn kill_grace(_env: &BTreeMap<String, String>) -> Duration {
+    command_runner::RUN_KILL_GRACE
+}
+
+/// The job's env key under which a test sets the grace before an operator's SIGKILL, in
+/// milliseconds, so it waits milliseconds.
+#[cfg(all(target_os = "macos", test))]
+pub(crate) const TEST_KILL_GRACE_MS: &str = "HQ_TEST_KILL_GRACE_MS";
+
+/// The grace before an operator's SIGKILL: the command runner's own, or what the job's
+/// [`TEST_KILL_GRACE_MS`] says.
+#[cfg(all(target_os = "macos", test))]
+fn kill_grace(env: &BTreeMap<String, String>) -> Duration {
+    env.get(TEST_KILL_GRACE_MS)
+        .and_then(|ms| ms.parse().ok())
+        .map_or(command_runner::RUN_KILL_GRACE, Duration::from_millis)
 }
 
 /// The service's own environment, only the keys an operator run takes from it, each read by
@@ -546,10 +674,30 @@ pub(super) fn validate(config: &Config) -> Result<(), String> {
                  the job at once"
             ));
         }
+        if job.max_secs.is_none() {
+            return Err(format!(
+                "has no `{table}.max_secs`: every operator job holds ordinary admission while it \
+                 is live, a strict job always and a beside job while its marker stands, and the \
+                 limit of that hold counts from its `max_secs`, so with none the hold has no \
+                 limit; set `{table}.max_secs` to 1 to {MAX_SECS_MAX}"
+            ));
+        }
         if !(1..=MAX_WAIT_SECS_MAX).contains(&job.max_wait_secs) {
             return Err(format!(
                 "has `{table}.max_wait_secs` {}; it must be 1 to {MAX_WAIT_SECS_MAX}",
                 job.max_wait_secs
+            ));
+        }
+        if !(1..=MAX_DRAIN_SECS_MAX).contains(&job.max_drain_secs) {
+            return Err(format!(
+                "has `{table}.max_drain_secs` {}; it must be 1 to {MAX_DRAIN_SECS_MAX}",
+                job.max_drain_secs
+            ));
+        }
+        if !(1..=HELD_LIMIT_SECS_MAX).contains(&job.held_limit_secs) {
+            return Err(format!(
+                "has `{table}.held_limit_secs` {}; it must be 1 to {HELD_LIMIT_SECS_MAX}",
+                job.held_limit_secs
             ));
         }
         match (&job.floor_volume, job.floor_gib) {
@@ -675,16 +823,27 @@ pub enum Phase {
         waits: Option<String>,
         accepted: Instant,
         /// The live ordinary runs a strict job waited on at the last look: admitted and not yet
-        /// ended. While any is, nothing new is admitted and the wait limit does not count.
+        /// ended. While any is, nothing new is admitted, the wait limit does not count and the
+        /// drain limit does.
         drains: Vec<RunId>,
         /// The last look, on the monotonic clock.
         looked: Instant,
-        /// How much of the time since `accepted` the limit did not count: each span from a look
-        /// that found a run to drain to the next look.
+        /// How much of the time since `accepted` the wait limit did not count: each span from a
+        /// look that found a run to drain to the next look. It is the job's whole drain time, which
+        /// its `max_drain_secs` bounds.
         paused: Duration,
     },
     /// The job is being started, or its program runs.
-    Live,
+    Live {
+        /// The unix second its limit counts from: its start plus its `max_secs`. Until the recorded
+        /// start comes back, the start is the moment the service started it. Every checked job
+        /// declares a `max_secs`, so `None` is only a job the config refuses.
+        since: Option<u64>,
+        /// Its `held_limit_secs`.
+        limit_secs: u64,
+        /// The limit has passed, so its hold on ordinary admission is lifted.
+        expired: bool,
+    },
     /// The program ended, or its end is not known, and the hold waits for the evidence named.
     Held(Held),
 }
@@ -701,6 +860,56 @@ pub struct Held {
     pub group: Group,
     /// A process of the job still holds its output open; end of file clears it.
     pub output_open: bool,
+    /// The unix second the hold's limit counts from.
+    pub since: u64,
+    /// How long the hold may hold ordinary admission: its job's `held_limit_secs`.
+    pub limit_secs: u64,
+    /// The limit has passed, so the hold on ordinary admission is lifted, while the record stays
+    /// held until its evidence or a clear lifts it.
+    pub expired: bool,
+}
+
+impl Phase {
+    /// The unix second this phase's limit counts from and the limit in seconds, while the limit
+    /// has not yet lifted its hold. A job that waits to start has limits of its own, so it gives
+    /// `None`; so does a live job with no `max_secs`, which the config refuses.
+    pub fn limit(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Held(held) if !held.expired => Some((held.since, held.limit_secs)),
+            Self::Live {
+                since: Some(since),
+                limit_secs,
+                expired: false,
+            } => Some((*since, *limit_secs)),
+            _ => None,
+        }
+    }
+
+    /// Whether the limit has lifted this phase's hold on ordinary admission.
+    pub fn lifted_at_limit(&self) -> bool {
+        matches!(
+            self,
+            Self::Held(Held { expired: true, .. }) | Self::Live { expired: true, .. }
+        )
+    }
+
+    /// Marks this phase's hold on ordinary admission lifted at its limit.
+    pub fn lift_at_limit(&mut self) {
+        match self {
+            Self::Held(held) => held.expired = true,
+            Self::Live { expired, .. } => *expired = true,
+            Self::Pending { .. } => {}
+        }
+    }
+
+    /// What the hold waited on when its limit lifted it, in words.
+    pub fn unproven(&self) -> String {
+        match self {
+            Self::Held(held) => held.waits_on(),
+            Self::Live { .. } => STILL_LIVE.to_string(),
+            Self::Pending { .. } => "its start".to_string(),
+        }
+    }
 }
 
 /// What a kept hold needs of the job's process group.
@@ -786,7 +995,7 @@ impl Active {
             } => {
                 format!("operator job {job} (run {id}) waits to start: {waits}")
             }
-            Phase::Live => format!("operator job {job} (run {id}) runs"),
+            Phase::Live { .. } => format!("operator job {job} (run {id}) runs"),
             Phase::Held(held) => match &self.form {
                 Form::Strict => format!(
                     "operator job {job} (run {id}) holds admission until {}",
@@ -797,6 +1006,20 @@ impl Active {
                     held.waits_on()
                 ),
             },
+        };
+        let detail = if self.phase.lifted_at_limit() {
+            format!(
+                "{detail}; its hold on ordinary admission lifted at its held_limit_secs, and its \
+                 next request stays refused until its evidence or a clear lifts its record"
+            )
+        } else if let Some((since, secs)) = self.phase.limit() {
+            format!(
+                "{detail}; its hold on ordinary admission lifts by itself at unix second {}, its \
+                 held_limit_secs of {secs}s after {since}",
+                since.saturating_add(secs)
+            )
+        } else {
+            detail
         };
         match &self.form {
             Form::Strict => detail,
@@ -829,13 +1052,14 @@ pub enum JobEnd {
     NotStarted(String),
     /// It was reaped with `code`. `pgid` is the group it led; `marker_stands` says whether the
     /// marker, when the job declares one, still stood at the bound; `stopped` names who sent its
-    /// one SIGTERM, if one was sent.
+    /// one SIGTERM, if one was sent; `killed` says an operator's stop sent its one SIGKILL.
     Exited {
         code: i32,
         pgid: Option<i32>,
         marker_stands: bool,
         output: Output,
         stopped: Option<StopBy>,
+        killed: bool,
     },
     /// Whether it ended is not known, with why, and the group it leads if it was spawned.
     Unknown { why: String, pgid: Option<i32> },
@@ -957,40 +1181,98 @@ impl Stop {
     }
 }
 
+/// The one SIGKILL an operator's `stop-job` led to, as the job's thread tried it.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kill {
+    /// The operator's act that armed it, as its intent audit line names it: its name and its whole
+    /// reason among them.
+    pub asker: serde_json::Value,
+    /// The proof it was sent on, read with the program unreaped, or why its checks sent nothing.
+    pub sent: Result<command_runner::KillProof, String>,
+}
+
+/// What the job's thread's one try at an armed SIGKILL came to.
+#[cfg(target_os = "macos")]
+enum KillTry {
+    /// It was tried: sent, or refused by its checks.
+    Tried(Kill),
+    /// The program's exit was pending, so nothing was sent and the thread reaps it now.
+    Exited,
+}
+
 /// The one stop a job's program may get, and the lock its reap takes. A stop sends one SIGTERM to
 /// the group the program leads, only while the program is unreaped and the process table still
 /// shows it as this process's child, leading its own group, with the start time read at the
 /// spawn. The job's thread reaps the program only under the same lock, so while a stop holds it
-/// the pid cannot have been reused. A caller that also holds the service's lock takes that one
-/// first; the job's thread takes no other lock while it holds this one.
+/// the pid cannot have been reused. An operator's stop also arms one SIGKILL, which the job's
+/// thread sends after the grace on the command runner's proof. A caller that also holds the
+/// service's lock takes that one first; the job's thread takes no other lock while it holds this
+/// one.
 #[cfg(target_os = "macos")]
 pub struct JobControl {
     pid: i32,
-    start: u64,
+    /// What the process table showed at the spawn: this process the parent, the pid its group.
+    recorded: ProcInfo,
+    /// How long after the one SIGTERM an operator's stop waits before the SIGKILL.
+    grace: Duration,
+    /// The job's own kqueue, so an operator's stop wakes the job's thread for its SIGKILL.
+    kq: Arc<Kqueue>,
+    /// The call the SIGKILL goes through, the command runner's own.
+    send_kill: command_runner::SendKill,
     state: Mutex<ControlState>,
 }
 
 #[cfg(target_os = "macos")]
 struct ControlState {
-    sys: RealSys,
+    /// The system calls the stops make: the real kernel's, or a test's stand-in.
+    sys: Box<dyn Sys + Send>,
     reaped: bool,
     signalled: Option<StopBy>,
+    /// When the job's thread tries the SIGKILL, and the operator's act that armed it.
+    kill_at: Option<(Instant, serde_json::Value)>,
+    /// The job's thread tried the SIGKILL, sent or not, so nothing arms it again.
+    kill_tried: bool,
+    /// The job's thread sent the SIGKILL.
+    killed: bool,
+    /// The signal that ended the reaped program; `None` for an exit.
+    #[cfg(test)]
+    ended_by: Option<i32>,
+}
+
+#[cfg(all(target_os = "macos", test))]
+impl ControlState {
+    /// Keeps the signal that ended the program, once a reap gave its `status`.
+    fn note_end(&mut self, status: Option<&std::process::ExitStatus>) {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(status) = status {
+            self.ended_by = status.signal();
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl JobControl {
     /// The control of the child `pid` just spawned, or `None` when the process table does not
     /// show it as this process's child leading its own group.
-    fn proven(pid: i32, kq: &Arc<Kqueue>) -> Option<Self> {
+    fn proven(pid: i32, kq: &Arc<Kqueue>, grace: Duration) -> Option<Self> {
         let mut sys = RealSys::new(Arc::clone(kq), Arc::default());
         let info = sys.proc_info(pid).ok()?;
         (info.ppid == sys.own_pid() && info.pgid == pid).then(|| Self {
             pid,
-            start: info.start,
+            recorded: info,
+            grace,
+            kq: Arc::clone(kq),
+            send_kill: command_runner::REAL_KILL,
             state: Mutex::new(ControlState {
-                sys,
+                sys: Box::new(sys),
                 reaped: false,
                 signalled: None,
+                kill_at: None,
+                kill_tried: false,
+                killed: false,
+                #[cfg(test)]
+                ended_by: None,
             }),
         })
     }
@@ -1003,7 +1285,7 @@ impl JobControl {
     /// The program's start time as the process table gave it at the spawn, in microseconds since
     /// the epoch.
     pub fn start(&self) -> u64 {
-        self.start
+        self.recorded.start
     }
 
     /// Who sent the one SIGTERM, if one was sent.
@@ -1016,22 +1298,75 @@ impl JobControl {
         self.lock().reaped
     }
 
+    /// Whether an operator's stop armed the SIGKILL and the job's thread has not tried it yet.
+    pub fn kill_armed(&self) -> bool {
+        self.lock().kill_at.is_some()
+    }
+
+    /// Whether the job's thread sent the SIGKILL an operator's stop armed.
+    pub fn killed(&self) -> bool {
+        self.lock().killed
+    }
+
+    /// The signal that ended the reaped program, `None` for an exit or before the reap, so a
+    /// test tells a death by SIGKILL from an exit with code 137.
+    #[cfg(test)]
+    fn ended_by(&self) -> Option<i32> {
+        self.lock().ended_by
+    }
+
     /// Sends the program's group one SIGTERM for `by`, or says why not. It holds this control's
     /// lock through every check and the signal, and takes no other lock.
     pub fn terminate(&self, by: StopBy) -> Stop {
         let mut state = self.lock();
+        self.terminate_locked(&mut state, by)
+    }
+
+    /// An operator's `stop-job`: the one SIGTERM as [`JobControl::terminate`] sends it, and,
+    /// once the program has had its one SIGTERM, from this act or before it, the one SIGKILL armed
+    /// for the job's thread after the grace. `asker` is the act's intent, which the SIGKILL's
+    /// audit line names. Nothing is armed for a program reaped or one no SIGTERM reached, and
+    /// nothing a second time.
+    pub fn terminate_for_operator(&self, asker: serde_json::Value) -> Stop {
+        let mut state = self.lock();
+        let mut stop = self.terminate_locked(&mut state, StopBy::Operator);
+        let arm = !state.reaped
+            && state.signalled.is_some()
+            && state.kill_at.is_none()
+            && !state.kill_tried;
+        if arm {
+            state.kill_at = Instant::now().checked_add(self.grace).map(|at| (at, asker));
+        }
+        let armed = state.kill_at.is_some();
+        drop(state);
+        if let Some(evidence) = stop.evidence.as_object_mut() {
+            let after = u64::try_from(self.grace.as_millis()).unwrap_or(u64::MAX);
+            evidence.insert("sigkill_armed".into(), serde_json::json!(armed));
+            evidence.insert("sigkill_armed_now".into(), serde_json::json!(arm));
+            evidence.insert("sigkill_grace_ms".into(), serde_json::json!(after));
+        }
+        if arm {
+            // A wake that fails leaves the SIGKILL to the thread's next timed look.
+            let _ = self.kq.cancel();
+        }
+        stop
+    }
+
+    /// [`JobControl::terminate`] under `state`, this control's held lock.
+    fn terminate_locked(&self, state: &mut ControlState, by: StopBy) -> Stop {
         let own = state.sys.own_pid();
         let now = state.sys.proc_info(self.pid);
         let kept = state.sys.children_kept();
         // SAFETY: getpgrp takes no arguments.
         let own_group = unsafe { libc::getpgrp() };
         let info = now.as_ref().ok();
-        let same = |i: &ProcInfo| i.ppid == own && i.pgid == self.pid && i.start == self.start;
+        let same =
+            |i: &ProcInfo| i.ppid == own && i.pgid == self.pid && i.start == self.recorded.start;
         let proven = info.is_some_and(same);
         let evidence = serde_json::json!({
             "pid": self.pid,
             "pgid": self.pid,
-            "recorded_start": self.start,
+            "recorded_start": self.recorded.start,
             "start_now": info.map(|i| i.start),
             "ppid": info.map(|i| i.ppid),
             "pgid_now": info.map(|i| i.pgid),
@@ -1044,7 +1379,7 @@ impl JobControl {
             Err("the job's program was reaped; its group is no longer proven its own".to_string())
         } else if let Some(earlier) = state.signalled {
             Err(format!(
-                "one SIGTERM was already sent, by the {}; no second signal is offered",
+                "one SIGTERM was already sent, by the {}; no second SIGTERM is offered",
                 earlier.word()
             ))
         } else if self.pid <= 1 || self.pid == own {
@@ -1073,12 +1408,49 @@ impl JobControl {
         }
     }
 
+    /// When the job's thread tries the armed SIGKILL, if one is armed.
+    fn kill_due(&self) -> Option<Instant> {
+        self.lock().kill_at.as_ref().map(|(at, _)| *at)
+    }
+
+    /// The job's thread's one try at the armed SIGKILL, once its time has come at `now`; `None`
+    /// before then or with none armed. It runs under this control's lock, so no reap runs beside
+    /// it, on [`command_runner::kill_proven_child`]'s proof, read through the job's own kqueue.
+    fn kill_if_due(&self, now: Instant) -> Option<KillTry> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if state.kill_at.as_ref().is_none_or(|(at, _)| now < *at) {
+            return None;
+        }
+        let (_, asker) = state.kill_at.take()?;
+        state.kill_tried = true;
+        let sent = if state.reaped {
+            Err("the job's program was reaped; its group is no longer proven its own".to_string())
+        } else if state.signalled.is_none() {
+            Err("no SIGTERM reached the program, so no SIGKILL may follow".to_string())
+        } else {
+            let sys = state.sys.as_mut();
+            match command_runner::kill_proven_child(sys, self.pid, self.recorded, self.send_kill) {
+                Ok(proof) => {
+                    state.killed = true;
+                    Ok(proof)
+                }
+                Err(command_runner::KillWithheld::Exited) => return Some(KillTry::Exited),
+                Err(command_runner::KillWithheld::Refused(why)) => Err(why),
+            }
+        };
+        Some(KillTry::Tried(Kill { asker, sent }))
+    }
+
     /// Reaps `child` under the lock, once its exit was seen, so the wait returns at once and no
     /// stop runs beside it.
     fn reap(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
         let mut state = self.lock();
         state.reaped = true;
-        child.wait()
+        let status = child.wait();
+        #[cfg(test)]
+        state.note_end(status.as_ref().ok());
+        status
     }
 
     /// Reaps `child` under the lock if it has exited, so no stop runs beside the reap. After an
@@ -1092,6 +1464,8 @@ impl JobControl {
         if !matches!(reaped, Ok(None)) {
             state.reaped = true;
         }
+        #[cfg(test)]
+        state.note_end(reaped.as_ref().ok().and_then(Option::as_ref));
         reaped
     }
 
@@ -1114,8 +1488,9 @@ pub struct Spawned {
 /// Starts `job`'s program with its output on `output` and owns it to its end on the calling
 /// thread. `spawned` hears the program right after the spawn. Then this watches for its exit,
 /// sends its one SIGTERM once the job's `max_secs` pass or its output passes `bound`, telling
-/// `on_stop` which stop it was and what it did, and reaps it. With no exit watch it polls for the
-/// exit instead, with the same stops and reap.
+/// `on_stop` which stop it was and what it did, tries the one SIGKILL an operator's stop armed
+/// once its grace passes, telling `on_kill` what it came to, and reaps it. With no exit watch it
+/// polls for the exit instead, with the same stops, SIGKILL and reap.
 /// It waits up to two seconds for its held pipe's end of file and its output's lock free and,
 /// when the job declares a marker, reads it every [`MARKER_POLL`] for at most the job's bound.
 /// Output still held open comes back with the end, for the caller to wait on.
@@ -1126,6 +1501,7 @@ pub fn run_to_end(
     bound: command_runner::OutputBound,
     spawned: impl FnOnce(Spawned),
     mut on_stop: impl FnMut(StopBy, &Stop),
+    mut on_kill: impl FnMut(&Kill),
 ) -> (JobEnd, Option<OutputOpen>) {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
@@ -1164,12 +1540,12 @@ pub fn run_to_end(
     // With no watch, as when the program already exited, the exit is polled for.
     let watched = pgid.is_some_and(|pid| sys.watch_exit(pid).is_ok());
     let control = pgid
-        .and_then(|pid| JobControl::proven(pid, &kq))
+        .and_then(|pid| JobControl::proven(pid, &kq, job.kill_grace))
         .map(Arc::new);
     if let Some(pid) = pgid {
         spawned(Spawned {
             pid,
-            start: control.as_ref().map(|c| c.start),
+            start: control.as_ref().map(|c| c.start()),
             control: control.clone(),
         });
     }
@@ -1180,6 +1556,7 @@ pub fn run_to_end(
             .and_then(|limit| std::time::Instant::now().checked_add(limit)),
         output: OutputWatch::new(&held_output, bound),
         on_stop: &mut on_stop,
+        on_kill: &mut on_kill,
     };
     let exited = watched && watch_until_exit(&mut sys, &mut stops);
     let waited = match (stops.control, exited) {
@@ -1199,6 +1576,7 @@ pub fn run_to_end(
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
     let stopped = control.as_ref().and_then(|c| c.signalled());
+    let killed = control.as_ref().is_some_and(|c| c.killed());
     // A process the job left behind may hold the held pipe or the output file open; then the
     // hold waits for it.
     let drained_by = std::time::Instant::now() + OUTPUT_DRAIN;
@@ -1237,6 +1615,7 @@ pub fn run_to_end(
         marker_stands,
         output,
         stopped,
+        killed,
     };
     (end, open)
 }
@@ -1246,44 +1625,60 @@ pub fn run_to_end(
 const EXIT_POLL: Duration = Duration::from_millis(100);
 
 /// What may stop a job's program while its thread waits for the exit: its `max_secs`, until
-/// `deadline` has acted, and its output bound, each once, through `control`.
+/// `deadline` has acted, and its output bound, each once, through `control`, and the SIGKILL an
+/// operator's stop arms there.
 #[cfg(target_os = "macos")]
 struct Stops<'a, F: FnMut(StopBy, &Stop)> {
     control: Option<&'a JobControl>,
     deadline: Option<std::time::Instant>,
     output: OutputWatch<'a>,
     on_stop: &'a mut F,
+    /// Hears the one try at an armed SIGKILL.
+    on_kill: &'a mut dyn FnMut(&Kill),
 }
 
 #[cfg(target_os = "macos")]
 impl<F: FnMut(StopBy, &Stop)> Stops<'_, F> {
-    /// How long the wait may last before a stop is due; `None` once both have acted.
+    /// How long the wait may last before a stop or an armed SIGKILL is due; `None` once all
+    /// have acted.
     fn left(&self) -> Option<Duration> {
         let now = std::time::Instant::now();
         let max_secs = self.deadline.map(|at| at.saturating_duration_since(now));
         let output = self.output.left(now);
-        [max_secs, output].into_iter().flatten().min()
+        let kill = self
+            .control
+            .and_then(JobControl::kill_due)
+            .map(|at| at.saturating_duration_since(now));
+        [max_secs, output, kill].into_iter().flatten().min()
     }
 
-    /// Takes each stop that is due: the one SIGTERM `max_secs` allows once `deadline` passes,
-    /// and the output bound's once the file passes it.
-    fn act(&mut self) {
+    /// Takes each act that is due: the SIGKILL an operator's stop armed once its grace passes,
+    /// the one SIGTERM `max_secs` allows once `deadline` passes, and the output bound's once the
+    /// file passes it. True when the SIGKILL's proof found the program's exit pending: that read
+    /// took the exit from the watch, so the caller reaps the program now.
+    fn act(&mut self) -> bool {
         let now = std::time::Instant::now();
+        if let Some(control) = self.control {
+            match control.kill_if_due(now) {
+                Some(KillTry::Exited) => return true,
+                Some(KillTry::Tried(kill)) => (self.on_kill)(&kill),
+                None => {}
+            }
+        }
         if self.deadline.is_some_and(|at| now >= at) {
             self.deadline = None;
             self.stop(StopBy::MaxSecs);
         }
-        if self.output.passed(now) {
-            // A program that one SIGTERM already reached gets no second.
-            if self.control.is_some_and(|c| c.signalled().is_some()) {
-                return;
-            }
-            if self.stop(StopBy::OutputBound) {
-                let line = command_runner::bound_line(self.output.bound.max);
-                // The job is stopped either way; a line that cannot be written leaves the file.
-                let _ = self.output.held.append(&line);
-            }
+        // A program that one SIGTERM already reached gets no second.
+        if self.output.passed(now)
+            && !self.control.is_some_and(|c| c.signalled().is_some())
+            && self.stop(StopBy::OutputBound)
+        {
+            let line = command_runner::bound_line(self.output.bound.max);
+            // The job is stopped either way; a line that cannot be written leaves the file.
+            let _ = self.output.held.append(&line);
         }
+        false
     }
 
     /// The one SIGTERM through `control` for `by`, or a refused stop when the program's identity
@@ -1335,21 +1730,26 @@ impl<'a> OutputWatch<'a> {
 }
 
 /// Waits on `sys`'s exit watch until the program exits: true then, false when the watch fails.
-/// Each stop that comes due on the way is taken ([`Stops::act`]); once both have acted it waits on
+/// Each act that comes due on the way is taken ([`Stops::act`]); once all have acted it waits on
 /// with no bound.
 #[cfg(target_os = "macos")]
 fn watch_until_exit<F: FnMut(StopBy, &Stop)>(sys: &mut RealSys, stops: &mut Stops<'_, F>) -> bool {
     loop {
         match sys.next_event(stops.left()) {
             Ok(Some(Event::Exit)) => return true,
-            Ok(Some(Event::Cancel | Event::Eof) | None) => stops.act(),
+            Ok(Some(Event::Cancel | Event::Eof) | None) => {
+                if stops.act() {
+                    return true;
+                }
+            }
             Err(_) => return false,
         }
     }
 }
 
 /// Polls every [`EXIT_POLL`] until the program exits and reaps it, under the stops' control's
-/// lock when there is one. Each stop that comes due on the way is taken ([`Stops::act`]).
+/// lock when there is one. Each act that comes due on the way is taken ([`Stops::act`]); an exit
+/// it finds pending is reaped by the next try.
 #[cfg(target_os = "macos")]
 fn poll_until_exit<F: FnMut(StopBy, &Stop)>(
     child: &mut std::process::Child,
@@ -1363,7 +1763,7 @@ fn poll_until_exit<F: FnMut(StopBy, &Stop)>(
         if let Some(status) = reaped {
             return Ok(status);
         }
-        stops.act();
+        let _exit_pending = stops.act();
         std::thread::sleep(EXIT_POLL);
     }
 }
@@ -1398,10 +1798,14 @@ cwd = "/Users/u/repo/lanes/wt-batch3"
 argv = ["cargo", "xtask", "ci-job", "changed", "--base", "origin/main"]
 requesters = ["orch"]
 marker = "/Volumes/HyllaGate/gate-e2e-running"
+max_secs = 7200
 [operator_jobs.gate.env]
 CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
 CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
 "#;
+
+    /// The example's own `max_secs` line.
+    const EXAMPLE_MAX_SECS: &str = "max_secs = 7200";
 
     /// The test config under `run_env = "operator"` with the example's tables.
     fn operator_text() -> String {
@@ -1433,6 +1837,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             Some(Path::new("/Volumes/HyllaGate/gate-e2e-running"))
         );
         assert_eq!(gate.marker_wait_secs, DEFAULT_MARKER_WAIT_SECS);
+        assert_eq!(gate.max_secs, Some(7200));
         assert_eq!(gate.env["CASCADE_SCRATCH_ROOT"], "/Volumes/HyllaGate");
         assert_eq!(config.assignment("orch"), Some(&config.operators["orch"]));
         assert_eq!(config.assignment("ada"), Some(&config.notices["ada"]));
@@ -1452,6 +1857,32 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         let text = with(job_marker, "\nbeside = false");
         let config = Config::parse(&text);
         assert!(config.is_ok(), "a strict job needs no marker: {config:?}");
+    }
+
+    #[test]
+    fn a_job_with_no_max_secs_is_refused_whether_strict_or_beside() {
+        let no_max = |text: String| {
+            assert!(
+                text.contains(EXAMPLE_MAX_SECS),
+                "the example lacks its max_secs"
+            );
+            text.replacen(&format!("\n{EXAMPLE_MAX_SECS}"), "", 1)
+        };
+        let names_it = |err: &str| {
+            err.contains("no `operator_jobs.gate.max_secs`") && err.contains("no limit")
+        };
+        let err = Config::parse(&no_max(operator_text())).unwrap_err();
+        assert!(names_it(&err), "a strict job: {err}");
+        let line = "requesters = [\"orch\"]\nbeside = false";
+        let err = Config::parse(&no_max(with(r#"requesters = ["orch"]"#, line))).unwrap_err();
+        assert!(names_it(&err), "beside = false: {err}");
+        let line = "requesters = [\"orch\"]\nbeside = true";
+        let err = Config::parse(&no_max(with(r#"requesters = ["orch"]"#, line))).unwrap_err();
+        assert!(names_it(&err), "a beside job with its marker: {err}");
+        // A beside job with no marker is refused for its marker first.
+        let job_marker = "\nmarker = \"/Volumes/HyllaGate/gate-e2e-running\"";
+        let err = Config::parse(&no_max(with(job_marker, "\nbeside = true"))).unwrap_err();
+        assert!(err.contains("operator_jobs.gate.beside"), "{err}");
     }
 
     #[test]
@@ -1601,6 +2032,9 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             marker_unknown: false,
             group: Group::Empty(4242),
             output_open: false,
+            since: 0,
+            limit_secs: DEFAULT_HELD_LIMIT_SECS,
+            expired: false,
         };
         assert!(!held.lifts(|_| Some(true)), "the marker stands");
         fs::remove_file(&marker).unwrap();
@@ -1624,6 +2058,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 .contains("its marker is not known"),
             "{unknown:?}"
         );
+        // A hold its limit lifted still frees its record only on its evidence.
         for (group, lifts) in [
             (Group::Reaped, true),
             (Group::Unknown, false),
@@ -1634,6 +2069,9 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 marker_unknown: false,
                 group,
                 output_open: false,
+                since: 0,
+                limit_secs: DEFAULT_HELD_LIMIT_SECS,
+                expired: true,
             };
             assert_eq!(held.lifts(|_| Some(true)), lifts, "{group:?}");
         }
@@ -1656,14 +2094,13 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
     #[test]
     fn max_secs_zero_or_over_the_bound_is_refused() {
         for secs in [0, MAX_SECS_MAX + 1] {
-            let line = format!("requesters = [\"orch\"]\nmax_secs = {secs}");
-            let text = with(r#"requesters = ["orch"]"#, &line);
+            let text = with(EXAMPLE_MAX_SECS, &format!("max_secs = {secs}"));
             let err = Config::parse(&text).unwrap_err();
             assert!(err.contains("operator_jobs.gate.max_secs"), "{secs}: {err}");
         }
         for secs in [1, MAX_SECS_MAX] {
-            let line = format!("requesters = [\"orch\"]\nmax_secs = {secs}");
-            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            let text = with(EXAMPLE_MAX_SECS, &format!("max_secs = {secs}"));
+            let config = Config::parse(&text).unwrap();
             assert_eq!(config.operator_jobs["gate"].max_secs, Some(secs));
         }
     }
@@ -1688,6 +2125,54 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let line = format!("requesters = [\"orch\"]\nmax_wait_secs = {secs}");
             let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
             assert_eq!(config.operator_jobs["gate"].max_wait_secs, secs);
+        }
+    }
+
+    #[test]
+    fn max_drain_secs_defaults_to_1800_and_zero_or_over_the_bound_is_refused() {
+        let config = Config::parse(&operator_text()).unwrap();
+        assert_eq!(
+            config.operator_jobs["gate"].max_drain_secs,
+            DEFAULT_MAX_DRAIN_SECS
+        );
+        assert_eq!(DEFAULT_MAX_DRAIN_SECS, 1800);
+        for secs in [0, MAX_DRAIN_SECS_MAX + 1] {
+            let line = format!("requesters = [\"orch\"]\nmax_drain_secs = {secs}");
+            let text = with(r#"requesters = ["orch"]"#, &line);
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("operator_jobs.gate.max_drain_secs"),
+                "{secs}: {err}"
+            );
+        }
+        for secs in [1, MAX_DRAIN_SECS_MAX] {
+            let line = format!("requesters = [\"orch\"]\nmax_drain_secs = {secs}");
+            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            assert_eq!(config.operator_jobs["gate"].max_drain_secs, secs);
+        }
+    }
+
+    #[test]
+    fn held_limit_secs_defaults_to_3600_and_zero_or_over_the_bound_is_refused() {
+        let config = Config::parse(&operator_text()).unwrap();
+        assert_eq!(
+            config.operator_jobs["gate"].held_limit_secs,
+            DEFAULT_HELD_LIMIT_SECS
+        );
+        assert_eq!(DEFAULT_HELD_LIMIT_SECS, 3600);
+        for secs in [0, HELD_LIMIT_SECS_MAX + 1] {
+            let line = format!("requesters = [\"orch\"]\nheld_limit_secs = {secs}");
+            let text = with(r#"requesters = ["orch"]"#, &line);
+            let err = Config::parse(&text).unwrap_err();
+            assert!(
+                err.contains("operator_jobs.gate.held_limit_secs"),
+                "{secs}: {err}"
+            );
+        }
+        for secs in [1, HELD_LIMIT_SECS_MAX] {
+            let line = format!("requesters = [\"orch\"]\nheld_limit_secs = {secs}");
+            let config = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap();
+            assert_eq!(config.operator_jobs["gate"].held_limit_secs, secs);
         }
     }
 
@@ -1733,6 +2218,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         use std::time::Instant;
 
         use super::*;
+        use crate::heavy_queue::fixture_runner::{Decision, Wait};
 
         /// The longest any test waits for one thing.
         const PATIENCE: Duration = Duration::from_secs(20);
@@ -1746,13 +2232,18 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 marker: None,
                 marker_wait: Duration::ZERO,
                 max_secs: max_secs.map(Duration::from_secs),
+                kill_grace: GRACE,
             }
         }
+
+        /// The grace before an operator's SIGKILL in these tests.
+        const GRACE: Duration = Duration::from_millis(200);
 
         /// A job run to its end on a thread of its own, with what it heard on the way.
         struct Running {
             spawned: mpsc::Receiver<Spawned>,
             stops: mpsc::Receiver<(StopBy, Stop)>,
+            kills: mpsc::Receiver<Kill>,
             ended: mpsc::Receiver<JobEnd>,
             thread: JoinHandle<()>,
         }
@@ -1769,6 +2260,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             ) -> Self {
                 let (spawned_tx, spawned) = mpsc::channel();
                 let (stop_tx, stops) = mpsc::channel();
+                let (kill_tx, kills) = mpsc::channel();
                 let (end_tx, ended) = mpsc::channel();
                 let thread = thread::spawn(move || {
                     let (end, open) = run_to_end(
@@ -1777,6 +2269,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                         bound,
                         |spawned| spawned_tx.send(spawned).unwrap(),
                         |by, stop| stop_tx.send((by, stop.clone())).unwrap(),
+                        |kill| kill_tx.send(kill.clone()).unwrap(),
                     );
                     assert!(open.is_none(), "the output stayed open");
                     end_tx.send(end).unwrap();
@@ -1784,6 +2277,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 Self {
                     spawned,
                     stops,
+                    kills,
                     ended,
                     thread,
                 }
@@ -1821,6 +2315,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 marker_stands: false,
                 output: Output::Closed,
                 stopped: Some(StopBy::Console),
+                killed: false,
             };
             assert_eq!(end, want);
         }
@@ -1855,6 +2350,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
                 command_runner::OutputBound::RUN,
                 |_| panic!("nothing spawned"),
                 |_, _| {},
+                |_| panic!("nothing killed"),
             );
             assert!(matches!(end, JobEnd::NotStarted(_)), "{end:?}");
             assert!(open.is_none());
@@ -1959,6 +2455,356 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let text = fs::read_to_string(&output).unwrap();
             let line = command_runner::bound_line(bound.max);
             assert_eq!(text.matches(&line).count(), 1, "{text:?}");
+        }
+
+        /// A job that ignores SIGTERM from before `ready` is made, and exits 0 once `go` comes,
+        /// waiting at most twenty seconds.
+        const IGNORES_TERM: &str = "trap '' TERM; : > ready; i=0; while [ ! -e go ] && \
+                                    [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0";
+
+        /// Waits until the job in `dir` made its `ready` file.
+        fn ready(dir: &Path) {
+            let deadline = Instant::now() + PATIENCE;
+            while !dir.join("ready").exists() {
+                assert!(Instant::now() < deadline, "the job never set its trap");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// An operator's act as its intent line names it.
+        fn asker() -> serde_json::Value {
+            serde_json::json!({ "by": "operator:orch", "reason": "the gate hangs" })
+        }
+
+        #[test]
+        fn an_operators_stop_kills_a_job_that_ignores_its_sigterm_once_after_the_grace() {
+            let dir = tempfile::tempdir().unwrap();
+            let job = prepared(dir.path(), IGNORES_TERM, None);
+            let running = Running::start(job, dir.path().join("out"));
+            let control = running
+                .spawned()
+                .control
+                .expect("the job's identity is proven");
+            ready(dir.path());
+            let asked = Instant::now();
+            let stop = control.terminate_for_operator(asker());
+            assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
+            assert_eq!(stop.evidence["sigkill_armed"], serde_json::json!(true));
+            let kill = running.kills.recv_timeout(PATIENCE).unwrap();
+            assert!(
+                asked.elapsed() >= GRACE,
+                "the SIGKILL came before its grace"
+            );
+            let proof = kill.sent.expect("the SIGKILL was sent");
+            let pid = control.pid();
+            // SAFETY: getpid takes no arguments.
+            let own = unsafe { libc::getpid() };
+            assert_eq!((proof.pid, proof.pgid, proof.ppid), (pid, pid, own));
+            assert_eq!(proof.recorded_start, control.start());
+            assert_eq!(proof.start_now, control.start());
+            assert_eq!(kill.asker, asker());
+            let end = running.ended.recv_timeout(PATIENCE).unwrap();
+            running.thread.join().unwrap();
+            match end {
+                JobEnd::Exited {
+                    code,
+                    stopped,
+                    killed,
+                    ..
+                } => {
+                    assert_eq!(code, 128 + libc::SIGKILL);
+                    assert_eq!(stopped, Some(StopBy::Operator));
+                    assert!(killed, "the end says the SIGKILL was sent");
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            assert_eq!(
+                control.ended_by(),
+                Some(libc::SIGKILL),
+                "it died by the SIGKILL"
+            );
+            assert!(control.killed());
+            assert!(running.kills.try_recv().is_err(), "one SIGKILL at most");
+            assert!(control.reaped() && !control.kill_armed());
+            let late = control.terminate_for_operator(asker());
+            assert!(late.sent.is_err());
+            assert_eq!(late.evidence["sigkill_armed"], serde_json::json!(false));
+        }
+
+        #[test]
+        fn an_operators_stop_of_a_job_that_obeys_its_sigterm_sends_no_sigkill() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut job = prepared(dir.path(), "sleep 12", None);
+            // Long past the SIGTERM's effect, so the reap comes first.
+            job.kill_grace = PATIENCE;
+            let running = Running::start(job, dir.path().join("out"));
+            let control = running
+                .spawned()
+                .control
+                .expect("the job's identity is proven");
+            let stop = control.terminate_for_operator(asker());
+            assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
+            let end = running.ended.recv_timeout(PATIENCE).unwrap();
+            running.thread.join().unwrap();
+            match end {
+                JobEnd::Exited {
+                    code,
+                    stopped,
+                    killed,
+                    ..
+                } => {
+                    assert_eq!(code, 128 + libc::SIGTERM);
+                    assert_eq!(stopped, Some(StopBy::Operator));
+                    assert!(!killed, "no SIGKILL was sent");
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            assert!(running.kills.try_recv().is_err(), "no SIGKILL was tried");
+        }
+
+        #[test]
+        fn an_operators_sigkill_is_not_due_before_its_grace_and_is_sent_once_it_is() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut job = prepared(dir.path(), IGNORES_TERM, None);
+            // Long enough that the job's own thread never reaches it: the test takes it.
+            job.kill_grace = PATIENCE;
+            let running = Running::start(job, dir.path().join("out"));
+            let control = running
+                .spawned()
+                .control
+                .expect("the job's identity is proven");
+            ready(dir.path());
+            let asked = Instant::now();
+            let stop = control.terminate_for_operator(asker());
+            assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
+            assert_eq!(stop.evidence["sigkill_armed_now"], serde_json::json!(true));
+            let due = control.kill_due().expect("the SIGKILL is armed");
+            assert!(
+                due >= asked + PATIENCE,
+                "the SIGKILL is due after its grace"
+            );
+            let early = due.checked_sub(Duration::from_millis(1)).unwrap();
+            assert!(
+                control.kill_if_due(early).is_none(),
+                "nothing is sent early"
+            );
+            assert!(control.kill_armed() && !control.killed() && !control.reaped());
+            match control.kill_if_due(due) {
+                Some(KillTry::Tried(Kill { sent: Ok(_), .. })) => {}
+                Some(KillTry::Tried(Kill { sent: Err(why), .. })) => panic!("refused: {why}"),
+                Some(KillTry::Exited) => panic!("the program had exited"),
+                None => panic!("the SIGKILL was not due at its time"),
+            }
+            assert!(control.killed() && !control.kill_armed());
+            assert!(control.kill_if_due(due).is_none(), "one SIGKILL at most");
+            let end = running.ended.recv_timeout(PATIENCE).unwrap();
+            running.thread.join().unwrap();
+            match end {
+                JobEnd::Exited { code, killed, .. } => {
+                    assert_eq!(code, 128 + libc::SIGKILL);
+                    assert!(killed, "the end says the SIGKILL was sent");
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            assert_eq!(
+                control.ended_by(),
+                Some(libc::SIGKILL),
+                "it died by the SIGKILL"
+            );
+            assert!(
+                running.kills.try_recv().is_err(),
+                "the job's thread tried none"
+            );
+        }
+
+        /// A pid no process has: above the highest pid macOS gives.
+        const NO_PID: i32 = 0x3fff_fff0;
+
+        /// What the stand-in's process table shows for [`NO_PID`], at the spawn and now: the
+        /// stand-in its parent, and its group its own.
+        const INFO: ProcInfo = ProcInfo {
+            ppid: 100,
+            pgid: NO_PID,
+            status: 0,
+            start: 1,
+        };
+
+        /// A stand-in kernel whose table proves [`NO_PID`] the control's unreaped program, so
+        /// only the control's own guards stand between an armed SIGKILL and its send. It never
+        /// signals and never reaps.
+        struct Proving {
+            decision: Decision,
+            /// One exit is pending in the kqueue.
+            exit_pending: bool,
+        }
+
+        impl Sys for Proving {
+            fn own_pid(&self) -> i32 {
+                100
+            }
+
+            fn decision(&self) -> &Decision {
+                &self.decision
+            }
+
+            fn watch_exit(&mut self, _pid: i32) -> Result<(), i32> {
+                Ok(())
+            }
+
+            fn next_event(&mut self, _timeout: Option<Duration>) -> Result<Option<Event>, i32> {
+                let pending = std::mem::take(&mut self.exit_pending);
+                Ok(pending.then_some(Event::Exit))
+            }
+
+            fn reap(&mut self, _pid: i32) -> Result<Wait, i32> {
+                panic!("the control never reaps through its stand-in");
+            }
+
+            fn proc_info(&mut self, _pid: i32) -> Result<ProcInfo, i32> {
+                Ok(INFO)
+            }
+
+            fn group_pids(&mut self, _pgid: i32, _capacity: usize) -> Result<Vec<i32>, i32> {
+                Ok(Vec::new())
+            }
+
+            fn children_kept(&mut self) -> Result<bool, i32> {
+                Ok(true)
+            }
+
+            fn terminate(&mut self, _pid: i32) -> Result<(), i32> {
+                panic!("the control never signals through terminate");
+            }
+        }
+
+        /// A control of [`NO_PID`] over the stand-in, whose program had its one SIGTERM from an
+        /// operator's act and whose armed SIGKILL is due now. `reaped` says its program was
+        /// reaped; `exit_pending` that its exit waits in the kqueue. Its sends go to the counting
+        /// stand-in, which sends nothing.
+        fn armed(reaped: bool, exit_pending: bool) -> JobControl {
+            let sys = Proving {
+                decision: Decision::default(),
+                exit_pending,
+            };
+            JobControl {
+                pid: NO_PID,
+                recorded: INFO,
+                grace: Duration::ZERO,
+                kq: Arc::new(Kqueue::new().unwrap()),
+                send_kill: command_runner::counted_kills::send,
+                state: Mutex::new(ControlState {
+                    sys: Box::new(sys),
+                    reaped,
+                    signalled: Some(StopBy::Operator),
+                    kill_at: Some((Instant::now(), asker())),
+                    kill_tried: false,
+                    killed: false,
+                    ended_by: None,
+                }),
+            }
+        }
+
+        #[test]
+        fn an_operators_sigkill_due_after_the_reap_is_refused_and_nothing_is_sent() {
+            // The table still proves the program, as it would for a pid reused at once: only the
+            // reap guard refuses.
+            let control = armed(true, false);
+            match control.kill_if_due(Instant::now()) {
+                Some(KillTry::Tried(Kill { sent: Err(why), .. })) => {
+                    assert!(why.contains("was reaped"), "{why}");
+                }
+                Some(KillTry::Tried(Kill {
+                    sent: Ok(proof), ..
+                })) => panic!("sent: {proof:?}"),
+                Some(KillTry::Exited) => panic!("the stand-in had no exit pending"),
+                None => panic!("the SIGKILL was not due at its time"),
+            }
+            assert!(
+                command_runner::counted_kills::sent().is_empty(),
+                "nothing was sent"
+            );
+            assert!(!control.killed() && !control.kill_armed());
+            assert!(
+                control.kill_if_due(Instant::now()).is_none(),
+                "one try at most"
+            );
+            assert!(command_runner::counted_kills::sent().is_empty());
+        }
+
+        #[test]
+        fn an_operators_sigkill_with_the_exit_pending_at_the_graces_end_sends_nothing() {
+            let control = armed(false, true);
+            assert!(
+                matches!(control.kill_if_due(Instant::now()), Some(KillTry::Exited)),
+                "the pending exit withholds the SIGKILL, and the thread reaps"
+            );
+            assert!(
+                command_runner::counted_kills::sent().is_empty(),
+                "nothing was sent"
+            );
+            assert!(!control.killed() && !control.kill_armed());
+        }
+
+        #[test]
+        fn an_operators_sigkill_to_an_unreaped_program_is_sent_once_to_its_group() {
+            let control = armed(false, false);
+            match control.kill_if_due(Instant::now()) {
+                Some(KillTry::Tried(Kill {
+                    sent: Ok(proof),
+                    asker: by,
+                })) => {
+                    assert_eq!((proof.pid, proof.pgid, proof.ppid), (NO_PID, NO_PID, 100));
+                    assert_eq!(by, asker());
+                }
+                Some(KillTry::Tried(Kill { sent: Err(why), .. })) => panic!("refused: {why}"),
+                Some(KillTry::Exited) => panic!("the stand-in had no exit pending"),
+                None => panic!("the SIGKILL was not due at its time"),
+            }
+            assert_eq!(
+                command_runner::counted_kills::sent(),
+                [NO_PID],
+                "one SIGKILL, to the program's group"
+            );
+            assert!(control.killed() && !control.kill_armed());
+            // A second look, and a second operator's act, send nothing more.
+            assert!(control.kill_if_due(Instant::now()).is_none());
+            let late = control.terminate_for_operator(asker());
+            assert!(late.sent.is_err(), "no second SIGTERM");
+            assert_eq!(late.evidence["sigkill_armed"], serde_json::json!(false));
+            assert!(control.kill_if_due(Instant::now()).is_none());
+            assert_eq!(
+                command_runner::counted_kills::sent(),
+                [NO_PID],
+                "still one SIGKILL"
+            );
+        }
+
+        #[test]
+        fn the_max_secs_stop_of_a_job_that_ignores_its_sigterm_arms_no_sigkill() {
+            let dir = tempfile::tempdir().unwrap();
+            let job = prepared(dir.path(), IGNORES_TERM, Some(1));
+            let running = Running::start(job, dir.path().join("out"));
+            let control = running
+                .spawned()
+                .control
+                .expect("the job's identity is proven");
+            let (by, stop) = running.stops.recv_timeout(PATIENCE).unwrap();
+            assert_eq!(by, StopBy::MaxSecs);
+            assert_eq!(stop.sent, Ok(()), "{:?}", stop.evidence);
+            // Only an operator's stop arms the SIGKILL, so none can come.
+            assert!(!control.kill_armed());
+            assert!(!control.reaped(), "the job outlived its SIGTERM");
+            fs::write(dir.path().join("go"), "").unwrap();
+            let end = running.ended.recv_timeout(PATIENCE).unwrap();
+            running.thread.join().unwrap();
+            match end {
+                JobEnd::Exited { code, stopped, .. } => {
+                    assert_eq!(code, 0, "it ended by itself");
+                    assert_eq!(stopped, Some(StopBy::MaxSecs));
+                }
+                other => panic!("the job's end: {other:?}"),
+            }
+            assert!(running.kills.try_recv().is_err(), "no SIGKILL was tried");
         }
     }
 }

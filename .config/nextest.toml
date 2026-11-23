@@ -112,6 +112,50 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
 test-group = 'timing'
 
+# Cursor cost at growing history: it seeds several long histories and reached the 90 s kill beside
+# the board-size budgets on a full gate run.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=head::cursor::tests::one_new_item_costs_the_same_however_many_were_sent_before)'
+test-group = 'timing'
+
+# COST AND MEASURE TESTS, by where they live, not one by one: each seeds a large board or a long
+# history and measures a read or a write. On a full gate run beside the sessions' own builds, one
+# after another of them reached the 90 s kill (seven in one day, a different one each round), so the
+# whole family runs one at a time. A new test in one of these modules or files joins by its place.
+[[profile.default.overrides]]
+filter = 'package(=hylla-mcp) & kind(lib) & (test(/read_cost_tests::/) | test(/measure/) | test(/queue_tests::/))'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-storage-sqlite) & kind(lib) & test(/write_cost_tests::/)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & (test(/cost_tests::/) | test(/phone_check_measure::/))'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-audit) & kind(lib) & test(/cost_measure::/)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-work) & (
+    binary(=history_cost) | binary(=index_write_cost) | binary(=notice_cost)
+    | binary(=queue_move_cost) | binary(=write_cost_growth)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & (
+    binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)
+)'''
+test-group = 'timing'
+
+# Land-forward retry: it counts rebuilds inside a declared wait, so its verdict is wall-clock time.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared)'
+test-group = 'timing'
+
 # Session daemon timing: the daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s.

@@ -94,6 +94,7 @@ mod settings;
 mod shipped_review;
 mod skills;
 mod skip_list;
+mod start_rows;
 mod terminal_sessions;
 mod trust;
 mod trust_request;
@@ -129,7 +130,7 @@ pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_att
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
-    hold_free_board_name,
+    claim_living_board_name, hold_free_board_name,
 };
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
@@ -253,6 +254,9 @@ pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
+pub use start_rows::{
+    ProfileFault, StartComponent, StartEntry, StartPart, StartProfile, StartRowsError, StartWord,
+};
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
 };
@@ -914,7 +918,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 71);
+        assert_eq!(v, 72);
 
         for table in [
             "settings",
@@ -953,6 +957,8 @@ mod tests {
             "declared_runs",
             "agent_records",
             "agent_short_ids_given",
+            "start_components",
+            "start_profiles",
         ] {
             let mut rows = db
                 .conn()

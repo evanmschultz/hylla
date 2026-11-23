@@ -1,0 +1,1746 @@
+//! Start components and start profiles: the stored parts of a start line.
+//!
+//! A component is a named, ordered list of words; a word is literal text and
+//! slots. A profile is a name, one text run before the command, and an ordered
+//! list of component names, each with its own optional mark. A profile may name
+//! one component more than once, and each time keeps its own place and mark.
+//!
+//! Every write runs its checks in the same `IMMEDIATE` transaction as the
+//! write itself, so no rival can slip a change between the check and the row:
+//! - a component's words are checked part by part ([`check_words`]);
+//! - a profile names only components that exist, and the whole profile passes
+//!   [`Template::validate`];
+//! - a component change is checked against every profile that names it,
+//!   because the program word and the place of the prompt depend on the order
+//!   of components;
+//! - a component a profile names is not deleted.
+//!
+//! The name is the key, and there is no rename: a new name is a new component.
+
+use std::collections::BTreeMap;
+
+use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use thiserror::Error;
+use time::OffsetDateTime;
+
+use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
+use crate::launcher_arguments::{
+    Argument, ArgumentError, Component, Failure, Location, Part, Template, check_words,
+};
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned_with_lock_retry};
+use crate::util::{self, Listing, list_drained};
+use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
+
+/// One part of a stored word: literal text, or the name of a slot.
+///
+/// Stored as exactly one of `{"text": ...}` or `{"slot": ...}`. Anything else
+/// is refused when read: a part that could be read two ways is no part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartPart {
+    /// Text that stands in the word as it is.
+    Text(String),
+    /// A slot the start fills in.
+    Slot(String),
+}
+
+/// One word of a component: its parts, joined with nothing between them.
+pub type StartWord = Vec<StartPart>;
+
+impl StartPart {
+    fn borrowed(&self) -> Part<'_> {
+        match self {
+            Self::Text(s) => Part::Text(s),
+            Self::Slot(s) => Part::Slot(s),
+        }
+    }
+}
+
+impl Serialize for StartPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (key, value) = match self {
+            Self::Text(s) => ("text", s),
+            Self::Slot(s) => ("slot", s),
+        };
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(key, value)?;
+        map.end()
+    }
+}
+
+/// Reads a part entry by entry, so a second entry is refused even when it
+/// repeats the first key, which a map would fold into one.
+struct PartVisitor;
+
+const ONE_PART: &str = "a part holds exactly one of \"text\" or \"slot\"";
+
+impl<'de> Visitor<'de> for PartVisitor {
+    type Value = StartPart;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(ONE_PART)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<StartPart, A::Error> {
+        let Some(key) = map.next_key::<String>()? else {
+            return Err(A::Error::custom(ONE_PART));
+        };
+        let value: serde_json::Value = map.next_value()?;
+        if map.next_key::<IgnoredAny>()?.is_some() {
+            return Err(A::Error::custom(ONE_PART));
+        }
+        let serde_json::Value::String(value) = value else {
+            return Err(A::Error::custom(format!("part {key:?} is not a string")));
+        };
+        match key.as_str() {
+            "text" => Ok(StartPart::Text(value)),
+            "slot" => Ok(StartPart::Slot(value)),
+            _ => Err(A::Error::custom(format!(
+                "a part is \"text\" or \"slot\", not {key:?}"
+            ))),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StartPart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(PartVisitor)
+    }
+}
+
+/// One `start_components` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartComponent {
+    /// The row's uuid, stable across updates.
+    pub uuid: String,
+    /// The declared name, the row's key.
+    pub name: ProfileName,
+    /// The words, in order, exactly as saved.
+    pub words: Vec<StartWord>,
+    /// First write (UTC).
+    pub created_at: OffsetDateTime,
+    /// Last write (UTC).
+    pub updated_at: OffsetDateTime,
+}
+
+/// One place in a profile: the component that stands there and whether the
+/// start may leave it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartEntry {
+    /// The component's name.
+    pub component: ProfileName,
+    /// Whether the start leaves this place out when a slot in it has no value.
+    pub optional: bool,
+}
+
+/// One `start_profiles` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartProfile {
+    /// The row's uuid, stable across updates.
+    pub uuid: String,
+    /// The declared name, the row's key.
+    pub name: ProfileName,
+    /// The text that runs before the command.
+    pub before: String,
+    /// The components, in launch order; one may stand more than once.
+    pub components: Vec<StartEntry>,
+    /// First write (UTC).
+    pub created_at: OffsetDateTime,
+    /// Last write (UTC).
+    pub updated_at: OffsetDateTime,
+}
+
+/// Why a whole profile cannot make a start line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileFault {
+    /// The text before the command holds a slot marker, a NUL byte or a
+    /// carriage return.
+    BeforeText,
+    /// The first place does not start with a plain program word: it is
+    /// missing, optional, holds a slot, is empty or starts with a dash.
+    /// `component` is the first place's component, if there is one.
+    Program {
+        /// The component in the first place.
+        component: Option<ProfileName>,
+    },
+    /// A word holds the first prompt with no literal `--` before it and is no
+    /// `--flag=` word.
+    PromptPosition {
+        /// The component that holds the word.
+        component: ProfileName,
+        /// The word's index in that component.
+        word: usize,
+    },
+    /// A component uses a slot that is not a known slot.
+    UnknownSlot {
+        /// The component that uses it.
+        component: ProfileName,
+        /// The slot's name.
+        slot: String,
+    },
+    /// A component's text holds a NUL byte.
+    Nul {
+        /// The component that holds it.
+        component: ProfileName,
+    },
+    /// The start line would pass its size limit.
+    TooLong,
+}
+
+impl std::fmt::Display for ProfileFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeText => f.write_str(
+                "the text before the command holds a slot, a NUL byte or a carriage return",
+            ),
+            Self::Program { component: None } => {
+                f.write_str("it names no component, so it has no program word")
+            }
+            Self::Program { component: Some(c) } => write!(
+                f,
+                "its first component {:?} must be required and start with a plain program \
+                 word: no slot, not empty, no leading dash",
+                c.as_str()
+            ),
+            Self::PromptPosition { component, word } => write!(
+                f,
+                "word {word} of component {:?} holds the first prompt with no \"--\" before \
+                 it and is no --flag= word",
+                component.as_str()
+            ),
+            Self::UnknownSlot { component, slot } => write!(
+                f,
+                "component {:?} uses slot {slot:?}, which is not a known slot",
+                component.as_str()
+            ),
+            Self::Nul { component } => {
+                write!(f, "component {:?} holds a NUL byte", component.as_str())
+            }
+            Self::TooLong => f.write_str("its start line would be too long"),
+        }
+    }
+}
+
+/// Why a start component or start profile call failed.
+#[derive(Debug, Error)]
+pub enum StartRowsError {
+    /// No component of this name.
+    #[error("no start component named {:?}", .name.as_str())]
+    ComponentNotFound {
+        /// The name looked up.
+        name: ProfileName,
+    },
+    /// A create used a component name already taken.
+    #[error("a start component named {:?} already exists", .name.as_str())]
+    ComponentExists {
+        /// The name the create used.
+        name: ProfileName,
+    },
+    /// No profile of this name.
+    #[error("no start profile named {:?}", .name.as_str())]
+    ProfileNotFound {
+        /// The name looked up.
+        name: ProfileName,
+    },
+    /// A create used a profile name already taken.
+    #[error("a start profile named {:?} already exists", .name.as_str())]
+    ProfileExists {
+        /// The name the create used.
+        name: ProfileName,
+    },
+    /// A component's words use a slot that is not a known slot.
+    #[error(
+        "start component {:?} uses slot {slot:?}, which is not a known slot",
+        .component.as_str()
+    )]
+    UnknownSlot {
+        /// The component being written.
+        component: ProfileName,
+        /// The slot's name, as written.
+        slot: String,
+    },
+    /// A component's text holds a NUL byte.
+    #[error("start component {:?} holds a NUL byte", .component.as_str())]
+    Nul {
+        /// The component being written.
+        component: ProfileName,
+    },
+    /// A profile names components that do not exist.
+    #[error(
+        "start profile {:?} names components that do not exist: {}",
+        .profile.as_str(),
+        quoted(.missing)
+    )]
+    UnknownComponents {
+        /// The profile being written.
+        profile: ProfileName,
+        /// Every missing component, once each, in list order.
+        missing: Vec<ProfileName>,
+    },
+    /// The profile cannot make a start line.
+    #[error("start profile {:?} cannot start: {fault}", .profile.as_str())]
+    Profile {
+        /// The profile being written.
+        profile: ProfileName,
+        /// What is wrong with it.
+        fault: ProfileFault,
+    },
+    /// A component a profile names cannot be deleted.
+    #[error(
+        "start component {:?} is named by start profiles {}; take it out of them first",
+        .component.as_str(),
+        quoted(.profiles)
+    )]
+    NamedByProfiles {
+        /// The component the delete targeted.
+        component: ProfileName,
+        /// Every profile naming it, ascending.
+        profiles: Vec<ProfileName>,
+    },
+    /// A component change would leave a profile that names it unable to start.
+    #[error(
+        "the change to start component {:?} would break start profile {:?}: {fault}",
+        .component.as_str(),
+        .profile.as_str()
+    )]
+    BreaksProfile {
+        /// The component being written.
+        component: ProfileName,
+        /// The first profile, by name, the change would break.
+        profile: ProfileName,
+        /// What would be wrong with that profile.
+        fault: ProfileFault,
+    },
+    /// Storage, reconstruction or contention failure.
+    #[error(transparent)]
+    Storage(#[from] SettingsError),
+}
+
+fn quoted(names: &[ProfileName]) -> String {
+    names
+        .iter()
+        .map(|n| format!("{:?}", n.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The stored shape of one profile place.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredEntry {
+    component: String,
+    optional: bool,
+}
+
+/// The words of each component a profile names, by name.
+type Loaded = BTreeMap<ProfileName, Vec<StartWord>>;
+
+/// One profile place with its component's words, ready to check.
+struct Resolved<'a> {
+    component: &'a ProfileName,
+    optional: bool,
+    words: &'a [StartWord],
+}
+
+const COMPONENT_COLUMNS: &str = "uuid, name, words, created_at, updated_at";
+const PROFILE_COLUMNS: &str = "uuid, name, before_text, components, created_at, updated_at";
+
+fn words_json(words: &[StartWord]) -> Result<String, SettingsError> {
+    Ok(serde_json::to_string(words)?)
+}
+
+fn entries_json(entries: &[StartEntry]) -> Result<String, SettingsError> {
+    let stored: Vec<StoredEntry> = entries
+        .iter()
+        .map(|e| StoredEntry {
+            component: e.component.as_str().to_owned(),
+            optional: e.optional,
+        })
+        .collect();
+    Ok(serde_json::to_string(&stored)?)
+}
+
+fn corrupt(table: &str, row: &str, what: &str) -> SettingsError {
+    SettingsError::CorruptRow(format!("{table} row {row:?}: {what}"))
+}
+
+fn decode_words(row: &str, raw: &str) -> Result<Vec<StartWord>, SettingsError> {
+    serde_json::from_str(raw)
+        .map_err(|e| corrupt("start_components", row, &format!("words do not read: {e}")))
+}
+
+fn decode_entries(row: &str, raw: &str) -> Result<Vec<StartEntry>, SettingsError> {
+    let stored: Vec<StoredEntry> = serde_json::from_str(raw).map_err(|e| {
+        corrupt(
+            "start_profiles",
+            row,
+            &format!("components do not read: {e}"),
+        )
+    })?;
+    stored
+        .into_iter()
+        .map(|e| {
+            Ok(StartEntry {
+                component: stored_name(&e.component)
+                    .ok_or_else(|| corrupt("start_profiles", row, "unusable component name"))?,
+                optional: e.optional,
+            })
+        })
+        .collect()
+}
+
+/// A stored name reads only when it is already in the form the store writes,
+/// because the SQL lookups compare the stored bytes.
+fn stored_name(raw: &str) -> Option<ProfileName> {
+    ProfileName::parse(raw)
+        .ok()
+        .filter(|name| name.as_str() == raw)
+}
+
+fn parse_name(table: &str, raw: &str) -> Result<ProfileName, SettingsError> {
+    stored_name(raw).ok_or_else(|| corrupt(table, raw, "unusable name"))
+}
+
+fn row_to_component(row: &Row) -> Result<StartComponent, SettingsError> {
+    let uuid: String = row.get(0).seal()?;
+    let name: String = row.get(1).seal()?;
+    let words: String = row.get(2).seal()?;
+    let created_at: String = row.get(3).seal()?;
+    let updated_at: String = row.get(4).seal()?;
+    Ok(StartComponent {
+        uuid,
+        words: decode_words(&name, &words)?,
+        name: parse_name("start_components", &name)?,
+        created_at: util::parse_rfc3339(&created_at)?,
+        updated_at: util::parse_rfc3339(&updated_at)?,
+    })
+}
+
+fn row_to_profile(row: &Row) -> Result<StartProfile, SettingsError> {
+    let uuid: String = row.get(0).seal()?;
+    let name: String = row.get(1).seal()?;
+    let before: String = row.get(2).seal()?;
+    let components: String = row.get(3).seal()?;
+    let created_at: String = row.get(4).seal()?;
+    let updated_at: String = row.get(5).seal()?;
+    Ok(StartProfile {
+        uuid,
+        components: decode_entries(&name, &components)?,
+        name: parse_name("start_profiles", &name)?,
+        before,
+        created_at: util::parse_rfc3339(&created_at)?,
+        updated_at: util::parse_rfc3339(&updated_at)?,
+    })
+}
+
+/// The component row as stored, read in the caller's transaction, so a write
+/// answers with the row it wrote whatever a later writer does.
+fn component_row(tx: &Transaction, name: &ProfileName) -> Result<StartComponent, StartRowsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {COMPONENT_COLUMNS} FROM start_components WHERE name = ?1"),
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => Ok(row_to_component(&row)?),
+        None => Err(StartRowsError::ComponentNotFound { name: name.clone() }),
+    }
+}
+
+/// The profile row as stored, read in the caller's transaction.
+fn profile_row(tx: &Transaction, name: &ProfileName) -> Result<StartProfile, StartRowsError> {
+    let mut rows = tx
+        .query(
+            &format!("SELECT {PROFILE_COLUMNS} FROM start_profiles WHERE name = ?1"),
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => Ok(row_to_profile(&row)?),
+        None => Err(StartRowsError::ProfileNotFound { name: name.clone() }),
+    }
+}
+
+/// A component's stored words, read in the caller's transaction.
+fn stored_words(
+    tx: &Transaction,
+    name: &ProfileName,
+) -> Result<Option<Vec<StartWord>>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT words FROM start_components WHERE name = ?1",
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    match rows.next() {
+        Some(row) => {
+            let raw: String = row.get(0).seal()?;
+            Ok(Some(decode_words(name.as_str(), &raw)?))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Whether a component row exists, whatever its words hold, so a row that no
+/// longer reads can still be replaced or deleted.
+fn component_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM start_components WHERE name = ?1",
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    Ok(rows.next().is_some())
+}
+
+fn profile_present(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM start_profiles WHERE name = ?1",
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    Ok(rows.next().is_some())
+}
+
+/// Every profile naming `component`, once each, ascending by name, with its
+/// before text and places. A profile whose list holds a place that is no
+/// object is returned too, so its decode reports the row as corrupt instead of
+/// the JSON functions failing on it.
+fn profiles_naming(
+    tx: &Transaction,
+    component: &ProfileName,
+) -> Result<Vec<(ProfileName, String, Vec<StartEntry>)>, SettingsError> {
+    let rows = tx
+        .query(
+            "SELECT p.name, p.before_text, p.components FROM start_profiles p
+             WHERE EXISTS (SELECT 1 FROM json_each(p.components) c
+                           WHERE CASE WHEN c.type = 'object'
+                                      THEN json_extract(c.value, '$.component') = ?1
+                                      ELSE 1 END)
+             ORDER BY p.name",
+            [Value::Text(component.as_str().to_owned())],
+        )
+        .seal()?;
+    let mut out = Vec::new();
+    for row in rows {
+        let name: String = row.get(0).seal()?;
+        let before: String = row.get(1).seal()?;
+        let components: String = row.get(2).seal()?;
+        let entries = decode_entries(&name, &components)?;
+        out.push((parse_name("start_profiles", &name)?, before, entries));
+    }
+    Ok(out)
+}
+
+/// The stored words of every component `entries` names, with `changed` read
+/// in place of its stored row. `Err` holds every missing name, once each, in
+/// list order.
+fn load_words(
+    tx: &Transaction,
+    entries: &[StartEntry],
+    changed: Option<(&ProfileName, &[StartWord])>,
+) -> Result<Result<Loaded, Vec<ProfileName>>, SettingsError> {
+    let mut found = BTreeMap::new();
+    let mut missing = Vec::new();
+    for entry in entries {
+        let name = &entry.component;
+        if found.contains_key(name) || missing.contains(name) {
+            continue;
+        }
+        let words = match changed {
+            Some((changed, words)) if changed == name => Some(words.to_vec()),
+            _ => stored_words(tx, name)?,
+        };
+        match words {
+            Some(words) => {
+                found.insert(name.clone(), words);
+            }
+            None => missing.push(name.clone()),
+        }
+    }
+    Ok(if missing.is_empty() {
+        Ok(found)
+    } else {
+        Err(missing)
+    })
+}
+
+/// Checks a whole profile as the start line would see it. `Ok(None)` means
+/// it can start.
+fn profile_fault(
+    before: &str,
+    entries: &[StartEntry],
+    words: &Loaded,
+) -> Result<Option<ProfileFault>, SettingsError> {
+    let resolved = entries
+        .iter()
+        .map(|e| {
+            let words = words.get(&e.component).ok_or_else(|| {
+                SettingsError::CorruptRow(format!(
+                    "start component {:?} was not loaded for its profile",
+                    e.component.as_str()
+                ))
+            })?;
+            Ok(Resolved {
+                component: &e.component,
+                optional: e.optional,
+                words,
+            })
+        })
+        .collect::<Result<Vec<_>, SettingsError>>()?;
+    // Borrowed once per distinct component: a component standing in many
+    // places costs one set of parts, and each place keeps its own mark.
+    let parts: BTreeMap<&ProfileName, Vec<Vec<Part<'_>>>> = words
+        .iter()
+        .map(|(name, words)| {
+            let parts = words
+                .iter()
+                .map(|w| w.iter().map(StartPart::borrowed).collect())
+                .collect();
+            (name, parts)
+        })
+        .collect();
+    let arguments: BTreeMap<&ProfileName, Vec<Argument<'_>>> = parts
+        .iter()
+        .map(|(name, c)| (*name, c.iter().map(Vec::as_slice).collect()))
+        .collect();
+    let components: Vec<Component<'_>> = resolved
+        .iter()
+        .filter_map(|r| {
+            arguments.get(r.component).map(|words| Component {
+                optional: r.optional,
+                words,
+            })
+        })
+        .collect();
+    let template = Template {
+        before,
+        components: &components,
+    };
+    match template.validate() {
+        Ok(()) => Ok(None),
+        Err(e) => fault_of(e, &resolved).map(Some),
+    }
+}
+
+fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault, SettingsError> {
+    let component = |c: usize| resolved.get(c).map(|r| r.component.clone());
+    let fault = match (e.failure, e.location) {
+        (Failure::SetupText | Failure::Nul, Location::Before) => Some(ProfileFault::BeforeText),
+        (Failure::Program, _) => Some(ProfileFault::Program {
+            component: component(0),
+        }),
+        (Failure::PromptPosition, Location::Argument(c, word)) => {
+            component(c).map(|component| ProfileFault::PromptPosition { component, word })
+        }
+        (Failure::UnknownSlot, Location::Part(c, w, p)) => {
+            let slot = resolved
+                .get(c)
+                .and_then(|r| r.words.get(w))
+                .and_then(|word| word.get(p));
+            match (component(c), slot) {
+                (Some(component), Some(StartPart::Slot(slot))) => Some(ProfileFault::UnknownSlot {
+                    component,
+                    slot: slot.clone(),
+                }),
+                _ => None,
+            }
+        }
+        (Failure::Nul, Location::Part(c, _, _)) => {
+            component(c).map(|component| ProfileFault::Nul { component })
+        }
+        (Failure::TotalSize, _) => Some(ProfileFault::TooLong),
+        _ => None,
+    };
+    fault.ok_or_else(|| {
+        SettingsError::CorruptRow(format!("the start line check answered {e} out of place"))
+    })
+}
+
+/// Checks a component's words on their own, naming the slot from the words.
+fn check_component(name: &ProfileName, words: &[StartWord]) -> Result<(), StartRowsError> {
+    let parts: Vec<Vec<Part<'_>>> = words
+        .iter()
+        .map(|w| w.iter().map(StartPart::borrowed).collect())
+        .collect();
+    let arguments: Vec<Argument<'_>> = parts.iter().map(Vec::as_slice).collect();
+    let Err(e) = check_words(&arguments) else {
+        return Ok(());
+    };
+    let slot = match e.location {
+        Location::Part(_, w, p) => words.get(w).and_then(|word| word.get(p)),
+        _ => None,
+    };
+    match (e.failure, slot) {
+        (Failure::UnknownSlot, Some(StartPart::Slot(slot))) => Err(StartRowsError::UnknownSlot {
+            component: name.clone(),
+            slot: slot.clone(),
+        }),
+        (Failure::Nul, Some(StartPart::Text(_))) => Err(StartRowsError::Nul {
+            component: name.clone(),
+        }),
+        _ => Err(SettingsError::CorruptRow(format!(
+            "the word check answered {e} out of place for start component {:?}",
+            name.as_str()
+        ))
+        .into()),
+    }
+}
+
+/// A stored profile that names a component no row holds: the delete guard
+/// keeps this from happening through the store.
+fn stored_names_missing(profile: &ProfileName, missing: &[ProfileName]) -> SettingsError {
+    SettingsError::CorruptRow(format!(
+        "start_profiles row {:?} names missing components {}",
+        profile.as_str(),
+        quoted(missing)
+    ))
+}
+
+/// Refuses a profile that names a missing component or cannot start.
+fn check_profile(
+    tx: &Transaction,
+    profile: &ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<(), StartRowsError> {
+    let words =
+        load_words(tx, entries, None)?.map_err(|missing| StartRowsError::UnknownComponents {
+            profile: profile.clone(),
+            missing,
+        })?;
+    match profile_fault(before, entries, &words)? {
+        None => Ok(()),
+        Some(fault) => Err(StartRowsError::Profile {
+            profile: profile.clone(),
+            fault,
+        }),
+    }
+}
+
+impl SettingsDb {
+    /// Stores a new start component.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ComponentExists`], [`StartRowsError::UnknownSlot`],
+    /// [`StartRowsError::Nul`], or storage failures.
+    pub async fn start_component_create(
+        &self,
+        name: &ProfileName,
+        words: &[StartWord],
+    ) -> Result<StartComponent, StartRowsError> {
+        let now = util::now_rfc3339()?;
+        let (created, words) = (name.clone(), words.to_vec());
+        self.conn()
+            .with_conn(move |conn| {
+                let name = &created;
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if component_present(&tx, name)? {
+                    return Err(StartRowsError::ComponentExists { name: name.clone() });
+                }
+                check_component(name, &words)?;
+                tx.execute(
+                    "INSERT INTO start_components (name, words, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?3)",
+                    [
+                        Value::Text(name.as_str().to_owned()),
+                        Value::Text(words_json(&words)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                let row = component_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
+            })
+            .await
+    }
+
+    /// Fetches one start component.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ComponentNotFound`], or reconstruction/driver failures.
+    pub async fn start_component_get(
+        &self,
+        name: &ProfileName,
+    ) -> Result<StartComponent, StartRowsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                &format!("SELECT {COMPONENT_COLUMNS} FROM start_components WHERE name = ?1"),
+                [Value::Text(name.as_str().to_owned())],
+            )
+            .await
+            .seal()?;
+        match rows.next() {
+            Some(row) => Ok(row_to_component(&row)?),
+            None => Err(StartRowsError::ComponentNotFound { name: name.clone() }),
+        }
+    }
+
+    /// Lists every start component, ascending by name. An explicit `limit` is
+    /// truncation and is REPORTED.
+    ///
+    /// # Errors
+    /// Contention past the budget, reconstruction, or driver failures.
+    pub async fn start_component_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<StartComponent>, SettingsError> {
+        list_drained(
+            self.conn(),
+            &format!("SELECT {COMPONENT_COLUMNS} FROM start_components ORDER BY name"),
+            limit,
+            row_to_component,
+        )
+        .await
+    }
+
+    /// Replaces a start component's words, keeping its uuid and `created_at`.
+    /// Every profile that names it is checked with the new words first.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ComponentNotFound`], [`StartRowsError::UnknownSlot`],
+    /// [`StartRowsError::Nul`], [`StartRowsError::BreaksProfile`] naming the
+    /// first broken profile by name, or storage failures.
+    pub async fn start_component_update(
+        &self,
+        name: &ProfileName,
+        words: &[StartWord],
+    ) -> Result<StartComponent, StartRowsError> {
+        let now = util::now_rfc3339()?;
+        let (updated, words) = (name.clone(), words.to_vec());
+        self.conn()
+            .with_conn(move |conn| {
+                let name = &updated;
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !component_present(&tx, name)? {
+                    return Err(StartRowsError::ComponentNotFound { name: name.clone() });
+                }
+                check_component(name, &words)?;
+                for (profile, before, entries) in profiles_naming(&tx, name)? {
+                    let changed = Some((name, words.as_slice()));
+                    let loaded = load_words(&tx, &entries, changed)?
+                        .map_err(|missing| stored_names_missing(&profile, &missing))?;
+                    if let Some(fault) = profile_fault(&before, &entries, &loaded)? {
+                        return Err(StartRowsError::BreaksProfile {
+                            component: name.clone(),
+                            profile,
+                            fault,
+                        });
+                    }
+                }
+                tx.execute(
+                    "UPDATE start_components SET words = ?2, updated_at = ?3 WHERE name = ?1",
+                    [
+                        Value::Text(name.as_str().to_owned()),
+                        Value::Text(words_json(&words)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                let row = component_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
+            })
+            .await
+    }
+
+    /// Deletes a start component, or refuses when a profile names it.
+    /// `Ok(false)` means none was stored.
+    ///
+    /// # Errors
+    /// [`StartRowsError::NamedByProfiles`], or storage failures.
+    pub async fn start_component_delete(&self, name: &ProfileName) -> Result<bool, StartRowsError> {
+        let name = name.clone();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !component_present(&tx, &name)? {
+                    return Ok(false);
+                }
+                let profiles: Vec<ProfileName> = profiles_naming(&tx, &name)?
+                    .into_iter()
+                    .map(|(profile, _, _)| profile)
+                    .collect();
+                if !profiles.is_empty() {
+                    return Err(StartRowsError::NamedByProfiles {
+                        component: name,
+                        profiles,
+                    });
+                }
+                tx.execute(
+                    "DELETE FROM start_components WHERE name = ?1",
+                    [Value::Text(name.as_str().to_owned())],
+                )
+                .seal()?;
+                commit_with_lock_retry(tx)?;
+                Ok(true)
+            })
+            .await
+    }
+
+    /// Stores a new start profile.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ProfileExists`], [`StartRowsError::UnknownComponents`],
+    /// [`StartRowsError::Profile`], or storage failures.
+    pub async fn start_profile_create(
+        &self,
+        name: &ProfileName,
+        before: &str,
+        components: &[StartEntry],
+    ) -> Result<StartProfile, StartRowsError> {
+        let now = util::now_rfc3339()?;
+        let (created, before, components) = (name.clone(), before.to_owned(), components.to_vec());
+        self.conn()
+            .with_conn(move |conn| {
+                let name = &created;
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if profile_present(&tx, name)? {
+                    return Err(StartRowsError::ProfileExists { name: name.clone() });
+                }
+                check_profile(&tx, name, &before, &components)?;
+                tx.execute(
+                    "INSERT INTO start_profiles
+                         (name, before_text, components, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)",
+                    [
+                        Value::Text(name.as_str().to_owned()),
+                        Value::Text(before),
+                        Value::Text(entries_json(&components)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                let row = profile_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
+            })
+            .await
+    }
+
+    /// Fetches one start profile.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ProfileNotFound`], or reconstruction/driver failures.
+    pub async fn start_profile_get(
+        &self,
+        name: &ProfileName,
+    ) -> Result<StartProfile, StartRowsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                &format!("SELECT {PROFILE_COLUMNS} FROM start_profiles WHERE name = ?1"),
+                [Value::Text(name.as_str().to_owned())],
+            )
+            .await
+            .seal()?;
+        match rows.next() {
+            Some(row) => Ok(row_to_profile(&row)?),
+            None => Err(StartRowsError::ProfileNotFound { name: name.clone() }),
+        }
+    }
+
+    /// Lists every start profile, ascending by name. An explicit `limit` is
+    /// truncation and is REPORTED.
+    ///
+    /// # Errors
+    /// Contention past the budget, reconstruction, or driver failures.
+    pub async fn start_profile_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<StartProfile>, SettingsError> {
+        list_drained(
+            self.conn(),
+            &format!("SELECT {PROFILE_COLUMNS} FROM start_profiles ORDER BY name"),
+            limit,
+            row_to_profile,
+        )
+        .await
+    }
+
+    /// Replaces a start profile's before text and places, keeping its uuid and
+    /// `created_at`.
+    ///
+    /// # Errors
+    /// [`StartRowsError::ProfileNotFound`], [`StartRowsError::UnknownComponents`],
+    /// [`StartRowsError::Profile`], or storage failures.
+    pub async fn start_profile_update(
+        &self,
+        name: &ProfileName,
+        before: &str,
+        components: &[StartEntry],
+    ) -> Result<StartProfile, StartRowsError> {
+        let now = util::now_rfc3339()?;
+        let (updated, before, components) = (name.clone(), before.to_owned(), components.to_vec());
+        self.conn()
+            .with_conn(move |conn| {
+                let name = &updated;
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                if !profile_present(&tx, name)? {
+                    return Err(StartRowsError::ProfileNotFound { name: name.clone() });
+                }
+                check_profile(&tx, name, &before, &components)?;
+                tx.execute(
+                    "UPDATE start_profiles
+                        SET before_text = ?2, components = ?3, updated_at = ?4
+                      WHERE name = ?1",
+                    [
+                        Value::Text(name.as_str().to_owned()),
+                        Value::Text(before),
+                        Value::Text(entries_json(&components)?),
+                        Value::Text(now),
+                    ],
+                )
+                .seal()?;
+                let row = profile_row(&tx, name)?;
+                commit_with_lock_retry(tx)?;
+                Ok(row)
+            })
+            .await
+    }
+
+    /// Deletes a start profile; `Ok(false)` when none was stored. The
+    /// components it named are untouched.
+    ///
+    /// # Errors
+    /// Contention past the budget or driver failures.
+    pub async fn start_profile_delete(&self, name: &ProfileName) -> Result<bool, SettingsError> {
+        let params = vec![Value::Text(name.as_str().to_owned())];
+        let affected = count_returned_with_lock_retry(
+            || {
+                self.conn().query(
+                    "DELETE FROM start_profiles WHERE name = ?1 RETURNING name",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(raw: &str) -> ProfileName {
+        ProfileName::parse(raw).expect("name")
+    }
+
+    fn text(s: &str) -> StartPart {
+        StartPart::Text(s.to_owned())
+    }
+
+    fn slot(s: &str) -> StartPart {
+        StartPart::Slot(s.to_owned())
+    }
+
+    fn place(component: &str, optional: bool) -> StartEntry {
+        StartEntry {
+            component: name(component),
+            optional,
+        }
+    }
+
+    /// A settings file in a temporary folder that removes itself on drop.
+    async fn store() -> (tempfile::TempDir, camino::Utf8PathBuf, SettingsDb) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        (dir, path, db)
+    }
+
+    async fn reopen(db: SettingsDb, path: &camino::Utf8Path) -> SettingsDb {
+        drop(db);
+        SettingsDb::open(path).await.expect("reopen")
+    }
+
+    async fn component(db: &SettingsDb, raw: &str, words: &[StartWord]) -> StartComponent {
+        db.start_component_create(&name(raw), words)
+            .await
+            .expect("component")
+    }
+
+    async fn no_profiles(db: &SettingsDb) {
+        let listing = db.start_profile_list(None).await.expect("list");
+        assert!(listing.items.is_empty(), "a refusal wrote {listing:?}");
+    }
+
+    async fn raw(db: &SettingsDb, sql: &str) {
+        db.conn().execute(sql, ()).await.expect("raw write");
+    }
+
+    /// Create, get, list, update and delete for both; the words, their part
+    /// order and empty parts, the before text, the place order and each
+    /// optional mark come back as saved, also after a reopen.
+    #[tokio::test]
+    async fn component_and_profile_round_trip_with_the_optional_mark() {
+        let (_dir, path, db) = store().await;
+        let tool = component(&db, "tool", &[vec![text("claude")]]).await;
+        let model_words = vec![vec![text("--model")], vec![text(""), slot("model")], vec![]];
+        let model = component(&db, "model", &model_words).await;
+        assert_eq!(model.words, model_words);
+        assert_eq!(
+            db.start_component_get(&name("model")).await.expect("get"),
+            model
+        );
+        let listing = db.start_component_list(None).await.expect("list");
+        assert!(!listing.truncated);
+        assert_eq!(listing.items, vec![model.clone(), tool]);
+
+        let places = vec![place("tool", false), place("model", true)];
+        let profile = db
+            .start_profile_create(&name("p"), "export A=1", &places)
+            .await
+            .expect("profile");
+        assert_eq!(profile.before, "export A=1");
+        assert_eq!(profile.components, places);
+        assert_eq!(
+            db.start_profile_get(&name("p")).await.expect("get"),
+            profile
+        );
+        assert_eq!(
+            db.start_profile_list(None).await.expect("list").items,
+            vec![profile.clone()]
+        );
+
+        let reordered = vec![place("tool", false), place("model", false)];
+        let updated = db
+            .start_profile_update(&name("p"), ":", &reordered)
+            .await
+            .expect("profile update");
+        assert_eq!(updated.components, reordered);
+        assert_eq!(updated.before, ":");
+        assert_eq!(updated.uuid, profile.uuid, "an update re-minted the uuid");
+        assert_eq!(updated.created_at, profile.created_at);
+
+        let new_words = vec![vec![text("--model")], vec![slot("model")]];
+        let changed = db
+            .start_component_update(&name("model"), &new_words)
+            .await
+            .expect("component update");
+        assert_eq!(changed.words, new_words);
+        assert_eq!(changed.uuid, model.uuid, "an update re-minted the uuid");
+
+        let db = reopen(db, &path).await;
+        assert_eq!(
+            db.start_profile_get(&name("p")).await.expect("reread"),
+            updated
+        );
+        assert_eq!(
+            db.start_component_get(&name("model"))
+                .await
+                .expect("reread"),
+            changed
+        );
+
+        assert!(matches!(
+            db.start_component_create(&name("tool"), &[]).await,
+            Err(StartRowsError::ComponentExists { name: n }) if n == name("tool")
+        ));
+        assert!(matches!(
+            db.start_component_update(&name("ghost"), &[]).await,
+            Err(StartRowsError::ComponentNotFound { name: n }) if n == name("ghost")
+        ));
+        assert!(matches!(
+            db.start_profile_create(&name("p"), "", &reordered).await,
+            Err(StartRowsError::ProfileExists { name: n }) if n == name("p")
+        ));
+        assert!(matches!(
+            db.start_profile_update(&name("ghost"), "", &reordered).await,
+            Err(StartRowsError::ProfileNotFound { name: n }) if n == name("ghost")
+        ));
+
+        assert!(db.start_profile_delete(&name("p")).await.expect("delete"));
+        assert!(!db.start_profile_delete(&name("p")).await.expect("again"));
+        assert!(matches!(
+            db.start_profile_get(&name("p")).await,
+            Err(StartRowsError::ProfileNotFound { .. })
+        ));
+        assert!(
+            db.start_component_delete(&name("model"))
+                .await
+                .expect("delete")
+        );
+    }
+
+    /// A profile is an ordered list: one component may stand twice, each time
+    /// with its own place and mark, and a reopen reads every place back.
+    #[tokio::test]
+    async fn a_profile_may_name_one_component_twice_with_its_own_marks() {
+        let (_dir, path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "verbose", &[vec![text("-v")]]).await;
+        let places = vec![
+            place("tool", false),
+            place("verbose", false),
+            place("verbose", true),
+        ];
+        db.start_profile_create(&name("p"), "", &places)
+            .await
+            .expect("a component named twice is a valid profile");
+        db.start_component_update(&name("verbose"), &[vec![text("-vv")]])
+            .await
+            .expect("a change checks the profile once and passes");
+
+        let db = reopen(db, &path).await;
+        assert_eq!(
+            db.start_profile_get(&name("p"))
+                .await
+                .expect("reread")
+                .components,
+            places
+        );
+        assert!(matches!(
+            db.start_component_delete(&name("verbose")).await,
+            Err(StartRowsError::NamedByProfiles { profiles, .. }) if profiles == [name("p")]
+        ));
+    }
+
+    /// A component no profile names is still checked part by part: an
+    /// unknown slot is refused by its name, a NUL byte is refused, and
+    /// nothing is written. An update is checked the same way.
+    #[tokio::test]
+    async fn component_with_unknown_slot_is_refused_naming_the_slot_and_writes_nothing() {
+        let (_dir, _path, db) = store().await;
+        let refused = db
+            .start_component_create(&name("x"), &[vec![text("--x="), slot("nope")]])
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::UnknownSlot { component, slot })
+                    if *component == name("x") && slot == "nope"
+            ),
+            "{refused:?}"
+        );
+        let shown = refused.expect_err("refused").to_string();
+        assert!(
+            shown.contains("\"x\"") && shown.contains("\"nope\""),
+            "{shown}"
+        );
+        assert!(matches!(
+            db.start_component_create(&name("x"), &[vec![text("a\0")]]).await,
+            Err(StartRowsError::Nul { component }) if component == name("x")
+        ));
+        let listing = db.start_component_list(None).await.expect("list");
+        assert!(listing.items.is_empty(), "a refusal wrote {listing:?}");
+
+        let kept = component(&db, "x", &[vec![text("x")]]).await;
+        assert!(matches!(
+            db.start_component_update(&name("x"), &[vec![slot("nope")]]).await,
+            Err(StartRowsError::UnknownSlot { slot, .. }) if slot == "nope"
+        ));
+        assert_eq!(db.start_component_get(&name("x")).await.expect("get"), kept);
+    }
+
+    /// A component alone need not make a whole command: a leading dash, a slot
+    /// first, an unguarded prompt and no words at all are judged only in a
+    /// profile.
+    #[tokio::test]
+    async fn a_lone_component_need_not_form_a_command() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "flag", &[vec![text("-v")]]).await;
+        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "empty", &[]).await;
+        assert_eq!(
+            db.start_component_list(None)
+                .await
+                .expect("list")
+                .items
+                .len(),
+            3
+        );
+    }
+
+    /// Every missing name is named, once each, in list order, and no profile
+    /// row is written.
+    #[tokio::test]
+    async fn profile_naming_a_missing_component_is_refused_naming_it() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        let places = [
+            place("tool", false),
+            place("ghost", false),
+            place("other", true),
+            place("ghost", true),
+        ];
+        let refused = db.start_profile_create(&name("p"), "", &places).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::UnknownComponents { profile, missing })
+                    if *profile == name("p") && *missing == [name("ghost"), name("other")]
+            ),
+            "{refused:?}"
+        );
+        no_profiles(&db).await;
+    }
+
+    /// The before text may hold no slot marker, carriage return or NUL byte.
+    #[tokio::test]
+    async fn profile_whose_before_text_holds_a_slot_is_refused() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        for before in ["cd {start_folder}", "a\rb", "a\0b"] {
+            let refused = db
+                .start_profile_create(&name("p"), before, &[place("tool", false)])
+                .await;
+            assert!(
+                matches!(
+                    &refused,
+                    Err(StartRowsError::Profile { profile, fault: ProfileFault::BeforeText })
+                        if *profile == name("p")
+                ),
+                "{before:?}: {refused:?}"
+            );
+        }
+        no_profiles(&db).await;
+    }
+
+    /// The first place must be required and start with a plain program word.
+    #[tokio::test]
+    async fn profile_with_a_bad_program_word_is_refused() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "dash", &[vec![text("-x")]]).await;
+        component(&db, "slotted", &[vec![slot("model")]]).await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "empty", &[]).await;
+        let cases = [
+            (vec![place("dash", false)], Some("dash")),
+            (vec![place("slotted", false)], Some("slotted")),
+            (
+                vec![place("tool", true), place("tool", false)],
+                Some("tool"),
+            ),
+            (
+                vec![place("empty", false), place("tool", false)],
+                Some("empty"),
+            ),
+            (vec![], None),
+        ];
+        for (places, first) in cases {
+            let refused = db.start_profile_create(&name("p"), "", &places).await;
+            let expected = first.map(name);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(StartRowsError::Profile {
+                        fault: ProfileFault::Program { component },
+                        ..
+                    }) if *component == expected
+                ),
+                "{places:?}: {refused:?}"
+            );
+        }
+        no_profiles(&db).await;
+    }
+
+    /// The first prompt needs a literal `--` before it or a `--flag=` word.
+    #[tokio::test]
+    async fn profile_with_first_prompt_outside_a_guard_is_refused() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "guard", &[vec![text("--")]]).await;
+        let refused = db
+            .start_profile_create(
+                &name("p"),
+                "",
+                &[place("tool", false), place("prompt", false)],
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::Profile {
+                    fault: ProfileFault::PromptPosition { component, word: 0 },
+                    ..
+                }) if *component == name("prompt")
+            ),
+            "{refused:?}"
+        );
+        no_profiles(&db).await;
+        let guarded = [
+            place("tool", false),
+            place("guard", false),
+            place("prompt", false),
+        ];
+        db.start_profile_create(&name("p"), "", &guarded)
+            .await
+            .expect("a guarded prompt is valid");
+    }
+
+    /// A slot that reaches a profile save from a stored row the store did not
+    /// write is named from the stored parts, with its component and profile.
+    #[tokio::test]
+    async fn profile_save_names_an_unknown_slot_from_the_stored_parts() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "extra", &[vec![text("x")]]).await;
+        raw(
+            &db,
+            r#"UPDATE start_components SET words = '[[{"slot":"nope"}]]' WHERE name = 'extra'"#,
+        )
+        .await;
+        let refused = db
+            .start_profile_create(
+                &name("p"),
+                "",
+                &[place("tool", false), place("extra", true)],
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::Profile {
+                    profile,
+                    fault: ProfileFault::UnknownSlot { component, slot },
+                }) if *profile == name("p") && *component == name("extra") && slot == "nope"
+            ),
+            "{refused:?}"
+        );
+        no_profiles(&db).await;
+    }
+
+    /// The delete check and the delete are one write: a named component stays,
+    /// the refusal names every profile naming it, ascending.
+    #[tokio::test]
+    async fn component_named_by_a_profile_is_not_deleted_and_the_refusal_names_the_profile() {
+        let (_dir, _path, db) = store().await;
+        let tool = component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "loose", &[vec![text("x")]]).await;
+        db.start_profile_create(&name("q"), "", &[place("tool", false)])
+            .await
+            .expect("q");
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        let refused = db.start_component_delete(&name("tool")).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::NamedByProfiles { component, profiles })
+                    if *component == name("tool") && *profiles == [name("p"), name("q")]
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            db.start_component_get(&name("tool")).await.expect("kept"),
+            tool
+        );
+        assert!(
+            db.start_component_delete(&name("loose"))
+                .await
+                .expect("an unnamed component deletes")
+        );
+        assert!(
+            !db.start_component_delete(&name("loose"))
+                .await
+                .expect("a missing component is no error")
+        );
+    }
+
+    /// A component change is checked against each profile that names it, with
+    /// the new words in place, and refused naming the profile; the old words
+    /// stay. A change that keeps the profile valid is stored.
+    #[tokio::test]
+    async fn component_change_that_breaks_a_naming_profile_is_refused_naming_the_profile() {
+        let (_dir, _path, db) = store().await;
+        let tool = component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+
+        let refused = db
+            .start_component_update(&name("tool"), &[vec![text("-oops")]])
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::BreaksProfile {
+                    component,
+                    profile,
+                    fault: ProfileFault::Program { component: Some(first) },
+                }) if *component == name("tool") && *profile == name("p") && *first == name("tool")
+            ),
+            "{refused:?}"
+        );
+        let unguarded = [vec![text("tool")], vec![slot("first_prompt")]];
+        let refused = db.start_component_update(&name("tool"), &unguarded).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::BreaksProfile {
+                    profile,
+                    fault: ProfileFault::PromptPosition { word: 1, .. },
+                    ..
+                }) if *profile == name("p")
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            db.start_component_get(&name("tool")).await.expect("kept"),
+            tool
+        );
+
+        let guarded = vec![
+            vec![text("tool2")],
+            vec![text("--")],
+            vec![slot("first_prompt")],
+        ];
+        let changed = db
+            .start_component_update(&name("tool"), &guarded)
+            .await
+            .expect("a change that keeps the profile valid");
+        assert_eq!(changed.words, guarded);
+    }
+
+    /// A shared component whose change breaks only the second profile by name:
+    /// the refusal names that profile, and after a reopen the component and
+    /// both profiles read back unchanged.
+    #[tokio::test]
+    async fn a_change_that_breaks_only_the_second_profile_names_it_and_writes_nothing() {
+        let (_dir, path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "guard", &[vec![text("--")]]).await;
+        let shared = component(&db, "shared", &[vec![text("x")]]).await;
+        let a = db
+            .start_profile_create(
+                &name("a"),
+                "",
+                &[
+                    place("tool", false),
+                    place("guard", false),
+                    place("shared", false),
+                ],
+            )
+            .await
+            .expect("a");
+        let b = db
+            .start_profile_create(
+                &name("b"),
+                "",
+                &[place("tool", false), place("shared", true)],
+            )
+            .await
+            .expect("b");
+
+        let refused = db
+            .start_component_update(&name("shared"), &[vec![slot("first_prompt")]])
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(StartRowsError::BreaksProfile {
+                    component,
+                    profile,
+                    fault: ProfileFault::PromptPosition { component: at, word: 0 },
+                }) if *component == name("shared") && *profile == name("b") && *at == name("shared")
+            ),
+            "{refused:?}"
+        );
+
+        let db = reopen(db, &path).await;
+        assert_eq!(
+            db.start_component_get(&name("shared")).await.expect("kept"),
+            shared
+        );
+        assert_eq!(db.start_profile_get(&name("a")).await.expect("a"), a);
+        assert_eq!(db.start_profile_get(&name("b")).await.expect("b"), b);
+    }
+
+    /// A refused profile update writes nothing: the stored before text and
+    /// places read back unchanged, also after a reopen.
+    #[tokio::test]
+    async fn a_refused_profile_update_leaves_the_stored_profile() {
+        let (_dir, path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "dash", &[vec![text("-x")]]).await;
+        let kept = db
+            .start_profile_create(&name("p"), "export A=1", &[place("tool", false)])
+            .await
+            .expect("p");
+        let missing = db
+            .start_profile_update(
+                &name("p"),
+                "",
+                &[place("tool", false), place("ghost", true)],
+            )
+            .await;
+        assert!(
+            matches!(
+                &missing,
+                Err(StartRowsError::UnknownComponents { missing, .. })
+                    if *missing == [name("ghost")]
+            ),
+            "{missing:?}"
+        );
+        let before = db
+            .start_profile_update(&name("p"), "cd {start_folder}", &[place("tool", false)])
+            .await;
+        assert!(
+            matches!(
+                &before,
+                Err(StartRowsError::Profile {
+                    fault: ProfileFault::BeforeText,
+                    ..
+                })
+            ),
+            "{before:?}"
+        );
+        let program = db
+            .start_profile_update(&name("p"), "", &[place("dash", false)])
+            .await;
+        assert!(
+            matches!(
+                &program,
+                Err(StartRowsError::Profile {
+                    fault: ProfileFault::Program { .. },
+                    ..
+                })
+            ),
+            "{program:?}"
+        );
+        let stored = db.start_profile_get(&name("p")).await.expect("kept");
+        assert_eq!(stored, kept);
+        let db = reopen(db, &path).await;
+        let reread = db.start_profile_get(&name("p")).await.expect("reread");
+        assert_eq!(reread, kept);
+    }
+
+    /// A component row whose words no longer read can still be found as
+    /// taken, replaced and deleted. A profile row whose list holds a place
+    /// that is no object, or a name not in stored form, is reported as a
+    /// corrupt row naming it.
+    #[tokio::test]
+    async fn rows_that_do_not_read_stay_reachable_and_are_reported_by_name() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        component(&db, "loose", &[vec![text("x")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        let bad_words = r#"'[[{"text":"a","slot":"b"}]]'"#;
+        raw(
+            &db,
+            &format!("UPDATE start_components SET words = {bad_words} WHERE name = 'loose'"),
+        )
+        .await;
+        assert!(
+            db.start_component_delete(&name("loose"))
+                .await
+                .expect("a row that does not read still deletes")
+        );
+        raw(
+            &db,
+            &format!("UPDATE start_components SET words = {bad_words} WHERE name = 'tool'"),
+        )
+        .await;
+        assert!(matches!(
+            db.start_component_create(&name("tool"), &[]).await,
+            Err(StartRowsError::ComponentExists { .. })
+        ));
+        let repaired = db
+            .start_component_update(&name("tool"), &[vec![text("tool")]])
+            .await
+            .expect("a row that does not read can be replaced");
+        assert_eq!(repaired.words, vec![vec![text("tool")]]);
+
+        raw(
+            &db,
+            r#"UPDATE start_profiles SET components = '["tool"]' WHERE name = 'p'"#,
+        )
+        .await;
+        for refused in [
+            db.start_component_delete(&name("tool")).await.map(|_| ()),
+            db.start_component_update(&name("tool"), &[vec![text("t")]])
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    &refused,
+                    Err(StartRowsError::Storage(SettingsError::CorruptRow(row)))
+                        if row.contains("start_profiles row \"p\"")
+                ),
+                "{refused:?}"
+            );
+        }
+
+        raw(
+            &db,
+            r#"UPDATE start_profiles
+                  SET components = '[{"component":" tool","optional":false}]'
+                WHERE name = 'p'"#,
+        )
+        .await;
+        assert!(matches!(
+            db.start_profile_get(&name("p")).await,
+            Err(StartRowsError::Storage(SettingsError::CorruptRow(_)))
+        ));
+    }
+
+    /// A stored part is exactly one of text or slot, holding a string; any
+    /// other shape is refused, and a stored row of that shape reads as corrupt.
+    #[tokio::test]
+    async fn a_stored_part_is_exactly_one_text_or_one_slot() {
+        assert_eq!(
+            serde_json::to_string(&[text("a"), slot("model")]).expect("encode"),
+            r#"[{"text":"a"},{"slot":"model"}]"#
+        );
+        for good in [r#"{"text":"a"}"#, r#"{"slot":"model"}"#] {
+            serde_json::from_str::<StartPart>(good).expect(good);
+        }
+        for bad in [
+            r#"{"text":"a","slot":"b"}"#,
+            r#"{"text":"a","text":"b"}"#,
+            r#"{"slot":"x","slot":"nope"}"#,
+            r#"{}"#,
+            r#"{"text":"a","extra":"b"}"#,
+            r#"{"text":1}"#,
+            r#"{"slot":null}"#,
+            r#"{"other":"a"}"#,
+            r#""a""#,
+        ] {
+            assert!(
+                serde_json::from_str::<StartPart>(bad).is_err(),
+                "{bad} was read"
+            );
+        }
+
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        raw(
+            &db,
+            r#"UPDATE start_components SET words = '[[{"text":"a","slot":"b"}]]'
+               WHERE name = 'tool'"#,
+        )
+        .await;
+        assert!(matches!(
+            db.start_component_get(&name("tool")).await,
+            Err(StartRowsError::Storage(SettingsError::CorruptRow(_)))
+        ));
+        raw(
+            &db,
+            r#"UPDATE start_profiles
+                  SET components = '[{"component":"tool","optional":false,"extra":1}]'
+                WHERE name = 'p'"#,
+        )
+        .await;
+        assert!(matches!(
+            db.start_profile_get(&name("p")).await,
+            Err(StartRowsError::Storage(SettingsError::CorruptRow(_)))
+        ));
+    }
+}
