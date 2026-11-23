@@ -703,18 +703,46 @@ mod tests {
         }
     }
 
+    /// The grandchild holds stderr until the test drops its private directory. Unlike a fixed
+    /// sleep, it also ends when an assertion unwinds the test. No PID is used to send a signal.
+    const HOLD_STDERR: &str = "dir=$PWD; (i=0; while [ -d \"$dir\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done) >/dev/null & echo $! > holder.pid";
+
+    fn release_holder(dir: tempfile::TempDir) {
+        let pid = std::fs::read_to_string(dir.path().join("holder.pid")).expect("holder pid");
+        let pid: u32 = pid.trim().parse().expect("numeric pid");
+        dir.close().expect("release stderr holder");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let process = std::process::Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "pid="])
+                .output()
+                .expect("look up fixture pid");
+            if process.status.code() == Some(1)
+                && process.stdout.is_empty()
+                && process.stderr.is_empty()
+            {
+                return;
+            }
+            assert!(process.status.success(), "fixture pid lookup failed");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture holder {pid} still exists"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// A grandchild still holding stderr after the upstream exits cannot make the probe wait out
     /// its lifetime: the return is bounded by the ceiling, and what was read so far is reported
     /// with the pipe named as still open.
     #[test]
     fn a_grandchild_holding_stderr_does_not_outlive_the_ceiling() {
+        let dir = tempfile::tempdir().expect("holder directory");
+        let server = format!("{HOLD_STDERR}; echo 'the reason' >&2; exit 3");
         let started = std::time::Instant::now();
         let err = probe_upstream_tools(
-            &declared(
-                "/bin/sh",
-                &["-c", "sleep 30 >/dev/null & echo 'the reason' >&2; exit 3"],
-            ),
-            &scratch(),
+            &declared("/bin/sh", &["-c", &server]),
+            dir.path(),
             Duration::from_millis(500),
         )
         .expect_err("a dead upstream cannot be probed");
@@ -732,6 +760,7 @@ mod tests {
         };
         assert!(stderr.contains("the reason"), "{stderr}");
         assert!(stderr.contains("still held open"), "{stderr}");
+        release_holder(dir);
     }
 
     /// Closes stdin AND stdout before the probe's next write, then stays alive until the kill.
@@ -811,14 +840,15 @@ mod tests {
     /// ceiling rather than that grandchild's lifetime.
     #[test]
     fn dropping_a_session_is_bounded_when_a_grandchild_holds_stderr() {
+        let dir = tempfile::tempdir().expect("holder directory");
         let server = format!(
-            "sleep 30 >/dev/null & read line; \
+            "{HOLD_STDERR}; read line; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
-             cat >/dev/null"
+             exec cat >/dev/null"
         );
         let session = UpstreamSession::open(
             &declared("/bin/sh", &["-c", &server]),
-            &scratch(),
+            dir.path(),
             Duration::from_millis(500),
         )
         .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
@@ -829,6 +859,7 @@ mod tests {
             elapsed < Duration::from_secs(10),
             "the drop waited {elapsed:?} on a pipe a grandchild held"
         );
+        release_holder(dir);
     }
 
     /// Only the end of a long stderr rides the fault, and the cut is stated.
