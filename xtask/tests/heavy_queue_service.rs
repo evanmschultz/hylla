@@ -430,7 +430,8 @@ impl Harness {
 
     fn start(mut self, peer_uid: Option<u32>) -> Self {
         self.peer_uid = peer_uid;
-        // A stopped service's connection threads may hold its store for a moment after the stop.
+        // A stopped service's connection threads, or a child another test forked, may hold its
+        // store or its outbox for a moment after the stop, so only that refusal is tried again.
         let deadline = Instant::now() + PATIENCE;
         loop {
             match service::start(self.parts()) {
@@ -438,13 +439,13 @@ impl Harness {
                     self.service = Some(service);
                     return self;
                 }
-                Err(e) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the service never started: {e:#}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
+                Err(e)
+                    if format!("{e:#}").contains("another heavy queue service holds")
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
                 }
+                Err(e) => panic!("the service never started: {e:#}"),
             }
         }
     }

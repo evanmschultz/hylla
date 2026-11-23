@@ -1,5 +1,6 @@
 //! What Hylla does when an agent has ended: its stored record is marked ended, then its
-//! unfinished duties on the board are marked and each card holding one is told.
+//! unfinished duties on the board are marked and each card holding one is told. The two steps
+//! answer apart: a board step that fails leaves the record ended, and a later call finishes it.
 //!
 //! It ends no process and starts nothing. The caller passes the record's end time and the read
 //! of the board-name locks; the board step stamps its own marks.
@@ -28,26 +29,42 @@ pub enum RecordEnd {
     WasEnded,
 }
 
-/// What one call did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What one call did: the record is ended, whatever the board step answered.
+#[derive(Debug)]
 pub struct AgentEnded {
     /// The agent's stored record, ended.
     pub record: AgentRecord,
     /// Whether this call ended the record or found it ended.
     pub record_end: RecordEnd,
-    /// What the board step marked and told.
-    pub marks: EndedMarks,
+    /// What the board step marked and told, or why it stopped.
+    ///
+    /// `Ok` with [`EndedMarks::held_again`] set is no proof that any duty was marked: the name
+    /// was held, so nothing was read or written, and a later call must mark the duties. Read
+    /// [`EndedMarks::cards`] and [`EndedMarks::unreadable`] for what was done.
+    pub marks: Result<EndedMarks, BoardStepError>,
 }
 
-/// Why the call stopped.
+/// Why the call stopped before it wrote anything. The record step refused the end, or
+/// `settings.db` could not be read for it.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentEndError {
     /// The record refused the end, or `settings.db` could not be read.
     #[error(transparent)]
     Record(#[from] SettingsError),
-    /// The board step failed.
-    #[error(transparent)]
-    Board(#[from] WorkError),
+}
+
+/// Which part of the board step failed, after the record was ended.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardStepError {
+    /// The board queue's settings row could not be read.
+    #[error("the board queue could not be read from settings")]
+    Queue(#[source] SettingsError),
+    /// The board's columns could not be read from settings.
+    #[error("the board columns could not be read from settings")]
+    Columns(#[source] SettingsError),
+    /// The marks or the notices could not be written.
+    #[error("the ended agent's duties could not be marked")]
+    Marks(#[source] WorkError),
 }
 
 /// Records that the agent with `short_id` has ended, then marks its unfinished duties on the
@@ -57,9 +74,18 @@ pub enum AgentEndError {
 /// still hold its board name. Then the record is ended but nothing is marked, and
 /// [`EndedMarks::held_again`] is set in `marks`: call again later.
 ///
-/// A second call, after a stop at any point, finishes what is left and repeats nothing. The
-/// record's end time is kept, a duty already marked for this agent is not marked again, and no
-/// second notice is written. The short id is the board step's token for this one ending.
+/// What the caller holds:
+/// - `Err`: the record step refused, and nothing was written.
+/// - `Ok` with `marks` `Ok`: the record is ended, and the board step ran to its end. Read the
+///   marks for what it did; a name held again marked nothing.
+/// - `Ok` with `marks` `Err`: the record is ended, and the board step stopped at the queue
+///   read, the columns read or the marks write, as [`BoardStepError`] names. Some cards may be
+///   marked. Call again once the cause is gone.
+///
+/// A second call, after a stop at any point, finishes the board step only and repeats nothing.
+/// It finds the record ended and does not write it again, so the first end time is kept; it
+/// marks with the same short id, so a duty already marked for this agent is not marked again and
+/// no second notice is written. The short id is the board step's token for this one ending.
 ///
 /// The record's end time is `at`. Each mark carries the board step's own time. `lock` is the
 /// caller's read of the board-name locks, as for [`hylla_work::names_held`].
@@ -68,11 +94,9 @@ pub enum AgentEndError {
 /// [`AgentEndError::Record`] with [`SettingsError::AgentRecordNotFound`] for an unknown short id,
 /// [`SettingsError::AgentStateRefused`] for a starting agent, which is removed and not ended,
 /// or a lost one, which is left as it is, or [`SettingsError::UnknownAgentState`] for an
-/// unknown stored state; nothing is written then.
-/// [`AgentEndError::Record`] also when the queue or the columns cannot be read, and
-/// [`AgentEndError::Board`] when the board step fails. Both come after the record was ended: a
-/// later call goes on from there once the cause is gone. A refusal that does not pass, such as a
-/// writer that would be told, comes again on each call until the caller changes the policy.
+/// unknown stored state; nothing is written then. A board step that fails is in `marks`, never
+/// here. A board refusal that does not pass, such as a writer that would be told, comes again on
+/// each call until the caller changes the policy.
 pub async fn agent_has_ended<L>(
     settings: &SettingsDb,
     work: &WorkGraph,
@@ -85,28 +109,58 @@ where
     L: Fn(&[String]) -> HolderObservation,
 {
     let (record, record_end) = record_has_ended(settings, short_id, at).await?;
-    let queue = settings.board_queue().await?;
-    let columns = hylla_work::board_columns(settings).await?;
-    let sight = Sight::of(Reader::Agent, &columns);
-    let marks = work
-        .mark_ended_holder(
-            settings,
-            lock,
-            EndedHolder {
-                name: &record.agent.name,
-                ending: short_id.as_str(),
-                writer: policy.writer,
-                queue: queue.as_ref(),
-                sight: &sight,
-                also_developer: policy.also_developer,
-            },
-        )
-        .await?;
+    let marks = ended_board_step(settings, work, &record.agent.name, short_id, lock, policy).await;
     Ok(AgentEnded {
         record,
         record_end,
         marks,
     })
+}
+
+/// The board step of [`agent_has_ended`] alone, for an agent whose record is already ended:
+/// reads the queue and the columns, then marks the duties of `name` under the token `short_id`
+/// and tells each card. It reads and writes no agent record.
+///
+/// A second run with the same `short_id` repeats nothing: a duty already marked for this ending
+/// is not marked again, and no second notice is written.
+///
+/// # Errors
+/// [`BoardStepError::Queue`] or [`BoardStepError::Columns`] when `settings.db` could not be
+/// read for the queue or the columns, and nothing was marked; [`BoardStepError::Marks`] when the
+/// marks or the notices could not be written, and some cards may be marked.
+pub(crate) async fn ended_board_step<L>(
+    settings: &SettingsDb,
+    work: &WorkGraph,
+    name: &str,
+    short_id: &ShortId,
+    lock: L,
+    policy: EndPolicy<'_>,
+) -> Result<EndedMarks, BoardStepError>
+where
+    L: Fn(&[String]) -> HolderObservation,
+{
+    let queue = settings
+        .board_queue()
+        .await
+        .map_err(BoardStepError::Queue)?;
+    let columns = hylla_work::board_columns(settings)
+        .await
+        .map_err(BoardStepError::Columns)?;
+    let sight = Sight::of(Reader::Agent, &columns);
+    work.mark_ended_holder(
+        settings,
+        lock,
+        EndedHolder {
+            name,
+            ending: short_id.as_str(),
+            writer: policy.writer,
+            queue: queue.as_ref(),
+            sight: &sight,
+            also_developer: policy.also_developer,
+        },
+    )
+    .await
+    .map_err(BoardStepError::Marks)
 }
 
 /// Marks the stored record of the agent with `short_id` ended at `at` and frees its name, or
