@@ -1394,9 +1394,15 @@ impl Shared {
     }
 
     /// Whether operator job run `id` holds nothing any more: it is not the job the service keeps,
-    /// and its record ended and is recorded free. A free, ended record with no slot and no lock
-    /// line whose holder is no holder counts as a job's run too: its operator may have left the
-    /// config, and such a record holds nothing, so a repeated clear says so.
+    /// and its record ended and is recorded free. The slotless test covers a job run freed with
+    /// no hold text on its record, as one cancelled while it waited (by `clear-job`,
+    /// `max_wait_secs`, `max_drain_secs`, a stopped scheduler, or a job no longer declared, all
+    /// through `cancel_pending`), one whose admitting or spawning write failed, or one a restart
+    /// found spawning or running and freed on its evidence: it keeps no job hold text, and a
+    /// strict job's keeps no beside mark, so once its operator left the config nothing on its
+    /// record names it a job's. Such a record has no slot and no lock line and its holder is no
+    /// holder. It holds nothing, so a repeated clear says so; an ordinary run it also matches is
+    /// ended and free too, so the answer stays true for it.
     fn job_already_cleared(&self, inner: &Inner, id: RunId) -> bool {
         if matches!(&inner.operator, Some(active) if active.id == id) {
             return false;
@@ -1896,7 +1902,12 @@ pub(super) fn recovered(
             .is_some_and(Held::is_record_text);
         // An ordinary run past its admission has its slot recorded, and a name is a holder or an
         // operator, never both: a slotless run of a holder in neither table, found spawning or
-        // running or ended with a job's hold, is a job whose operator left the config.
+        // running or ended with a job's hold, is a job whose operator left the config. One found
+        // admitting is left out: an ordinary admission may hold a lock its record does not name
+        // yet, so freeing it here is unsafe. A job's run found admitting started nothing and took
+        // no slot, so `reconcile` finds no lock of its line and frees its record. Until then its
+        // record still counts in `run_is_live`, so every strict job waits on it, each up to its
+        // `max_wait_secs`, and the strict job's wait line names it.
         let orphan = !config.holders.contains_key(&left.holder)
             && left.slot.is_none()
             && left.lock_line.is_none()

@@ -1776,9 +1776,13 @@ impl<'a> OutputWatch<'a> {
 }
 
 /// Waits on `sys`'s exit watch until the program exits: true then, false when the watch fails.
-/// Each act that comes due on the way is taken ([`Stops::act`]), and a SIGKILL an operator's stop
-/// may still arm is looked for at least once a grace, or once every [`EXIT_POLL`] when the grace
-/// is shorter; once all have acted it waits on with no bound.
+/// Each act that comes due on the way is taken ([`Stops::act`]). Each wait lasts at most until
+/// the next act is due ([`Stops::left`]): the SIGTERM `max_secs` allows, the output bound's next
+/// read, an armed SIGKILL's due time, and, until the SIGKILL was tried or the program reaped, the
+/// next look for one an operator's stop may arm, a grace or [`EXIT_POLL`], whichever is longer.
+/// With none of these left, as once `max_secs` and the output bound have acted and the SIGKILL
+/// was tried, or with no control, nothing more can act, and only the exit or a failed watch ends
+/// the wait.
 #[cfg(target_os = "macos")]
 fn watch_until_exit<F: FnMut(StopBy, &Stop)>(sys: &mut RealSys, stops: &mut Stops<'_, F>) -> bool {
     loop {
