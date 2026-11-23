@@ -2766,7 +2766,7 @@ pub(super) mod counted_kills {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Real harmless children (`/bin/sh -c`) in owned temp folders, reported to a stand-in for the
     //! service's completion. Every wait is bounded, and every test waits for its owners and its
     //! children before its folder goes.
@@ -2783,6 +2783,20 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(20);
     const ID: RunId = RunId(1);
     const SH: &str = "/bin/sh";
+
+    /// [`output_free_at`] read again while it says held, for up to 10 s, and its last reading. A
+    /// child that another test forks holds a copy of every open descriptor until its exec closes
+    /// it, so a lock on the output, the run's or a probe's own, can read held for a moment after
+    /// its holder dropped. Only a held reading is tried again.
+    pub(crate) fn output_free_once_copies_close(path: &Path) -> Result<bool, String> {
+        let patience = Instant::now() + Duration::from_secs(10);
+        loop {
+            match output_free_at(path) {
+                Ok(false) if Instant::now() < patience => thread::sleep(Duration::from_millis(5)),
+                reading => return reading,
+            }
+        }
+    }
 
     type Heard = (Final, Option<HeldReason>);
     type Record = Arc<Mutex<Option<(i32, i32, u64)>>>;
@@ -3453,7 +3467,7 @@ mod tests {
             "no process holds the output: the reading names nobody"
         );
         assert_eq!(
-            output_free_at(&started.output),
+            output_free_once_copies_close(&started.output),
             Ok(true),
             "the output's probe alone reads free"
         );
@@ -5594,13 +5608,8 @@ mod tests {
             "a held file is not free"
         );
         drop(held);
-        // A child that another test forks holds a copy of the descriptor until its exec closes it.
-        let patience = Instant::now() + Duration::from_secs(10);
-        while output_free_at(&output) != Ok(true) && Instant::now() < patience {
-            thread::sleep(Duration::from_millis(5));
-        }
         assert_eq!(
-            output_free_at(&output),
+            output_free_once_copies_close(&output),
             Ok(true),
             "its lock went with its descriptor"
         );
@@ -5656,7 +5665,7 @@ mod tests {
         let id = fs::symlink_metadata(&id_path).unwrap();
         assert!(id.is_file());
         assert_eq!(id.permissions().mode() & 0o777, 0o600, "owner only");
-        assert_eq!(output_free_at(&started.output), Ok(true));
+        assert_eq!(output_free_once_copies_close(&started.output), Ok(true));
     }
 
     #[test]

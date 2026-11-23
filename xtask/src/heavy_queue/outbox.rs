@@ -1427,23 +1427,20 @@ mod tests {
         (dir, store, outbox)
     }
 
-    /// The outbox opened again beside `store`, once the last one has dropped. A child that another
-    /// test forks holds a copy of the dropped outbox's locked descriptor until its exec closes it,
-    /// so the open is tried until that copy is gone.
+    /// The outbox opened again beside `store`, once the last one has dropped and no forked copy
+    /// of its locked descriptor is left.
     fn reopen(store: &Store, now: u64) -> Outbox {
-        let patience = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match Outbox::open(store.held(), now) {
-                Ok(outbox) => return outbox,
-                Err(e)
-                    if e.to_string().contains("another heavy queue service holds")
-                        && std::time::Instant::now() < patience =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(e) => panic!("the outbox did not open again: {e:#}"),
-            }
-        }
+        owned::tests::once_free("the outbox did not open again", || {
+            Outbox::open(store.held(), now)
+        })
+    }
+
+    /// The store and outbox of `dir` opened again, once the last ones have dropped and no forked
+    /// copy of their locked descriptors is left.
+    fn reopen_owned(dir: &TempDir, now: u64) -> Owned {
+        owned::tests::once_free("the folder did not open again", || {
+            owned::open(&state_dir(dir), now)
+        })
     }
 
     /// The notices file of `meta`'s run.
@@ -2600,7 +2597,7 @@ mod tests {
             mut store,
             mut outbox,
             ..
-        } = owned::open(&state_dir(&dir), T0 + HOUR).unwrap();
+        } = reopen_owned(&dir, T0 + HOUR);
         let again = run(&mut store, "ada", "k2");
         assert_eq!(again.id, first.id);
         let again_id = submitted(&mut outbox, &again);
@@ -2767,7 +2764,7 @@ mod tests {
             mut store,
             mut outbox,
             ..
-        } = owned::open(&state_dir(&dir), T0 + HOUR).unwrap();
+        } = reopen_owned(&dir, T0 + HOUR);
         let again = run(&mut store, "ada", "k2");
         assert_eq!(again.id, first.id);
         let runs = store.runs().unwrap();
