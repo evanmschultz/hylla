@@ -248,6 +248,11 @@ impl HeldReason {
     /// Every held reason, in the walk's order.
     pub const ALL: [Self; Self::COUNT] = Self::walk();
 
+    /// The reason whose text is `text`, or `None` for a text no reason carries.
+    pub fn from_text(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.text() == text)
+    }
+
     /// The text a record's `held` carries for this reason.
     pub const fn text(self) -> &'static str {
         match self {
@@ -1764,12 +1769,48 @@ pub(crate) struct Watch {
 }
 
 /// How a run ends, as its owner reports it.
+///
+/// Build a held end with [`Final::exit_held`] or [`Final::failed_held`], so its reason is a
+/// [`HeldReason`] with its row in the restart table. A held text reaches its record through
+/// [`Final::held`], [`cancelled_reason`] or the service's [`Report::finish`]; each stops a debug
+/// build on a text no reason carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Final {
     Released(i32),
     ExitHeld(i32, &'static str),
     FailedHeld(&'static str),
     Cancelled(Option<i32>),
+}
+
+impl Final {
+    /// An exit with `code` whose claim `reason` keeps.
+    pub(crate) const fn exit_held(code: i32, reason: HeldReason) -> Self {
+        Self::ExitHeld(code, reason.text())
+    }
+
+    /// A run with no exit code whose claim `reason` keeps.
+    pub(crate) const fn failed_held(reason: HeldReason) -> Self {
+        Self::FailedHeld(reason.text())
+    }
+
+    /// The reason this end keeps the claim, or `None` for a release.
+    pub(crate) fn held(&self) -> Option<&'static str> {
+        match self {
+            Self::Released(_) => None,
+            Self::ExitHeld(_, reason) | Self::FailedHeld(reason) => Some(checked_reason(reason)),
+            Self::Cancelled(_) => Some(HeldReason::Cancelled.text()),
+        }
+    }
+}
+
+/// `reason` unchanged. A text that is no [`HeldReason`] has no row in the restart table, so a
+/// debug build stops on it.
+fn checked_reason(reason: &str) -> &str {
+    debug_assert!(
+        HeldReason::from_text(reason).is_some(),
+        "held reason {reason:?} is no HeldReason"
+    );
+    reason
 }
 
 /// What an owner came to.
@@ -1811,7 +1852,7 @@ pub(crate) trait Report: Send {
 /// would keep the claim too, so an operator still sees why it is held.
 pub(crate) fn cancelled_reason(held: Option<&str>) -> String {
     match held {
-        Some(reason) => format!("{CANCELLED}; {reason}"),
+        Some(reason) => format!("{CANCELLED}; {}", checked_reason(reason)),
         None => CANCELLED.to_string(),
     }
 }
@@ -1825,8 +1866,8 @@ impl Report for Completion {
         let done = *self;
         match end {
             Final::Released(code) => done.exited_released(code),
-            Final::ExitHeld(code, reason) => done.exited_held(code, reason),
-            Final::FailedHeld(reason) => done.failed_held(reason),
+            Final::ExitHeld(code, reason) => done.exited_held(code, checked_reason(reason)),
+            Final::FailedHeld(reason) => done.failed_held(checked_reason(reason)),
             Final::Cancelled(code) => done.cancelled_held(code, cancelled_reason(held)),
         }
     }
@@ -2011,21 +2052,12 @@ fn own_noting(
     };
     Owned {
         end,
-        held: held_reason(&completed),
+        held: completed.held(),
         quiet: proven_group,
         eof: seen.eof,
         signals: seen.signals,
         wait: Some(waited),
         group_empty,
-    }
-}
-
-/// The reason `end` keeps the claim, or `None` for a release.
-fn held_reason(end: &Final) -> Option<&'static str> {
-    match end {
-        Final::Released(_) => None,
-        Final::ExitHeld(_, reason) | Final::FailedHeld(reason) => Some(*reason),
-        Final::Cancelled(_) => Some(CANCELLED),
     }
 }
 
@@ -2040,35 +2072,36 @@ fn completion(
     clean_group: bool,
 ) -> Final {
     if waited.is_err() {
-        Final::FailedHeld(NOT_OUR_CHILD)
+        Final::failed_held(HeldReason::NotOurChild)
     } else if w.identity == Identity::Mismatch {
         // Never signalled; an accepted cancel of it still ends cancelled, through the decision.
         match code {
-            Some(code) => Final::ExitHeld(code, NOT_OUR_CHILD),
-            None => Final::FailedHeld(NOT_OUR_CHILD),
+            Some(code) => Final::exit_held(code, HeldReason::NotOurChild),
+            None => Final::failed_held(HeldReason::NotOurChild),
         }
     } else if !w.recorded {
-        Final::FailedHeld(SPAWN_UNRECORDED)
+        Final::failed_held(HeldReason::SpawnUnrecorded)
     } else if let Some(code) = code {
         if uncertain {
-            Final::ExitHeld(code, WATCH_UNCERTAIN)
+            Final::exit_held(code, HeldReason::WatchUncertain)
         } else if !eof {
-            Final::ExitHeld(code, NO_EOF)
+            Final::exit_held(code, HeldReason::NoEof)
         } else if !clean_group {
-            Final::ExitHeld(code, GROUP_LIVE)
+            Final::exit_held(code, HeldReason::GroupLive)
         } else {
             Final::Released(code)
         }
     } else {
-        Final::FailedHeld(NOT_EXITED)
+        Final::failed_held(HeldReason::NotExited)
     }
 }
 
 /// `end` and its held reason once a logged run's child record is known: a run whose start or reap
 /// record was not persisted is never released, since the log does not account for its child.
-/// A cancel that won over such a run keeps `child-unlogged` as its held reason, so the record
-/// reads `cancelled; child-unlogged` and the group's proof alone does not free it. Every other end
-/// stands.
+/// A cancel that won over such a run takes `child-unlogged` as its held reason only when its own
+/// evidence gave none (`held` is `None`), so the record reads `cancelled; child-unlogged` and the
+/// group's proof alone does not free it; a cancel that already names a reason keeps that one.
+/// Every other end stands.
 fn unlogged_end(
     end: Final,
     held: Option<&'static str>,
@@ -2076,11 +2109,13 @@ fn unlogged_end(
 ) -> (Final, Option<&'static str>) {
     match end {
         Final::Released(code) if unlogged => {
-            (Final::ExitHeld(code, CHILD_UNLOGGED), Some(CHILD_UNLOGGED))
+            let reason = HeldReason::ChildUnlogged;
+            (Final::exit_held(code, reason), Some(reason.text()))
         }
-        Final::Cancelled(code) if unlogged && held.is_none() => {
-            (Final::Cancelled(code), Some(CHILD_UNLOGGED))
-        }
+        Final::Cancelled(code) if unlogged && held.is_none() => (
+            Final::Cancelled(code),
+            Some(HeldReason::ChildUnlogged.text()),
+        ),
         end => (end, held),
     }
 }
@@ -2109,9 +2144,9 @@ pub(crate) fn own_guarded_logged(
             end: if sys.decision().settle() {
                 Final::Cancelled(noted.get())
             } else {
-                Final::FailedHeld(OWNER_FAILED)
+                Final::failed_held(HeldReason::OwnerFailed)
             },
-            held: Some(OWNER_FAILED),
+            held: Some(HeldReason::OwnerFailed.text()),
             quiet: false,
             eof: false,
             signals: 0,
