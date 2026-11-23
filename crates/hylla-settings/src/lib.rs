@@ -135,7 +135,7 @@ pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_att
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHolder, claim_board_name,
-    claim_living_board_name, remove_free_living_board_identity,
+    claim_living_agent_name, claim_living_board_name, remove_free_living_board_identity,
 };
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,

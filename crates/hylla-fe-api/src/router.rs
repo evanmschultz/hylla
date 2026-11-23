@@ -511,9 +511,9 @@ impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
         use hylla_settings::BoardNameClaimError;
         match e {
             NameHoldError::InvalidName { .. }
-            | NameHoldError::Claim(BoardNameClaimError::InvalidName { .. }) => {
-                SettingsHttpError::Bad(e.to_string())
-            }
+            | NameHoldError::Claim(
+                BoardNameClaimError::InvalidName { .. } | BoardNameClaimError::Person { .. },
+            ) => SettingsHttpError::Bad(e.to_string()),
             NameHoldError::Claim(
                 BoardNameClaimError::Taken { .. }
                 | BoardNameClaimError::HeldByRecord { .. }
