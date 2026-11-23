@@ -67,7 +67,8 @@ pub enum AgentEndError {
 /// # Errors
 /// [`AgentEndError::Record`] with [`SettingsError::AgentRecordNotFound`] for an unknown short id,
 /// [`SettingsError::AgentStateRefused`] for a starting agent, which is removed and not ended,
-/// or [`SettingsError::UnknownAgentState`] for an unknown stored state; nothing is written then.
+/// or a lost one, which is left as it is, or [`SettingsError::UnknownAgentState`] for an
+/// unknown stored state; nothing is written then.
 /// [`AgentEndError::Record`] also when the queue or the columns cannot be read, and
 /// [`AgentEndError::Board`] when the board step fails. Both come after the record was ended: a
 /// later call goes on from there once the cause is gone. A refusal that does not pass, such as a
@@ -114,7 +115,7 @@ where
 ///
 /// # Errors
 /// As the record step of [`agent_has_ended`]: [`SettingsError::AgentRecordNotFound`],
-/// [`SettingsError::AgentStateRefused`] for a starting agent, or
+/// [`SettingsError::AgentStateRefused`] for a starting or a lost agent, or
 /// [`SettingsError::UnknownAgentState`]; nothing is written then.
 pub(crate) async fn record_has_ended(
     settings: &SettingsDb,

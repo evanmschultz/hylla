@@ -27,7 +27,7 @@ use std::time::SystemTime;
 use hylla_config::DataDirs;
 use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
 use hylla_settings::{
-    NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
+    AgentHost, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
     readable_name_from_stored, short_id as draw_short_id,
 };
 use hylla_work::queue_holder::{Admission, HolderObservation, HolderUnknown, admission_read};
@@ -129,6 +129,10 @@ pub(crate) struct AgentStart<L, C> {
     pub(crate) cancel: CancelToken,
     /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
     pub(crate) admission: AdmissionRead,
+    /// The calling process's claim as a host of agents, as its slot keeps it. The record
+    /// stores it, and the supervisor holds a clone until its task ends, so the claim lives at
+    /// least as long as every agent that names it.
+    pub(crate) host: Arc<AgentHost>,
 }
 
 /// Why no agent was started. Each refusal comes before any process starts.
@@ -307,6 +311,7 @@ where
         end,
         cancel,
         admission,
+        host,
     } = start;
     let prepared = spawner
         .prepare_route(route, request)
@@ -329,6 +334,7 @@ where
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: started_at.into(),
+        host: host.mark(),
     };
     let declared = &agent_type.declaration;
     let naming = Naming {
@@ -343,6 +349,7 @@ where
         settings,
         work,
         end,
+        _host: host,
     };
     Ok(launch(
         book,
@@ -549,11 +556,14 @@ trait AgentBook: Send + Sync {
     ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send;
 }
 
-/// The stores the record and the board live in, with the caller's terms for the end.
+/// The stores the record and the board live in, with the caller's terms for the end, and the
+/// host claim the record names.
 struct StoredBook<L, C> {
     settings: SettingsDb,
     work: Arc<WorkGraph>,
     end: EndTerms<L, C>,
+    // Held, never read: the supervisor task owns the book, so the host's lock outlives the run.
+    _host: Arc<AgentHost>,
 }
 
 impl<L, C> AgentBook for StoredBook<L, C>
@@ -828,6 +838,8 @@ mod tests {
         limits: WorkLimits,
         spawner: WorkflowAgentSpawner,
         type_id: String,
+        /// This test's host claim, under the temp root's agent hosts folder.
+        host: Arc<AgentHost>,
     }
 
     impl Stores {
@@ -910,6 +922,9 @@ mod tests {
             BTreeMap::new(),
             GateProgram::new(GATE).expect("absolute"),
         );
+        let host = Arc::new(
+            AgentHost::claim(dirs.agent_hosts().path.as_std_path()).expect("a host claim"),
+        );
         Stores {
             dir,
             dirs,
@@ -918,6 +933,7 @@ mod tests {
             limits,
             spawner,
             type_id,
+            host,
         }
     }
 
@@ -1126,6 +1142,7 @@ mod tests {
                 end,
                 cancel,
                 admission,
+                host: Arc::clone(&stores.host),
             },
         )
         .await
@@ -1210,8 +1227,9 @@ mod tests {
         }
     }
 
-    /// The record reads living while the child runs, and ended once it is gone. Fails when the
-    /// start saves no record, or marks it living only at the end.
+    /// The record reads living while the child runs, and ended once it is gone; it names the
+    /// caller's host claim by id and lock identity. Fails when the start saves no record,
+    /// marks it living only at the end, or saves it without its host.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_record_is_living_while_the_child_runs() {
         let stores = stores().await;
@@ -1225,6 +1243,8 @@ mod tests {
         let living = until_state(&stores, &id, AgentState::Living).await;
         assert!(living.holds_name, "{living:?}");
         assert_eq!(living.agent.name, handle.name());
+        assert_eq!(living.agent.host, stores.host.mark());
+        assert!(living.agent.host.is_some() || !cfg!(unix), "{living:?}");
 
         std::fs::write(release, "go").expect("release the child");
         let report = handle.finished().await.expect("a report");
@@ -1739,6 +1759,7 @@ mod tests {
                 clock: end_clock,
                 mode,
             },
+            _host: Arc::clone(&stores.host),
         }
     }
 
@@ -1753,6 +1774,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: started_at().into(),
+            host: None,
         };
         stores
             .settings
@@ -1804,6 +1826,81 @@ mod tests {
             assert_eq!(high_water(&stores).await, water, "{label}");
             until_supervisor_gone(&stores).await;
         }
+    }
+
+    /// The supervisor holds the host claim while its run goes on: with the caller's own handle
+    /// to the claim dropped, a lost pass in this process still finds the host alive and marks
+    /// nothing, and the claim goes only once the supervisor has ended. Fails when `launch`
+    /// lets the book go before the supervisor ends. That `start_agent` puts its own claim in
+    /// the book is held by the book's field, not by this test.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_supervisor_keeps_the_host_claim_while_the_run_goes_on() {
+        let stores = stores().await;
+        let hosts = stores.dirs.agent_hosts().path.into_std_path_buf();
+        let host = Arc::new(AgentHost::claim(&hosts).expect("claim"));
+        let agent = NewAgentRecord {
+            short_id: fake_id(),
+            name: DRAWN.to_owned(),
+            type_id: stores.type_id.clone(),
+            terminal: None,
+            start_folder: stores.path("runs/run/workspace").into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: started_at().into(),
+            host: host.mark(),
+        };
+        stores
+            .settings
+            .agent_record_save(&agent)
+            .await
+            .expect("saved");
+        let book = StoredBook {
+            settings: stores.settings.clone(),
+            work: Arc::clone(&stores.work),
+            end: EndTerms {
+                clock: end_clock,
+                mode: EndMode::<Lock>::RecordOnly,
+            },
+            _host: Arc::clone(&host),
+        };
+        let (release, released) = oneshot::channel::<()>();
+        let handle = launch(
+            book,
+            fake_id(),
+            DRAWN.to_owned(),
+            CancelToken::new(),
+            |_, notice| async move {
+                notice
+                    .expect("a notice")
+                    .send(())
+                    .expect("the notice is heard");
+                // WHY ignored: a dropped sender lets the run end as a sent one does.
+                let _ = released.await;
+                run_end(ChildFate::Unconfirmed)
+            },
+        );
+        let claim = Arc::downgrade(&host);
+        drop(host);
+        assert!(claim.upgrade().is_some(), "the supervisor holds the claim");
+        let pass = stores
+            .settings
+            .agent_records_lost_pass(&hosts, None)
+            .await
+            .expect("pass");
+        assert!(pass.marked_lost.is_empty(), "{pass}");
+        assert_ne!(record(&stores, &fake_id()).await.state, AgentState::Lost);
+
+        release.send(()).expect("the run waits");
+        handle.finished().await.expect("a report");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while claim.upgrade().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "the claim outlived the supervisor"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        until_supervisor_gone(&stores).await;
     }
 
     /// A start that never spawned has its record removed in either mode, and the board is not
@@ -1952,6 +2049,7 @@ mod tests {
                 hylla_made_start_folder: true,
                 working_folder: None,
                 started_at: OffsetDateTime::UNIX_EPOCH,
+                host: None,
             },
             state: AgentState::Ended,
             ended_at: Some(OffsetDateTime::UNIX_EPOCH),
@@ -2370,6 +2468,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: OffsetDateTime::UNIX_EPOCH,
+            host: None,
         }
     }
 
