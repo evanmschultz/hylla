@@ -60,9 +60,9 @@
 //! while its work still runs.
 //!
 //! A slot's clock starts at its holder file's modified time when the process its line names is
-//! gone or it names none: a hold a person must free, a run service's line whose service is gone
-//! (its run may still build; the wait still times it from its file), and a line that names no
-//! process. Every other stuck slot is timed from the wait's first sight of it, as
+//! gone or it names none: a hold a person must free, and a line that names no process. A run
+//! service's line whose service is gone is timed from the wait's first sight of it, since its
+//! run may still build. Every other stuck slot is timed from the wait's first sight of it too, as
 //! [`Doubt::file_time_counts`] says for each hold the tool cannot judge: the file's age says when
 //! the line was written, not when its work stopped. So are a slot this wait saw in use, an ended
 //! hold that could not be freed, a folder with no holder file, a lock that is not a folder, and a
@@ -211,8 +211,8 @@ a run service's line, free-lock <folder name> attest at the service's console.
 
 A slot's hour counts from its holder file's modified time, or from the wait's first sight of it
 if that is earlier, when the process its line names is gone or it names none: a hold a person
-must free, a run service's line whose service process is gone (its run may still build, and the
-wait still times it from its file), and a line that names no process. Every other slot's hour
+must free, and a line that names no process. A run service's line whose service process is gone
+counts from the wait's first sight of it, since its run may still build. Every other slot's hour
 counts from the wait's first sight of it alone, since the file's age says when the line was
 written, not when its work stopped: a slot this wait saw in use (from when it was
 last seen in use), a process table that could not be read, an ended hold that could not be
@@ -1181,9 +1181,13 @@ fn see(dir: &Path, table: &dyn ProcTable) -> Slot {
             Err(Doubt::UnreadableHolder),
         ),
     };
-    let file_clock = found
-        .as_ref()
-        .map_or_else(Doubt::file_time_counts, |_| true);
+    // A run service's run may still build after its service is gone, so its file's age says
+    // nothing of when the work stopped.
+    let file_clock = match &found {
+        Ok(Verdict::Service(_)) => false,
+        Ok(_) => true,
+        Err(doubt) => doubt.file_time_counts(),
+    };
     Slot::Held(Seen {
         holder,
         text,
@@ -3993,8 +3997,10 @@ printf 'someone else\n' > "$1/holder""#;
         let lines = [lines[0].as_str(), lines[1].as_str()];
         let (d, dirs) = held_slots(lines);
         let t0 = SystemTime::now();
+        // The lines are ten hours old: the hour still counts from the wait's first look, since
+        // each service's run may still build.
         for dir in &dirs {
-            touch_holder(dir, t0);
+            touch_holder(dir, t0 - STUCK_LIMIT * 10);
         }
         let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
             1 => t0 + STUCK_LIMIT - SECOND,
