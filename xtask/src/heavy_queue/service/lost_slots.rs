@@ -31,6 +31,10 @@
 //! `reconcile <run id> attest` frees it then, or the tick once that process ends), and a
 //! restart-left admitting run whose lock no search of the slot locks names or reads whole.
 //!
+//! A run whose record does not parse is set aside by the store: its state is unknown, so its slot
+//! may be held, and it counts as lost outright unless it is a live run of this service. No command
+//! frees it: a person repairs or removes the record by hand and restarts the service.
+//!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
 //! restart wrote, which a later restart keeps; for a run that ended under the service with its
@@ -45,7 +49,7 @@
 //! tick still frees the claim once its proof holds, and the denial then lifts at the next read. A
 //! claim kept waiting by a reading that keeps failing falls under the same limit.
 //!
-//! Claims that cannot be read (a record that does not parse, or a count that panics) have a time
+//! Claims that cannot be read (the runs folder cannot be listed, or a count panics) have a time
 //! limit too, the same `waiting_limit_secs`, counted from the first failed read since the service
 //! started. Runs already queued stay queued while they cannot be read; a new submit may fail on
 //! the store's own read until they read again. Every session's hold says since when
@@ -419,28 +423,42 @@ impl Shared {
     }
 
     /// The counted claims read at unix second `now`: none when the slots do not say their count,
-    /// and why not when a record cannot be read or the count panics. A waiting claim at or past
-    /// the waiting limit is lost.
+    /// and why not when the runs folder cannot be listed or the count panics. A waiting claim at
+    /// or past the waiting limit is lost. A set-aside run whose record does not parse is lost
+    /// outright, unless it is a live run of this service, which ends by itself.
     fn claims(&self, inner: &Inner, now: u64) -> std::result::Result<Option<Claims>, String> {
         let count = match panic::catch_unwind(AssertUnwindSafe(|| self.slots.count())) {
             Ok(Some(count)) => count,
             Ok(None) => return Ok(None),
             Err(_) => return Err("the slots' count panicked".to_string()),
         };
-        let runs = inner.store.runs().map_err(|e| format!("{e:#}"))?;
+        let runs = inner.store.read_runs().map_err(|e| format!("{e:#}"))?;
         let limit = self.config.waiting_limit_secs;
+        // Its state is unknown, so its slot may be held, and only a person's repair frees it.
+        let set_aside: Vec<RunId> = runs
+            .unreadable
+            .iter()
+            .map(|bad| bad.id)
+            .filter(|id| !inner.live.contains(id))
+            .collect();
         let mut claims = Claims {
             count,
-            lost: Vec::new(),
+            lost: set_aside.clone(),
             waiting: Vec::new(),
             past_limit: Vec::new(),
             kept: runs
+                .metas
                 .iter()
                 .filter(|meta| meta.lock_open())
                 .map(|meta| meta.id)
+                .chain(set_aside)
                 .collect(),
         };
-        for meta in runs.iter().filter(|meta| self.counts_as_claim(inner, meta)) {
+        for meta in runs
+            .metas
+            .iter()
+            .filter(|meta| self.counts_as_claim(inner, meta))
+        {
             if !self.tick_frees_by_itself(inner, meta) {
                 claims.lost.push(meta.id);
             } else if now
@@ -453,6 +471,7 @@ impl Shared {
                 claims.waiting.push(meta.id);
             }
         }
+        claims.lost.sort();
         Ok(Some(claims))
     }
 

@@ -100,6 +100,30 @@
 //! one whose number the kernel gave to new processes. Both clears refuse while this service's
 //! thread for the job lives or the job's marker stands, and neither removes a file or sends a
 //! signal. Either form cancels a job that waits to start, since nothing of it started.
+//!
+//! # The attested stop of a run or job a restart left
+//!
+//! A run or an operator job's run that a restart found spawning or running may still have
+//! processes, and this service is not their parent, so `stop-run` and `stop-job` cannot reach
+//! them. `stop-run <run id> attest` and `stop-job <run id> attest`, each confirmed by typing the
+//! run id again, send its recorded group one SIGTERM on the operator's word. They need a recorded
+//! spawn: a pid, the group that pid leads, and its start time. Right before the signal the form
+//! reads the start time the recorded pid has now. Only when it equals the recorded one is that
+//! process the one the service started, and while it lives its group number cannot be another
+//! group's, so the SIGTERM goes to the group at once, with nothing between the reading and the
+//! send. A leader that is gone or has another start time leaves no proof that the members listed
+//! now are the run's, so nothing is sent: only a check by hand can stop them, and `reconcile <run
+//! id> attest` or `clear-job <run id> attest` frees the slot or lifts the hold once they are gone.
+//! A reading that fails sends nothing either. A run or job this service still runs is refused
+//! with the plain stop's name, since that one has the full proof and the SIGKILL. A queued or
+//! ended run, and a record with no spawn, are refused too. The SIGTERM goes once per run while this
+//! service runs: the same act again sends nothing, and after another restart it may be sent again.
+//! No SIGKILL ever follows from this form, and it frees nothing: the scheduler's tick frees the
+//! slot, or lifts the hold, once the group has ended. Each attempt writes an intent line and a
+//! result line with the readings, whether the SIGTERM was sent and why. A run whose record does
+//! not parse is refused, as every act refuses it: its state is unknown.
+//!
+//! LIMIT: [`ATTESTED_STOP_LIMIT`].
 
 use std::io::{BufRead, IsTerminal};
 
@@ -108,8 +132,8 @@ use crate::heavy_queue::command_runner::KeptPipe;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::operator_job::{self, StopBy};
 
-const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-job <run id> | clear-job \
-                    <run id> [attest] | help | quit";
+const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run id> attest | \
+                    stop-job <run id> [attest] | clear-job <run id> [attest] | help | quit";
 /// Why a run's slot shows as held when its record gives no reason of its own.
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
 /// The most of an unparsable run id the audit keeps, so one long input line cannot bloat it.
@@ -247,6 +271,118 @@ pub(super) struct FreeFailed {
     pub(super) released: bool,
 }
 
+/// What the console says of the attested stop's limit, and the service's start line repeats.
+pub(crate) const ATTESTED_STOP_LIMIT: &str = "this service is not the parent of a run or job a \
+     restart left, so between the reading of its leader's start time and the SIGTERM the leader \
+     could end and the kernel could give its number to a new group; that window is one system call \
+     long, the same as a kill by hand, which is the only other way to stop it";
+
+/// What an attested stop reaches: an ordinary run or an operator job's run, each one a restart
+/// found live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Survivor {
+    Run,
+    Job,
+}
+
+impl Survivor {
+    /// The first word of its audit lines' names.
+    fn what(self) -> &'static str {
+        match self {
+            Survivor::Run => "run-stop-attest",
+            Survivor::Job => "job-stop-attest",
+        }
+    }
+
+    /// The plain stop of one this service runs.
+    fn plain(self) -> &'static str {
+        match self {
+            Survivor::Run => "stop-run",
+            Survivor::Job => "stop-job",
+        }
+    }
+
+    /// What the tick frees once the group has ended.
+    fn kept(self) -> &'static str {
+        match self {
+            Survivor::Run => "its slot",
+            Survivor::Job => "its hold",
+        }
+    }
+
+    /// The command that frees it on the operator's word once its processes are gone.
+    fn frees(self, id: RunId) -> String {
+        match self {
+            Survivor::Run => format!("reconcile {id} attest frees its slot"),
+            Survivor::Job => format!("clear-job {id} attest lifts its hold"),
+        }
+    }
+}
+
+/// What one attested stop came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Attested {
+    /// The one SIGTERM was sent now.
+    Sent,
+    /// It was sent before while this service runs; nothing was sent now.
+    Already,
+    /// Nothing was sent; the line says why.
+    Refused,
+}
+
+/// An attested stop's result and the console's line for it.
+pub(super) struct AttestedStop {
+    pub(super) came_to: Attested,
+    pub(super) line: String,
+}
+
+/// What one attested stop read and did, for its result line.
+struct StopTry {
+    came_to: Attested,
+    /// `sigterm-sent`, `already-sent`, `kill-failed` or `refused`.
+    outcome: &'static str,
+    /// The console's line.
+    line: String,
+    /// Why nothing was sent, or what the SIGTERM was sent on.
+    why: String,
+    /// The record's spawn and the start time read now.
+    readings: Value,
+}
+
+/// What the one reading of a leader's start time allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signal {
+    Sent,
+    /// The send failed with this errno; nothing was sent.
+    SendFailed(i32),
+    /// No process has the pid.
+    Gone,
+    /// The pid has this other start time, so it is another process.
+    Other(u64),
+    /// The pid could not be read: the errno.
+    Unread(i32),
+}
+
+/// Sends group `pgid` one SIGTERM through `send` only when `reading`, the start time its
+/// leader's pid has now, is `start`. The caller reads it in the argument, so nothing runs between
+/// the reading and the send.
+fn term_on_reading(
+    reading: std::result::Result<Option<u64>, i32>,
+    start: u64,
+    pgid: i32,
+    send: impl FnOnce(i32) -> std::result::Result<(), i32>,
+) -> Signal {
+    match reading {
+        Ok(Some(now)) if now == start => match send(pgid) {
+            Ok(()) => Signal::Sent,
+            Err(errno) => Signal::SendFailed(errno),
+        },
+        Ok(Some(now)) => Signal::Other(now),
+        Ok(None) => Signal::Gone,
+        Err(errno) => Signal::Unread(errno),
+    }
+}
+
 /// A run's recorded child, with the start time the process table gives its pid now, if any.
 #[derive(Clone, Copy)]
 struct Child {
@@ -352,6 +488,33 @@ impl Service {
                     let reconciled = shared.reconcile(id, attest);
                     writeln!(output, "{}", describe(id, &reconciled))?;
                 }
+                [verb @ ("stop-run" | "stop-job"), typed, "attest"] => {
+                    let survivor = if *verb == "stop-run" {
+                        Survivor::Run
+                    } else {
+                        Survivor::Job
+                    };
+                    let what = survivor.what();
+                    let Some(id) = parse_run_id(typed) else {
+                        shared.job_console_unchanged(what, None, typed, json!({}));
+                        writeln!(output, "{typed:?} is not a run id")?;
+                        continue;
+                    };
+                    writeln!(output, "{}", shared.attested_stop_preview(id))?;
+                    write!(
+                        output,
+                        "type {id} again to send its group one SIGTERM on your word: "
+                    )?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().and_then(parse_run_id) != Some(id) {
+                        shared.job_console_unchanged(what, Some(id), typed, json!({}));
+                        writeln!(output, "{id}: not confirmed; nothing changed")?;
+                        continue;
+                    }
+                    let stopped = shared.stop_survivor_by(id, survivor, Actor::Console);
+                    writeln!(output, "{}", stopped.line)?;
+                }
                 ["stop-job", typed] => {
                     let Some(id) = parse_run_id(typed) else {
                         shared.job_console_unchanged("job-stop", None, typed, json!({}));
@@ -419,20 +582,31 @@ impl Shared {
         lines.extend(self.unread_line(&mut inner));
         lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
-        let runs = match inner.store.runs() {
+        let runs = match inner.store.read_runs() {
             Ok(runs) => runs,
             Err(e) => {
                 lines.push(format!("cannot list the runs: {e:#}"));
                 return lines;
             }
         };
+        // A set-aside record is named, and every readable held run is still shown.
+        for bad in &runs.unreadable {
+            let path = bad.path.display().to_string();
+            lines.push(format!(
+                "{} set aside: its record does not parse ({}); its slot counts as held and no \
+                 command frees it: repair or remove {path} by hand, then restart the service",
+                bad.id,
+                cut_to(&bad.error.replacen(&path, "it", 1), SET_ASIDE_LINE_MAX)
+            ));
+        }
         let held: Vec<&Meta> = runs
+            .metas
             .iter()
             .filter(|m| {
                 m.lock_open() && (m.state.is_finished() || inner.unrecorded.contains_key(&m.id))
             })
             .collect();
-        if held.is_empty() {
+        if held.is_empty() && runs.unreadable.is_empty() {
             lines.push("no held runs".to_string());
         }
         for meta in held {
@@ -623,9 +797,7 @@ impl Shared {
         let meta = match inner.store.meta(id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return self.refuse(id, None, "no such run".to_string()),
-            Err(e) => {
-                return self.refuse(id, None, format!("cannot read the run's record: {e:#}"));
-            }
+            Err(e) => return self.refuse(id, None, set_aside_act(id, &e)),
         };
         if meta.lock_released_at.is_some() {
             self.reconcile_evidence(
@@ -802,9 +974,60 @@ impl Shared {
         );
     }
 
-    /// The three audit lines of a `stop-job` or `clear-job` (`what` is `job-stop` or
-    /// `job-clear`) that changed nothing: its id did not parse (`id` is `None`, `input` what was
-    /// typed), or the retyped id did not confirm it. `extra` joins the intent line.
+    /// What the console shows before it asks for the run id again for an attested stop: the
+    /// recorded spawn the stop would read, and its limit.
+    pub(super) fn attested_stop_preview(&self, id: RunId) -> String {
+        let inner = self.lock();
+        let spawn = match inner.store.meta(id) {
+            Ok(Some(meta)) => (meta.child_pid, meta.pgid, meta.child_start_time),
+            Ok(None) => return format!("there is no run {id}, so nothing is sent"),
+            Err(e) => return set_aside_act(id, &e),
+        };
+        match spawn {
+            (Some(pid), Some(pgid), Some(start)) => format!(
+                "run {id}: recorded pid {pid}, group {pgid}, start time {start}; one SIGTERM goes \
+                 to the group only if that pid has that start time when it is read; LIMIT: \
+                 {ATTESTED_STOP_LIMIT}"
+            ),
+            _ => format!("run {id}: no spawn of it is recorded, so nothing is sent"),
+        }
+    }
+
+    /// Sends the recorded group of `survivor` run `id`, which a restart found live, one SIGTERM
+    /// on `actor`'s word, or says why not, as the module doc says. The reading and the signal run
+    /// under the service's lock, so two stops never both send. Audited in an intent line and a
+    /// result line.
+    pub(super) fn stop_survivor_by(
+        &self,
+        id: RunId,
+        survivor: Survivor,
+        actor: Actor<'_>,
+    ) -> AttestedStop {
+        let what = survivor.what();
+        let intent = json!({ "id": id.to_string(), "confirmed": true });
+        self.audit
+            .write(&format!("{what}-intent"), actor.intent(intent));
+        let mut guard = self.lock();
+        let tried = try_attested_stop(self, &mut guard, id, survivor);
+        drop(guard);
+        let fields = json!({
+            "id": id.to_string(),
+            "outcome": tried.outcome,
+            "sent": tried.came_to == Attested::Sent,
+            "why": cut_to(&tried.why, AUDIT_DETAIL_MAX),
+        });
+        self.audit
+            .write(&format!("{what}-outcome"), with(&fields, tried.readings));
+        AttestedStop {
+            came_to: tried.came_to,
+            line: tried.line,
+        }
+    }
+
+    /// The three audit lines of a `stop-job`, `clear-job` or attested stop (`what` is
+    /// `job-stop`, `job-clear`, `run-stop-attest` or `job-stop-attest`) that changed nothing: its
+    /// id did not parse (`id` is `None`, `input` what was typed), or the retyped id did not confirm
+    /// it. `extra` joins the intent line.
     fn job_console_unchanged(&self, what: &str, id: Option<RunId>, input: &str, extra: Value) {
         let input: String = input.chars().take(INPUT_KEPT).collect();
         let shown = id.map(|id| id.to_string());
@@ -1522,6 +1745,203 @@ fn assess_never_spawned(
     })
 }
 
+/// One attested stop of `survivor` run `id` under `inner`, the service's held lock: the checks,
+/// then one reading of the recorded leader's start time and, only when it is the recorded one,
+/// one SIGTERM to its group through [`Processes::terminate_group`].
+fn try_attested_stop(shared: &Shared, inner: &mut Inner, id: RunId, survivor: Survivor) -> StopTry {
+    let refused = |why: String, readings: Value| StopTry {
+        came_to: Attested::Refused,
+        outcome: "refused",
+        line: format!("{id}: refused, nothing sent: {why}"),
+        why,
+        readings,
+    };
+    let meta = match inner.store.meta(id) {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return refused(format!("there is no run {id}"), json!({})),
+        Err(e) => return refused(set_aside_act(id, &e), json!({})),
+    };
+    let mut readings = json!({
+        "state": meta.state.as_str(),
+        "interrupted": meta.interrupted.map(State::as_str),
+        "pid": meta.child_pid,
+        "pgid": meta.pgid,
+        "recorded_start": meta.child_start_time,
+        "start_now": null,
+        "read_errno": null,
+    });
+    let (pid, pgid, start) = match survivor_spawn(shared, inner, &meta, survivor) {
+        Ok(spawn) => spawn,
+        Err(why) => return refused(why, readings),
+    };
+    if inner.attested_stops.contains(&id) {
+        return StopTry {
+            came_to: Attested::Already,
+            outcome: "already-sent",
+            line: format!(
+                "{id}: one attested SIGTERM was already sent to group {pgid} while this service \
+                 runs; nothing was sent now; after another restart this form may send one again"
+            ),
+            why: "one attested SIGTERM was already sent while this service runs".to_string(),
+            readings,
+        };
+    }
+    let signal = term_on_reading(shared.processes.start_time(pid), start, pgid, |pgid| {
+        shared.processes.terminate_group(pgid)
+    });
+    match signal {
+        Signal::Sent | Signal::SendFailed(_) => readings["start_now"] = json!(start),
+        Signal::Other(now) => readings["start_now"] = json!(now),
+        Signal::Unread(errno) => readings["read_errno"] = json!(errno),
+        Signal::Gone => {}
+    }
+    let none_left = |found: String| {
+        format!(
+            "{found}, so nothing proves that group {pgid} is still the run's: any members it lists \
+             now may be a new process's; only a check by hand can stop them, and {} once they are \
+             gone",
+            survivor.frees(id)
+        )
+    };
+    match signal {
+        Signal::Sent => {
+            inner.attested_stops.insert(id);
+            StopTry {
+                came_to: Attested::Sent,
+                outcome: "sigterm-sent",
+                line: format!(
+                    "{id}: sent group {pgid} one SIGTERM on your word: its leader, pid {pid}, \
+                     still had its recorded start time {start}; no SIGKILL follows from this form, \
+                     and nothing is freed here: the tick frees {} once the group has ended",
+                    survivor.kept()
+                ),
+                why: format!("pid {pid} still had its recorded start time {start}"),
+                readings,
+            }
+        }
+        Signal::SendFailed(errno) => StopTry {
+            outcome: "kill-failed",
+            ..refused(
+                format!("killpg failed (errno {errno}); no signal was sent"),
+                readings,
+            )
+        },
+        Signal::Gone => refused(
+            none_left(format!("its leader, pid {pid}, is gone")),
+            readings,
+        ),
+        Signal::Other(now) => refused(
+            none_left(format!(
+                "pid {pid} now has start time {now}, not the recorded {start}, so it is another \
+                 process"
+            )),
+            readings,
+        ),
+        Signal::Unread(errno) => refused(
+            format!(
+                "pid {pid} cannot be read (errno {errno}), so nothing shows it is still the run's \
+                 leader; try again later"
+            ),
+            readings,
+        ),
+    }
+}
+
+/// The recorded pid, group and start time of `survivor` run `meta` that an attested stop may
+/// signal, or why it may not: it is the other kind, this service still runs it, no restart found
+/// it live, or its record names no spawn whose pid leads its group.
+fn survivor_spawn(
+    shared: &Shared,
+    inner: &Inner,
+    meta: &Meta,
+    survivor: Survivor,
+) -> std::result::Result<(i32, i32, u64), String> {
+    let id = meta.id;
+    match (survivor, shared.operator_run(inner, meta)) {
+        (Survivor::Run, true) => {
+            return Err(format!(
+                "run {id} is an operator job's run; stop-job {id} attest reaches one a restart left"
+            ));
+        }
+        (Survivor::Job, false) => {
+            return Err(format!(
+                "run {id} is not an operator job's run; stop-run {id} attest reaches a run a \
+                 restart left"
+            ));
+        }
+        _ => {}
+    }
+    if inner.unrecorded.contains_key(&id) {
+        return Err(format!(
+            "this service ran run {id} and could not record its end, so no process of it runs \
+             here and no restart left it"
+        ));
+    }
+    let owned = match survivor {
+        Survivor::Run => {
+            inner.live.contains(&id)
+                || (meta.interrupted.is_none()
+                    && matches!(
+                        meta.state,
+                        State::Admitting | State::Spawning | State::Running
+                    ))
+        }
+        Survivor::Job => {
+            inner.job_thread == Some(id)
+                || inner.job_control.as_ref().is_some_and(|(of, _)| *of == id)
+                || inner.operator.as_ref().is_some_and(|active| {
+                    active.id == id && matches!(active.phase, operator_job::Phase::Live { .. })
+                })
+        }
+    };
+    let plain = survivor.plain();
+    if owned {
+        return Err(format!(
+            "this service runs run {id} itself, so {plain} {id} stops it, with the full proof and \
+             its SIGKILL; the attested form is only for one a restart left"
+        ));
+    }
+    let state = meta.state;
+    match meta.interrupted {
+        Some(State::Spawning | State::Running) => {}
+        Some(was) => {
+            return Err(format!(
+                "a restart found run {id} {was}, so it started nothing; nothing is stopped"
+            ));
+        }
+        None if state == State::Queued => {
+            return Err(format!(
+                "run {id} is queued, so it has no process; nothing is stopped"
+            ));
+        }
+        None => {
+            return Err(format!(
+                "run {id} is {state}, and no restart found it live; the attested stop reaches only \
+                 a run a restart found spawning or running"
+            ));
+        }
+    }
+    let (Some(pid), Some(pgid), Some(start)) = (meta.child_pid, meta.pgid, meta.child_start_time)
+    else {
+        return Err(format!(
+            "no spawn of run {id} was recorded (its pid, group or start time is missing), so \
+             nothing ties a process group to it; find its processes by hand"
+        ));
+    };
+    if pid <= 1 || pgid != pid {
+        return Err(format!(
+            "the record names pid {pid} and group {pgid}, not a group its pid leads, so no reading \
+             of the pid proves the group"
+        ));
+    }
+    let own = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
+    // SAFETY: getpgrp takes no arguments.
+    if pid == own || pgid == unsafe { libc::getpgrp() } {
+        return Err(format!("group {pgid} is the service's own"));
+    }
+    Ok((pid, pgid, start))
+}
+
 /// A run id as `r<N>` or `<N>`.
 fn parse_run_id(text: &str) -> Option<RunId> {
     let text = text.trim();
@@ -1606,5 +2026,46 @@ mod tests {
         assert_eq!(parse_run_id(" 12 "), Some(RunId(12)));
         assert_eq!(parse_run_id("r"), None);
         assert_eq!(parse_run_id("r1x"), None);
+    }
+
+    /// A stand-in for the SIGTERM that must never be reached.
+    fn never_sent(pgid: i32) -> std::result::Result<(), i32> {
+        panic!("a SIGTERM went to group {pgid}");
+    }
+
+    /// A stand-in for the SIGTERM that takes it.
+    fn taken(_: i32) -> std::result::Result<(), i32> {
+        Ok(())
+    }
+
+    /// A stand-in for the SIGTERM that the kernel refuses.
+    fn refused_send(_: i32) -> std::result::Result<(), i32> {
+        Err(libc::EPERM)
+    }
+
+    #[test]
+    fn the_attested_sigterm_goes_only_on_a_reading_that_is_the_recorded_start() {
+        const START: u64 = 1_800_000_000_000_000;
+        assert_eq!(
+            term_on_reading(Ok(Some(START)), START, 4242, taken),
+            Signal::Sent
+        );
+        assert_eq!(
+            term_on_reading(Ok(Some(START)), START, 4242, refused_send),
+            Signal::SendFailed(libc::EPERM)
+        );
+        // A reading that fails, a gone leader and another start time send nothing.
+        assert_eq!(
+            term_on_reading(Err(libc::EPERM), START, 4242, never_sent),
+            Signal::Unread(libc::EPERM)
+        );
+        assert_eq!(
+            term_on_reading(Ok(None), START, 4242, never_sent),
+            Signal::Gone
+        );
+        assert_eq!(
+            term_on_reading(Ok(Some(START + 1)), START, 4242, never_sent),
+            Signal::Other(START + 1)
+        );
     }
 }

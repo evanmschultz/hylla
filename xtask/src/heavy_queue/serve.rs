@@ -432,6 +432,12 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
                 .into(),
         );
     }
+    // The console's attested stop exists with no operators too.
+    lines.push(format!(
+        "heavy: LIMIT: an attested stop (stop-run-attest, stop-job-attest) sends a run or job a \
+         restart left one SIGTERM while its leader's pid has its recorded start time; {}",
+        crate::heavy_queue::service::ATTESTED_STOP_LIMIT
+    ));
     lines
 }
 

@@ -246,8 +246,12 @@
 //! end's audit line names; otherwise with the reason of the stop that sent the SIGTERM. An act
 //! that finds the SIGTERM already sent still arms the SIGKILL, and its reply says so. The
 //! console's `stop-job`, the `max_secs` and the output bound send their one SIGTERM and nothing
-//! more. A job a restart left gets no stop at all: this
-//! service is not its parent.
+//! more. A job a restart left gets none of these, since this service is not its parent. It gets
+//! only the attested stop, `stop-job <run id> attest` at the console or the act `stop-job-attest`:
+//! one SIGTERM to its recorded group on the operator's word, sent only while its leader's pid still
+//! has its recorded start time, and never a SIGKILL. Between that reading and the signal the leader
+//! could end and its number go to a new group: a window of one system call, the same as a kill by
+//! hand.
 //!
 //! # A restart
 //!

@@ -17,8 +17,10 @@
 //! typed twice and audits its intent, its evidence and its outcome. An operator's act over the
 //! socket (`super::operator_act`) runs the same three through the same functions here. An
 //! operator's `stop-job` also arms the one SIGKILL the module doc of [`operator_job`] describes,
-//! which the job's thread sends after the grace and audits in one `job-kill` line. No requester
-//! reaches them.
+//! which the job's thread sends after the grace and audits in one `job-kill` line. A job a restart
+//! left gets no `stop-job`, since this service is not its parent; `stop-job <run id> attest` and
+//! the act `stop-job-attest` send it one SIGTERM on the operator's word instead, as the console's
+//! module doc says. No requester reaches them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -416,14 +418,27 @@ impl Shared {
         {
             waits.push("a run's start is in flight".to_string());
         }
-        let runs = match inner.store.runs() {
+        let runs = match inner.store.read_runs() {
             Ok(runs) => runs,
             Err(e) => {
                 waits.push(format!("the runs cannot be read: {e:#}"));
                 return Vec::new();
             }
         };
+        if !runs.unreadable.is_empty() {
+            let ids: Vec<String> = runs
+                .unreadable
+                .iter()
+                .map(|bad| bad.id.to_string())
+                .collect();
+            waits.push(format!(
+                "runs {} have records that do not parse and may hold a slot; only a person frees \
+                 them, by repairing or removing those records by hand",
+                ids.join(", ")
+            ));
+        }
         let (live, claimed): (Vec<&Meta>, Vec<&Meta>) = runs
+            .metas
             .iter()
             .filter(|meta| meta.id != id && run_is_live(inner, meta))
             .partition(|meta| run_drains(inner, meta));
@@ -1497,7 +1512,10 @@ impl Shared {
 /// The job and the one stop of run `id`, the operator job this service runs now, or why no stop
 /// is offered.
 fn stop_plan(inner: &Inner, id: RunId) -> std::result::Result<(&str, Arc<JobControl>), String> {
-    let not_ours = || format!("run {id} is not a running operator job of this service");
+    let not_ours = || match inner.store.meta(id) {
+        Err(e) => set_aside_act(id, &e),
+        Ok(_) => format!("run {id} is not a running operator job of this service"),
+    };
     let active = inner
         .operator
         .as_ref()
@@ -1520,8 +1538,9 @@ fn stop_plan(inner: &Inner, id: RunId) -> std::result::Result<(&str, Arc<JobCont
                 "this service did not start it or no longer runs it, so group {pgid} is not proven \
                  the job's: the kernel may have given its number to new processes. The run's \
                  recorded start is {}; clear-job {id} attest lists the group's members with their \
-                 start times, to compare before anything is done by hand",
-                recorded_start(inner, id)
+                 start times, to compare before anything is done by hand{}",
+                recorded_start(inner, id),
+                attested_stop_offered(inner, id)
             ),
             Group::Reaped | Group::Unknown => {
                 "this service did not start it or no longer runs it, and no process group was \
@@ -1529,6 +1548,25 @@ fn stop_plan(inner: &Inner, id: RunId) -> std::result::Result<(&str, Arc<JobCont
                     .to_string()
             }
         }),
+    }
+}
+
+/// The words that name the attested stop for operator job run `id` when a restart found it live,
+/// or nothing.
+fn attested_stop_offered(inner: &Inner, id: RunId) -> String {
+    let left_live = inner
+        .store
+        .meta(id)
+        .ok()
+        .flatten()
+        .is_some_and(|meta| matches!(meta.interrupted, Some(State::Spawning | State::Running)));
+    if left_live {
+        format!(
+            "; a restart found it live, so stop-job {id} attest sends its group one SIGTERM on \
+             your word while its leader still has its recorded start time"
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -1547,6 +1585,11 @@ fn recorded_start(inner: &Inner, id: RunId) -> String {
 /// Whether a confirmed clear of run `id` may go ahead, on its evidence or, when `attest`, on the
 /// operator's word, or why not. It reads the job's marker and group and changes nothing.
 fn assess_clear(inner: &Inner, id: RunId, attest: bool) -> std::result::Result<Clear, String> {
+    if !matches!(&inner.operator, Some(active) if active.id == id)
+        && let Err(e) = inner.store.meta(id)
+    {
+        return Err(set_aside_act(id, &e));
+    }
     let active = match &inner.operator {
         Some(active) if active.id == id => active,
         Some(active) => {

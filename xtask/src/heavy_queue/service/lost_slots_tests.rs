@@ -32,7 +32,12 @@
 //! service first counted it, even after a read that found its lock free, and a restart counts
 //! that limit again from its own first look.
 //!
-//! Claims that cannot be read, through a record planted that does not parse while outside holders
+//! A run whose record does not parse, set aside at a restart: the start names it in one line and
+//! audits it once, it counts as a lost claim, so a free slot still admits another holder's run and
+//! a second lost claim denies with the fixed text, a resubmit of its key is denied with a plain
+//! text, its holder's next key is refused one at a time, and the counter numbers past it.
+//!
+//! Claims that cannot be read, through a runs folder made unlistable while outside holders
 //! keep both slots busy: within the waiting limit the queued run stays queued, its hold says since
 //! when, `held` gives one line with since when and the limit, and the stretch is audited once with
 //! its error. At the limit, with no run of this service
@@ -1031,14 +1036,25 @@ fn outside_holders_fill_the_slots(h: &Harness) {
     h.slots.state.lock().unwrap().hold = Some("all 2 slots busy".into());
 }
 
-/// A record in a run folder of its own that no read of the store can parse, so every read of the
-/// claims fails while it stands. The folder is returned so a test can take it away.
-fn plant_unreadable_record(h: &Harness) -> PathBuf {
+/// The runs folder with its read bit taken away, so it cannot be listed while each record still
+/// reads by its path: every read of the claims fails while it stands. Dropping it gives the bit
+/// back, so the folder lists again and the test's folder can be removed.
+struct Unlistable(PathBuf);
+
+impl Drop for Unlistable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn plant_unlistable_runs(h: &Harness) -> Unlistable {
+    use std::os::unix::fs::PermissionsExt;
     let shared = &h.service.as_ref().unwrap().shared;
-    let dir = shared.lock().store.run_dir(RunId(900));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("meta.json"), b"{ \"id\": cut off").unwrap();
-    dir
+    let runs = shared.lock().store.run_dir(RunId(1));
+    let runs = runs.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o300)).unwrap();
+    Unlistable(runs)
 }
 
 fn unread_lines(h: &Harness) -> Vec<Value> {
@@ -1091,7 +1107,7 @@ fn claims_that_cannot_be_read_within_the_waiting_limit_queue_a_run_and_its_hold_
     let h = counted();
     outside_holders_fill_the_slots(&h);
     let c = h.submit("cy", "k1");
-    plant_unreadable_record(&h);
+    let unlistable = plant_unlistable_runs(&h);
 
     until("the first failed read", || unread_lines(&h).len() == 1);
     let since = unread_since(&h);
@@ -1101,13 +1117,14 @@ fn claims_that_cannot_be_read_within_the_waiting_limit_queue_a_run_and_its_hold_
         hold.contains("the service cannot read its slot claims"),
         "{hold}"
     );
-    assert!(!hold.contains("meta.json"), "no path: {hold}");
+    let runs_path = unlistable.0.display().to_string();
+    assert!(!hold.contains(&runs_path), "no path: {hold}");
     let line = &unread_lines(&h)[0];
     assert_eq!(line["since"], since);
     assert!(
         line["error"]
             .as_str()
-            .is_some_and(|error| error.contains("is not valid")),
+            .is_some_and(|error| error.contains("cannot list")),
         "{line}"
     );
 
@@ -1151,7 +1168,7 @@ fn claims_unread_for_the_waiting_limit_with_every_slot_busy_refuse_runs_until_on
     let h = counted();
     outside_holders_fill_the_slots(&h);
     let c = h.submit("cy", "k1");
-    let planted = plant_unreadable_record(&h);
+    let unlistable = plant_unlistable_runs(&h);
     until("the first failed read", || unread_lines(&h).len() == 1);
 
     // The stretch began a whole waiting limit ago, so the service's own clock is at it or past it.
@@ -1190,7 +1207,7 @@ fn claims_unread_for_the_waiting_limit_with_every_slot_busy_refuse_runs_until_on
     assert!(episodes(&h).is_empty(), "no slot is counted lost");
     assert!(h.runner.starts().is_empty(), "nothing started");
 
-    std::fs::remove_dir_all(&planted).unwrap();
+    drop(unlistable);
     assert_eq!(
         refusal_at(&h, since + limit),
         None,
@@ -1219,7 +1236,7 @@ fn claims_unread_past_the_waiting_limit_refuse_nothing_while_a_run_of_this_servi
     // The other slot goes to an outside holder, so the slots say every slot is busy.
     outside_holders_fill_the_slots(&h);
     let c = h.submit("cy", "k1");
-    let planted = plant_unreadable_record(&h);
+    let unlistable = plant_unlistable_runs(&h);
 
     let limit = waiting_limit(&h);
     assert_eq!(
@@ -1241,7 +1258,7 @@ fn claims_unread_past_the_waiting_limit_refuse_nothing_while_a_run_of_this_servi
     assert!(events(&h, "slot-claims-unread-refused").is_empty());
     assert!(events(&h, "dispatch-refused").is_empty());
 
-    std::fs::remove_dir_all(&planted).unwrap();
+    drop(unlistable);
     h.slots.state.lock().unwrap().hold = None;
     h.runner.finish(a);
     assert_eq!(h.wait_starts(2), vec![a, c], "the live run's end admits it");
@@ -1286,4 +1303,84 @@ fn a_run_leaves_the_live_runs_at_its_end_and_its_stop_intent_goes_with_its_swept
     );
     assert!(!inner.run_stops.contains_key(&a));
     assert!(inner.live.is_empty());
+}
+
+#[test]
+fn a_record_that_does_not_parse_is_named_at_start_and_counts_as_a_lost_slot() {
+    let mut h = counted();
+    let c = h.submit("cy", "k1");
+    assert_eq!(h.wait_starts(1), vec![c]);
+    h.runner.finish(c);
+    assert!(matches!(h.wait("cy", c), Reply::End { .. }));
+    let path = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.run_dir(c).join("meta.json")
+    };
+    h.service.take().unwrap().stop();
+    std::fs::write(&path, b"{ \"id\": cut off").unwrap();
+    h.serve();
+
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    let naming: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains(&format!("{c} ")) || line.contains(&format!("{c}:")))
+        .collect();
+    assert_eq!(naming.len(), 1, "{lines:?}");
+    let line = naming[0];
+    assert!(
+        line.starts_with(&format!("heavy: {c} (cy): its record does not parse (")),
+        "{line}"
+    );
+    assert!(line.contains("is not valid"), "{line}");
+    assert!(
+        line.ends_with(&format!(
+            "no command frees it: repair or remove {} by hand, then restart the service",
+            path.display()
+        )),
+        "{line}"
+    );
+    let audited = events(&h, "record-unreadable");
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0]["id"], c.to_string());
+    assert_eq!(audited[0]["holder"], "cy");
+    assert_eq!(audited[0]["key"], "k1");
+
+    // One lost claim of two slots: another holder's run is admitted, numbered past it.
+    let a = h.submit("ada", "k1");
+    assert!(a > c, "{a} after {c}");
+    assert_eq!(h.wait_starts(2), vec![c, a]);
+
+    // A resubmit of its key is refused with a plain text, and its holder's next key one at a time.
+    let again = denied(&h, "cy", "k1");
+    assert_eq!(again, format!("key \"k1\" {SET_ASIDE_KEY}"));
+    let next = denied(&h, "cy", "k2");
+    assert!(
+        next.contains("has a run whose record does not parse"),
+        "{next}"
+    );
+    assert!(!next.contains("meta.json"), "no path: {next}");
+
+    // A second lost claim takes the last slot: every session's runs are denied.
+    h.runner.finish_held(a, NO_EOF);
+    assert_eq!(denied(&h, "bo", "k1"), ALL_SLOTS_LOST);
+    let lost = episodes(&h);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0]["ids"], ids(&[c, a]));
+    assert_eq!(h.runner.starts(), vec![c, a], "nothing else started");
+}
+
+#[test]
+fn a_set_aside_start_line_keeps_the_reason_when_the_path_is_long() {
+    let path = PathBuf::from(format!("/{}/meta.json", "d".repeat(400)));
+    let bad = Unreadable {
+        id: RunId(7),
+        error: format!("{} is not valid: expected value at line 1", path.display()),
+        path,
+        owner: None,
+    };
+    let line = set_aside_line(&bad);
+    assert!(
+        line.contains("does not parse (it is not valid: expected value at line 1);"),
+        "{line}"
+    );
 }

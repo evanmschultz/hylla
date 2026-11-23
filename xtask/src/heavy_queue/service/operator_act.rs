@@ -7,7 +7,13 @@
 //! checks, so no act frees a slot, lifts a hold or sends a signal the console would not:
 //! `reconcile` and `reconcile-attest` ([`Shared::reconcile_by`]; the attested form frees a run a
 //! restart found live, or an ended run whose kept slot no recorded proof covers), `clear-job` and
-//! `clear-job-attest` ([`Shared::clear_job_by`]), and `stop-job` ([`Shared::stop_job_by`]).
+//! `clear-job-attest` ([`Shared::clear_job_by`]), `stop-job` ([`Shared::stop_job_by`]), and
+//! `stop-run-attest` and `stop-job-attest`, the console's `stop-run <run id> attest` and
+//! `stop-job <run id> attest` ([`Shared::stop_survivor_by`]): one SIGTERM, on the operator's
+//! word, to the recorded group of a run or job a restart found live, only while its leader's pid
+//! still has its recorded start time, once while this service runs, and never a SIGKILL; it
+//! frees nothing. Its limit is the console's: this service is not that run's parent, so between
+//! the reading and the signal the leader could end and its number go to a new group.
 //! Two acts have no console command. `cancel-run` ends a queued ordinary run of any holder
 //! cancelled, as its submitter's own cancel does: it has no process, so nothing is signalled.
 //! `stop-run` asks the runner to cancel a running ordinary run ([`Runner::cancel`]); the runner
@@ -39,7 +45,7 @@
 //! names no run or job; only the audit says why. The service cannot tell the operator from another
 //! process of this user that reads the operator's secret file.
 
-use super::console::{self, Actor, Asker, Reconciled};
+use super::console::{self, Actor, Asker, Attested, Reconciled, Survivor};
 use super::operator::{self, Stopped};
 use super::*;
 use crate::heavy_queue::outbox::ActNotice;
@@ -155,6 +161,20 @@ impl Shared {
             }
             OperatorAction::CancelRun => self.cancel_run(id, actor),
             OperatorAction::StopRun => self.stop_run(id, actor),
+            OperatorAction::StopRunAttest | OperatorAction::StopJobAttest => {
+                let survivor = if action == OperatorAction::StopRunAttest {
+                    Survivor::Run
+                } else {
+                    Survivor::Job
+                };
+                let stopped = self.stop_survivor_by(id, survivor, actor);
+                let acted = match stopped.came_to {
+                    Attested::Sent => Acted::Changed,
+                    Attested::Already => Acted::Already,
+                    Attested::Refused => Acted::Refused,
+                };
+                (acted, stopped.line)
+            }
         };
         if acted == Acted::Changed {
             self.notice_act(&principal, action, id, &line, ask.reason);
@@ -277,7 +297,16 @@ impl Shared {
                 _ if state.is_finished() => Some(format!(
                     "run {id} has ended {state}, so nothing of it is stopped; reconcile {id} frees \
                      a slot it keeps, on its proof, and reconcile-attest {id}, on your word, one \
-                     no recorded proof covers"
+                     no recorded proof covers{}",
+                    if matches!(meta.interrupted, Some(State::Spawning | State::Running)) {
+                        format!(
+                            "; a restart found it live, so stop-run-attest {id} sends its group \
+                             one SIGTERM on your word while its leader still has its recorded \
+                             start time"
+                        )
+                    } else {
+                        String::new()
+                    }
                 )),
                 _ => Some(format!(
                     "run {id} is {state}, and its runner does not hold it yet; stop-run {id} again \
@@ -326,7 +355,7 @@ impl Shared {
         let why = match inner.store.meta(id) {
             Ok(Some(meta)) => return Ok(meta),
             Ok(None) => format!("there is no run {id}"),
-            Err(e) => format!("cannot read run {id}'s record: {e:#}"),
+            Err(e) => set_aside_act(id, &e),
         };
         self.audit.write(
             &format!("{what}-evidence"),

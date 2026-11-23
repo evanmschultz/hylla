@@ -15,6 +15,7 @@
 //! one writer. Nothing here starts a process or takes a slot lock: the caller
 //! does that and records it here. Every time is unix seconds the caller passes in, so tests need no clock.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
@@ -101,11 +102,10 @@ pub enum State {
     Failed,
     Cancelled,
     Lost,
-    KilledAtStop,
 }
 
 impl State {
-    pub const ALL: [State; 9] = [
+    pub const ALL: [State; 8] = [
         State::Queued,
         State::Admitting,
         State::Spawning,
@@ -114,13 +114,12 @@ impl State {
         State::Failed,
         State::Cancelled,
         State::Lost,
-        State::KilledAtStop,
     ];
 
     pub fn is_finished(self) -> bool {
         matches!(
             self,
-            State::Ok | State::Failed | State::Cancelled | State::Lost | State::KilledAtStop
+            State::Ok | State::Failed | State::Cancelled | State::Lost
         )
     }
 
@@ -134,7 +133,6 @@ impl State {
             State::Failed => "failed",
             State::Cancelled => "cancelled",
             State::Lost => "lost",
-            State::KilledAtStop => "killed-at-stop",
         }
     }
 
@@ -150,18 +148,12 @@ impl State {
             // finished state needs the slot lock released first (`Store::set_state`).
             State::Admitting => matches!(
                 next,
-                State::Queued
-                    | State::Spawning
-                    | State::Cancelled
-                    | State::Lost
-                    | State::KilledAtStop
+                State::Queued | State::Spawning | State::Cancelled | State::Lost
             ),
             State::Spawning | State::Running => {
                 let ran = self == State::Running;
-                matches!(
-                    next,
-                    State::Failed | State::Cancelled | State::Lost | State::KilledAtStop
-                ) || (ran && next == State::Ok)
+                matches!(next, State::Failed | State::Cancelled | State::Lost)
+                    || (ran && next == State::Ok)
                     || (!ran && next == State::Running)
             }
             _ => false,
@@ -410,6 +402,41 @@ pub struct KeyRecord {
     pub updated_at: u64,
 }
 
+/// A run folder whose record cannot be read or does not parse, such as a half-written file or
+/// one naming a state this binary does not know. It is set aside, never guessed and never
+/// deleted: its state is unknown, so its slot may be held, and its id and key stay taken until a
+/// person repairs or removes the record by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The run's id, from its folder's name.
+    pub id: RunId,
+    /// The record's path.
+    pub path: PathBuf,
+    /// Why the read failed, naming the path.
+    pub error: String,
+    /// The holder and key of the key record that names this run, when one does and parses. Only
+    /// [`Store::read_runs_owned`] reads it.
+    pub owner: Option<(String, String)>,
+}
+
+/// Every run folder's record, read at one moment, oldest id first. A caller that needs every
+/// record for safety reads `unreadable` too: `metas` alone is not complete while it has any.
+#[derive(Debug, Clone, Default)]
+pub struct Runs {
+    pub metas: Vec<Meta>,
+    pub unreadable: Vec<Unreadable>,
+}
+
+impl Runs {
+    /// Every run's id, readable or set aside.
+    pub fn ids(&self) -> impl Iterator<Item = RunId> + '_ {
+        self.metas
+            .iter()
+            .map(|meta| meta.id)
+            .chain(self.unreadable.iter().map(|bad| bad.id))
+    }
+}
+
 /// What a submit did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Submitted {
@@ -564,7 +591,7 @@ impl Leftover {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub ok_keep_secs: u64,
-    /// Failed, lost, cancelled and killed-at-stop runs.
+    /// Failed, lost and cancelled runs.
     pub finished_keep_secs: u64,
     /// Key records, and the meta of a finished run once its lock is free.
     pub key_keep_secs: u64,
@@ -955,25 +982,97 @@ impl Store {
         read_json(&self.meta_path(id))
     }
 
-    /// Every run with a meta, oldest id first.
+    /// Every run with a meta, oldest id first. Fails when any record is set aside
+    /// ([`Store::read_runs`]), so a caller that needs every record never reads a partial list.
     pub fn runs(&self) -> Result<Vec<Meta>> {
-        let mut runs = Vec::new();
+        let runs = self.read_runs()?;
+        match runs.unreadable.first() {
+            Some(bad) => Err(anyhow!("{}", bad.error)),
+            None => Ok(runs.metas),
+        }
+    }
+
+    /// Every run folder's record, oldest id first, with each record that cannot be read or does
+    /// not parse set aside rather than failing the read. Fails only when the runs folder itself
+    /// cannot be listed. It reads no key record, so a set-aside run's owner stays unknown: a caller
+    /// that needs it reads [`Store::read_runs_owned`].
+    pub fn read_runs(&self) -> Result<Runs> {
+        let mut runs = Runs::default();
         for id in self.run_ids()? {
-            if let Some(meta) = self.meta(id)? {
-                runs.push(meta);
+            match self.meta(id) {
+                Ok(Some(meta)) => runs.metas.push(meta),
+                Ok(None) => {}
+                Err(e) => runs.unreadable.push(Unreadable {
+                    id,
+                    path: self.meta_path(id),
+                    error: format!("{e:#}"),
+                    owner: None,
+                }),
             }
         }
         Ok(runs)
     }
 
+    /// [`Store::read_runs`], with each set-aside run's owner read from the key records. That
+    /// scan reads every key record, so the claims count each tick does not take it.
+    pub fn read_runs_owned(&self) -> Result<Runs> {
+        let mut runs = self.read_runs()?;
+        if !runs.unreadable.is_empty() {
+            let owners = self.key_owners();
+            for bad in &mut runs.unreadable {
+                bad.owner = owners.get(&bad.id).cloned();
+            }
+        }
+        Ok(runs)
+    }
+
+    /// The holder and key of each run a key record names. Read on a best effort: a folder or a
+    /// key record that cannot be read is passed over, and its run's owner stays unknown.
+    fn key_owners(&self) -> BTreeMap<RunId, (String, String)> {
+        let mut owners = BTreeMap::new();
+        let Ok(holders) = fs::read_dir(self.keys_dir()) else {
+            return owners;
+        };
+        for holder_entry in holders.flatten() {
+            let Some(holder) = holder_entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(records) = fs::read_dir(holder_entry.path()) else {
+                continue;
+            };
+            for entry in records.flatten() {
+                let name = entry.file_name();
+                let Some(key) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                    continue;
+                };
+                if let Ok(Some(record)) = read_json::<KeyRecord>(&entry.path()) {
+                    owners.insert(record.id, (holder.clone(), key.to_owned()));
+                }
+            }
+        }
+        owners
+    }
+
     /// The holder's run that is not finished, if any, passing over each run `ended` names: a run
-    /// that ended though its end could not be recorded.
+    /// that ended though its end could not be recorded. A set-aside run whose key record names
+    /// this holder counts too, since its state is unknown; one no key record names blocks no
+    /// holder, and its slot still counts as held.
     pub fn active_run(&self, holder: &str, ended: impl Fn(RunId) -> bool) -> Result<Option<RunId>> {
-        Ok(self
-            .runs()?
-            .into_iter()
+        let runs = self.read_runs_owned()?;
+        let live = runs
+            .metas
+            .iter()
             .find(|m| m.holder == holder && !m.state.is_finished() && !ended(m.id))
-            .map(|m| m.id))
+            .map(|m| m.id);
+        let unknown = || {
+            runs.unreadable
+                .iter()
+                .find(|bad| {
+                    bad.owner.as_ref().is_some_and(|(owner, _)| owner == holder) && !ended(bad.id)
+                })
+                .map(|bad| bad.id)
+        };
+        Ok(live.or_else(unknown))
     }
 
     fn run_ids(&self) -> Result<Vec<RunId>> {
@@ -1156,10 +1255,11 @@ impl Store {
     }
 
     /// A restart never replays: running and spawning become lost, admitting and queued become
-    /// cancelled. Returns every run that may still hold a slot or a process.
+    /// cancelled. Returns every run that may still hold a slot or a process. A set-aside record
+    /// ([`Store::read_runs`]) is left as it is; the caller reads those apart.
     fn recover(&mut self, now: u64) -> Result<Vec<Leftover>> {
         let mut leftovers = Vec::new();
-        for mut meta in self.runs()? {
+        for mut meta in self.read_runs()?.metas {
             let was = meta.state;
             let next = match was {
                 State::Running | State::Spawning => Some((State::Lost, RESTARTED)),
@@ -1190,13 +1290,21 @@ impl Store {
     /// output while the run folders pass `limits.total_bytes`. A finished run's meta stays as
     /// long as a key record would, so `result` and `list` still answer. A live run, or one whose
     /// lock is not yet free, keeps everything. A key record goes only by age, after its run
-    /// finished.
+    /// finished. A set-aside run ([`Store::read_runs`]) keeps its folder and its key record as
+    /// they are, and its bytes still count toward the total.
     pub fn sweep(&mut self, now: u64, limits: &Limits) -> Result<Swept> {
         let mut swept = Swept::default();
         // Each kept run with its folder's bytes and its output's bytes.
         let mut kept: Vec<(Meta, u64, u64)> = Vec::new();
+        let mut set_aside_bytes = 0;
         for id in self.run_ids()? {
-            let Some(mut meta) = self.meta(id)? else {
+            let Ok(meta) = self.meta(id) else {
+                // Its folder may not list either; then its bytes are not known, and the sweep
+                // still goes on, so one bad folder never stops the start.
+                set_aside_bytes += self.run_bytes(id).unwrap_or(0);
+                continue;
+            };
+            let Some(mut meta) = meta else {
                 self.remove_run(id)?;
                 swept.orphans.push(id);
                 continue;
@@ -1218,7 +1326,7 @@ impl Store {
             kept.push((meta, bytes, output));
         }
 
-        let mut total: u64 = kept.iter().map(|(_, bytes, _)| bytes).sum();
+        let mut total: u64 = set_aside_bytes + kept.iter().map(|(_, bytes, _)| bytes).sum::<u64>();
         if total > limits.total_bytes {
             let mut finished: Vec<(Meta, u64)> = kept
                 .into_iter()
@@ -1264,12 +1372,17 @@ impl Store {
                 let Some(key) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
                     continue;
                 };
-                let Some(record) = read_json::<KeyRecord>(&entry.path())? else {
+                // A key record that does not parse stays as it is, as a set-aside run does.
+                let Ok(Some(record)) = read_json::<KeyRecord>(&entry.path()) else {
                     continue;
                 };
-                // A run whose lock is open may still be live, so its key must not make a second
-                // run yet.
-                if self.meta(record.id)?.is_some_and(|m| m.lock_open()) {
+                // A run whose lock is open may still be live, and so may a set-aside one, so its
+                // key must not make a second run yet.
+                let may_be_live = match self.meta(record.id) {
+                    Ok(meta) => meta.is_some_and(|m| m.lock_open()),
+                    Err(_) => true,
+                };
+                if may_be_live {
                     continue;
                 }
                 let age = now.saturating_sub(record.updated_at);
@@ -2005,7 +2118,7 @@ mod tests {
 
     #[test]
     fn states_move_only_forward_through_the_run_order() {
-        let ends = [State::Cancelled, State::Lost, State::KilledAtStop];
+        let ends = [State::Cancelled, State::Lost];
         let allowed: Vec<(State, Vec<State>)> = vec![
             (
                 State::Queued,
@@ -2033,7 +2146,7 @@ mod tests {
                     .collect(),
             ),
         ];
-        // Every pair over all nine states; a finished state moves nowhere.
+        // Every pair over all eight states; a finished state moves nowhere.
         for from in State::ALL {
             let tos = allowed
                 .iter()
@@ -2052,7 +2165,6 @@ mod tests {
             let json = serde_json::to_string(&state).unwrap();
             assert_eq!(json, format!("\"{state}\""));
         }
-        assert_eq!(State::KilledAtStop.to_string(), "killed-at-stop");
     }
 
     /// Calls the public submit with a crash set after `point`, drops the store as a crash would,
@@ -2348,7 +2460,7 @@ mod tests {
     #[test]
     fn restart_never_leaves_a_run_runnable() {
         let (dir, mut store) = fresh();
-        let holders = ["h0", "h1", "h2", "h3", "h4", "h5", "h6", "h7"];
+        let holders = ["h0", "h1", "h2", "h3", "h4", "h5", "h6"];
         for (holder, state) in holders.iter().zip([
             State::Queued,
             State::Admitting,
@@ -2357,7 +2469,6 @@ mod tests {
             State::Ok,
             State::Failed,
             State::Cancelled,
-            State::KilledAtStop,
         ]) {
             let id = new_run(&mut store, holder, "k1");
             if state.is_finished() {
@@ -2518,14 +2629,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_lost_cancelled_and_killed_runs_are_kept_72_hours() {
+    fn failed_lost_and_cancelled_runs_are_kept_72_hours() {
         let (_dir, mut store) = fresh();
         let mut ids = Vec::new();
         for (holder, state, code) in [
             ("ada", State::Failed, Some(3)),
             ("bo", State::Lost, None),
             ("cy", State::Cancelled, None),
-            ("di", State::KilledAtStop, None),
         ] {
             let id = new_run(&mut store, holder, "k1");
             finish(&mut store, id, holder, state, code, T0);
@@ -2896,7 +3006,7 @@ mod tests {
 
     #[test]
     fn an_admission_cannot_end_while_its_slot_lock_is_open() {
-        for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
+        for end in [State::Cancelled, State::Lost] {
             let (dir, mut store) = fresh();
             let id = new_run(&mut store, "ada", "k1");
             // Admitting with no lock line yet: the lock may be taken but not recorded.
@@ -2929,7 +3039,7 @@ mod tests {
 
     #[test]
     fn an_admission_ends_once_its_release_is_recorded() {
-        for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
+        for end in [State::Cancelled, State::Lost] {
             let (_dir, mut store) = fresh();
             let id = new_run(&mut store, "ada", "k1");
             store
@@ -3436,5 +3546,145 @@ mod tests {
         assert!(text.contains(r#""kind":"spawn-not-attempted""#), "{text}");
         assert_eq!(serde_json::from_str::<SlotEvidence>(&text).unwrap(), spawn);
         assert!(spawn.describe().contains("spawn not attempted"));
+    }
+
+    /// Writes `bytes` over run `id`'s record, as a crash mid-write or another binary would.
+    fn spoil_meta(store: &Store, id: RunId, bytes: &[u8]) {
+        fs::write(store.meta_path(id), bytes).unwrap();
+    }
+
+    #[test]
+    fn a_record_that_does_not_parse_is_set_aside_and_the_other_runs_recover_as_before() {
+        let (dir, mut store) = fresh();
+        let live = new_run(&mut store, "ada", "k1");
+        drive(&mut store, live, "ada", State::Running, T0);
+        let done = new_run(&mut store, "bo", "k1");
+        finish(&mut store, done, "bo", State::Ok, Some(0), T0);
+        // Finished, so only its being set aside keeps its key record at the late sweep below.
+        let bad = new_run(&mut store, "cy", "k1");
+        finish(&mut store, bad, "cy", State::Ok, Some(0), T0);
+        spoil_meta(&store, bad, b"{ \"id\": cut off");
+        drop(store);
+
+        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        assert_eq!(
+            leftovers.iter().map(|l| l.id).collect::<Vec<_>>(),
+            vec![live]
+        );
+        assert_eq!(store.meta(live).unwrap().unwrap().state, State::Lost);
+        assert_eq!(store.meta(done).unwrap().unwrap().state, State::Ok);
+        assert_eq!(store.read_runs().unwrap().unreadable[0].owner, None);
+        let runs = store.read_runs_owned().unwrap();
+        assert_eq!(
+            runs.metas.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![live, done]
+        );
+        assert_eq!(runs.unreadable.len(), 1, "{:?}", runs.unreadable);
+        let set_aside = &runs.unreadable[0];
+        assert_eq!(set_aside.id, bad);
+        assert_eq!(set_aside.path, store.run_dir(bad).join(META_FILE));
+        assert!(
+            set_aside.error.contains("is not valid"),
+            "{}",
+            set_aside.error
+        );
+        assert_eq!(set_aside.owner, Some(("cy".to_string(), "k1".to_string())));
+        assert_eq!(runs.ids().collect::<Vec<_>>(), vec![live, done, bad]);
+        let err = store.runs().unwrap_err();
+        assert!(err.to_string().contains("is not valid"), "{err}");
+
+        // Its state is unknown, so it counts as its own holder's run and no one else's.
+        assert_eq!(store.active_run("cy", |_| false).unwrap(), Some(bad));
+        assert_eq!(store.active_run("cy", |id| id == bad).unwrap(), None);
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), None);
+
+        // The counter gives a new run a number above it.
+        let next = new_run(&mut store, "ada", "k2");
+        assert!(next > bad, "{next} after {bad}");
+
+        // Never deleted: a sweep long after keeps its folder, its record's bytes and its key.
+        let bytes = fs::read(store.meta_path(bad)).unwrap();
+        let swept = store.sweep(T0 + 1000 * HOUR, &Limits::default()).unwrap();
+        assert!(
+            !swept.runs.contains(&bad) && !swept.orphans.contains(&bad),
+            "{swept:?}"
+        );
+        assert!(
+            !swept.keys.contains(&("cy".to_string(), "k1".to_string())),
+            "{swept:?}"
+        );
+        assert_eq!(fs::read(store.meta_path(bad)).unwrap(), bytes);
+        assert_eq!(store.key_record("cy", "k1").unwrap().unwrap().id, bad);
+    }
+
+    #[test]
+    fn a_set_aside_record_no_key_record_names_blocks_no_holder() {
+        let (dir, mut store) = fresh();
+        let bad = new_run(&mut store, "cy", "k1");
+        fs::remove_file(store.key_path("cy", "k1")).unwrap();
+        spoil_meta(&store, bad, b"not json");
+        drop(store);
+
+        let (store, leftovers) = reopen(&dir, T0 + 1);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let runs = store.read_runs_owned().unwrap();
+        assert_eq!(runs.unreadable.len(), 1);
+        assert_eq!(runs.unreadable[0].owner, None);
+        assert_eq!(store.active_run("cy", |_| false).unwrap(), None);
+    }
+
+    /// Gives a run folder its mode back on drop, so the test's folder can be removed even if the
+    /// test panics.
+    struct ModeBack(PathBuf);
+
+    impl Drop for ModeBack {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[test]
+    fn a_run_folder_that_cannot_be_listed_is_set_aside_and_the_start_and_sweep_go_on() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "cy", "k1");
+        let ok = new_run(&mut store, "ada", "k1");
+        let locked = ModeBack(store.run_dir(id));
+        fs::set_permissions(&locked.0, fs::Permissions::from_mode(0o000)).unwrap();
+        drop(store);
+
+        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let swept = store.sweep(T0 + 1, &Limits::default()).unwrap();
+        let kept = !swept.runs.contains(&id) && !swept.orphans.contains(&id);
+        assert!(kept, "{swept:?}");
+        let runs = store.read_runs().unwrap();
+        assert_eq!(runs.unreadable.len(), 1, "{:?}", runs.unreadable);
+        assert_eq!(runs.unreadable[0].id, id);
+        let good: Vec<RunId> = runs.metas.iter().map(|m| m.id).collect();
+        assert_eq!(good, vec![ok]);
+        drop(locked);
+    }
+
+    #[test]
+    fn a_record_in_the_old_killed_at_stop_state_is_set_aside_like_any_other() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let mut value = serde_json::to_value(store.meta(id).unwrap().unwrap()).unwrap();
+        value["state"] = serde_json::Value::from("killed-at-stop");
+        value["ended_at"] = serde_json::Value::from(T0);
+        spoil_meta(&store, id, &serde_json::to_vec_pretty(&value).unwrap());
+        drop(store);
+
+        let (store, leftovers) = reopen(&dir, T0 + 1);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let runs = store.read_runs().unwrap();
+        assert!(runs.metas.is_empty(), "{:?}", runs.metas);
+        assert_eq!(runs.unreadable.len(), 1);
+        assert_eq!(runs.unreadable[0].id, id);
+        assert!(
+            runs.unreadable[0].error.contains("is not valid"),
+            "{}",
+            runs.unreadable[0].error
+        );
     }
 }

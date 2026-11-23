@@ -43,8 +43,7 @@ pub mod exit {
     pub const USAGE: i32 = 64;
     /// No service, or the service went away before the end.
     pub const NO_SERVICE: i32 = 69;
-    /// The run ended without an exit code of its own: lost, cancelled, killed at stop, or never
-    /// started.
+    /// The run ended without an exit code of its own: lost, cancelled, or never started.
     pub const NO_CODE: i32 = 70;
     /// A result asked for while the run is still queued or running.
     pub const NOT_FINISHED: i32 = 75;
@@ -114,7 +113,10 @@ pub enum Op {
     /// config's `[operators]` may ask, for any run of any holder; every other requester hears one
     /// fixed denial that names no run or job. The reply is [`Reply::Acted`] for an act that
     /// changed something or found it already done, and a denial for a refusal, each with the
-    /// console's own line. A service older than this op refuses it as a request it cannot parse.
+    /// console's own line. A service older than this op refuses it as a request it cannot parse,
+    /// and a service older than an action answers that action the same way: its request does not
+    /// parse, so the reply is `Reply::Error` with "not a request: unknown variant ...", at once,
+    /// and nothing changes.
     OperatorAct {
         credential: Credential,
         /// Must be the credential's own holder, and an operator.
@@ -245,11 +247,18 @@ pub enum OperatorAction {
     /// under its own identity checks, then one SIGKILL after its grace if the run is still the
     /// service's own unreaped child.
     StopRun,
+    /// The attested stop of an operator job's run a restart found live: one SIGTERM to its
+    /// recorded group on the operator's word, sent only while its leader's pid still has its
+    /// recorded start time, once per run while this service runs, and never a SIGKILL.
+    StopJobAttest,
+    /// The attested stop of an ordinary run a restart found live, on the same terms as
+    /// `stop-job-attest`.
+    StopRunAttest,
 }
 
 impl OperatorAction {
     /// Every action, in the order the client's usage names them.
-    pub const ALL: [OperatorAction; 7] = [
+    pub const ALL: [OperatorAction; 9] = [
         Self::ClearJob,
         Self::ClearJobAttest,
         Self::CancelRun,
@@ -257,6 +266,8 @@ impl OperatorAction {
         Self::ReconcileAttest,
         Self::StopJob,
         Self::StopRun,
+        Self::StopJobAttest,
+        Self::StopRunAttest,
     ];
 
     /// The word the client takes, the audit writes and a notice names.
@@ -269,6 +280,8 @@ impl OperatorAction {
             Self::ReconcileAttest => "reconcile-attest",
             Self::StopJob => "stop-job",
             Self::StopRun => "stop-run",
+            Self::StopJobAttest => "stop-job-attest",
+            Self::StopRunAttest => "stop-run-attest",
         }
     }
 
@@ -701,6 +714,32 @@ mod tests {
             }),
             0
         );
+    }
+
+    #[test]
+    fn the_older_actions_keep_their_words_and_order_and_the_attested_stops_come_after() {
+        let older = [
+            "clear-job",
+            "clear-job-attest",
+            "cancel-run",
+            "reconcile",
+            "reconcile-attest",
+            "stop-job",
+            "stop-run",
+        ];
+        let words: Vec<&str> = OperatorAction::ALL.iter().map(|a| a.word()).collect();
+        assert_eq!(words[..older.len()], older);
+        assert_eq!(words[older.len()..], ["stop-job-attest", "stop-run-attest"]);
+        let act = r#"{"op":"operator-act","credential":"opaque","holder":"orch","action":"stop-run-attest","id":7,"reason":"left"}"#;
+        match parse::<Op>(act).unwrap() {
+            Op::OperatorAct { action, .. } => assert_eq!(action, OperatorAction::StopRunAttest),
+            other => panic!("not an act: {other:?}"),
+        }
+        // An action a service does not know fails the request's parse, as these two do on a
+        // service older than them, so it answers its parse error at once.
+        let unknown = act.replace("stop-run-attest", "stop-group-attest");
+        let err = parse::<Op>(&unknown).unwrap_err();
+        assert!(err.contains("unknown variant"), "{err}");
     }
 
     #[test]

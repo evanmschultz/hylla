@@ -151,9 +151,11 @@ use super::request::{
 use super::run_home;
 use super::store::{
     Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
+    Unreadable,
 };
 
 mod console;
+pub(crate) use console::ATTESTED_STOP_LIMIT;
 pub use console::input_is_terminal;
 mod leftovers;
 mod lost_slots;
@@ -246,6 +248,12 @@ const AUDIT_DETAIL_MAX: usize = 4096;
 /// Once the scheduler has stopped: every submit's denial, every list's and the console's
 /// scheduler note, and the start of the end reason of each queued run the stop cancels.
 const SCHEDULER_DOWN: &str = "the scheduler is not running";
+/// What a submit's denial says, after the key, when its key record names a set-aside run: one
+/// whose record cannot be read or does not parse. The `denied` audit line keeps the read's error.
+const SET_ASIDE_KEY: &str = "names a run whose record does not parse, so its state is unknown; \
+     this key is refused until an operator repairs or removes that record";
+/// The most bytes of a set-aside record's error its start line keeps; the audit keeps more.
+const SET_ASIDE_LINE_MAX: usize = 300;
 
 /// An admitted run, as the service hands it to a [`Runner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,7 +397,8 @@ pub trait Slots: Send + Sync {
 }
 
 /// What the console reads of the process table, and of a run's output file, to free the slot of a
-/// run a restart found live. It reads only and sends no signal.
+/// run a restart found live, and the one call an attested stop sends its SIGTERM through. A test
+/// stands in for both, so it counts every send and signals only a group it owns.
 pub trait Processes: Send + Sync {
     /// Whether one whole listing of process group `pgid` reads empty; `None` when none could be
     /// read whole.
@@ -400,6 +409,8 @@ pub trait Processes: Send + Sync {
     /// Whether no process holds a lock on the run output file at `path`, as
     /// `command_runner::output_free_at` reads it.
     fn output_free(&self, path: &Path) -> std::result::Result<bool, String>;
+    /// One SIGTERM to process group `pgid`; the errno when it was not sent.
+    fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32>;
 }
 
 /// The process table itself.
@@ -420,6 +431,10 @@ impl Processes for ProcessTable {
 
     fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
         super::command_runner::output_free_at(path)
+    }
+
+    fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32> {
+        super::command_runner::terminate_group(pgid)
     }
 }
 
@@ -833,7 +848,21 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             }),
         );
     }
-    let reconciled = outbox.reconcile(&config, &store.runs()?, now)?;
+    // A record that does not parse is set aside, so one bad file never stops the start.
+    let at_start = store.read_runs_owned()?;
+    for bad in &at_start.unreadable {
+        audit.write(
+            "record-unreadable",
+            json!({
+                "id": bad.id.to_string(),
+                "holder": bad.owner.as_ref().map(|(holder, _)| holder),
+                "key": bad.owner.as_ref().map(|(_, key)| key),
+                "path": cut_to(&bad.path.display().to_string(), AUDIT_DETAIL_MAX),
+                "error": cut_to(&bad.error, AUDIT_DETAIL_MAX),
+            }),
+        );
+    }
+    let reconciled = outbox.reconcile(&config, &at_start.metas, now)?;
     for id in &reconciled.unassigned {
         audit.write("notice-unassigned", json!({ "id": id.to_string() }));
     }
@@ -900,11 +929,18 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
         leftover_lines(&config, &leftovers, &unslotted, frees_leftovers, &past);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
+    leftover_lines.extend(at_start.unreadable.iter().map(set_aside_line));
     store.sweep(now, &Limits::default())?;
-    let runs = store.runs()?;
+    let runs = store.read_runs()?;
+    // A set-aside run's claim may be open, so its folders stay.
     let claim_open = |owner: &str| {
-        runs.iter()
+        runs.metas
+            .iter()
             .any(|m| m.id.to_string() == owner && m.lock_released_at.is_none())
+            || runs
+                .unreadable
+                .iter()
+                .any(|bad| bad.id.to_string() == owner)
     };
     for swept in run_home::sweep(&state_dir, claim_open) {
         match swept {
@@ -960,6 +996,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             over_bound,
             bound_erred,
             run_stops: HashMap::new(),
+            attested_stops: HashSet::new(),
             all_lost: None,
             claims_unread: None,
             claims_seen: BTreeMap::new(),
@@ -1102,6 +1139,35 @@ fn leftover_lines(
         lines.push(line + &past.named(id));
     }
     lines
+}
+
+/// The start's line for a run whose record is set aside: what it is, why, that its slot counts as
+/// held, and what a person does, since no command frees it.
+fn set_aside_line(bad: &Unreadable) -> String {
+    let id = bad.id;
+    let holder = match &bad.owner {
+        Some((holder, _)) => format!(" ({holder})"),
+        None => String::new(),
+    };
+    let path = bad.path.display().to_string();
+    // The line names the path at its end, so the cut keeps the reason, not the path.
+    let why = bad.error.replacen(&path, "it", 1);
+    format!(
+        "heavy: {id}{holder}: its record does not parse ({}); its state is unknown, so its slot \
+         counts as held until it is repaired, and its key and number stay taken; no command frees \
+         it: repair or remove {path} by hand, then restart the service",
+        cut_to(&why, SET_ASIDE_LINE_MAX),
+    )
+}
+
+/// Why an act on run `id` changes nothing when its record cannot be read or does not parse, with
+/// the read's `error`: its state is unknown, so no command acts on it, as its start line says.
+fn set_aside_act(id: RunId, error: &anyhow::Error) -> String {
+    format!(
+        "run {id}'s record does not parse or cannot be read ({error:#}), so its state is unknown \
+         and nothing is done; no command frees it: repair or remove its record by hand, then \
+         restart the service"
+    )
 }
 
 /// Whether run `id`'s recorded end keeps its claim for `no-eof`, so its kept held pipe still
@@ -1259,7 +1325,7 @@ pub fn start(parts: Parts) -> Result<Service> {
 }
 
 /// Starts as [`start`] does, with `processes` as the process table the console and the
-/// scheduler read, so a test can stand in for it. `tick` says whether the scheduler frees a
+/// scheduler read and the attested stop sends through, so a test can stand in for it. `tick` says whether the scheduler frees a
 /// leftover claim on its own, which a test of the console's own reconcile turns off, and the bound
 /// of an output no owner reads, which a test makes small.
 pub(crate) fn start_reading(
@@ -1360,7 +1426,8 @@ impl PrivateService {
         self.shared.lock().store.output_path(id)
     }
 
-    /// Every run in the store, oldest id first.
+    /// Every run in the store, oldest id first. Fails while a record is set aside
+    /// ([`Store::read_runs`]).
     pub fn runs(&self) -> Result<Vec<Meta>> {
         self.shared.lock().store.runs()
     }
@@ -1551,6 +1618,11 @@ struct Inner {
     /// the sweep removes its run's record or its orphaned folder, so a run number used again
     /// never inherits it.
     run_stops: HashMap<RunId, Value>,
+    /// The runs a restart left whose group an attested stop has sent its one SIGTERM while this
+    /// service runs, so the same act again sends nothing. It lives in memory only, so after another
+    /// restart the operator may send one again. An entry goes when the sweep removes its run's
+    /// record or its orphaned folder, so a run number used again never inherits it.
+    attested_stops: HashSet<RunId>,
     /// The episode in which every slot is lost, while it stands, so its audit line and console
     /// line come once.
     all_lost: Option<lost_slots::AllLost>,
@@ -1953,14 +2025,20 @@ impl Shared {
             .active_run(&request.holder, |id| inner.unrecorded.contains_key(&id))?;
         if let Some(active) = active {
             // Another session's run is not named.
-            let own = inner
-                .store
-                .meta(active)?
-                .is_some_and(|meta| owns(&principal, &meta));
-            let which = if own {
-                format!("run {active}")
-            } else {
-                "a run".to_string()
+            let which = match inner.store.meta(active) {
+                Ok(Some(meta)) if owns(&principal, &meta) => format!("run {active}"),
+                Ok(_) => "a run".to_string(),
+                // A set-aside run of this holder: its state is unknown, so it may still be live.
+                Err(_) => {
+                    return Ok(self.deny(
+                        &fields,
+                        format!(
+                            "holder {} has a run whose record does not parse, so it may still be \
+                             live; one at a time until an operator repairs or removes that record",
+                            echo(&request.holder)
+                        ),
+                    ));
+                }
             };
             return Ok(self.deny(
                 &fields,
@@ -2073,8 +2151,18 @@ impl Shared {
         let Some(record) = inner.store.key_record(&request.holder, &request.key)? else {
             return Ok(None);
         };
-        // A run whose meta is gone has no session to match, so its key is no one's.
-        let meta = inner.store.meta(record.id)?;
+        // A run whose meta is gone has no session to match, so its key is no one's. A set-aside
+        // run's state is unknown, so its key makes no second run.
+        let meta = match inner.store.meta(record.id) {
+            Ok(meta) => meta,
+            Err(e) => {
+                let denied = Denied {
+                    reason: format!("key {} {SET_ASIDE_KEY}", echo(&request.key)),
+                    detail: Some(format!("{e:#}")),
+                };
+                return Ok(Some(self.deny_with(fields, denied)));
+            }
+        };
         if let Some(meta) = &meta
             && meta.submitted_by(&principal.session_id)
             && let (Some(stored), Some(presented)) = (&meta.grant, &principal.grant)
@@ -3050,6 +3138,7 @@ impl Shared {
             Ok(swept) => {
                 for id in swept.runs.iter().chain(&swept.orphans) {
                     inner.run_stops.remove(id);
+                    inner.attested_stops.remove(id);
                 }
                 if !(swept.outputs.is_empty() && swept.runs.is_empty() && swept.keys.is_empty()) {
                     let outputs: Vec<String> = swept.outputs.iter().map(RunId::to_string).collect();
@@ -3062,8 +3151,9 @@ impl Shared {
             }
             Err(e) => self.error("sweeping the store", &e),
         }
-        let held: Vec<RunId> = match inner.store.runs() {
-            Ok(runs) => runs.iter().map(|m| m.id).collect(),
+        // A set-aside run is still held, so its notices stay.
+        let held: Vec<RunId> = match inner.store.read_runs() {
+            Ok(runs) => runs.ids().collect(),
             Err(e) => {
                 self.error("listing runs for the notice prune", &e);
                 return;
@@ -3276,7 +3366,8 @@ impl Shared {
         let mut inner = self.lock();
         let operator_hold = self.operator_hold(&mut inner).map(|hold| hold.reason);
         let now = unix_now();
-        let runs = inner.store.runs()?;
+        // A set-aside run names no session, so no session's rows show it.
+        let runs = inner.store.read_runs()?.metas;
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
         let unrecorded = |m: &Meta| inner.unrecorded.contains_key(&m.id);
         let (running, running_others) = own_rows(
