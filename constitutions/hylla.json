@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "12a8ffc6b268aa130c9dc108f41bc6c534dbb2b1d3c874498a4a581734757397",
+  "digest": "86dc4ef97d6215fa7f954da8725d0c7465877430ae15ce7e7028d0cb9857177e",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -230,7 +230,7 @@
         {
           "id": "orch-land-the-proven-batch-through-a-green-pr",
           "title": "Orch: land the proven batch through a green PR",
-          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state and remove the merged branch; the worktree stays for the next branch. Write that a batch landed only after the pull request reads MERGED and main's head holds its commit. Record proof and true board state in the same turn.",
+          "body": "Use the approved batch flow: exact quiet-tree gate PASS with exit 0, full local e2e preflight on the batch, PR, exact-SHA hosted CI watch while hosted CI is on, green merge. While the developer has hosted CI switched off, the local gate's PASS on the exact commit stands alone. Name skipped coverage and every rerun, with its reason. A rerun follows the shared rule “a failing test means we built something wrong”. Read each red log before assigning cause. Each required checkpoint still runs.\n\nNo stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a batch landed: the pull request reads MERGED and `origin/main`, fetched, has the batch commit in its history. Then remove the merged branch; the worktree stays for the next branch. Record proof and true board state in the same turn.",
           "source": "card constitution-orch-land-draft"
         },
         {
