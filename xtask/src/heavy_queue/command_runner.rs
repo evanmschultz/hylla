@@ -3495,7 +3495,10 @@ pub(crate) mod tests {
     fn a_helper_that_left_the_group_and_keeps_only_the_held_pipe_is_seen_by_the_kept_pipe() {
         let dir = tempfile::tempdir().unwrap();
         let bound = Duration::from_millis(500);
-        let runner = CommandRunner::new().with_group_bound(bound);
+        // The reading is asserted on, so its program gets the test's patience, not two seconds.
+        let runner = CommandRunner::new()
+            .with_group_bound(bound)
+            .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
         let left = helper.0;
         // SAFETY: `getpgid` only reads the process table.
