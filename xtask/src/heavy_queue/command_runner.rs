@@ -3508,10 +3508,23 @@ pub(crate) mod tests {
                 Some(HeldReason::NoEof)
             )
         );
-        assert_eq!(
-            started.notes.lock().unwrap().holders,
-            [Ok::<_, String>(Holders::default())],
-            "no process holds the output: the reading names nobody"
+        // A child that another test forks holds a copy of this process's descriptor of the
+        // output until its exec closes it, and carries this program's name until then. The
+        // reading may name such a copy; it names no other program.
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_string_lossy().into_owned();
+        let readings = started.notes.lock().unwrap().holders.clone();
+        let [Ok(reading)] = readings.as_slice() else {
+            panic!("one reading that worked: {readings:?}");
+        };
+        let others: Vec<&Holder> = reading
+            .named
+            .iter()
+            .filter(|holder| holder.program.is_empty() || !own.starts_with(&holder.program))
+            .collect();
+        assert!(
+            others.is_empty() && reading.more == 0,
+            "no other program holds the output: {reading:?}"
         );
         assert_eq!(
             output_free_once_copies_close(&started.output),
