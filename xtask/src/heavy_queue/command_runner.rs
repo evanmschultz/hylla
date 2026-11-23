@@ -95,7 +95,8 @@
 //! gives up the shared lock first; a pipe's write end cannot be dropped that way. As with the
 //! pipe, a process that closes every descriptor it inherited, and an app started through launchd,
 //! are unseen. An identity file with two numbers records no hold file, so its run has none.
-//! Nothing decides on the hold file yet. The fixture runner passes its children no hold file: it
+//! The scheduler's tick and the console's reconcile read the hold file, beside the output's lock
+//! and the held pipe (`service::console`). The fixture runner passes its children no hold file: it
 //! spawns with `POSIX_SPAWN_CLOEXEC_DEFAULT`, so a fixture job that ever gets one needs
 //! `posix_spawn_file_actions_addinherit_np` for it (see `fixture_runner/spawn.rs`).
 //!
@@ -1518,6 +1519,9 @@ pub(super) const OUTPUT_REPLACED: &str =
 /// Why the output probe refuses a run whose output has no identity file beside it.
 pub(super) const OUTPUT_ID_MISSING: &str = "the run's output identity file is missing, so the file at its path is not shown to be the \
      one its child got";
+/// Why the output and hold probes refuse a run whose identity file does not parse.
+pub(super) const OUTPUT_ID_UNPARSED: &str =
+    "the run's output identity file does not hold a device and an inode";
 /// Why the hold probe refuses a run whose identity file records no hold file: no lock of its
 /// child can be asked for.
 pub(super) const HOLD_ID_ABSENT: &str =
@@ -1574,13 +1578,24 @@ pub(super) fn hold_free_at(output: &Path) -> Result<bool, String> {
 
 /// A read-only open of the hold file beside `output`, through [`open_regular`], only while it has
 /// the inode the identity file records. The identity is read first, so a run started without a
-/// hold file gets [`HOLD_ID_ABSENT`].
+/// hold file gets [`HOLD_ID_ABSENT`]. A path that is gone, is a symlink or names no regular file
+/// gets [`HOLD_REPLACED`], as another inode does: no later reading of that path can pass.
 fn open_hold(output: &Path) -> Result<File, String> {
     let ino = read_output_id(output)?
         .hold_ino
         .ok_or_else(|| HOLD_ID_ABSENT.to_string())?;
-    let file = open_regular(&store::hold_path(output), File::options().read(true))
-        .map_err(|e| format!("cannot open the run's hold file: {e}"))?;
+    let file =
+        open_regular(&store::hold_path(output), File::options().read(true)).map_err(|e| {
+            // A path that is gone, is a symlink or names no regular file never reads free again.
+            let gone = e.kind() == io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ELOOP)
+                || e.raw_os_error().is_none();
+            if gone {
+                HOLD_REPLACED.to_string()
+            } else {
+                format!("cannot open the run's hold file: {e}")
+            }
+        })?;
     let meta = file
         .metadata()
         .map_err(|e| format!("cannot read the run's hold file: {e}"))?;
@@ -1695,9 +1710,7 @@ fn read_output_id(output: &Path) -> Result<OutputId, String> {
     file.take(OUTPUT_ID_MAX + 1)
         .read_to_string(&mut text)
         .map_err(|e| format!("cannot read the run's output identity file: {e}"))?;
-    parse_output_id(&text).ok_or_else(|| {
-        "the run's output identity file does not hold a device and an inode".to_string()
-    })
+    parse_output_id(&text).ok_or_else(|| OUTPUT_ID_UNPARSED.to_string())
 }
 
 /// Writes the device and inode of `out`, the output file just made at `output`, and of `hold`,
@@ -6219,12 +6232,10 @@ pub(crate) mod tests {
         let target = dir.path().join("target");
         fs::write(&target, "").unwrap();
         std::os::unix::fs::symlink(&target, &hold).unwrap();
-        let probed = hold_free_at(&output);
-        assert!(
-            probed
-                .as_ref()
-                .is_err_and(|e| e.starts_with("cannot open the run's hold file")),
-            "a symlink is not followed: {probed:?}"
+        assert_eq!(
+            hold_free_at(&output),
+            Err(HOLD_REPLACED.to_string()),
+            "a symlink is not followed"
         );
 
         fs::remove_file(&hold).unwrap();
@@ -6240,20 +6251,17 @@ pub(crate) mod tests {
         let probed = got
             .recv_timeout(PATIENCE)
             .expect("the probe blocked on a FIFO");
-        assert!(
-            probed
-                .as_ref()
-                .is_err_and(|e| e.contains("no regular file")),
-            "a FIFO opens at once and is refused: {probed:?}"
+        assert_eq!(
+            probed,
+            Err(HOLD_REPLACED.to_string()),
+            "a FIFO opens at once and is refused"
         );
 
         fs::remove_file(&hold).unwrap();
-        let probed = hold_free_at(&output);
-        assert!(
-            probed
-                .as_ref()
-                .is_err_and(|e| e.starts_with("cannot open the run's hold file")),
-            "a gone file is not proven free: {probed:?}"
+        assert_eq!(
+            hold_free_at(&output),
+            Err(HOLD_REPLACED.to_string()),
+            "a gone file is not proven free"
         );
 
         let line = fs::read_to_string(&id_path).unwrap();
