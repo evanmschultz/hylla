@@ -50,6 +50,12 @@
 //! Each hold found with no work, freed or in an older format with its process gone, gets one
 //! `held-idle` line on stderr and in [`AUDIT_FILE`] in the lock root, which the tool keeps under
 //! [`AUDIT_LIMIT`].
+//!
+//! A wait has an end. A slot can stand in a state no run ends by itself: a hold a person must
+//! free, a hold the tool cannot judge, a run service's line whose service is gone, a folder with
+//! no holder file, or a link or a file where the folder would be. When every slot has stood so,
+//! unchanged, for [`STUCK_LIMIT`], `--wait` gives up with [`STUCK`] and names each way out. A
+//! live hold keeps the wait going: its work ends by itself, or a person ends it.
 
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
@@ -104,6 +110,21 @@ const POLL: Duration = Duration::from_secs(1);
 /// "try again later"), so a caller can tell it from the program's own failure.
 pub const REFUSED: i32 = 75;
 
+/// The exit code of a wait that gave up because every slot stood held, past [`STUCK_LIMIT`], by
+/// a hold no run ends by itself (sysexits' `EX_UNAVAILABLE`). It is not [`REFUSED`]: trying
+/// again later does not help until a person frees a slot. The run service's client uses 69 for
+/// the same kind of state: what would end the wait is not there.
+pub const STUCK: i32 = 69;
+
+/// How long every slot must stand held, unchanged, by a hold no run ends by itself before
+/// `--wait` gives up with [`STUCK`]. One hour, the run service's default `waiting_limit_secs`
+/// for the same kind of lock: long enough for a person who saw the held-idle line to free a slot,
+/// short enough that a forgotten lock stops every session's heavy runs for an hour, not for ever.
+/// A live hold whose work never ends is not counted: a person ends a live process. It is a
+/// constant: [`ROOT_FILE`] declares only the lock's place, and the run service reads that file
+/// too, so a second key there would change what three readers accept.
+pub const STUCK_LIMIT: Duration = Duration::from_secs(3_600);
+
 pub const USAGE: &str =
     "usage: cargo xtask heavy-run --holder <name> [--wait] -- <program> [args...]
        cargo xtask heavy-run --status";
@@ -130,7 +151,9 @@ setting on this machine, which the printed lock paths show; the tool cannot dete
   --holder <name>  who takes the turn; holder gets one line: the name, this process id and
                    start time and a unique token, then the program's process id, start time
                    and process group once it started
-  --wait           wait for a free slot instead of refusing; each slot's holder is printed once
+  --wait           wait for a free slot instead of refusing; each slot's holder is printed once;
+                   gives up with exit code 69 when every slot has stood an hour held by a
+                   hold no run ends by itself (see below)
   --status         print whether each slot is held and by whom; exits 0 and changes nothing
 
 Without --wait, two held slots refuse the run with exit code 75 and print each holder. The
@@ -162,6 +185,19 @@ svc=<8 lowercase hex digits> after run=r<N>, is never freed here and never read 
 may still build after the service's process is gone, so only the service's console frees it.
 --status shows the same verdict for each slot and frees nothing. A link or a file where a lock
 folder would be is never followed: that slot reads as held, and a person must check it.
+
+A wait has an end. When every slot has stood for one hour (3600 seconds), unchanged, in a
+state no run ends by itself, --wait gives up with exit code 69, runs nothing and prints each
+slot, its line, how long it has stood and the way out. Such a state is a hold a person must
+free, a hold that stays held because the tool cannot judge it, a run service's line whose
+service process is gone, a folder with no holder file, a link or a file where the folder would
+be, or an ended hold that could not be freed. The way out is to free the slot by hand: remove
+<lock>/holder (and holder.part or a holder.freeing- file if one is there), then the folder; for
+a run service's line, free-lock <folder name> attest at the service's console. Each slot's
+hour counts from its holder file's modified time or from the wait's first sight of it,
+whichever is earlier; a modified time later than now is not used. A changed line or a new
+folder starts that slot's hour again. While any slot is in use the wait goes on: a live hold
+whose work never ends is for a person to end.
 
 The check sees only the program's process group. Work that leaves it is not seen: a process
 that makes a group of its own (a test runner's tests, a daemon), and anything launchd starts
@@ -222,6 +258,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             Ok(match outcome {
                 Outcome::Ran { code, .. } => code,
                 Outcome::Refused { .. } => REFUSED,
+                Outcome::Stuck { .. } => STUCK,
             })
         }
     }
@@ -363,6 +400,10 @@ pub enum Outcome {
     /// Other holders had every slot and no wait was asked: nothing ran. One holder per slot,
     /// in slot order.
     Refused { holders: Vec<String> },
+    /// A wait gave up: every slot stood held, past its limit, by a hold no run ends by itself.
+    /// Nothing ran. One line per slot, in slot order, naming the folder, its holder, how long it
+    /// stood and the way out.
+    Stuck { lines: Vec<String> },
 }
 
 /// What releasing the lock did.
@@ -913,12 +954,16 @@ impl Verdict {
     }
 }
 
+/// How an unsure verdict from a failed process-table read starts, so a wait times that failure
+/// from when it was seen, not from the line's age.
+const TABLE_UNREAD: &str = "the process table could not be read";
+
 /// Judges the holder line `text` against the process table. Only `Verdict::Ended` lets a run
 /// free the slot, and only when a line in this tool's format proves it: the wrapper is gone or
 /// its pid has another start time, the program's process group has no member, and the
 /// program's pid is gone or has another start time. Every other case keeps the hold.
 pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
-    let unsure = |e: String| Verdict::Unsure(format!("the process table could not be read: {e}"));
+    let unsure = |e: String| Verdict::Unsure(format!("{TABLE_UNREAD}: {e}"));
     let Some(line) = HolderLine::parse(text) else {
         let Some(pid) = old_format_pid(text) else {
             return Verdict::Unsure("its holder line names no process".to_owned());
@@ -1298,15 +1343,92 @@ fn append_audit(path: &Path, line: &str, limit: u64) -> std::io::Result<()> {
         .write_all(line.as_bytes())
 }
 
+/// A held slot as one look reports it.
+struct HeldSlot {
+    /// The holder as a person reads it.
+    holder: String,
+    /// What a status adds after the holder.
+    note: String,
+    /// Set when no run ends this hold by itself.
+    stuck: Option<Stuck>,
+}
+
+/// A hold no run ends by itself, with what a wait needs to time it.
+struct Stuck {
+    /// What the slot is; a change of it starts the slot's clock again.
+    key: StandKey,
+    /// The holder file's modified time, when there is one.
+    since: Option<SystemTime>,
+    /// How a person ends the hold.
+    way_out: String,
+}
+
+/// The lock folder's identity, its holder file's exact text and the holder as shown.
+type StandKey = (Option<FolderId>, Option<String>, String);
+
+impl Stuck {
+    /// A held slot `seen` that no run ends by itself, freed by `way_out`. A failed table read
+    /// may pass, so its clock starts when the wait first sees it.
+    fn of(seen: &Seen, way_out: String) -> Self {
+        let unread = matches!(&seen.verdict, Verdict::Unsure(why) if why.starts_with(TABLE_UNREAD));
+        Self {
+            key: (seen.folder, seen.text.clone(), seen.holder.clone()),
+            since: if unread { None } else { seen.since },
+            way_out,
+        }
+    }
+}
+
+/// How a person ends the hold `seen` at `dir` when no run ends it, or `None` when its work may
+/// still end by itself or the next try frees it.
+fn way_out(dir: &Path, seen: &Seen) -> Option<String> {
+    let holder = dir.join(HOLDER_FILE);
+    match &seen.verdict {
+        Verdict::Live => None,
+        Verdict::Ended if seen.folder.is_some() && seen.text.is_some() => None,
+        Verdict::Ended => Some(format!(
+            "a person must free it: check that its work ended, then remove {}, then the folder",
+            holder.display()
+        )),
+        Verdict::Idle(_) => Some(format!(
+            "a person must free it: remove {}, then the folder",
+            holder.display()
+        )),
+        Verdict::Service(_) => Some(format!(
+            "at the run service's console: free-lock {} attest",
+            folder_name(dir)
+        )),
+        Verdict::Unsure(_) if seen.text.is_none() => Some(format!(
+            "a person must free it: check that its work ended, then remove {} if it is there, \
+             {HOLDER_TEMP} or a {HOLDER_FILE}.freeing- file if one is there, then the folder; \
+             or at a run service's console: free-lock {} attest",
+            holder.display(),
+            folder_name(dir)
+        )),
+        Verdict::Unsure(_) => Some(format!(
+            "a person must free it: check that its work ended, then remove {}, then the folder",
+            holder.display()
+        )),
+    }
+}
+
+/// The lock folder's own name, as the run service's console takes it.
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 /// One look at every slot before a run reports them held. An ended hold is freed by the line
 /// read and recorded. A hold a person must free is recorded once per key in `recorded`, which
-/// lives for one wait or one refusal. Returns each slot's holder and verdict note in slot order,
-/// or `None` when a slot was freed or found free, so the caller tries to take one at once.
+/// lives for one wait or one refusal. Returns each held slot in slot order, or `None` when a
+/// slot was freed or found free, so the caller tries to take one at once.
 fn inspect(
     dirs: &[PathBuf],
     table: &dyn ProcTable,
     recorded: &mut HashSet<(PathBuf, String)>,
-) -> Option<Vec<(String, String)>> {
+) -> Option<Vec<HeldSlot>> {
     let mut held = Vec::new();
     let mut again = false;
     for dir in dirs {
@@ -1316,7 +1438,17 @@ fn inspect(
                 continue;
             }
             Slot::Unknown(e) => {
-                held.push((format!("an unreadable lock ({e})"), String::new()));
+                let holder = format!("an unreadable lock ({e})");
+                let stuck = Stuck {
+                    key: (None, None, holder.clone()),
+                    since: None,
+                    way_out: format!("a person must check {}", dir.display()),
+                };
+                held.push(HeldSlot {
+                    holder,
+                    note: String::new(),
+                    stuck: Some(stuck),
+                });
                 continue;
             }
             Slot::Held(seen) => seen,
@@ -1334,7 +1466,18 @@ fn inspect(
                     continue;
                 }
                 Freed::Failed(why) => {
-                    held.push((seen.holder, format!(" (ended, but not freed: {why})")));
+                    // A failure that lasts, such as other files in the folder, is never undone
+                    // by a run, so the wait counts it as a hold no one ends. A failure may also
+                    // pass, so it is timed from when the wait first sees it.
+                    let stuck = Stuck {
+                        since: None,
+                        ..Stuck::of(&seen, format!("a person must free it: {why}"))
+                    };
+                    held.push(HeldSlot {
+                        holder: seen.holder,
+                        note: format!(" (ended, but not freed: {why})"),
+                        stuck: Some(stuck),
+                    });
                     continue;
                 }
             },
@@ -1347,10 +1490,100 @@ fn inspect(
             }
             _ => {}
         }
-        let note = seen.verdict.note();
-        held.push((seen.holder, note));
+        let stuck = way_out(dir, &seen).map(|way| Stuck::of(&seen, way));
+        held.push(HeldSlot {
+            note: seen.verdict.note(),
+            holder: seen.holder,
+            stuck,
+        });
     }
     (!again).then_some(held)
+}
+
+/// What a wait knows of one slot's clock.
+enum Clock {
+    /// The wait has not looked at the slot yet.
+    Unseen,
+    /// The slot was last seen in use, or about to be freed.
+    InUse,
+    /// The slot stands in a state no run ends by itself.
+    Stuck(Stand),
+}
+
+/// The clock of one slot a wait has seen stand in a state no run ends by itself.
+struct Stand {
+    key: StandKey,
+    /// When the slot's clock started.
+    since: SystemTime,
+}
+
+/// What a wait reads the time from, and how long every slot may stand stuck before it gives up.
+#[derive(Clone, Copy)]
+struct WaitLimit<'a> {
+    now: &'a dyn Fn() -> SystemTime,
+    limit: Duration,
+}
+
+/// Times the held slots `held` of one look at `now` in `stands`, one clock per slot in slot
+/// order. A slot's clock starts at its holder file's modified time or at `now`, whichever is
+/// earlier, a modified time later than `now` not counting. A slot this wait saw in use starts
+/// at `now`: the file's time says when the line was written, not when its work stopped. A slot
+/// in use or changed drops its clock. Returns the refusal lines once every slot has stood stuck
+/// for `limit`, else `None`.
+fn stuck_lines(
+    dirs: &[PathBuf],
+    held: &[HeldSlot],
+    stands: &mut [Clock],
+    now: SystemTime,
+    limit: Duration,
+) -> Option<Vec<String>> {
+    let mut all_past = !held.is_empty();
+    for (slot, stand) in held.iter().zip(stands.iter_mut()) {
+        let Some(stuck) = &slot.stuck else {
+            *stand = Clock::InUse;
+            all_past = false;
+            continue;
+        };
+        let started = match std::mem::replace(stand, Clock::Unseen) {
+            Clock::Stuck(kept) if kept.key == stuck.key => kept,
+            Clock::InUse => Stand {
+                key: stuck.key.clone(),
+                since: now,
+            },
+            Clock::Unseen | Clock::Stuck(_) => Stand {
+                key: stuck.key.clone(),
+                since: stuck.since.filter(|t| *t <= now).unwrap_or(now),
+            },
+        };
+        all_past &= now.duration_since(started.since).unwrap_or_default() >= limit;
+        *stand = Clock::Stuck(started);
+    }
+    if !all_past {
+        return None;
+    }
+    let lines = dirs
+        .iter()
+        .zip(held)
+        .zip(stands.iter())
+        .filter_map(|((dir, slot), stand)| {
+            let (Some(stuck), Clock::Stuck(stand)) = (&slot.stuck, stand) else {
+                return None;
+            };
+            let stood = now
+                .duration_since(stand.since)
+                .unwrap_or_default()
+                .as_secs();
+            Some(format!(
+                "heavy-run: gave up: {} has stood {stood}s held by {}{}, which no run ends by \
+                 itself; the way out: {}",
+                dir.display(),
+                slot.holder,
+                slot.note,
+                stuck.way_out
+            ))
+        })
+        .collect();
+    Some(lines)
 }
 
 /// Takes the first free slot of `dirs`, in order, for `name`, or `None` when every slot is held.
@@ -1463,11 +1696,29 @@ fn own_group(program: &str, args: &[String]) -> Command {
 /// slot's holder is printed once. The program runs in its own process group, and the holder line
 /// names it once it started. Only the slot taken is released, after the program ends or
 /// fails to start. When the program started but its end cannot be observed, the slot is kept
-/// and the error names the program's process id.
+/// and the error names the program's process id. A wait gives up as [`Outcome::Stuck`] once
+/// every slot has stood [`STUCK_LIMIT`] by the system clock in a state no run ends by itself.
 pub(crate) fn heavy_run(
     dirs: &[PathBuf],
     name: &str,
+    wait: Option<&mut dyn FnMut()>,
+    command: &[String],
+    table: &dyn ProcTable,
+) -> Result<Outcome> {
+    let clock = WaitLimit {
+        now: &SystemTime::now,
+        limit: STUCK_LIMIT,
+    };
+    heavy_run_with(dirs, name, wait, clock, command, table)
+}
+
+/// [`heavy_run`] with the wait's clock and limit in `clock`, so a test passes time without
+/// sleeping.
+fn heavy_run_with(
+    dirs: &[PathBuf],
+    name: &str,
     mut wait: Option<&mut dyn FnMut()>,
+    clock: WaitLimit<'_>,
     command: &[String],
     table: &dyn ProcTable,
 ) -> Result<Outcome> {
@@ -1480,6 +1731,7 @@ pub(crate) fn heavy_run(
     let wrapper_start = table.start_time(std::process::id()).ok().flatten();
     let mut told = false;
     let mut recorded = HashSet::new();
+    let mut stands: Vec<Clock> = dirs.iter().map(|_| Clock::Unseen).collect();
     let mut lock = loop {
         if let Some(lock) = take_any(dirs, name, wrapper_start)? {
             break lock;
@@ -1488,23 +1740,38 @@ pub(crate) fn heavy_run(
             continue;
         };
         let Some(pause) = wait.as_deref_mut() else {
-            for (dir, (holder, note)) in dirs.iter().zip(&held) {
+            for (dir, slot) in dirs.iter().zip(&held) {
                 eprintln!(
-                    "heavy-run: refused: {} is held by {holder}{note}",
-                    dir.display()
+                    "heavy-run: refused: {} is held by {}{}",
+                    dir.display(),
+                    slot.holder,
+                    slot.note
                 );
             }
-            let holders = held.into_iter().map(|(holder, _)| holder).collect();
+            let holders = held.into_iter().map(|slot| slot.holder).collect();
             return Ok(Outcome::Refused { holders });
         };
         if !told {
-            for (dir, (holder, note)) in dirs.iter().zip(&held) {
+            for (dir, slot) in dirs.iter().zip(&held) {
                 eprintln!(
-                    "heavy-run: waiting: {} is held by {holder}{note}",
-                    dir.display()
+                    "heavy-run: waiting: {} is held by {}{}",
+                    dir.display(),
+                    slot.holder,
+                    slot.note
                 );
             }
             told = true;
+        }
+        if let Some(lines) = stuck_lines(dirs, &held, &mut stands, (clock.now)(), clock.limit) {
+            for line in &lines {
+                eprintln!("{line}");
+            }
+            eprintln!(
+                "heavy-run: gave up the wait with exit code {STUCK}: every slot has stood {}s or \
+                 more in a state no run ends by itself; nothing ran",
+                clock.limit.as_secs()
+            );
+            return Ok(Outcome::Stuck { lines });
         }
         pause();
     };
@@ -3421,5 +3688,332 @@ printf 'someone else\n' > "$1/holder""#;
         );
         assert!(!dir.exists());
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "nothing stands");
+    }
+
+    /// One second, the step a timed wait's limit is tested at.
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// Sets the modified time of the holder file in `dir`.
+    fn touch_holder(dir: &Path, time: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(dir.join(HOLDER_FILE))
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    /// Waits for a slot of `dirs` under `table` on a made-up clock that starts at `start`. At
+    /// the n-th pause `step(n)` acts and gives the clock's new time. More than ten pauses fail the
+    /// test, so a wait with no end cannot hang it. Returns the outcome and the number of pauses.
+    fn timed_wait(
+        dirs: &[PathBuf],
+        table: &dyn ProcTable,
+        start: SystemTime,
+        mut step: impl FnMut(usize) -> SystemTime,
+    ) -> (Outcome, usize) {
+        let clock = std::cell::Cell::new(start);
+        let mut pauses = 0;
+        let mut pause_fn = || {
+            pauses += 1;
+            assert!(pauses <= 10, "the wait did not end");
+            clock.set(step(pauses));
+        };
+        let pause: &mut dyn FnMut() = &mut pause_fn;
+        let now = || clock.get();
+        let limit = WaitLimit {
+            now: &now,
+            limit: STUCK_LIMIT,
+        };
+        let outcome =
+            heavy_run_with(dirs, "me", Some(pause), limit, &sh("exit 0", &[]), table).unwrap();
+        (outcome, pauses)
+    }
+
+    /// The lines of a wait that gave up; any other outcome fails the test.
+    fn gave_up(outcome: Outcome) -> Vec<String> {
+        match outcome {
+            Outcome::Stuck { lines } => lines,
+            other => panic!("the wait did not give up: {other:?}"),
+        }
+    }
+
+    /// Two holds a person must free: their processes are gone and their lines are not in this
+    /// tool's current format.
+    const IDLE_LINES: [&str; 2] = ["old pid=4000001 token=x\n", "old pid=4000002 token=y\n"];
+
+    #[test]
+    fn a_wait_on_holds_no_run_ends_goes_on_a_second_before_the_limit_and_gives_up_at_it() {
+        let (d, dirs) = held_slots(IDLE_LINES);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0);
+        }
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => t0 + STUCK_LIMIT - SECOND,
+            _ => t0 + STUCK_LIMIT,
+        });
+        assert_eq!(
+            pauses, 2,
+            "it went on a second before the limit and gave up at it"
+        );
+        let said = gave_up(outcome);
+        assert_eq!(said.len(), 2, "{said:?}");
+        for ((line, dir), holder) in said.iter().zip(&dirs).zip(IDLE_LINES) {
+            for part in [
+                format!(
+                    "{} has stood 3600s held by {}",
+                    dir.display(),
+                    holder.trim_end()
+                ),
+                format!(
+                    "the way out: a person must free it: remove {}, then the folder",
+                    dir.join(HOLDER_FILE).display()
+                ),
+            ] {
+                assert!(line.contains(&part), "{part:?} missing from {line}");
+            }
+        }
+        for (dir, line) in dirs.iter().zip(IDLE_LINES) {
+            assert_eq!(fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), line);
+        }
+        assert_eq!(
+            records(&d).len(),
+            2,
+            "each hold's held-idle line is written once, as before"
+        );
+    }
+
+    #[test]
+    fn a_live_hold_beside_one_no_run_ends_keeps_the_wait_past_the_limit() {
+        let lines = [IDLE_LINES[0], "other pid=1 token=y\n"];
+        let (_d, dirs) = held_slots(lines);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0);
+        }
+        let live = dirs[1].clone();
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| {
+            if n == 3 {
+                fs::remove_file(live.join(HOLDER_FILE)).unwrap();
+                fs::remove_dir(&live).unwrap();
+            }
+            t0 + STUCK_LIMIT * u32::try_from(n.min(2)).unwrap()
+        });
+        assert_eq!(
+            pauses, 3,
+            "the wait went on past the limit until the live slot freed"
+        );
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                code: 0,
+                release: Release::Released
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(),
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn a_changed_line_starts_its_slots_clock_again() {
+        let (_d, dirs) = held_slots(IDLE_LINES);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0);
+        }
+        let first = dirs[0].clone();
+        let changed = "old pid=4000003 token=z\n";
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => {
+                let at = t0 + STUCK_LIMIT - SECOND;
+                fs::write(first.join(HOLDER_FILE), changed).unwrap();
+                touch_holder(&first, at);
+                at
+            }
+            2 => t0 + STUCK_LIMIT,
+            3 => t0 + STUCK_LIMIT * 2 - SECOND * 2,
+            _ => t0 + STUCK_LIMIT * 2 - SECOND,
+        });
+        assert_eq!(
+            pauses, 4,
+            "the changed slot's hour counts from its change, not from the first line"
+        );
+        let said = gave_up(outcome);
+        assert!(
+            said[0].contains(&format!("has stood 3600s held by {}", changed.trim_end())),
+            "{said:?}"
+        );
+        assert!(said[1].contains("has stood 7199s"), "{said:?}");
+    }
+
+    #[test]
+    fn a_holder_file_time_in_the_future_counts_from_the_first_sighting() {
+        let (_d, dirs) = held_slots(IDLE_LINES);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0 + STUCK_LIMIT * 10);
+        }
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => t0 + STUCK_LIMIT - SECOND,
+            _ => t0 + STUCK_LIMIT,
+        });
+        assert_eq!(pauses, 2, "the hour counted from the first sighting");
+        let said = gave_up(outcome);
+        assert!(
+            said.iter().all(|line| line.contains("has stood 3600s")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_no_holder_file_counts_from_the_first_sighting() {
+        let (_d, dirs) = volume();
+        fs::create_dir(&dirs[0]).unwrap();
+        held_by(&dirs[1], IDLE_LINES[1]);
+        let t0 = SystemTime::now();
+        touch_holder(&dirs[1], t0 - STUCK_LIMIT * 5);
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => t0 + STUCK_LIMIT - SECOND,
+            _ => t0 + STUCK_LIMIT,
+        });
+        assert_eq!(
+            pauses, 2,
+            "the slot with no holder file kept the wait until its own hour passed"
+        );
+        let said = gave_up(outcome);
+        for part in [
+            "has stood 3600s held by no holder file",
+            HOLDER_TEMP,
+            "free-lock fable-heavy-1.lock attest",
+        ] {
+            assert!(said[0].contains(part), "{part:?} missing from {}", said[0]);
+        }
+        assert!(said[1].contains("has stood 21600s"), "{}", said[1]);
+    }
+
+    #[test]
+    fn a_service_line_whose_process_is_gone_names_the_consoles_free_lock() {
+        let lines = [
+            service_line("ada run=r1", WRAPPER),
+            service_line("bo run=r2 svc=0123abcd", PROGRAM),
+        ];
+        let lines = [lines[0].as_str(), lines[1].as_str()];
+        let (d, dirs) = held_slots(lines);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0);
+        }
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => t0 + STUCK_LIMIT - SECOND,
+            _ => t0 + STUCK_LIMIT,
+        });
+        assert_eq!(pauses, 2);
+        let said = gave_up(outcome);
+        for (line, slot) in said.iter().zip(LOCK_DIRS) {
+            let way = format!("the way out: at the run service's console: free-lock {slot} attest");
+            assert!(line.contains(&way), "{way:?} missing from {line}");
+            assert!(!line.contains("a person must free it"), "{line}");
+        }
+        assert_eq!(
+            records(&d),
+            Vec::<String>::new(),
+            "a service lock is never held-idle"
+        );
+    }
+
+    #[test]
+    fn without_wait_holds_past_the_limit_are_refused_as_before() {
+        let (d, dirs) = held_slots(IDLE_LINES);
+        for dir in &dirs {
+            touch_holder(dir, SystemTime::now() - STUCK_LIMIT * 10);
+        }
+        assert_refused(&d, &dirs, IDLE_LINES, &Fake::alive());
+    }
+
+    /// A process table that reads as `inner` until `broken` is set, then fails every read.
+    struct Flaky {
+        inner: Fake,
+        broken: std::cell::Cell<bool>,
+    }
+
+    impl ProcTable for Flaky {
+        fn start_time(&self, pid: u32) -> Result<Option<u64>, String> {
+            if self.broken.get() {
+                return Err("made-up table error".to_owned());
+            }
+            self.inner.start_time(pid)
+        }
+
+        fn group_members(&self, pgid: u32) -> Result<Vec<u32>, String> {
+            if self.broken.get() {
+                return Err("made-up table error".to_owned());
+            }
+            self.inner.group_members(pgid)
+        }
+    }
+
+    #[test]
+    fn a_live_hold_seen_unsure_for_one_look_does_not_end_the_wait() {
+        let lines = [IDLE_LINES[0], "other pid=1 token=y\n"];
+        let (_d, dirs) = held_slots(lines);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0 - STUCK_LIMIT * 10);
+        }
+        let table = Flaky {
+            inner: Fake::alive(),
+            broken: std::cell::Cell::new(false),
+        };
+        let live = dirs[1].clone();
+        let (outcome, pauses) = timed_wait(&dirs, &table, t0, |n| {
+            table.broken.set(n == 1);
+            if n == 2 {
+                fs::remove_file(live.join(HOLDER_FILE)).unwrap();
+                fs::remove_dir(&live).unwrap();
+            }
+            t0 + SECOND * u32::try_from(n).unwrap()
+        });
+        assert_eq!(
+            pauses, 2,
+            "a slot seen in use is timed from when it turned stuck, not from its line's age"
+        );
+        assert!(
+            matches!(outcome, Outcome::Ran { code: 0, .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn holds_no_run_ends_whose_lines_are_past_the_limit_give_up_at_the_first_look() {
+        let (_d, dirs) = held_slots(IDLE_LINES);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0 - STUCK_LIMIT);
+        }
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |_| t0);
+        assert_eq!(pauses, 0, "the lines' age counts on the wait's first look");
+        let said = gave_up(outcome);
+        assert!(
+            said.iter().all(|line| line.contains("has stood 3600s")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn the_help_names_the_waits_limit_its_exit_code_and_the_way_out() {
+        assert_eq!(STUCK, 69);
+        assert_ne!(STUCK, REFUSED, "a stuck wait is not a busy refusal");
+        assert_eq!(STUCK_LIMIT, Duration::from_secs(3600));
+        for part in [
+            "exit code 69",
+            "one hour (3600 seconds)",
+            "remove\n<lock>/holder",
+            "free-lock <folder name> attest at the service's console",
+        ] {
+            assert!(HELP.contains(part), "{part:?} missing from the help");
+        }
     }
 }
