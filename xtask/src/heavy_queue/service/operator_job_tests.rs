@@ -44,8 +44,8 @@
 //! A strict job behind a run whose record does not parse and that no slot names waits on it only
 //! within the waiting limit from its first sighting, and starts from the limit on. A strict job
 //! behind a live run whose record does not parse waits on it as on any live run that drains and
-//! names it, past the waiting limit, until its `max_drain_secs`; once that run ends, its slot
-//! still names it, so the job waits on it until its `max_wait_secs`.
+//! names it, past the waiting limit, until its `max_drain_secs`; once that run ends cleanly its
+//! slot is freed, so the job waits on it only within the waiting limit.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -2868,8 +2868,9 @@ fn live_set_aside_run(h: &Harness) -> RunId {
 }
 
 /// A live run whose record does not parse is a child of this service, so a strict job waits until
-/// it ends and names it, however long since its first sighting. Its end cannot be recorded, so
-/// its slot still names it: the job then waits on it until its own max wait.
+/// it ends and names it, however long since its first sighting. Its clean end frees its slot
+/// though its record cannot be written, so no slot names it: the job then waits on it only within
+/// the waiting limit from the first sighting after that end.
 #[test]
 fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_waits_until_it_ends() {
     let h = harness(exits_3, false);
@@ -2905,26 +2906,18 @@ fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_waits_until_it_end
     until("the run's end", || !is_live(&h, a));
     look_at(&h, unix_now());
     let seen = first_sighting(&h, a).expect("the job's wait took the first sighting");
-    look_at(&h, seen + limit);
-    assert!(
-        job_waits(&h),
-        "its slot still names it, so it counts past the waiting limit"
-    );
+    look_at(&h, seen + limit - 1);
+    assert!(job_waits(&h), "within the waiting limit it still counts");
     let detail = active(&h).unwrap().detail();
     assert!(detail.contains(&may_hold), "{detail}");
     assert!(!detail.contains(&live), "{detail}");
-    // The drain paused the count for its whole DEFAULT_MAX_WAIT_SECS, so the wait counts on from
-    // there.
-    look_after(&h, 2 * DEFAULT_MAX_WAIT_SECS - 1);
-    assert!(job_waits(&h), "one second short of its max wait");
-    look_after(&h, 2 * DEFAULT_MAX_WAIT_SECS);
-    assert!(!job_holds(&h));
-    let reason = cancelled_with(&h, job);
+    look_at(&h, seen + limit);
     assert!(
-        reason.starts_with(&format!("{JOB_WAITED_TOO_LONG}: ")) && reason.contains(&may_hold),
-        "{reason}"
+        matches!(h.wait(ORCH, job), Reply::End { code: Some(3), .. }),
+        "at the limit the job starts and runs to its own exit"
     );
-    assert_eq!(starts(&root(&h)), 0);
+    assert_eq!(starts(&root(&h)), 1);
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
     assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
 }
 

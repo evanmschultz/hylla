@@ -1037,6 +1037,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             claims_unread: None,
             claims_seen: BTreeMap::new(),
             live: BTreeSet::new(),
+            live_claims: HashMap::new(),
             held_pipes: HashMap::new(),
             end_holders: HashMap::new(),
             unenforced: BTreeMap::new(),
@@ -1179,8 +1180,8 @@ fn leftover_lines(
     lines
 }
 
-/// The start's line for a run whose record is set aside: what it is, why, that its slot counts as
-/// held, and what a person does, since no command frees it.
+/// The start's line for a run whose record is set aside: what it is, why, that it counts as a held
+/// slot while a slot's lock names it, and what a person does, since no command frees it.
 fn set_aside_line(bad: &Unreadable) -> String {
     let id = bad.id;
     let holder = match &bad.owner {
@@ -1191,9 +1192,9 @@ fn set_aside_line(bad: &Unreadable) -> String {
     // The line names the path at its end, so the cut keeps the reason, not the path.
     let why = bad.error.replacen(&path, "it", 1);
     format!(
-        "heavy: {id}{holder}: its record does not parse ({}); its state is unknown, so its slot \
-         counts as held until it is repaired, and its key and number stay taken; no command frees \
-         it: repair or remove {path} by hand, then restart the service",
+        "heavy: {id}{holder}: its record does not parse ({}); its state is unknown, so it \
+         counts as a held slot while a slot's lock names it, and its key and number stay taken; no \
+         command frees it: repair or remove {path} by hand, then restart the service",
         cut_to(&why, SET_ASIDE_LINE_MAX),
     )
 }
@@ -1674,6 +1675,10 @@ struct Inner {
     /// The ordinary runs handed to the runner whose end this service has not yet taken: a slot one
     /// of them holds frees by itself when it ends.
     live: BTreeSet<RunId>,
+    /// The slot and exact lock line each run of `live` took at its admission, so an end whose
+    /// record no longer reads still frees that slot on the runner's word. An entry goes at the
+    /// run's end. It lives in memory only.
+    live_claims: HashMap<RunId, LiveClaim>,
     /// The read end of the held pipe of each run whose recorded end keeps its claim for `no-eof`,
     /// as its runner handed it over, so the tick and a plain reconcile can read that pipe's end of
     /// file. One per such claim at most: an entry goes when its claim is freed, by any path, or at
@@ -1687,6 +1692,16 @@ struct Inner {
     /// console's `held` and the requester's `list` name it while the run lives. An entry goes
     /// when the sweep removes its run's record or its orphaned folder. It lives in memory only.
     unenforced: BTreeMap<RunId, Vec<(super::command_runner::Unenforced, u32)>>,
+}
+
+/// The slot a live run took, the exact line its lock carries, and the holder and key that name
+/// its owned folders.
+#[derive(Debug)]
+struct LiveClaim {
+    slot: PathBuf,
+    line: String,
+    holder: String,
+    key: String,
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -1729,8 +1744,9 @@ impl Unrecorded {
 }
 
 /// [`protocol::CAPACITY_HELD`] while a run whose end went unrecorded may still hold its slot: its
-/// record shows an open claim, or names a slot with no recorded release. Nothing is released for
-/// such a run, so its slot stays taken until an operator check.
+/// record shows an open claim, or names a slot with no recorded release. Its slot stays taken until
+/// an operator check, unless its record was gone or could not be read at its end and the runner's
+/// end freed the slot ([`Shared::unreadable_end_slot`]).
 fn unrecorded_held(meta: &Meta) -> Option<String> {
     let claim = meta.lock_open() || (meta.slot.is_some() && meta.lock_released_at.is_none());
     claim.then(|| protocol::CAPACITY_HELD.to_string())
@@ -2562,6 +2578,13 @@ impl Shared {
         inner.pop_head();
         inner.hold = None;
         inner.live.insert(id);
+        let claim = LiveClaim {
+            slot: slot.clone(),
+            line,
+            holder: meta.holder.clone(),
+            key: meta.key.clone(),
+        };
+        inner.live_claims.insert(id, claim);
         let run = StartRun {
             id,
             holder: meta.holder,
@@ -2772,8 +2795,9 @@ impl Shared {
     }
 
     /// Ends run `id` for its client though the store could not record the end, and audits it once.
-    /// Nothing is released: the run's meta keeps its claim for the next start's recovery. The client
-    /// hears the reason as [`requester_text::told`] gives it; only the audit keeps it as given.
+    /// Nothing is released here: the run's meta keeps its claim for the next start's recovery. The
+    /// client hears the reason as [`requester_text::told`] gives it; only the audit keeps it as
+    /// given.
     fn unrecorded_end(
         &self,
         inner: &mut Inner,
@@ -2873,11 +2897,23 @@ impl Shared {
     /// Removes run `meta`'s owned folders, once its claim is recorded free. A failure, or folders
     /// another run or no run made, is audited, and the folders stay for the operator.
     fn remove_home(&self, meta: &Meta) {
-        let home = RunHome::of(&self.config.state_dir, &meta.holder, &meta.key);
-        if let Err(why) = run_home::remove(&home, &meta.id.to_string()) {
+        self.remove_home_of(meta.id, &meta.holder, &meta.key);
+    }
+
+    /// Removes the owned folders of run `id`, whose slot was freed from its live claim alone. A
+    /// failure is audited, and the folders stay for the operator.
+    fn remove_claim_home(&self, id: RunId, claim: &LiveClaim) {
+        self.remove_home_of(id, &claim.holder, &claim.key);
+    }
+
+    /// Removes the owned folders of run `id` of `holder` under `key`, as [`Shared::remove_home`]
+    /// says.
+    fn remove_home_of(&self, id: RunId, holder: &str, key: &str) {
+        let home = RunHome::of(&self.config.state_dir, holder, key);
+        if let Err(why) = run_home::remove(&home, &id.to_string()) {
             self.audit.write(
                 "home-left",
-                json!({ "id": meta.id.to_string(), "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
+                json!({ "id": id.to_string(), "error": cut_to(&why, AUDIT_DETAIL_MAX) }),
             );
         }
     }
@@ -3029,9 +3065,11 @@ impl Shared {
 
     /// Records the end; frees the slot by its exact line only when the end says no work remains,
     /// and otherwise records why the slot is held; then records the ended notice and sweeps. An end
-    /// the store cannot record still reaches its client, and frees nothing.
+    /// the store cannot record still reaches its client, and frees nothing, except when the run's
+    /// record is gone or no longer reads: then [`Shared::unreadable_end_slot`] decides its slot.
     fn try_end(&self, inner: &mut Inner, id: RunId, end: End) {
         let now = unix_now();
+        let claim = inner.live_claims.remove(&id);
         let End {
             outcome,
             slot: slot_end,
@@ -3058,9 +3096,12 @@ impl Shared {
                     &format!("ending run {id}"),
                     &anyhow!("run {id} has no meta"),
                 );
+                self.unreadable_end_slot(id, &slot_end, claim);
                 return;
             }
             Err(e) => {
+                // Before the end's own line, which counts the claims with this slot as it is left.
+                self.unreadable_end_slot(id, &slot_end, claim);
                 self.unrecorded_end(inner, id, state, code, reason, &e);
                 return;
             }
@@ -3110,6 +3151,12 @@ impl Shared {
                     self.error(&format!("recording the end of run {id}"), &e);
                     meta
                 }
+                // The failed write left the record unreadable.
+                Err(_) => {
+                    self.unreadable_end_slot(id, &slot_end, claim);
+                    self.unrecorded_end(inner, id, state, code, reason, &e);
+                    return;
+                }
                 _ => {
                     self.unrecorded_end(inner, id, state, code, reason, &e);
                     return;
@@ -3151,6 +3198,69 @@ impl Shared {
             }
         }
         self.record_end(inner, &meta, now);
+    }
+
+    /// Frees or keeps the slot of run `id`, whose record was gone or could not be read at its end,
+    /// from what its admission took. An end that would free the slot on a readable record frees it
+    /// the same way, by its exact lock line, and removes the run's owned folders, so no slot stays
+    /// held by a record nothing can repair from the console; the record stays set aside and,
+    /// naming no slot then, stops counting at the waiting limit. A kept end keeps the slot, as does
+    /// a run with no taken slot known or a release that fails: nothing is freed on a guess. One
+    /// `end-unreadable-slot` audit line says which and why.
+    fn unreadable_end_slot(&self, id: RunId, slot_end: &SlotEnd, claim: Option<LiveClaim>) {
+        let Some(claim) = claim else {
+            self.audit.write(
+                "end-unreadable-slot",
+                json!({
+                    "id": id.to_string(),
+                    "slot": "kept",
+                    "why": "the run's record could not be read and the service holds no slot \
+                            and lock line it took, so nothing is released",
+                }),
+            );
+            return;
+        };
+        let (left, why) = match slot_end {
+            SlotEnd::Held(held) => (
+                "kept",
+                format!(
+                    "the run's record could not be read and the runner's end kept the slot ({}); \
+                     no command frees it until the record is repaired or removed by hand and \
+                     the service restarted",
+                    cut_to(held, AUDIT_DETAIL_MAX)
+                ),
+            ),
+            SlotEnd::Released | SlotEnd::SpawnNotAttempted(_) => {
+                match self.release_slot(id, &claim.slot, &claim.line) {
+                    Ok(()) => {
+                        self.remove_claim_home(id, &claim);
+                        (
+                            "released",
+                            "the run's record could not be updated; the slot was released on the \
+                             runner's end"
+                                .to_string(),
+                        )
+                    }
+                    // `release_slot` audits the error.
+                    Err(_) => (
+                        "kept",
+                        "the run's record could not be read and releasing the slot failed; the \
+                         release-failed line has the error"
+                            .to_string(),
+                    ),
+                }
+            }
+        };
+        self.audit.write(
+            "end-unreadable-slot",
+            json!({
+                "id": id.to_string(),
+                "slot": left,
+                "path": claim.slot.to_string_lossy(),
+                "lock_line": cut_to(&claim.line, AUDIT_DETAIL_MAX),
+                "why": why,
+            }),
+        );
     }
 
     /// Audits a run's end, with who held its output at a `no-eof` end when the runner read it,

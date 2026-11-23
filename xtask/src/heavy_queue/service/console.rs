@@ -604,8 +604,9 @@ impl Shared {
         for bad in &runs.unreadable {
             let path = bad.path.display().to_string();
             lines.push(format!(
-                "{} set aside: its record does not parse ({}); its slot counts as held and no \
-                 command frees it: repair or remove {path} by hand, then restart the service",
+                "{} set aside: its record does not parse ({}); it counts as a held slot \
+                 while a slot's lock names it, and no command frees it: repair or remove {path} \
+                 by hand, then restart the service",
                 bad.id,
                 cut_to(&bad.error.replacen(&path, "it", 1), SET_ASIDE_LINE_MAX)
             ));
