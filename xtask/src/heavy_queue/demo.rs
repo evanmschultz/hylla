@@ -919,14 +919,21 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
         |service, remains| {
             // A submit whose reply was lost may still have queued, or admitted, a run: every run
             // but those whose ids came back is such a run, and its claim is checked as well.
-            match service.runs() {
+            // A record set aside is named, not read: whether its submit queued it is unknown.
+            match service.read_runs() {
                 Ok(runs) => {
-                    for meta in runs.iter().filter(|meta| !ids.contains(&meta.id)) {
+                    for meta in runs.metas.iter().filter(|meta| !ids.contains(&meta.id)) {
                         remains.push(format!(
                             "{} was queued though its submit had no reply",
                             meta.id
                         ));
                         check_record(meta, slots.as_ref(), &mut failed, &mut *remains);
+                    }
+                    for bad in runs.unreadable.iter().filter(|bad| !ids.contains(&bad.id)) {
+                        remains.push(format!(
+                            "{} is set aside, so its claim is unknown: {}",
+                            bad.id, bad.error
+                        ));
                     }
                 }
                 Err(e) => remains.push(format!("the store's runs cannot be read: {e:#}")),

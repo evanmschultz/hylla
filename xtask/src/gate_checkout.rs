@@ -518,7 +518,10 @@ const MARK_LAPSED_AFTER: Duration = Duration::from_secs(MAX_SECS_MAX + HELD_LIMI
 /// The age by modified time past which a mark whose owner's start time cannot be read holds
 /// nothing. Such an owner may be a later process that reuses the pid, so the mark holds only as
 /// long as the run service holds a gate marker by default: a gate round of up to three hours, plus
-/// one hour.
+/// one hour. This is the default limit, not the one the service's config gives
+/// (`Config::gate_marker_limit_secs`): this job does not read that config. Under a config whose
+/// gate job runs longer, a mark whose owner's start time cannot be read stops holding at this
+/// default, and a second e2e job may then take it from a live round.
 const START_UNREAD_LAPSED_AFTER: Duration = Duration::from_secs(DEFAULT_GATE_MARKER_LIMIT_SECS);
 
 const _: () = assert!(START_UNREAD_LAPSED_AFTER.as_secs() < MARK_LAPSED_AFTER.as_secs());

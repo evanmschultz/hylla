@@ -1,0 +1,1935 @@
+//! The start components and start profiles Hylla ships, and the way back to them.
+//!
+//! A shipped row is Hylla's only while `shipped_seed_rows` holds a record for
+//! its set and name. A row of a shipped name with no record is the user's own,
+//! whatever it holds, and no seed or reset writes over it. Hylla's rows follow
+//! the conffile rule: an unedited row moves to a newer shipped body, an edited
+//! one is kept and reported, a deleted one stays deleted, and a row no release
+//! ships any more goes when it is unedited and no profile needs it.
+//!
+//! A seed writes both sets and their records in one `IMMEDIATE` transaction
+//! and checks, in it, every profile its changes reach, so a seed that would
+//! break a profile writes nothing at all.
+
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+use serde_json::Value as Json;
+
+use super::{
+    StartEntry, StartRowsError, StartWord, StoredEntry, breaks_profile, check_component,
+    check_naming_profile, check_profile, component_present, decode_entries, insert_component,
+    insert_profile, naming_profile_fault, profile_present, profiles_naming, remove_component,
+    remove_profile, replace_component, replace_profile, screen_stored, stored_name, stored_words,
+};
+use crate::db::{Query, Transaction, TransactionBehavior, Value};
+use crate::key_shape::key_like;
+use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
+use crate::seed::{
+    ShippedDifference, ShippedSeedReport, canonical_hash, insert_record, record_shipped, recorded,
+    seed_record, shipped_row_id, unreadable, update_record,
+};
+use crate::util;
+use crate::{ProfileFault, ProfileName, SealDriverError, SettingsDb, SettingsError};
+
+/// The shipped start components: ordinary rows the user edits or removes like any other.
+const SEED_START_COMPONENTS: &str = include_str!("../../seed/start_components.json");
+
+/// The shipped start profiles, each naming shipped components.
+const SEED_START_PROFILES: &str = include_str!("../../seed/start_profiles.json");
+
+/// The set a shipped start component's `<set>/<name>` names.
+pub(crate) const START_COMPONENT_SEED_SET: &str = "start_components";
+
+/// The set a shipped start profile's `<set>/<name>` names.
+pub(crate) const START_PROFILE_SEED_SET: &str = "start_profiles";
+
+/// One shipped component as its seed file writes it. `deny_unknown_fields`, so a misspelled
+/// key refuses the seed rather than shipping a row missing a field.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedComponent {
+    name: String,
+    declaration: ComponentDeclaration,
+}
+
+/// The body of one component, exactly as its hash covers it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentDeclaration {
+    words: Vec<StartWord>,
+}
+
+/// One shipped profile as its seed file writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedProfile {
+    name: String,
+    declaration: ProfileDeclaration,
+}
+
+/// The body of one profile, exactly as its hash covers it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDeclaration {
+    before_text: String,
+    components: Vec<StoredEntry>,
+}
+
+/// A shipped component, parsed and checked, with the hash of its body.
+struct ShippedComponent {
+    name: ProfileName,
+    words: Vec<StartWord>,
+    hash: String,
+}
+
+/// A shipped profile, parsed and screened, with the hash of its body.
+struct ShippedProfile {
+    name: ProfileName,
+    before: String,
+    entries: Vec<StartEntry>,
+    hash: String,
+}
+
+/// Both shipped sets of one release.
+struct Shipped {
+    components: Vec<ShippedComponent>,
+    profiles: Vec<ShippedProfile>,
+}
+
+/// A stored row: `None` when there is none, `Some(Err(..))` when it does not read.
+type Stored<T> = Option<Result<T, SettingsError>>;
+
+/// The hash of a stored row: `None` when there is none, `Some(None)` when it does not
+/// read, so it matches no hash.
+type RowHash = Option<Option<String>>;
+
+/// The body a component's hash covers, in the shape the store writes its words.
+fn component_body(words: &[StartWord]) -> Json {
+    serde_json::json!({ "words": words })
+}
+
+/// The body a profile's hash covers, in the shape the store writes its places.
+fn profile_body<'a>(before: &str, places: impl IntoIterator<Item = (&'a str, bool)>) -> Json {
+    let components: Vec<Json> = places
+        .into_iter()
+        .map(|(component, optional)| {
+            serde_json::json!({ "component": component, "optional": optional })
+        })
+        .collect();
+    serde_json::json!({ "before_text": before, "components": components })
+}
+
+/// A profile's places as its body names them.
+fn entry_places(entries: &[StartEntry]) -> impl Iterator<Item = (&str, bool)> {
+    entries.iter().map(|e| (e.component.as_str(), e.optional))
+}
+
+/// A shipped name. One the key screen refuses, or that is not a name in the form the store
+/// writes, refuses the seed before anything is read.
+fn shipped_name(set: &str, raw: &str) -> Result<ProfileName, StartRowsError> {
+    if let Some(rule) = key_like(raw) {
+        return Err(StartRowsError::KeyLikeName { rule });
+    }
+    stored_name(raw).ok_or_else(|| {
+        SettingsError::CorruptRow(format!("the {set} seed holds the unusable name {raw:?}")).into()
+    })
+}
+
+/// Refuses a seed that names one row twice: which body ships would depend on the file order.
+fn named_once(
+    set: &str,
+    seen: &mut BTreeSet<ProfileName>,
+    name: &ProfileName,
+) -> Result<(), StartRowsError> {
+    if seen.insert(name.clone()) {
+        return Ok(());
+    }
+    Err(SettingsError::CorruptRow(format!("the {set} seed names {:?} twice", name.as_str())).into())
+}
+
+/// Parses a shipped component file. A component the store's own write would refuse refuses
+/// the seed, so no shipped row holds what a user could not write.
+fn parse_components(text: &str) -> Result<Vec<ShippedComponent>, StartRowsError> {
+    let seeds: Vec<SeedComponent> = serde_json::from_str(text).map_err(SettingsError::from)?;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(seeds.len());
+    for seed in seeds {
+        let name = shipped_name(START_COMPONENT_SEED_SET, &seed.name)?;
+        named_once(START_COMPONENT_SEED_SET, &mut seen, &name)?;
+        let words = seed.declaration.words;
+        check_component(&name, &words)?;
+        out.push(ShippedComponent {
+            hash: canonical_hash(&component_body(&words))?,
+            name,
+            words,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses a shipped profile file. Every name and the before text pass the key screen here;
+/// the whole profile is checked against the stored components when it is written.
+fn parse_profiles(text: &str) -> Result<Vec<ShippedProfile>, StartRowsError> {
+    let seeds: Vec<SeedProfile> = serde_json::from_str(text).map_err(SettingsError::from)?;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(seeds.len());
+    for seed in seeds {
+        let name = shipped_name(START_PROFILE_SEED_SET, &seed.name)?;
+        named_once(START_PROFILE_SEED_SET, &mut seen, &name)?;
+        let ProfileDeclaration {
+            before_text: before,
+            components,
+        } = seed.declaration;
+        let mut entries = Vec::with_capacity(components.len());
+        for e in components {
+            entries.push(StartEntry {
+                component: shipped_name(START_PROFILE_SEED_SET, &e.component)?,
+                optional: e.optional,
+            });
+        }
+        if let Some(rule) = key_like(&before) {
+            return Err(StartRowsError::Profile {
+                profile: name,
+                fault: ProfileFault::BeforeKeyLike { rule },
+            });
+        }
+        out.push(ShippedProfile {
+            hash: canonical_hash(&profile_body(&before, entry_places(&entries)))?,
+            name,
+            before,
+            entries,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses both files of a release. A shipped profile may name only components the same
+/// release ships: one naming any other would be written over a row that is not Hylla's.
+fn parse_shipped(components: &str, profiles: &str) -> Result<Shipped, StartRowsError> {
+    let components = parse_components(components)?;
+    let profiles = parse_profiles(profiles)?;
+    for p in &profiles {
+        if let Some(e) = p
+            .entries
+            .iter()
+            .find(|e| !components.iter().any(|c| c.name == e.component))
+        {
+            return Err(SettingsError::CorruptRow(format!(
+                "the {START_PROFILE_SEED_SET} seed's {:?} names the unshipped {:?}",
+                p.name.as_str(),
+                e.component.as_str()
+            ))
+            .into());
+        }
+    }
+    Ok(Shipped {
+        components,
+        profiles,
+    })
+}
+
+/// What a seed does with one shipped key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// No record and no row: write it.
+    Insert,
+    /// Hylla's and unedited, but an older body: write the shipped one.
+    Replace,
+    /// Already the shipped body, recorded so.
+    Current,
+    /// Already the shipped body under another recorded hash: move the record.
+    Stale,
+    /// Hylla's, and the user edited it: keep it, and say so.
+    EditedKept,
+    /// Hylla's, and the user deleted it: it stays deleted.
+    Deleted,
+    /// A row with no record: the user's own, whatever it holds.
+    Users,
+}
+
+/// Decides one shipped key. Ownership comes first: without a record a row is the user's,
+/// even when it holds the shipped body. With one, the recorded hash is the only baseline: a
+/// row is unedited when it still holds it. A row the user set back to a body some earlier
+/// release shipped differs from its record, so it is an edit and is kept.
+fn verdict(record: Option<Option<&str>>, current: Option<Option<&str>>, shipped: &str) -> Verdict {
+    match (record, current) {
+        (None, None) => Verdict::Insert,
+        (None, Some(_)) => Verdict::Users,
+        (Some(_), None) => Verdict::Deleted,
+        (Some(recorded), Some(Some(cur))) if cur == shipped => {
+            if recorded == Some(shipped) {
+                Verdict::Current
+            } else {
+                Verdict::Stale
+            }
+        }
+        (Some(recorded), Some(Some(cur))) if recorded == Some(cur) => Verdict::Replace,
+        (Some(_), Some(_)) => Verdict::EditedKept,
+    }
+}
+
+fn borrowed(hash: &Option<Option<String>>) -> Option<Option<&str>> {
+    hash.as_ref().map(|h| h.as_deref())
+}
+
+/// The stored words of component `name`, read in the caller's transaction.
+fn stored_component(
+    tx: &Transaction,
+    name: &ProfileName,
+) -> Result<Stored<Vec<StartWord>>, SettingsError> {
+    match stored_words(tx, name) {
+        Ok(words) => Ok(words.map(Ok)),
+        Err(e @ SettingsError::CorruptRow(_)) => Ok(Some(Err(e))),
+        Err(e) => Err(e),
+    }
+}
+
+/// The stored before text and places of profile `name`, read in the caller's transaction.
+fn stored_profile(
+    tx: &Transaction,
+    name: &ProfileName,
+) -> Result<Stored<(String, Vec<StartEntry>)>, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT before_text, components FROM start_profiles WHERE name = ?1",
+            [Value::Text(name.as_str().to_owned())],
+        )
+        .seal()?;
+    let Some(row) = rows.next() else {
+        return Ok(None);
+    };
+    let before: String = row.get(0).seal()?;
+    let raw: String = row.get(1).seal()?;
+    Ok(Some(
+        decode_entries(name.as_str(), &raw).map(|entries| (before, entries)),
+    ))
+}
+
+fn row_hash<T>(stored: Stored<T>, body: impl Fn(&T) -> Json) -> Result<RowHash, SettingsError> {
+    match stored {
+        None => Ok(None),
+        Some(Err(_)) => Ok(Some(None)),
+        Some(Ok(row)) => Ok(Some(Some(canonical_hash(&body(&row))?))),
+    }
+}
+
+fn component_hash(tx: &Transaction, name: &ProfileName) -> Result<RowHash, SettingsError> {
+    row_hash(stored_component(tx, name)?, |words| component_body(words))
+}
+
+fn profile_hash(tx: &Transaction, name: &ProfileName) -> Result<RowHash, SettingsError> {
+    row_hash(stored_profile(tx, name)?, |(before, entries)| {
+        profile_body(before, entry_places(entries))
+    })
+}
+
+/// Whether a stored row still holds the hash its record holds.
+fn unedited(current: &RowHash, recorded: Option<&str>) -> bool {
+    matches!((current, recorded), (Some(Some(cur)), Some(rec)) if cur == rec)
+}
+
+/// Whether `name` is a shipped component Hylla recorded and the user kept: the only kind a
+/// shipped profile is written over.
+fn shipped_component_ready(tx: &Transaction, name: &ProfileName) -> Result<bool, SettingsError> {
+    Ok(recorded(tx, START_COMPONENT_SEED_SET, name.as_str())? && component_present(tx, name)?)
+}
+
+/// The first component `entries` names that is not ready, if any.
+fn first_unready<'a>(
+    tx: &Transaction,
+    entries: &'a [StartEntry],
+) -> Result<Option<&'a ProfileName>, SettingsError> {
+    for e in entries {
+        if !shipped_component_ready(tx, &e.component)? {
+            return Ok(Some(&e.component));
+        }
+    }
+    Ok(None)
+}
+
+/// Every key of `set` with a record, ascending, with the hash it records.
+fn records_of(tx: &Transaction, set: &str) -> Result<Vec<(String, Option<String>)>, SettingsError> {
+    let rows = tx
+        .query(
+            "SELECT seed_key, seeded_hash FROM shipped_seed_rows WHERE seed_set = ?1
+             ORDER BY seed_key",
+            [Value::Text(set.to_owned())],
+        )
+        .seal()?;
+    let mut out = Vec::new();
+    for row in rows {
+        let key: String = row.get(0).seal()?;
+        let hash: Option<String> = row.get(1).seal()?;
+        out.push((key, hash));
+    }
+    Ok(out)
+}
+
+/// Drops the record of `key`: the row, if any, is no longer Hylla's to move.
+fn remove_record(tx: &Transaction, set: &str, key: &str) -> Result<(), SettingsError> {
+    tx.execute(
+        "DELETE FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+        [Value::Text(set.to_owned()), Value::Text(key.to_owned())],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// What a seed wrote, for the checks it makes before it commits.
+#[derive(Default)]
+struct Applied<'a> {
+    /// Components inserted, replaced or removed.
+    components: BTreeSet<ProfileName>,
+    /// Shipped profiles inserted or replaced.
+    profiles: Vec<&'a ShippedProfile>,
+}
+
+/// Writes one shipped component as its verdict says.
+fn seed_component(
+    tx: &Transaction,
+    c: &ShippedComponent,
+    now: &str,
+    report: &mut ShippedSeedReport,
+    applied: &mut Applied<'_>,
+) -> Result<(), StartRowsError> {
+    let (set, key) = (START_COMPONENT_SEED_SET, c.name.as_str());
+    let record = seed_record(tx, set, key)?;
+    let current = component_hash(tx, &c.name)?;
+    let id = shipped_row_id(set, key);
+    match verdict(borrowed(&record), borrowed(&current), &c.hash) {
+        Verdict::Insert => {
+            insert_component(tx, &c.name, &c.words, now.to_owned())?;
+            insert_record(tx, set, key, Some(c.hash.as_str()), now)?;
+            applied.components.insert(c.name.clone());
+            report.inserted.push(id);
+        }
+        Verdict::Replace => {
+            replace_component(tx, &c.name, &c.words, now.to_owned())?;
+            update_record(tx, set, key, &c.hash, now)?;
+            applied.components.insert(c.name.clone());
+            report.updated.push(id);
+        }
+        Verdict::Stale => update_record(tx, set, key, &c.hash, now)?,
+        Verdict::EditedKept => report.edited_kept.push(id),
+        Verdict::Current | Verdict::Deleted | Verdict::Users => {}
+    }
+    Ok(())
+}
+
+/// Writes one shipped profile as its verdict says. A profile due to be written waits, with no
+/// record, while a component it names is deleted or the user's own: it lands at a later seed.
+fn seed_profile<'a>(
+    tx: &Transaction,
+    p: &'a ShippedProfile,
+    now: &str,
+    report: &mut ShippedSeedReport,
+    applied: &mut Applied<'a>,
+) -> Result<(), StartRowsError> {
+    let (set, key) = (START_PROFILE_SEED_SET, p.name.as_str());
+    let record = seed_record(tx, set, key)?;
+    let current = profile_hash(tx, &p.name)?;
+    let id = shipped_row_id(set, key);
+    let decided = verdict(borrowed(&record), borrowed(&current), &p.hash);
+    let due = matches!(decided, Verdict::Insert | Verdict::Replace);
+    if due && first_unready(tx, &p.entries)?.is_some() {
+        return Ok(());
+    }
+    match decided {
+        Verdict::Insert => {
+            insert_profile(tx, &p.name, p.before.clone(), &p.entries, now.to_owned())?;
+            insert_record(tx, set, key, Some(p.hash.as_str()), now)?;
+            applied.profiles.push(p);
+            report.inserted.push(id);
+        }
+        Verdict::Replace => {
+            replace_profile(tx, &p.name, p.before.clone(), &p.entries, now.to_owned())?;
+            update_record(tx, set, key, &p.hash, now)?;
+            applied.profiles.push(p);
+            report.updated.push(id);
+        }
+        Verdict::Stale => update_record(tx, set, key, &p.hash, now)?,
+        Verdict::EditedKept => report.edited_kept.push(id),
+        Verdict::Current | Verdict::Deleted | Verdict::Users => {}
+    }
+    Ok(())
+}
+
+/// Takes out every recorded profile this release no longer ships. An unedited row goes with
+/// its record; an edited one stays as the user's own, with no record.
+fn retire_profiles(tx: &Transaction, shipped: &[ShippedProfile]) -> Result<(), StartRowsError> {
+    let set = START_PROFILE_SEED_SET;
+    for (key, recorded_hash) in records_of(tx, set)? {
+        if shipped.iter().any(|p| p.name.as_str() == key) {
+            continue;
+        }
+        if let Some(name) = stored_name(&key)
+            && unedited(&profile_hash(tx, &name)?, recorded_hash.as_deref())
+        {
+            remove_profile(tx, &name)?;
+        }
+        remove_record(tx, set, &key)?;
+    }
+    Ok(())
+}
+
+/// Takes out every recorded component this release no longer ships. An unedited row no
+/// profile names goes with its record; one a profile still names stays, recorded; an edited
+/// one stays as the user's own, with no record.
+fn retire_components(
+    tx: &Transaction,
+    shipped: &[ShippedComponent],
+    applied: &mut Applied<'_>,
+) -> Result<(), StartRowsError> {
+    let set = START_COMPONENT_SEED_SET;
+    for (key, recorded_hash) in records_of(tx, set)? {
+        if shipped.iter().any(|c| c.name.as_str() == key) {
+            continue;
+        }
+        let Some(name) = stored_name(&key) else {
+            remove_record(tx, set, &key)?;
+            continue;
+        };
+        if !unedited(&component_hash(tx, &name)?, recorded_hash.as_deref()) {
+            remove_record(tx, set, &key)?;
+        } else if profiles_naming(tx, &name)?.is_empty() {
+            remove_component(tx, &name)?;
+            remove_record(tx, set, &key)?;
+            applied.components.insert(name);
+        }
+    }
+    Ok(())
+}
+
+/// The component a fault points at, when it points at one.
+fn fault_component(fault: &ProfileFault) -> Option<&ProfileName> {
+    match fault {
+        ProfileFault::Program { component } => component.as_ref(),
+        ProfileFault::PromptPosition { component, .. }
+        | ProfileFault::UnknownSlot { component, .. }
+        | ProfileFault::Nul { component }
+        | ProfileFault::KeyLike { component, .. } => Some(component),
+        ProfileFault::BeforeText | ProfileFault::TooLong | ProfileFault::BeforeKeyLike { .. } => {
+            None
+        }
+    }
+}
+
+/// Refuses a shipped profile that names a missing component or cannot start, with the same
+/// refusal the store's own write gives.
+fn check_shipped_profile(tx: &Transaction, p: &ShippedProfile) -> Result<(), StartRowsError> {
+    match check_profile(tx, &p.name, &p.before, &p.entries) {
+        Err(StartRowsError::Profile { profile, fault }) => {
+            screen_stored(fault.texts())?;
+            Err(StartRowsError::Profile { profile, fault })
+        }
+        other => other,
+    }
+}
+
+/// Checks, before the commit, every profile the seed's changes reach. A kept profile a
+/// component change breaks is refused as that change would be, naming the changed component
+/// its fault points at, else the first changed component it names.
+fn check_applied(tx: &Transaction, applied: &Applied<'_>) -> Result<(), StartRowsError> {
+    let written: BTreeSet<&ProfileName> = applied.profiles.iter().map(|p| &p.name).collect();
+    let mut checked = BTreeSet::new();
+    for component in &applied.components {
+        for (profile, before, entries) in profiles_naming(tx, component)? {
+            if written.contains(&profile) || !checked.insert(profile.clone()) {
+                continue;
+            }
+            let Some(fault) = naming_profile_fault(tx, None, &profile, &before, &entries)? else {
+                continue;
+            };
+            let blamed = fault_component(&fault)
+                .filter(|c| applied.components.contains(*c))
+                .unwrap_or(component)
+                .clone();
+            return Err(breaks_profile(&blamed, profile, fault));
+        }
+    }
+    for p in &applied.profiles {
+        check_shipped_profile(tx, p)?;
+    }
+    Ok(())
+}
+
+/// One whole seed in the caller's transaction: components, then profiles, then what this
+/// release no longer ships, then the checks.
+fn seed_in(
+    tx: &Transaction,
+    shipped: &Shipped,
+    now: &str,
+) -> Result<ShippedSeedReport, StartRowsError> {
+    let mut report = ShippedSeedReport::default();
+    let mut applied = Applied::default();
+    for c in &shipped.components {
+        seed_component(tx, c, now, &mut report, &mut applied)?;
+    }
+    for p in &shipped.profiles {
+        seed_profile(tx, p, now, &mut report, &mut applied)?;
+    }
+    retire_profiles(tx, &shipped.profiles)?;
+    retire_components(tx, &shipped.components, &mut applied)?;
+    check_applied(tx, &applied)?;
+    Ok(report)
+}
+
+/// Writes the shipped component over its row, or brings it back, then checks every profile
+/// that names it and records it as shipped.
+fn reset_component_in(
+    tx: &Transaction,
+    c: &ShippedComponent,
+    now: &str,
+) -> Result<(), StartRowsError> {
+    let key = c.name.as_str();
+    let present = component_present(tx, &c.name)?;
+    if present && !recorded(tx, START_COMPONENT_SEED_SET, key)? {
+        return Err(StartRowsError::ComponentIsYours {
+            name: c.name.clone(),
+        });
+    }
+    if present {
+        replace_component(tx, &c.name, &c.words, now.to_owned())?;
+    } else {
+        insert_component(tx, &c.name, &c.words, now.to_owned())?;
+    }
+    for (profile, before, entries) in profiles_naming(tx, &c.name)? {
+        check_naming_profile(tx, &c.name, None, profile, &before, &entries)?;
+    }
+    record_shipped(tx, START_COMPONENT_SEED_SET, key, &c.hash, now)?;
+    Ok(())
+}
+
+/// Writes the shipped profile over its row, or brings it back, once every component it names
+/// is Hylla's and present, then checks it and records it as shipped.
+fn reset_profile_in(tx: &Transaction, p: &ShippedProfile, now: &str) -> Result<(), StartRowsError> {
+    let key = p.name.as_str();
+    let present = profile_present(tx, &p.name)?;
+    if present && !recorded(tx, START_PROFILE_SEED_SET, key)? {
+        return Err(StartRowsError::ProfileIsYours {
+            name: p.name.clone(),
+        });
+    }
+    if let Some(component) = first_unready(tx, &p.entries)? {
+        return Err(StartRowsError::ResetNeedsComponent {
+            profile: p.name.clone(),
+            component: component.clone(),
+        });
+    }
+    if present {
+        replace_profile(tx, &p.name, p.before.clone(), &p.entries, now.to_owned())?;
+    } else {
+        insert_profile(tx, &p.name, p.before.clone(), &p.entries, now.to_owned())?;
+    }
+    check_shipped_profile(tx, p)?;
+    record_shipped(tx, START_PROFILE_SEED_SET, key, &p.hash, now)?;
+    Ok(())
+}
+
+/// What a review shows for a shipped row the user deleted.
+fn deleted() -> Json {
+    serde_json::json!({ "deleted": true })
+}
+
+/// Carries a start-row refusal through a call that answers [`SettingsError`].
+fn settings_refusal(e: StartRowsError) -> SettingsError {
+    match e {
+        StartRowsError::Storage(e) => e,
+        refusal => SettingsError::StartRowRefused(Box::new(refusal)),
+    }
+}
+
+/// A reset of a name no shipped row has. A key-like name is refused as such, so the
+/// caller's text is not echoed back.
+fn not_shipped(set: &str, key: &str) -> SettingsError {
+    if let Some(rule) = key_like(key) {
+        return settings_refusal(StartRowsError::KeyLikeName { rule });
+    }
+    SettingsError::NotShipped {
+        id: shipped_row_id(set, key),
+    }
+}
+
+impl SettingsDb {
+    /// Seeds the shipped start components and start profiles in ONE transaction: every due
+    /// row and record lands, or none does.
+    ///
+    /// A shipped name with no record and no row is written and recorded. A row of a shipped
+    /// name with no record is the user's own and is left as it is, unrecorded. A recorded row
+    /// the user deleted stays deleted; one still holding what Hylla wrote, or what an earlier
+    /// release shipped, moves to this release's body; one the user edited is kept and named
+    /// in [`ShippedSeedReport::edited_kept`]. A shipped profile waits, unwritten and
+    /// unrecorded, while a component it names is deleted or the user's own. A recorded row
+    /// this release no longer ships goes when it is unedited and, for a component, no profile
+    /// names it. Keys in the report are `start_components/<name>` and
+    /// `start_profiles/<name>`.
+    ///
+    /// # Errors
+    /// A shipped file that does not parse, names a row twice, has a profile naming a component
+    /// the release does not ship, or holds a name or text the key screen or the name rule
+    /// refuses; [`StartRowsError::BreaksProfile`] when a component
+    /// change would break a profile that names it, the user's own included;
+    /// [`StartRowsError::Profile`] or [`StartRowsError::UnknownComponents`] for a shipped
+    /// profile that cannot start; storage failures.
+    pub async fn seed_default_start_rows(&self) -> Result<ShippedSeedReport, StartRowsError> {
+        self.seed_start_rows(SEED_START_COMPONENTS, SEED_START_PROFILES)
+            .await
+    }
+
+    /// Seeds the release in `components_json` and `profiles_json` as
+    /// [`Self::seed_default_start_rows`] describes.
+    async fn seed_start_rows(
+        &self,
+        components_json: &str,
+        profiles_json: &str,
+    ) -> Result<ShippedSeedReport, StartRowsError> {
+        let shipped = parse_shipped(components_json, profiles_json)?;
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let report = seed_in(&tx, &shipped, &now)?;
+                commit_with_lock_retry(tx)?;
+                Ok(report)
+            })
+            .await
+    }
+
+    /// Every shipped start component Hylla recorded whose stored row is not this release's
+    /// body. One the user deleted is listed as `{"deleted": true}`, so the review can offer
+    /// its reset; a seed never brings it back. A row of the user's own is not listed.
+    pub(crate) async fn start_components_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        self.start_component_differences(SEED_START_COMPONENTS)
+            .await
+    }
+
+    async fn start_component_differences(
+        &self,
+        components_json: &str,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let shipped = parse_components(components_json).map_err(settings_refusal)?;
+        self.conn()
+            .with_read(move |conn| {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                let mut out = Vec::new();
+                for c in &shipped {
+                    let key = c.name.as_str();
+                    if !recorded(&tx, START_COMPONENT_SEED_SET, key)? {
+                        continue;
+                    }
+                    let yours = match stored_component(&tx, &c.name)? {
+                        None => deleted(),
+                        Some(Ok(words)) => component_body(&words),
+                        Some(Err(e)) => unreadable(&e),
+                    };
+                    if canonical_hash(&yours)? != c.hash {
+                        let shipped = component_body(&c.words);
+                        out.push(ShippedDifference::new(
+                            START_COMPONENT_SEED_SET,
+                            key,
+                            yours,
+                            shipped,
+                        ));
+                    }
+                }
+                tx.rollback().seal()?;
+                Ok(out)
+            })
+            .await
+    }
+
+    /// Every shipped start profile Hylla recorded whose stored row is not this release's body.
+    /// One the user deleted is listed as `{"deleted": true}`; a row of the user's own is not
+    /// listed.
+    pub(crate) async fn start_profiles_shipped_differences(
+        &self,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        self.start_profile_differences(SEED_START_PROFILES).await
+    }
+
+    async fn start_profile_differences(
+        &self,
+        profiles_json: &str,
+    ) -> Result<Vec<ShippedDifference>, SettingsError> {
+        let shipped = parse_profiles(profiles_json).map_err(settings_refusal)?;
+        self.conn()
+            .with_read(move |conn| {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                let mut out = Vec::new();
+                for p in &shipped {
+                    let key = p.name.as_str();
+                    if !recorded(&tx, START_PROFILE_SEED_SET, key)? {
+                        continue;
+                    }
+                    let yours = match stored_profile(&tx, &p.name)? {
+                        None => deleted(),
+                        Some(Ok((before, entries))) => {
+                            profile_body(&before, entry_places(&entries))
+                        }
+                        Some(Err(e)) => unreadable(&e),
+                    };
+                    if canonical_hash(&yours)? != p.hash {
+                        let shipped = profile_body(&p.before, entry_places(&p.entries));
+                        out.push(ShippedDifference::new(
+                            START_PROFILE_SEED_SET,
+                            key,
+                            yours,
+                            shipped,
+                        ));
+                    }
+                }
+                tx.rollback().seal()?;
+                Ok(out)
+            })
+            .await
+    }
+
+    /// Writes this release's start component `name` over its row, bringing back one the user
+    /// deleted, and records it as shipped. The write, the check of every profile that names it
+    /// and the record share one transaction: a refusal writes nothing.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped component is named `name`;
+    /// [`SettingsError::StartRowRefused`] carrying [`StartRowsError::KeyLikeName`] for a
+    /// key-like `name`, [`StartRowsError::ComponentIsYours`]
+    /// for a row of the user's own, or [`StartRowsError::BreaksProfile`] for a profile the
+    /// shipped words would break; storage failures.
+    pub(crate) async fn start_component_reset_to_shipped(
+        &self,
+        name: &str,
+    ) -> Result<(), SettingsError> {
+        self.start_component_reset(SEED_START_COMPONENTS, name)
+            .await
+    }
+
+    async fn start_component_reset(
+        &self,
+        components_json: &str,
+        name: &str,
+    ) -> Result<(), SettingsError> {
+        let shipped = parse_components(components_json)
+            .map_err(settings_refusal)?
+            .into_iter()
+            .find(|c| c.name.as_str() == name)
+            .ok_or_else(|| not_shipped(START_COMPONENT_SEED_SET, name))?;
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .with_conn(move |conn| -> Result<(), StartRowsError> {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                reset_component_in(&tx, &shipped, &now)?;
+                commit_with_lock_retry(tx)?;
+                Ok(())
+            })
+            .await
+            .map_err(settings_refusal)
+    }
+
+    /// Writes this release's start profile `name` over its row, bringing back one the user
+    /// deleted, and records it as shipped. It never brings back a component: every component
+    /// the shipped profile names must be Hylla's and present first.
+    ///
+    /// # Errors
+    /// [`SettingsError::NotShipped`] when no shipped profile is named `name`;
+    /// [`SettingsError::StartRowRefused`] carrying [`StartRowsError::KeyLikeName`] for a
+    /// key-like `name`, [`StartRowsError::ProfileIsYours`],
+    /// [`StartRowsError::ResetNeedsComponent`] naming the first component that is deleted or
+    /// the user's own, or [`StartRowsError::Profile`] when the shipped profile cannot start
+    /// with the stored components; storage failures.
+    pub(crate) async fn start_profile_reset_to_shipped(
+        &self,
+        name: &str,
+    ) -> Result<(), SettingsError> {
+        self.start_profile_reset(SEED_START_PROFILES, name).await
+    }
+
+    async fn start_profile_reset(
+        &self,
+        profiles_json: &str,
+        name: &str,
+    ) -> Result<(), SettingsError> {
+        let shipped = parse_profiles(profiles_json)
+            .map_err(settings_refusal)?
+            .into_iter()
+            .find(|p| p.name.as_str() == name)
+            .ok_or_else(|| not_shipped(START_PROFILE_SEED_SET, name))?;
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .with_conn(move |conn| -> Result<(), StartRowsError> {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                reset_profile_in(&tx, &shipped, &now)?;
+                commit_with_lock_retry(tx)?;
+                Ok(())
+            })
+            .await
+            .map_err(settings_refusal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::{Utf8Path, Utf8PathBuf};
+    use serde_json::json;
+
+    use super::*;
+    use crate::key_shape::KeyRule;
+    use crate::launcher_arguments::{Argument, Component, Part, Template, Values};
+    use crate::{StartComponent, StartPart, StartProfile};
+
+    const CS: &str = START_COMPONENT_SEED_SET;
+    const PS: &str = START_PROFILE_SEED_SET;
+
+    /// Release A's components, in file order.
+    const A_COMPONENTS: [&str; 5] = ["fx-program", "fx-name", "fx-model", "fx-type", "fx-prompt"];
+    const A_BEFORE: &str = "export FX_MODE=1";
+    /// Release A's places of `fx-line`.
+    const A_PLACES: [(&str, bool); 5] = [
+        ("fx-program", false),
+        ("fx-type", false),
+        ("fx-name", false),
+        ("fx-model", true),
+        ("fx-prompt", true),
+    ];
+    const B_BEFORE: &str = "export FX_MODE=2";
+
+    fn name(raw: &str) -> ProfileName {
+        ProfileName::parse(raw).expect("name")
+    }
+
+    fn text(s: &str) -> StartPart {
+        StartPart::Text(s.to_owned())
+    }
+
+    fn slot(s: &str) -> StartPart {
+        StartPart::Slot(s.to_owned())
+    }
+
+    fn places(list: &[(&str, bool)]) -> Vec<StartEntry> {
+        list.iter()
+            .map(|(component, optional)| StartEntry {
+                component: name(component),
+                optional: *optional,
+            })
+            .collect()
+    }
+
+    /// The words release A ships for `component`.
+    fn a_words(component: &str) -> Vec<StartWord> {
+        match component {
+            "fx-program" => vec![vec![text("tool")]],
+            "fx-name" => vec![vec![text("--name="), slot("name")]],
+            "fx-model" => vec![vec![text("--model="), slot("model")]],
+            "fx-type" => vec![vec![text("--type="), slot("type")]],
+            "fx-prompt" => vec![vec![text("--")], vec![slot("prompt")]],
+            other => panic!("release A ships no component {other}"),
+        }
+    }
+
+    /// The words release B ships for `fx-name`.
+    fn b_name() -> Vec<StartWord> {
+        vec![vec![text("--agent-name="), slot("name")]]
+    }
+
+    fn a_hash(component: &str) -> String {
+        canonical_hash(&component_body(&a_words(component))).expect("hash")
+    }
+
+    fn component_json(name: &str, words: &[StartWord]) -> Json {
+        json!({ "name": name, "declaration": { "words": words } })
+    }
+
+    fn places_json(list: &[(&str, bool)]) -> Json {
+        Json::Array(
+            list.iter()
+                .map(
+                    |(component, optional)| json!({ "component": component, "optional": optional }),
+                )
+                .collect(),
+        )
+    }
+
+    fn profile_json(name: &str, before: &str, list: &[(&str, bool)]) -> Json {
+        let components = places_json(list);
+        json!({
+            "name": name,
+            "declaration": { "before_text": before, "components": components },
+        })
+    }
+
+    /// One made-up release: the two seed files as JSON values.
+    #[derive(Clone)]
+    struct Release {
+        components: Vec<Json>,
+        profiles: Vec<Json>,
+    }
+
+    impl Release {
+        fn a() -> Self {
+            Self {
+                components: A_COMPONENTS
+                    .iter()
+                    .map(|c| component_json(c, &a_words(c)))
+                    .collect(),
+                profiles: vec![profile_json("fx-line", A_BEFORE, &A_PLACES)],
+            }
+        }
+
+        /// A with new words for `fx-name` and a new before text for `fx-line`.
+        fn b() -> Self {
+            Self::a()
+                .words("fx-name", &b_name())
+                .before("fx-line", B_BEFORE)
+        }
+
+        /// This release with `component` shipping `words`, added when it ships none.
+        fn words(mut self, component: &str, words: &[StartWord]) -> Self {
+            let at = self.components.iter().position(|e| e["name"] == component);
+            match at {
+                Some(at) => self.components[at]["declaration"]["words"] = json!(words),
+                None => self.components.push(component_json(component, words)),
+            }
+            self
+        }
+
+        fn without(mut self, component: &str) -> Self {
+            self.components.retain(|e| e["name"] != component);
+            self
+        }
+
+        fn before(mut self, profile: &str, before: &str) -> Self {
+            let at = self.profile_at(profile);
+            self.profiles[at]["declaration"]["before_text"] = json!(before);
+            self
+        }
+
+        fn places(mut self, profile: &str, list: &[(&str, bool)]) -> Self {
+            let at = self.profile_at(profile);
+            self.profiles[at]["declaration"]["components"] = places_json(list);
+            self
+        }
+
+        fn no_profiles(mut self) -> Self {
+            self.profiles.clear();
+            self
+        }
+
+        fn profile_at(&self, profile: &str) -> usize {
+            self.profiles
+                .iter()
+                .position(|e| e["name"] == profile)
+                .expect("a profile of the release")
+        }
+
+        fn components_text(&self) -> String {
+            Json::Array(self.components.clone()).to_string()
+        }
+
+        fn profiles_text(&self) -> String {
+            Json::Array(self.profiles.clone()).to_string()
+        }
+    }
+
+    async fn seed(db: &SettingsDb, release: &Release) -> Result<ShippedSeedReport, StartRowsError> {
+        db.seed_start_rows(&release.components_text(), &release.profiles_text())
+            .await
+    }
+
+    async fn memory() -> SettingsDb {
+        SettingsDb::open_in_memory().await.expect("open")
+    }
+
+    /// A settings file in a temporary folder that removes itself on drop.
+    async fn store() -> (tempfile::TempDir, Utf8PathBuf, SettingsDb) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path).await.expect("open");
+        (dir, path, db)
+    }
+
+    async fn reopen(db: SettingsDb, path: &Utf8Path) -> SettingsDb {
+        drop(db);
+        SettingsDb::open(path).await.expect("reopen")
+    }
+
+    /// Every start row and every start-row record, as stored.
+    #[derive(Debug, Default, PartialEq)]
+    struct Snapshot {
+        components: Vec<StartComponent>,
+        profiles: Vec<StartProfile>,
+        records: Vec<Vec<Value>>,
+    }
+
+    async fn snapshot(db: &SettingsDb) -> Snapshot {
+        let records: Vec<Vec<Value>> = db
+            .conn()
+            .query(
+                "SELECT seed_set, seed_key, seeded_at, seeded_hash FROM shipped_seed_rows
+                 WHERE seed_set IN ('start_components', 'start_profiles')
+                 ORDER BY seed_set, seed_key",
+                (),
+            )
+            .await
+            .expect("read the records")
+            .map(|row| {
+                (0..4)
+                    .map(|i| row.get::<Value>(i).expect("column"))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Snapshot {
+            components: db.start_component_list(None).await.expect("list").items,
+            profiles: db.start_profile_list(None).await.expect("list").items,
+            records,
+        }
+    }
+
+    /// The hash the record of `key` holds: `None` when there is no record.
+    async fn record(db: &SettingsDb, set: &str, key: &str) -> Option<Option<String>> {
+        db.conn()
+            .query(
+                "SELECT seeded_hash FROM shipped_seed_rows WHERE seed_set = ?1 AND seed_key = ?2",
+                [Value::Text(set.to_owned()), Value::Text(key.to_owned())],
+            )
+            .await
+            .expect("read the record")
+            .next()
+            .map(|row| row.get::<Option<String>>(0).expect("seeded_hash"))
+    }
+
+    async fn words(db: &SettingsDb, component: &str) -> Vec<StartWord> {
+        db.start_component_get(&name(component))
+            .await
+            .expect(component)
+            .words
+    }
+
+    async fn profile(db: &SettingsDb, profile: &str) -> Option<StartProfile> {
+        match db.start_profile_get(&name(profile)).await {
+            Ok(row) => Some(row),
+            Err(StartRowsError::ProfileNotFound { .. }) => None,
+            Err(e) => panic!("read {profile}: {e:?}"),
+        }
+    }
+
+    fn ids(set: &str, keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|k| shipped_row_id(set, k)).collect()
+    }
+
+    /// The start-row refusal a reset carried through [`SettingsError`].
+    fn start_refusal(e: SettingsError) -> StartRowsError {
+        match e {
+            SettingsError::StartRowRefused(refusal) => *refusal,
+            other => panic!("not a start-row refusal: {other:?}"),
+        }
+    }
+
+    /// The start line profile `profile` makes from its stored rows.
+    async fn start_line(db: &SettingsDb, profile: &str, values: &Values<'_>) -> Vec<String> {
+        let profile = db.start_profile_get(&name(profile)).await.expect("profile");
+        let mut stored = Vec::new();
+        for entry in &profile.components {
+            stored.push(words(db, entry.component.as_str()).await);
+        }
+        let parts: Vec<Vec<Vec<Part<'_>>>> = stored
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|w| w.iter().map(StartPart::borrowed).collect())
+                    .collect()
+            })
+            .collect();
+        let arguments: Vec<Vec<Argument<'_>>> = parts
+            .iter()
+            .map(|c| c.iter().map(Vec::as_slice).collect())
+            .collect();
+        let components: Vec<Component<'_>> = profile
+            .components
+            .iter()
+            .zip(&arguments)
+            .map(|(entry, place_words)| Component {
+                optional: entry.optional,
+                words: place_words.as_slice(),
+            })
+            .collect();
+        let template = Template {
+            before: &profile.before,
+            components: &components,
+        };
+        template.argv(values).expect("the seeded profile starts")
+    }
+
+    /// The shell wrapper's words, the before text of release A, then `words`.
+    fn line(words: &[&str]) -> Vec<String> {
+        let wrapper = [
+            "/bin/sh",
+            "-c",
+            "if ! (set -o pipefail) 2>/dev/null; then printf '%s\\n' 'launcher requires pipefail' >&2; exit 1; fi\nset -e\nset -o pipefail\nhylla_setup() { eval \"$1\"; }\nhylla_setup \"$1\"\nshift\nexec \"$@\"",
+            "hylla-launch",
+            A_BEFORE,
+        ];
+        wrapper
+            .iter()
+            .chain(words)
+            .map(|s| (*s).to_owned())
+            .collect()
+    }
+
+    /// A fresh store seeded with A holds exactly A's rows, each recorded with its shipped
+    /// hash, and a second seed of A changes no row, no time and no record. Fails when a seed
+    /// misses a row or record, or rewrites one that has not changed.
+    #[tokio::test]
+    async fn a_fresh_seed_writes_every_shipped_row_and_a_second_seed_changes_nothing() {
+        let db = memory().await;
+        let report = seed(&db, &Release::a()).await.expect("seed A");
+        assert_eq!(
+            report.inserted,
+            [ids(CS, &A_COMPONENTS), ids(PS, &["fx-line"])].concat()
+        );
+        assert!(
+            report.updated.is_empty() && report.edited_kept.is_empty(),
+            "{report:?}"
+        );
+
+        let first = snapshot(&db).await;
+        let mut expected = A_COMPONENTS.to_vec();
+        expected.sort_unstable();
+        let stored: Vec<&str> = first.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(stored, expected);
+        for c in &first.components {
+            let key = c.name.as_str();
+            assert_eq!(c.words, a_words(key), "{key}");
+            assert_eq!(record(&db, CS, key).await, Some(Some(a_hash(key))), "{key}");
+        }
+        let [line_row] = first.profiles.as_slice() else {
+            panic!("one profile: {:?}", first.profiles);
+        };
+        assert_eq!(line_row.name, name("fx-line"));
+        assert_eq!(line_row.before, A_BEFORE);
+        assert_eq!(line_row.components, places(&A_PLACES));
+        let a_line = canonical_hash(&profile_body(A_BEFORE, A_PLACES.iter().copied()));
+        assert_eq!(
+            record(&db, PS, "fx-line").await,
+            Some(Some(a_line.expect("hash")))
+        );
+        assert_eq!(first.records.len(), A_COMPONENTS.len() + 1);
+
+        let again = seed(&db, &Release::a()).await.expect("seed A again");
+        assert_eq!(again, ShippedSeedReport::default());
+        assert_eq!(snapshot(&db).await, first);
+    }
+
+    /// The real seed files are empty arrays that parse, and their seed writes no row and no
+    /// record. Fails when a file ships rows before their words are decided, or does not parse.
+    #[tokio::test]
+    async fn the_shipped_seed_files_are_empty_and_write_nothing() {
+        assert_eq!(SEED_START_COMPONENTS, "[]\n");
+        assert_eq!(SEED_START_PROFILES, "[]\n");
+        assert!(
+            parse_components(SEED_START_COMPONENTS)
+                .expect("parses")
+                .is_empty()
+        );
+        assert!(
+            parse_profiles(SEED_START_PROFILES)
+                .expect("parses")
+                .is_empty()
+        );
+        let db = memory().await;
+        let report = db.seed_default_start_rows().await.expect("seed");
+        assert_eq!(report, ShippedSeedReport::default());
+        assert_eq!(snapshot(&db).await, Snapshot::default());
+    }
+
+    /// The seeded profile builds this exact line, word for word, and drops the optional model
+    /// and prompt places when their values are missing. Fails when a seeded row does not hold
+    /// what the release ships, or a place loses its order or its mark.
+    #[tokio::test]
+    async fn the_seeded_profile_builds_the_exact_start_line() {
+        let db = memory().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        let full = Values {
+            name: Some("b1"),
+            agent_type: Some("builder"),
+            model: Some("opus"),
+            prompt: Some("Work card k"),
+            ..Values::default()
+        };
+        assert_eq!(
+            start_line(&db, "fx-line", &full).await,
+            line(&[
+                "tool",
+                "--type=builder",
+                "--name=b1",
+                "--model=opus",
+                "--",
+                "Work card k",
+            ])
+        );
+        let bare = Values {
+            name: Some("b1"),
+            agent_type: Some("builder"),
+            ..Values::default()
+        };
+        assert_eq!(
+            start_line(&db, "fx-line", &bare).await,
+            line(&["tool", "--type=builder", "--name=b1"])
+        );
+    }
+
+    /// A component and a profile the user edited keep the user's words when a release ships
+    /// new ones, and both are named as kept. Fails when a seed overwrites an edit.
+    #[tokio::test]
+    async fn an_edited_row_keeps_the_users_words_and_is_reported() {
+        let db = memory().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        let mine = vec![vec![text("--name="), slot("name")], vec![text("--quiet")]];
+        db.start_component_update(&name("fx-name"), &mine)
+            .await
+            .expect("edit the component");
+        db.start_profile_update(&name("fx-line"), "export FX_MODE=mine", &places(&A_PLACES))
+            .await
+            .expect("edit the profile");
+
+        let report = seed(&db, &Release::b()).await.expect("seed B");
+        assert_eq!(
+            report.edited_kept,
+            [ids(CS, &["fx-name"]), ids(PS, &["fx-line"])].concat()
+        );
+        assert_eq!(report.written(), 0, "{report:?}");
+        assert_eq!(words(&db, "fx-name").await, mine);
+        let kept = profile(&db, "fx-line").await.expect("the profile");
+        assert_eq!(kept.before, "export FX_MODE=mine");
+    }
+
+    /// Unedited rows move to the new release; rows the release did not change keep their
+    /// time. Fails when an unedited row stays behind, or an unchanged row is rewritten.
+    #[tokio::test]
+    async fn an_unedited_row_moves_and_an_unchanged_row_is_not_rewritten() {
+        let db = memory().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        let before = snapshot(&db).await;
+        let report = seed(&db, &Release::b()).await.expect("seed B");
+        assert_eq!(
+            report.updated,
+            [ids(CS, &["fx-name"]), ids(PS, &["fx-line"])].concat()
+        );
+        let after = snapshot(&db).await;
+        assert_eq!(words(&db, "fx-name").await, b_name());
+        assert_eq!(
+            profile(&db, "fx-line").await.expect("the profile").before,
+            B_BEFORE
+        );
+        let b_hash = canonical_hash(&component_body(&b_name())).expect("hash");
+        assert_eq!(record(&db, CS, "fx-name").await, Some(Some(b_hash)));
+        for (old, new) in before.components.iter().zip(&after.components) {
+            assert_eq!(old.name, new.name);
+            if old.name != name("fx-name") {
+                assert_eq!(old, new, "an unchanged row was rewritten");
+            }
+        }
+    }
+
+    /// The recorded hash is the only baseline. A row the user set back to what an earlier
+    /// release shipped is an edit: the next release keeps it and reports it. Its twin, still
+    /// at the recorded body, moves. Fails when a body some release once shipped counts as
+    /// unedited.
+    #[tokio::test]
+    async fn an_edit_back_to_an_earlier_shipped_body_is_kept() {
+        let c_name = vec![vec![text("--called="), slot("name")]];
+        let c = Release::b().words("fx-name", &c_name);
+
+        let edited = memory().await;
+        seed(&edited, &Release::a()).await.expect("seed A");
+        seed(&edited, &Release::b()).await.expect("seed B");
+        edited
+            .start_component_update(&name("fx-name"), &a_words("fx-name"))
+            .await
+            .expect("the user's edit back to A's words");
+        let report = seed(&edited, &c).await.expect("seed C");
+        assert_eq!(words(&edited, "fx-name").await, a_words("fx-name"));
+        assert_eq!(report.edited_kept, ids(CS, &["fx-name"]));
+        assert_eq!(report.updated, Vec::<String>::new());
+
+        let untouched = memory().await;
+        seed(&untouched, &Release::a()).await.expect("seed A");
+        seed(&untouched, &Release::b()).await.expect("seed B");
+        let report = seed(&untouched, &c).await.expect("seed C");
+        assert_eq!(words(&untouched, "fx-name").await, c_name);
+        assert_eq!(report.updated, ids(CS, &["fx-name"]));
+    }
+
+    /// A shipped profile and a shipped component the user deleted stay deleted when the same
+    /// release seeds again, and the other rows stay as they are. Fails when a seed brings a
+    /// deleted row back.
+    #[tokio::test]
+    async fn a_deleted_row_stays_deleted() {
+        let db = memory().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        assert!(
+            db.start_profile_delete(&name("fx-line"))
+                .await
+                .expect("delete")
+        );
+        assert!(
+            db.start_component_delete(&name("fx-model"))
+                .await
+                .expect("delete")
+        );
+        let before = snapshot(&db).await;
+        let report = seed(&db, &Release::a()).await.expect("seed A again");
+        assert_eq!(report, ShippedSeedReport::default());
+        assert_eq!(snapshot(&db).await, before);
+        assert_eq!(profile(&db, "fx-line").await, None);
+    }
+
+    /// A component the user made before any seed, even byte for byte the shipped body, is
+    /// the user's: the seed records nothing for it and a later release does not move it. The
+    /// control: the same name written by the seed does move. Fails when a seed takes a row it
+    /// never wrote as its own.
+    #[tokio::test]
+    async fn a_users_row_equal_to_the_shipped_body_is_never_taken_over() {
+        let db = memory().await;
+        let theirs = db
+            .start_component_create(&name("fx-name"), &a_words("fx-name"))
+            .await
+            .expect("the user's own component");
+        let report = seed(&db, &Release::a()).await.expect("seed A");
+        assert_eq!(
+            report.inserted,
+            ids(CS, &["fx-program", "fx-model", "fx-type", "fx-prompt"])
+        );
+        assert!(report.edited_kept.is_empty(), "{report:?}");
+        assert_eq!(record(&db, CS, "fx-name").await, None);
+
+        let report = seed(&db, &Release::b()).await.expect("seed B");
+        assert!(report.edited_kept.is_empty(), "{report:?}");
+        assert_eq!(
+            db.start_component_get(&name("fx-name")).await.expect("get"),
+            theirs
+        );
+        assert_eq!(record(&db, CS, "fx-name").await, None);
+
+        let control = memory().await;
+        seed(&control, &Release::a()).await.expect("seed A");
+        seed(&control, &Release::b()).await.expect("seed B");
+        assert_eq!(words(&control, "fx-name").await, b_name());
+    }
+
+    /// A shipped profile waits, unwritten and unrecorded, while a component it names is the
+    /// user's own or deleted, and lands at the first seed after that is mended. Fails when a
+    /// profile is written over a component Hylla does not hold, or never lands.
+    #[tokio::test]
+    async fn a_shipped_profile_waits_for_its_components() {
+        let db = memory().await;
+        db.start_component_create(&name("fx-name"), &a_words("fx-name"))
+            .await
+            .expect("the user's own component");
+        seed(&db, &Release::a()).await.expect("seed A");
+        assert_eq!(profile(&db, "fx-line").await, None);
+        assert_eq!(record(&db, PS, "fx-line").await, None);
+        assert!(
+            db.start_component_delete(&name("fx-name"))
+                .await
+                .expect("remove the user's own")
+        );
+        let report = seed(&db, &Release::a()).await.expect("seed A again");
+        assert_eq!(
+            report.inserted,
+            [ids(CS, &["fx-name"]), ids(PS, &["fx-line"])].concat()
+        );
+        assert!(profile(&db, "fx-line").await.is_some());
+
+        let db = memory().await;
+        seed(&db, &Release::a().no_profiles())
+            .await
+            .expect("seed the components");
+        assert!(
+            db.start_component_delete(&name("fx-model"))
+                .await
+                .expect("delete")
+        );
+        let report = seed(&db, &Release::a()).await.expect("seed A");
+        assert_eq!(report, ShippedSeedReport::default());
+        assert_eq!(profile(&db, "fx-line").await, None);
+        assert_eq!(record(&db, PS, "fx-line").await, None);
+        db.start_component_reset(&Release::a().components_text(), "fx-model")
+            .await
+            .expect("reset the component");
+        let report = seed(&db, &Release::a()).await.expect("seed A again");
+        assert_eq!(report.inserted, ids(PS, &["fx-line"]));
+    }
+
+    /// A release whose valid change comes first and whose second change breaks two profiles
+    /// writes nothing: after a reopen both components hold A's rows and A's record hashes.
+    /// A release that mends its own profile is still refused while the user's profile breaks;
+    /// once that profile is gone, the first change lands. Fails when a refused seed keeps part
+    /// of its writes or records, or a seed skips the user's own profiles in its check.
+    #[tokio::test]
+    async fn a_seed_that_breaks_a_profile_writes_nothing_at_all() {
+        let (_dir, path, db) = store().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        db.start_profile_create(
+            &name("mine"),
+            "",
+            &places(&[("fx-program", false), ("fx-prompt", false)]),
+        )
+        .await
+        .expect("the user's own profile");
+        let unguarded = [vec![slot("prompt")]];
+        let c = Release::a()
+            .words("fx-name", &b_name())
+            .words("fx-prompt", &unguarded);
+        let before = snapshot(&db).await;
+
+        let refused = seed(&db, &c).await.expect_err("C breaks two profiles");
+        assert!(
+            matches!(
+                &refused,
+                StartRowsError::BreaksProfile {
+                    component,
+                    profile,
+                    fault: ProfileFault::PromptPosition { .. },
+                } if *component == name("fx-prompt") && *profile == name("fx-line")
+            ),
+            "{refused:?}"
+        );
+        let db = reopen(db, &path).await;
+        assert_eq!(snapshot(&db).await, before);
+        for key in ["fx-name", "fx-prompt"] {
+            assert_eq!(words(&db, key).await, a_words(key), "{key}");
+            assert_eq!(record(&db, CS, key).await, Some(Some(a_hash(key))), "{key}");
+        }
+
+        let mended = c.words("fx-guard", &[vec![text("--")]]).places(
+            "fx-line",
+            &[
+                ("fx-program", false),
+                ("fx-type", false),
+                ("fx-name", false),
+                ("fx-model", true),
+                ("fx-guard", false),
+                ("fx-prompt", true),
+            ],
+        );
+        let refused = seed(&db, &mended)
+            .await
+            .expect_err("the user's own profile still breaks");
+        assert!(
+            matches!(
+                &refused,
+                StartRowsError::BreaksProfile { component, profile, .. }
+                    if *component == name("fx-prompt") && *profile == name("mine")
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(snapshot(&db).await, before);
+
+        assert!(
+            db.start_profile_delete(&name("mine"))
+                .await
+                .expect("the user's fix")
+        );
+        let report = seed(&db, &mended).await.expect("the mended release seeds");
+        assert_eq!(report.inserted, ids(CS, &["fx-guard"]));
+        assert_eq!(
+            report.updated,
+            [ids(CS, &["fx-name", "fx-prompt"]), ids(PS, &["fx-line"])].concat()
+        );
+        assert_eq!(words(&db, "fx-name").await, b_name());
+    }
+
+    /// A component a release stops shipping goes with its record when it is unedited and no
+    /// profile names it; it stays, recorded, while a user's profile names it; an edited one
+    /// stays and loses its record; a deleted one loses its record. A profile a release stops
+    /// shipping goes the same way. Fails when a seed deletes a row the user needs or edited,
+    /// or keeps a dead record.
+    #[tokio::test]
+    async fn a_row_no_release_ships_goes_only_when_unedited_and_unneeded() {
+        let d = Release::a().without("fx-model").places(
+            "fx-line",
+            &[
+                ("fx-program", false),
+                ("fx-type", false),
+                ("fx-name", false),
+                ("fx-prompt", true),
+            ],
+        );
+
+        let db = memory().await;
+        seed(&db, &Release::a()).await.expect("seed A");
+        seed(&db, &d).await.expect("seed D");
+        assert!(matches!(
+            db.start_component_get(&name("fx-model")).await,
+            Err(StartRowsError::ComponentNotFound { .. })
+        ));
+        assert_eq!(record(&db, CS, "fx-model").await, None);
+        seed(&db, &d.clone().no_profiles())
+            .await
+            .expect("seed D with no profile");
+        assert_eq!(profile(&db, "fx-line").await, None);
+        assert_eq!(record(&db, PS, "fx-line").await, None);
+
+        let named = memory().await;
+        seed(&named, &Release::a()).await.expect("seed A");
+        named
+            .start_profile_create(
+                &name("mine"),
+                "",
+                &places(&[("fx-program", false), ("fx-model", true)]),
+            )
+            .await
+            .expect("a user's profile names it");
+        seed(&named, &d).await.expect("seed D");
+        assert_eq!(words(&named, "fx-model").await, a_words("fx-model"));
+        assert_eq!(
+            record(&named, CS, "fx-model").await,
+            Some(Some(a_hash("fx-model")))
+        );
+
+        let edited = memory().await;
+        seed(&edited, &Release::a()).await.expect("seed A");
+        let mine = vec![vec![text("--fast")]];
+        edited
+            .start_component_update(&name("fx-model"), &mine)
+            .await
+            .expect("edit");
+        seed(&edited, &d).await.expect("seed D");
+        assert_eq!(words(&edited, "fx-model").await, mine);
+        assert_eq!(record(&edited, CS, "fx-model").await, None);
+
+        let deleted = memory().await;
+        seed(&deleted, &Release::a()).await.expect("seed A");
+        assert!(
+            deleted
+                .start_profile_delete(&name("fx-line"))
+                .await
+                .expect("delete")
+        );
+        assert!(
+            deleted
+                .start_component_delete(&name("fx-model"))
+                .await
+                .expect("delete")
+        );
+        seed(&deleted, &d.clone().no_profiles())
+            .await
+            .expect("seed D with no profile");
+        assert_eq!(record(&deleted, PS, "fx-line").await, None);
+        assert_eq!(record(&deleted, CS, "fx-model").await, None);
+
+        let retained = memory().await;
+        seed(&retained, &Release::a()).await.expect("seed A");
+        retained
+            .start_profile_update(&name("fx-line"), "export FX_MODE=mine", &places(&A_PLACES))
+            .await
+            .expect("edit the profile");
+        seed(&retained, &d.no_profiles())
+            .await
+            .expect("seed D with no profile");
+        let row = profile(&retained, "fx-line").await.expect("kept");
+        assert_eq!(row.before, "export FX_MODE=mine");
+        assert_eq!(record(&retained, PS, "fx-line").await, None);
+        assert_eq!(
+            record(&retained, CS, "fx-model").await,
+            Some(Some(a_hash("fx-model"))),
+            "the kept profile still names it"
+        );
+    }
+
+    /// The review lists a recorded row the user edited, with both sides, and a reset clears
+    /// it; a deleted row is not listed and a reset brings it back; a name the release does
+    /// not ship is not shipped; a profile reset waits for a deleted component's reset; a reset
+    /// that would break a user's profile, or that would write over a user's own row, changes
+    /// nothing, and the review does not list a user's own row. The public review and reset
+    /// reach only the real, empty seed. Fails when a reset writes over what the user owns or
+    /// needs, or the review hides an edit or lists a row that is not Hylla's.
+    #[tokio::test]
+    async fn the_review_and_reset_follow_ownership() {
+        let a = Release::a();
+        let (a_components, a_profiles) = (a.components_text(), a.profiles_text());
+        let db = memory().await;
+        seed(&db, &a).await.expect("seed A");
+        let mine = [vec![text("--agent="), slot("name")]];
+        db.start_component_update(&name("fx-name"), &mine)
+            .await
+            .expect("edit");
+
+        let review = db
+            .start_component_differences(&a_components)
+            .await
+            .expect("review");
+        let [diff] = review.as_slice() else {
+            panic!("one difference: {review:?}");
+        };
+        assert_eq!(diff.id, "start_components/fx-name");
+        assert_eq!(diff.yours, component_body(&mine));
+        assert_eq!(diff.shipped, component_body(&a_words("fx-name")));
+        let public = db.shipped_differences().await.expect("public review");
+        assert!(
+            public.iter().all(|d| d.set != CS && d.set != PS),
+            "{public:?}"
+        );
+        let err = db
+            .reset_to_shipped("start_components/fx-name")
+            .await
+            .expect_err("the real seed ships no start rows");
+        assert!(matches!(&err, SettingsError::NotShipped { .. }), "{err:?}");
+
+        db.start_component_reset(&a_components, "fx-name")
+            .await
+            .expect("reset");
+        assert_eq!(words(&db, "fx-name").await, a_words("fx-name"));
+        assert_eq!(
+            record(&db, CS, "fx-name").await,
+            Some(Some(a_hash("fx-name")))
+        );
+        let review = db
+            .start_component_differences(&a_components)
+            .await
+            .expect("review");
+        assert_eq!(review, []);
+
+        assert!(
+            db.start_profile_delete(&name("fx-line"))
+                .await
+                .expect("delete")
+        );
+        let review = db
+            .start_profile_differences(&a_profiles)
+            .await
+            .expect("review");
+        assert_eq!(
+            review
+                .iter()
+                .map(|d| (d.id.as_str(), &d.yours))
+                .collect::<Vec<_>>(),
+            [("start_profiles/fx-line", &json!({ "deleted": true }))],
+            "the review lists the deleted row, so its reset can be offered"
+        );
+        db.start_profile_reset(&a_profiles, "fx-line")
+            .await
+            .expect("reset brings it back");
+        let review = db
+            .start_profile_differences(&a_profiles)
+            .await
+            .expect("review");
+        assert_eq!(review, []);
+        assert_eq!(
+            profile(&db, "fx-line").await.expect("back").before,
+            A_BEFORE
+        );
+
+        let err = db
+            .start_component_reset(&a_components, "nope")
+            .await
+            .expect_err("never shipped");
+        assert!(
+            matches!(&err, SettingsError::NotShipped { id } if id == "start_components/nope"),
+            "{err:?}"
+        );
+
+        assert!(
+            db.start_profile_delete(&name("fx-line"))
+                .await
+                .expect("delete")
+        );
+        assert!(
+            db.start_component_delete(&name("fx-model"))
+                .await
+                .expect("delete")
+        );
+        let refused = db
+            .start_profile_reset(&a_profiles, "fx-line")
+            .await
+            .expect_err("a component it names is deleted");
+        assert!(
+            matches!(
+                start_refusal(refused),
+                StartRowsError::ResetNeedsComponent { profile, component }
+                    if profile == name("fx-line") && component == name("fx-model")
+            ),
+            "the refusal names the deleted component"
+        );
+        assert_eq!(profile(&db, "fx-line").await, None);
+        let review = db
+            .start_component_differences(&a_components)
+            .await
+            .expect("review");
+        assert_eq!(
+            review
+                .iter()
+                .map(|d| (d.id.as_str(), &d.yours))
+                .collect::<Vec<_>>(),
+            [("start_components/fx-model", &json!({ "deleted": true }))],
+            "the review lists the deleted component"
+        );
+        db.start_component_reset(&a_components, "fx-model")
+            .await
+            .expect("reset the component");
+        db.start_profile_reset(&a_profiles, "fx-line")
+            .await
+            .expect("the profile reset passes now");
+
+        let fast = [vec![text("fast")]];
+        db.start_component_update(&name("fx-model"), &fast)
+            .await
+            .expect("edit");
+        db.start_profile_create(&name("mine"), "", &places(&[("fx-model", false)]))
+            .await
+            .expect("a user's profile relies on the edit");
+        let before = snapshot(&db).await;
+        let refused = db
+            .start_component_reset(&a_components, "fx-model")
+            .await
+            .expect_err("the shipped words break the user's profile");
+        assert!(
+            matches!(
+                start_refusal(refused),
+                StartRowsError::BreaksProfile { component, profile, .. }
+                    if component == name("fx-model") && profile == name("mine")
+            ),
+            "the refusal names the broken profile"
+        );
+        assert_eq!(snapshot(&db).await, before);
+
+        let fresh = memory().await;
+        fresh
+            .start_component_create(&name("fx-name"), &a_words("fx-name"))
+            .await
+            .expect("the user's own component");
+        fresh
+            .start_component_create(&name("fx-program"), &[vec![text("mytool")]])
+            .await
+            .expect("the user's own component");
+        fresh
+            .start_profile_create(&name("fx-line"), "", &places(&[("fx-program", false)]))
+            .await
+            .expect("the user's own profile");
+        let review = fresh
+            .start_component_differences(&a_components)
+            .await
+            .expect("review");
+        assert_eq!(review, [], "a user's own component is not reviewed");
+        let review = fresh
+            .start_profile_differences(&a_profiles)
+            .await
+            .expect("review");
+        assert_eq!(review, [], "a user's own profile is not reviewed");
+        let before = snapshot(&fresh).await;
+        let refused = fresh
+            .start_component_reset(&a_components, "fx-name")
+            .await
+            .expect_err("the user's own component");
+        assert!(
+            matches!(
+                start_refusal(refused),
+                StartRowsError::ComponentIsYours { name: n } if n == name("fx-name")
+            ),
+            "a reset over the user's own component is refused"
+        );
+        let refused = fresh
+            .start_profile_reset(&a_profiles, "fx-line")
+            .await
+            .expect_err("the user's own profile");
+        assert!(
+            matches!(
+                start_refusal(refused),
+                StartRowsError::ProfileIsYours { name: n } if n == name("fx-line")
+            ),
+            "a reset over the user's own profile is refused"
+        );
+        assert_eq!(snapshot(&fresh).await, before);
+    }
+
+    /// A seed text with an unknown field, a repeated name, an unknown slot, a key-like word,
+    /// a key-like name, or a profile naming a component the release does not ship is refused,
+    /// and no valid row beside it is written. Fails when a malformed seed writes a row or
+    /// record, or a refusal shows the key.
+    #[tokio::test]
+    async fn a_malformed_seed_text_is_refused_and_writes_nothing() {
+        let key = format!("sk-ant-{}", "FAKEfake0".repeat(3));
+        let a = Release::a();
+        let mut unknown_field = a.clone();
+        unknown_field.components[0]["extra"] = json!(1);
+        let mut unknown_profile_field = a.clone();
+        unknown_profile_field.profiles[0]["declaration"]["after_text"] = json!("");
+        let mut twice = a.clone();
+        twice.components.push(component_json("fx-name", &b_name()));
+        let mut twice_profile = a.clone();
+        twice_profile
+            .profiles
+            .push(profile_json("fx-line", B_BEFORE, &A_PLACES));
+        let unknown_slot = a
+            .clone()
+            .words("fx-name", &[vec![text("--name="), slot("nope")]]);
+        let key_word = a
+            .clone()
+            .words("fx-name", &[vec![text(&format!("--key={key}"))]]);
+        let key_name = a.clone().words(&key, &[vec![text("tool")]]);
+        let unshipped = a
+            .clone()
+            .places("fx-line", &[("fx-program", false), ("fx-other", false)]);
+        let key_before = a.before("fx-line", &format!("export FX_TOKEN={key}"));
+
+        type Expected = fn(&StartRowsError) -> bool;
+        let cases: [(&str, Release, Expected); 9] = [
+            ("unknown field", unknown_field, |e| {
+                matches!(e, StartRowsError::Storage(SettingsError::Json(_)))
+            }),
+            ("unknown profile field", unknown_profile_field, |e| {
+                matches!(e, StartRowsError::Storage(SettingsError::Json(_)))
+            }),
+            ("repeated component", twice, |e| {
+                matches!(e, StartRowsError::Storage(SettingsError::CorruptRow(_)))
+            }),
+            ("repeated profile", twice_profile, |e| {
+                matches!(e, StartRowsError::Storage(SettingsError::CorruptRow(_)))
+            }),
+            ("unknown slot", unknown_slot, |e| {
+                matches!(
+                    e,
+                    StartRowsError::UnknownSlot { component, slot }
+                        if *component == name("fx-name") && slot == "nope"
+                )
+            }),
+            ("key-like word", key_word, |e| {
+                matches!(
+                    e,
+                    StartRowsError::KeyLike { component, rule: KeyRule::KnownPrefix }
+                        if *component == name("fx-name")
+                )
+            }),
+            ("key-like name", key_name, |e| {
+                matches!(
+                    e,
+                    StartRowsError::KeyLikeName {
+                        rule: KeyRule::KnownPrefix
+                    }
+                )
+            }),
+            ("unshipped component", unshipped, |e| {
+                matches!(e, StartRowsError::Storage(SettingsError::CorruptRow(_)))
+            }),
+            ("key-like before text", key_before, |e| {
+                matches!(
+                    e,
+                    StartRowsError::Profile {
+                        fault: ProfileFault::BeforeKeyLike { .. },
+                        ..
+                    }
+                )
+            }),
+        ];
+        let db = memory().await;
+        for (label, release, expected) in cases {
+            let refused = seed(&db, &release).await.expect_err(label);
+            assert!(expected(&refused), "{label}: {refused:?}");
+            for shown in [refused.to_string(), format!("{refused:?}")] {
+                assert!(!shown.contains(&key), "{label}: {shown}");
+            }
+            assert_eq!(snapshot(&db).await, Snapshot::default(), "{label} wrote");
+        }
+    }
+}
