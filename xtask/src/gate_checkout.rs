@@ -1300,7 +1300,12 @@ pub(crate) mod tests {
         );
         assert!(mark.is_file(), "the mark stays while the lock is held");
         drop(held);
-        assert_eq!(remove_own_mark(&mark, &owner, Duration::ZERO), None);
+        // A child that another test forks holds a copy of the dropped lock until its exec closes
+        // it, so the removal waits out that copy.
+        assert_eq!(
+            remove_own_mark(&mark, &owner, Duration::from_secs(10)),
+            None
+        );
         assert!(!mark.exists());
     }
 
