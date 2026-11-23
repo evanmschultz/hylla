@@ -7,15 +7,22 @@
 //! return a [`PieceNote`]: what it found, for its host to pass on. [`TestHost`] returns each note
 //! in its [`HostCall`]; [`CoreHost`] gives each one to its report function.
 //!
-//! [`TestHost`](crate::core_host::TestHost) reads no clock, sets no timer and starts no thread: a
-//! test gives it each time and it calls the pieces one after another.
-//! [`CoreHost`](crate::core_host::CoreHost) is the real host. It runs on its own thread with its
-//! own runtimes, reads the time from the [`HostClock`](crate::core_host::HostClock) it is given,
-//! runs each call as its own task with a time limit, and says everything through one report
-//! function. Nothing in this module starts a process:
-//! [`ForkLock`](crate::core_host::ForkLock) names the lock a piece that does must hold.
+//! [`TestHost`] reads no clock, sets no timer and starts no thread: a test gives it each time and
+//! it calls the pieces one after another. [`CoreHost`] is the real host. It runs on its own
+//! thread with its own runtimes, reads the time from the [`HostClock`] it is given, runs each call
+//! as its own task with a time limit, and says everything through one report function. Nothing
+//! in this module starts a process: [`ForkLock`] names the lock a piece that does must hold.
 //!
 //! A piece's name is a `&'static str`: pieces are fixed parts of the core, named in its code.
+//!
+//! [`CoreRegistry::on_start_noting`]: crate::core_host::CoreRegistry::on_start_noting
+//! [`CoreRegistry::on_tick_noting`]: crate::core_host::CoreRegistry::on_tick_noting
+//! [`PieceNote`]: crate::core_host::PieceNote
+//! [`TestHost`]: crate::core_host::TestHost
+//! [`HostCall`]: crate::core_host::HostCall
+//! [`CoreHost`]: crate::core_host::CoreHost
+//! [`HostClock`]: crate::core_host::HostClock
+//! [`ForkLock`]: crate::core_host::ForkLock
 
 use std::any::Any;
 use std::error::Error;
