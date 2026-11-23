@@ -123,7 +123,10 @@ test-group = 'timing'
 # after another of them reached the 90 s kill (seven in one day, a different one each round), so the
 # whole family runs one at a time. A new test in one of these modules or files joins by its place.
 [[profile.default.overrides]]
-filter = 'package(=hylla-mcp) & kind(lib) & (test(/read_cost_tests::/) | test(/measure/) | test(/queue_tests::/))'
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(/read_cost_tests::/) | test(/measure/)
+    | test(=board_channel::tests::cursor_poll::one_new_item_costs_the_same_however_many_were_sent_before)
+)'''
 test-group = 'timing'
 
 [[profile.default.overrides]]
