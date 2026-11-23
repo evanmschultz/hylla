@@ -118,7 +118,9 @@
 //! `phone_link` row that predates it, then [`START_ROWS_STEP`] `start_components`
 //! and `start_profiles`, the stored parts of a start line, then
 //! [`AGENT_RECORD_HOST_STEP`] `agent_records.host` and `agent_records.host_lock`, the
-//! host process that saved a record and the file it holds locked. Each future change
+//! host process that saved a record and the file it holds locked, then
+//! [`EVENT_STEP_INDEX_STEP`] the `(run_id, step_key, id)` index on `workflow_events`, which
+//! answers the events of one step of one run. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -135,7 +137,7 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = AGENT_RECORD_HOST_STEP;
+pub const SCHEMA_VERSION: i64 = EVENT_STEP_INDEX_STEP;
 
 /// Each agent record names the host process that saved it, and the file that host holds
 /// locked for its whole life, so a later start can prove that host gone.
@@ -151,6 +153,17 @@ const DDL_AGENT_RECORD_HOST: &str = "ALTER TABLE agent_records ADD COLUMN host T
 /// The second [`AGENT_RECORD_HOST_STEP`] column, as [`DDL_AGENT_RECORD_HOST`] says.
 /// FROZEN once shipped.
 const DDL_AGENT_RECORD_HOST_LOCK: &str = "ALTER TABLE agent_records ADD COLUMN host_lock TEXT";
+
+/// The engine reads the events of one step of one run before it starts an agent of a type
+/// there, and the `(run_id, id)` index alone makes that read walk the run's whole log.
+pub(crate) const EVENT_STEP_INDEX_STEP: i64 = AGENT_RECORD_HOST_STEP + 1;
+
+/// The [`EVENT_STEP_INDEX_STEP`] index. Equality on `run_id` and `step_key`, then `id`
+/// in order, so [`crate::SettingsDb::events_of_step`] reads only that step's rows and needs
+/// no sort. `IF NOT EXISTS`, so it is self-idempotent. FROZEN once shipped.
+const DDL_EVENT_STEP_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_workflow_events_run_step ON workflow_events (run_id, step_key, id);
+"#;
 
 /// Start components and start profiles, the stored parts of a start line,
 /// need tables of their own.
@@ -3418,6 +3431,13 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 }
             }
         }
+        from if from == EVENT_STEP_INDEX_STEP - 1 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            // TABLE guard: a file with no events table has nothing to index.
+            if table_exists(tx, "workflow_events")? {
+                tx.execute_batch(DDL_EVENT_STEP_INDEX).seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -4165,6 +4185,62 @@ mod tests {
         assert_eq!(row.get::<Option<String>>(4).expect("host"), None);
         assert_eq!(row.get::<Option<String>>(5).expect("host_lock"), None);
         assert!(rows.next().is_none(), "the step wrote a record");
+    }
+
+    /// A file the previous build left lacks the run-and-step index on `workflow_events`; the
+    /// step adds it, a stored event stays, and a replay makes no index twice. Fails if the step
+    /// arm is missing (the migration refuses the version) or makes another index.
+    #[tokio::test]
+    async fn event_step_index_step_adds_the_index_and_keeps_events() {
+        async fn index_present(conn: &Connection) -> bool {
+            let mut rows = conn
+                .query(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    ["idx_workflow_events_run_step"],
+                )
+                .await
+                .expect("query index");
+            rows.next().is_some()
+        }
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..EVENT_STEP_INDEX_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        let version = user_version(&conn).await.expect("version");
+        assert_eq!(version, AGENT_RECORD_HOST_STEP);
+        assert!(
+            !index_present(&conn).await,
+            "the previous build's file must lack the index, or this test proves nothing"
+        );
+        conn.execute(
+            "INSERT INTO workflow_events
+                 (id, ts_ms, scope, run_id, workflow, step_key, name, payload)
+             VALUES ('e1', 1, 'step', 'r', 'wf', 's', 'step_started', '{}')",
+            (),
+        )
+        .await
+        .expect("stored event");
+
+        advance(&conn, EVENT_STEP_INDEX_STEP - 1)
+            .await
+            .expect("the step");
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            EVENT_STEP_INDEX_STEP
+        );
+        assert!(index_present(&conn).await, "index missing");
+
+        run_step(&conn, EVENT_STEP_INDEX_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let mut rows = conn
+            .query("SELECT id FROM workflow_events", ())
+            .await
+            .expect("query");
+        let first = rows.next().expect("the stored event stays");
+        assert_eq!(first.get::<String>(0).expect("id"), "e1");
+        assert!(rows.next().is_none(), "one event only");
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -7933,10 +8009,11 @@ mod tests {
                 PHONE_LINK_REPAINT_WAIT_STEP,
                 START_ROWS_STEP,
                 AGENT_RECORD_HOST_STEP,
+                EVENT_STEP_INDEX_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8180,7 +8257,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, AGENT_RECORD_HOST_STEP);
+        assert_eq!(SCHEMA_VERSION, EVENT_STEP_INDEX_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
