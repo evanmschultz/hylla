@@ -64,7 +64,7 @@ macro_rules! slots {
 }
 
 slots! {
-    name => "name", id => "id", agent_type => "type",
+    name => "name", id => "id", agent_type => "type", type_id => "type_id",
     start_folder => "start_folder", working_folder => "working_folder", model => "model",
     settings_file => "settings_file", board_config => "board_config",
     prompt => "prompt",

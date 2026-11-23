@@ -1539,6 +1539,9 @@ mod tests {
     /// The profiles this release ships, in file order.
     const SHIPPED_PROFILES: [&str; 2] = ["claude-code", "codex"];
     const CLAUDE_BEFORE: &str = "export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1";
+    /// Two type ids, in the form Hylla makes at create.
+    const BUILDER_ID: &str = "0b5c1f6e-2a4d-4c3b-9e7f-1d2a3b4c5d6e";
+    const VERIFIER_ID: &str = "7e1d9a40-5b6c-4f2e-8a3d-9c0b1a2f3e4d";
 
     /// A fresh store seeded by the public seed holds exactly the shipped components and
     /// profiles, each recorded, and a second seed writes nothing. Fails when a shipped row is
@@ -1575,10 +1578,11 @@ mod tests {
     }
 
     /// The values a seeded start line is filled with in the tests below.
-    fn claude_values(agent_type: &str) -> Values<'_> {
+    fn claude_values<'a>(agent_type: &'a str, type_id: &'a str) -> Values<'a> {
         Values {
             name: Some("b1"),
             agent_type: Some(agent_type),
+            type_id: Some(type_id),
             settings_file: Some("/s/settings.json"),
             board_config: Some("/s/board.json"),
             ..Values::default()
@@ -1594,7 +1598,7 @@ mod tests {
         let full = Values {
             model: Some("opus"),
             prompt: Some("Work card k"),
-            ..claude_values("builder")
+            ..claude_values("builder", BUILDER_ID)
         };
         assert_eq!(
             start_line(&db, "claude-code", &full).await,
@@ -1604,7 +1608,7 @@ mod tests {
                     "claude",
                     "--name=b1",
                     "--append-system-prompt",
-                    "Your Hylla agent type is builder.",
+                    "Your Hylla agent type id is 0b5c1f6e-2a4d-4c3b-9e7f-1d2a3b4c5d6e.",
                     "--model=opus",
                     "--settings=/s/settings.json",
                     "--permission-mode=auto",
@@ -1636,17 +1640,20 @@ mod tests {
         );
     }
 
-    /// With no prompt and no model, the claude-code line tells the agent its type in one word
-    /// right after its flag, holds no `--` guard, and two types change only that word. Fails
-    /// when the type sentence moves, splits, or a bare guard is left without its prompt.
+    /// With no prompt and no model, the claude-code line tells the agent its type's id in one
+    /// word right after its flag, holds no `--` guard, and two types change only that word.
+    /// Fails when the type sentence moves, splits, carries the type's name, or a bare guard is
+    /// left without its prompt.
     #[tokio::test]
-    async fn the_claude_code_line_carries_the_type_in_one_word() {
+    async fn the_claude_code_line_carries_the_type_id_in_one_word() {
         let db = memory().await;
         db.seed_default_start_rows().await.expect("seed");
-        let builder = start_line(&db, "claude-code", &claude_values("builder")).await;
-        let verifier = start_line(&db, "claude-code", &claude_values("verifier")).await;
-        for (argv, agent_type) in [(&builder, "builder"), (&verifier, "verifier")] {
-            let sentence = format!("Your Hylla agent type is {agent_type}.");
+        let builder = claude_values("builder", BUILDER_ID);
+        let builder = start_line(&db, "claude-code", &builder).await;
+        let verifier = claude_values("verifier", VERIFIER_ID);
+        let verifier = start_line(&db, "claude-code", &verifier).await;
+        for (argv, type_id) in [(&builder, BUILDER_ID), (&verifier, VERIFIER_ID)] {
+            let sentence = format!("Your Hylla agent type id is {type_id}.");
             assert!(
                 argv.windows(2)
                     .any(|pair| pair[0] == "--append-system-prompt" && pair[1] == sentence),
@@ -1661,27 +1668,41 @@ mod tests {
         let [at] = differ.as_slice() else {
             panic!("one word differs: {differ:?}");
         };
-        assert_eq!(builder[*at], "Your Hylla agent type is builder.");
-        assert_eq!(verifier[*at], "Your Hylla agent type is verifier.");
+        assert_eq!(
+            builder[*at],
+            format!("Your Hylla agent type id is {BUILDER_ID}.")
+        );
+        assert_eq!(
+            verifier[*at],
+            format!("Your Hylla agent type id is {VERIFIER_ID}.")
+        );
     }
 
-    /// The type is ordinary data: no check narrows it. The shipped codex line places no
-    /// type, so two types give the same line; a user's own profile that places `{type}`, and
-    /// the shipped claude-code line, get the type as it is given, whatever its letters. Fails
-    /// when a type value is screened or changed on its way.
+    /// The type is ordinary data: no check narrows it. No shipped line places `{type}`, so
+    /// two type names with one id give the same line; a user's own profile that places
+    /// `{type}` gets the name as it is given, whatever its letters. Fails when a type value is
+    /// screened or changed on its way, or a shipped line starts to carry the name.
     #[tokio::test]
     async fn a_type_value_is_ordinary_data_in_every_profile() {
         fn typed(agent_type: &str) -> Values<'_> {
             Values {
                 model: Some("gpt"),
-                ..claude_values(agent_type)
+                ..claude_values(agent_type, BUILDER_ID)
             }
         }
         let db = memory().await;
         db.seed_default_start_rows().await.expect("seed");
-        let plain = start_line(&db, "codex", &typed("builder")).await;
-        assert_eq!(start_line(&db, "codex", &typed("Équipe")).await, plain);
-        assert_eq!(plain, line_after("", &["codex", "--model=gpt"]));
+        for shipped in SHIPPED_PROFILES {
+            assert_eq!(
+                start_line(&db, shipped, &typed("Équipe")).await,
+                start_line(&db, shipped, &typed("builder")).await,
+                "{shipped}"
+            );
+        }
+        assert_eq!(
+            start_line(&db, "codex", &typed("Équipe")).await,
+            line_after("", &["codex", "--model=gpt"])
+        );
 
         db.start_component_create(&name("my-type"), &[vec![text("--type="), slot("type")]])
             .await
@@ -1696,11 +1717,6 @@ mod tests {
         assert_eq!(
             start_line(&db, "mine", &typed("Équipe")).await,
             line_after("", &["codex", "--type=Équipe"])
-        );
-        let claude = start_line(&db, "claude-code", &typed("Équipe")).await;
-        assert!(
-            claude.contains(&"Your Hylla agent type is Équipe.".to_owned()),
-            "{claude:?}"
         );
     }
 
