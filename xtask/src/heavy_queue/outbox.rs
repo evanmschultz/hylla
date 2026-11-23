@@ -1427,9 +1427,23 @@ mod tests {
         (dir, store, outbox)
     }
 
-    /// The outbox opened again beside `store`, once the last one has dropped.
+    /// The outbox opened again beside `store`, once the last one has dropped. A child that another
+    /// test forks holds a copy of the dropped outbox's locked descriptor until its exec closes it,
+    /// so the open is tried until that copy is gone.
     fn reopen(store: &Store, now: u64) -> Outbox {
-        Outbox::open(store.held(), now).unwrap()
+        let patience = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match Outbox::open(store.held(), now) {
+                Ok(outbox) => return outbox,
+                Err(e)
+                    if e.to_string().contains("another heavy queue service holds")
+                        && std::time::Instant::now() < patience =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => panic!("the outbox did not open again: {e:#}"),
+            }
+        }
     }
 
     /// The notices file of `meta`'s run.
