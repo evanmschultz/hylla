@@ -1665,6 +1665,45 @@ mod tests {
         assert_eq!(verifier[*at], "Your Hylla agent type is verifier.");
     }
 
+    /// The type is ordinary data: no check narrows it. The shipped codex line places no
+    /// type, so two types give the same line; a user's own profile that places `{type}`, and
+    /// the shipped claude-code line, get the type as it is given, whatever its letters. Fails
+    /// when a type value is screened or changed on its way.
+    #[tokio::test]
+    async fn a_type_value_is_ordinary_data_in_every_profile() {
+        fn typed(agent_type: &str) -> Values<'_> {
+            Values {
+                model: Some("gpt"),
+                ..claude_values(agent_type)
+            }
+        }
+        let db = memory().await;
+        db.seed_default_start_rows().await.expect("seed");
+        let plain = start_line(&db, "codex", &typed("builder")).await;
+        assert_eq!(start_line(&db, "codex", &typed("Équipe")).await, plain);
+        assert_eq!(plain, line_after("", &["codex", "--model=gpt"]));
+
+        db.start_component_create(&name("my-type"), &[vec![text("--type="), slot("type")]])
+            .await
+            .expect("the user's own component");
+        db.start_profile_create(
+            &name("mine"),
+            "",
+            &places(&[("codex-program", false), ("my-type", false)]),
+        )
+        .await
+        .expect("the user's own profile");
+        assert_eq!(
+            start_line(&db, "mine", &typed("Équipe")).await,
+            line_after("", &["codex", "--type=Équipe"])
+        );
+        let claude = start_line(&db, "claude-code", &typed("Équipe")).await;
+        assert!(
+            claude.contains(&"Your Hylla agent type is Équipe.".to_owned()),
+            "{claude:?}"
+        );
+    }
+
     /// The seeded profile builds this exact line, word for word, and drops the optional model
     /// and prompt places when their values are missing. Fails when a seeded row does not hold
     /// what the release ships, or a place loses its order or its mark.
