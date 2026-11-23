@@ -229,6 +229,25 @@ pub enum ProfileFault {
     },
 }
 
+impl ProfileFault {
+    /// The names and spellings this fault shows.
+    fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::Program {
+                component: Some(component),
+            }
+            | Self::PromptPosition { component, .. }
+            | Self::Nul { component }
+            | Self::KeyLike { component, .. } => vec![component.as_str()],
+            Self::UnknownSlot { component, slot } => vec![component.as_str(), slot],
+            Self::BeforeText
+            | Self::Program { component: None }
+            | Self::TooLong
+            | Self::BeforeKeyLike { .. } => Vec::new(),
+        }
+    }
+}
+
 impl std::fmt::Display for ProfileFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -336,6 +355,16 @@ pub enum StartRowsError {
         /// The shape it matched.
         rule: KeyRule,
     },
+    /// The refusal of a write would have shown a stored name that looks like a
+    /// key value. The name is not shown, and nothing was written.
+    #[error(
+        "the change is refused, and a stored name its reason would show looks like a key \
+         value ({rule}); the name is not shown"
+    )]
+    StoredKeyLikeName {
+        /// The shape it matched.
+        rule: KeyRule,
+    },
     /// A profile names components that do not exist.
     #[error(
         "start profile {:?} names components that do not exist: {}",
@@ -431,8 +460,25 @@ fn entries_json(entries: &[StartEntry]) -> Result<String, SettingsError> {
     Ok(serde_json::to_string(&stored)?)
 }
 
+/// A row that does not read, named by its stored name. A stored name is the
+/// user's text too, so one that looks like a key value is not shown.
 fn corrupt(table: &str, row: &str, what: &str) -> SettingsError {
+    if key_like(row).is_some() {
+        return SettingsError::CorruptRow(format!(
+            "{table} row whose name looks like a key value: {what}"
+        ));
+    }
     SettingsError::CorruptRow(format!("{table} row {row:?}: {what}"))
+}
+
+/// Refuses to build a refusal out of stored names when one of them looks like
+/// a key value: a row saved before names were screened, or written by hand,
+/// can hold one, and a refusal shows the names it carries.
+fn screen_stored<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<(), StartRowsError> {
+    match texts.into_iter().find_map(key_like) {
+        Some(rule) => Err(StartRowsError::StoredKeyLikeName { rule }),
+        None => Ok(()),
+    }
 }
 
 /// Where a stored text stops reading. The reader's own message is left out:
@@ -665,10 +711,11 @@ fn profile_fault(
         .iter()
         .map(|e| {
             let words = words.get(&e.component).ok_or_else(|| {
-                SettingsError::CorruptRow(format!(
-                    "start component {:?} was not loaded for its profile",
-                    e.component.as_str()
-                ))
+                corrupt(
+                    "start_components",
+                    e.component.as_str(),
+                    "was not loaded for its profile",
+                )
             })?;
             Ok(Resolved {
                 component: &e.component,
@@ -807,12 +854,17 @@ fn profile_names<'a>(
 
 /// A stored profile that names a component no row holds: the delete guard
 /// keeps this from happening through the store.
-fn stored_names_missing(profile: &ProfileName, missing: &[ProfileName]) -> SettingsError {
+fn stored_names_missing(profile: &ProfileName, missing: &[ProfileName]) -> StartRowsError {
+    let names = std::iter::once(profile).chain(missing).map(ProfileName::as_str);
+    if let Err(refusal) = screen_stored(names) {
+        return refusal;
+    }
     SettingsError::CorruptRow(format!(
         "start_profiles row {:?} names missing components {}",
         profile.as_str(),
         quoted(missing)
     ))
+    .into()
 }
 
 /// Refuses a profile that names a missing component or cannot start.
@@ -945,6 +997,7 @@ impl SettingsDb {
                     let loaded = load_words(&tx, &entries, changed)?
                         .map_err(|missing| stored_names_missing(&profile, &missing))?;
                     if let Some(fault) = profile_fault(&before, &entries, &loaded)? {
+                        screen_stored(std::iter::once(profile.as_str()).chain(fault.texts()))?;
                         return Err(StartRowsError::BreaksProfile {
                             component: name.clone(),
                             profile,
@@ -986,6 +1039,7 @@ impl SettingsDb {
                     .map(|(profile, _, _)| profile)
                     .collect();
                 if !profiles.is_empty() {
+                    screen_stored(profiles.iter().map(ProfileName::as_str))?;
                     return Err(StartRowsError::NamedByProfiles {
                         component: name,
                         profiles,
@@ -2140,6 +2194,199 @@ mod tests {
         );
         shows_nothing_of(&e, &key);
         no_profiles(&db).await;
+    }
+
+    /// A profile saved before names were screened can hold a key-like name. A
+    /// component change that would break it is still refused, and the refusal
+    /// shows no name; the component stays, also after a reopen.
+    #[tokio::test]
+    async fn a_stored_key_like_profile_name_is_not_shown_by_a_refused_component_update() {
+        let (_dir, path, db) = store().await;
+        let kept = component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        let key = format!("sk_live_{}", fake(20));
+        raw(
+            &db,
+            &format!("UPDATE start_profiles SET name = '{key}' WHERE name = 'p'"),
+        )
+        .await;
+        let e = db
+            .start_component_update(&name("tool"), &[vec![text("-oops")]])
+            .await
+            .expect_err("the change would break the profile");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::StoredKeyLikeName {
+                    rule: KeyRule::KnownPrefix,
+                }
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        let db = reopen(db, &path).await;
+        assert_eq!(
+            db.start_component_get(&name("tool")).await.expect("kept"),
+            kept
+        );
+    }
+
+    /// The same for a name inside the reason: a stored component with a
+    /// key-like name, which the fault of the broken profile would name.
+    #[tokio::test]
+    async fn a_stored_key_like_component_name_is_not_shown_inside_a_fault() {
+        let (_dir, path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        let guard = component(&db, "guard", &[vec![text("--")]]).await;
+        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        db.start_profile_create(
+            &name("p"),
+            "",
+            &[
+                place("tool", false),
+                place("guard", false),
+                place("prompt", false),
+            ],
+        )
+        .await
+        .expect("p");
+        let key = format!("sk_live_{}", fake(20));
+        raw(
+            &db,
+            &format!("UPDATE start_components SET name = '{key}' WHERE name = 'prompt'"),
+        )
+        .await;
+        raw(
+            &db,
+            &format!(
+                r#"UPDATE start_profiles
+                      SET components = replace(components, '"prompt"', '"{key}"')
+                    WHERE name = 'p'"#
+            ),
+        )
+        .await;
+        let e = db
+            .start_component_update(&name("guard"), &[vec![text("x")]])
+            .await
+            .expect_err("the prompt loses its guard");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::StoredKeyLikeName {
+                    rule: KeyRule::KnownPrefix,
+                }
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        let db = reopen(db, &path).await;
+        assert_eq!(
+            db.start_component_get(&name("guard")).await.expect("kept"),
+            guard
+        );
+    }
+
+    /// A delete refused because profiles name the component shows no stored
+    /// profile name that looks like a key, and deletes nothing.
+    #[tokio::test]
+    async fn a_stored_key_like_profile_name_is_not_shown_by_a_refused_delete() {
+        let (_dir, _path, db) = store().await;
+        let kept = component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        let key = format!("sk_live_{}", fake(20));
+        raw(
+            &db,
+            &format!("UPDATE start_profiles SET name = '{key}' WHERE name = 'p'"),
+        )
+        .await;
+        let e = db
+            .start_component_delete(&name("tool"))
+            .await
+            .expect_err("a profile names it");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::StoredKeyLikeName {
+                    rule: KeyRule::KnownPrefix,
+                }
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        assert_eq!(
+            db.start_component_get(&name("tool")).await.expect("kept"),
+            kept
+        );
+    }
+
+    /// A stored profile that names a component no row holds is reported
+    /// without its key-like name.
+    #[tokio::test]
+    async fn a_stored_key_like_profile_name_is_not_shown_with_its_missing_components() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        let key = format!("sk_live_{}", fake(20));
+        raw(
+            &db,
+            &format!(
+                r#"UPDATE start_profiles
+                      SET name = '{key}',
+                          components = '[{{"component":"tool","optional":false}},
+                                         {{"component":"gone","optional":false}}]'
+                    WHERE name = 'p'"#
+            ),
+        )
+        .await;
+        let e = db
+            .start_component_update(&name("tool"), &[vec![text("t")]])
+            .await
+            .expect_err("a naming profile names a missing component");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::StoredKeyLikeName {
+                    rule: KeyRule::KnownPrefix,
+                }
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+    }
+
+    /// A stored row that does not read is reported without its name when the
+    /// name looks like a key.
+    #[tokio::test]
+    async fn a_row_that_does_not_read_is_not_named_by_a_key_like_name() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        let key = format!("sk_live_{}", fake(20));
+        raw(
+            &db,
+            &format!(
+                r#"UPDATE start_profiles SET name = '{key}', components = '["x"]'
+                    WHERE name = 'p'"#
+            ),
+        )
+        .await;
+        let e = db
+            .start_component_update(&name("tool"), &[vec![text("t")]])
+            .await
+            .expect_err("a naming profile does not read");
+        assert!(
+            matches!(&e, StartRowsError::Storage(SettingsError::CorruptRow(_))),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
     }
 
     /// A line that was never saved meets the same screen: the pure check
