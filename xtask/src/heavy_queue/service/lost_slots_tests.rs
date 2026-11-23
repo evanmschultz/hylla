@@ -96,6 +96,14 @@
 //! is not trusted and the claim keeps its way out. A start that cannot read every slot lock sweeps
 //! no run's folders, and says so once in the audit.
 //!
+//! One start with a lock of this service's id [`PASS_MAX`] above the counter and one a number
+//! further moves the counter past the first, names the second on its start line, and a later take
+//! passes over the second's number. A lock of this service's id written after the start never
+//! gives its number to a new run, and stays a claim with no record. While the slot locks cannot be
+//! searched, the attested reconcile of a run with no recorded line names `free-lock` of the folder
+//! the search error names, not the folder its record names, and with no folder named it says that
+//! `held` lists them.
+//!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
 //! `held` gives one line with since when and the limit, and the stretch is audited once with its
@@ -107,20 +115,56 @@
 //! claims would count them, and no longer; such a run whose end lies in the future keeps it off one
 //! limit from its first sighting. A run leaves the live runs at its end, and a stop-run's intent
 //! goes once the sweep removes its run's record.
+//!
+//! Other holders' locks, with the slots listing their folders and time passed to the `_at` reads
+//! and planted as holder files' modified times: such locks in every slot keep the head queued at
+//! two head looks a second before the limit, and at the limit the first look starts the episode
+//! and the next ends the head with the fixed text, audited once, its locks untouched; the same
+//! while a run of this service is live. Another service's line, a line with no id this store never
+//! gave out, a folder with no holder file and one whose holder file cannot be read each count lost
+//! at the limit, the last two from their first sighting, and `held` names each one's clock. A
+//! lost claim and one lock past the limit refuse together, a lock below it refuses nothing, and a
+//! free slot refuses nothing and lifts the episode. An own claim whose recorded line carries
+//! another id is counted once. A new line starts a new clock, a touched holder file does not move
+//! one, and a read that fails keeps it; a time in the future or one that cannot be read counts from
+//! the first sighting. A lock heavy-run's rule reads live or ended is never counted, and an
+//! unproven one makes the refusal name `held` alone. Both fixed texts deny a submit and end a
+//! queued head, shown as stored. On the production slots, another service's dead locks in
+//! heavy-run's own folders deny with the text that names `held` alone, `held` names their clocks
+//! and the episode, and every byte and time of those folders stays as it was.
+//!
+//! The console's `free-lock`, on the production slots under an owned lock root: it frees another
+//! service's dead lock by its folder, its preview naming the folder, its bytes, its clock, every
+//! check's reading and the one host they cover, while a reconcile keyed by the colliding run
+//! number reaches only this store's released record, which stays as it was; the three audit lines
+//! name the folder, its bytes and every reading. It refuses an unknown name, a folder gone, a live
+//! run's folder, a kept claim's folder with its reconcile, a heavy-run lock its rule reads live,
+//! and a line whose pid started no later than its file's time or cannot be read, and frees once
+//! that pid started later. It frees exactly the three half-made shapes and refuses any other
+//! content with a list of it. A folder made again in its place, one whose bytes changed and one
+//! gone since the preview are refused, and the free itself, carrying the looked-at folder id,
+//! removes nothing from a folder made again. An unconfirmed name changes nothing. Raced against
+//! heavy-run's own free of the same folder, exactly one of the two removes it.
 
 use super::admission_tests::Harness;
-use super::admission_tests::{OutputProbe, closed_pipe};
+use super::admission_tests::{OutputProbe, closed_pipe, slot_path};
+use super::console::{FreeLocked, IN_FLIGHT, MAYBE_OWN};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
+use super::lock_slots_tests::{refuse_remove_dir, start_with, write_half_then_fail};
 use super::lost_slots::{
-    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, names_run,
-    run_of_line, set_aside_counts,
+    AllLost, CLAIMS_UNREAD, Found, OTHERS_PAST_LIMIT, OTHERS_PAST_LIMIT_HELD, SLOTS_COME_BACK,
+    SetAsideEvidence, SlotsWait, line_run, names_run, run_of_line, set_aside_counts,
 };
-use super::operator_job_tests::until;
+use super::operator_job_tests::{
+    ORCH, accepted, active, exits_3, harness as job_harness, job_waits, until,
+};
 use super::reconcile_tests::{self, OTHER, console, events, meta, outcomes, reconcile};
+use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
-use crate::heavy_queue::lock_slots::all_busy;
-use crate::heavy_queue::store::{FailWrite, WriteStep};
+use crate::heavy_queue::lock_slots::{GateClock, all_busy};
+use crate::heavy_queue::store::{FailWrite, Mine, PASS_MAX, ServiceId, WriteStep};
+use crate::heavy_run::{HOLDER_FILE, HOLDER_TEMP, LOCK_DIRS, LockOps};
 
 /// The harness with its two slots counted.
 fn counted() -> Harness {
@@ -1633,9 +1677,37 @@ fn sighting(h: &Harness, id: RunId) -> Option<u64> {
     inner.claims_seen.get(&id).copied()
 }
 
-/// The whole holder line a take writes for run `id` of `holder`.
+/// The whole holder line of run `id` of `holder` with no service id, as this store wrote before
+/// its lines carried one.
 fn whole_line(id: RunId, holder: &str) -> String {
     format!("{} pid=1 token=0000000000000001\n", id.lock_holder(holder))
+}
+
+/// Whose a line is for a store whose id is `0a1b2c3e` and that gave out runs below 100, so
+/// `foreign_line`'s `0a1b2c3d` is another service's.
+const MINE: Mine = Mine {
+    service: ServiceId(0x0a1b_2c3e),
+    issued_below: 100,
+};
+
+/// Whose a line is for the harness's running service, read now.
+fn mine_of(h: &Harness) -> Mine {
+    h.service.as_ref().unwrap().shared.lock().store.mine()
+}
+
+/// The whole holder line the harness's take writes for run `id` of `holder` under the service id
+/// `service`.
+fn own_line(id: RunId, holder: &str, service: ServiceId) -> String {
+    format!(
+        "{} pid=1 token=0000000000000001\n",
+        id.service_lock_holder(holder, service)
+    )
+}
+
+/// The whole holder line the harness's take writes for run `id` of `holder` under the running
+/// service's id, as a real take leaves it in its slot.
+fn taken_line(h: &Harness, id: RunId, holder: &str) -> String {
+    own_line(id, holder, mine_of(h).service)
 }
 
 #[test]
@@ -1725,18 +1797,30 @@ fn set_aside_runs_stay_lost_past_the_waiting_limit_while_the_slot_locks_cannot_b
 #[test]
 fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
     let id = RunId(2);
-    assert!(names_run(&whole_line(id, "ada"), id));
-    assert!(names_run(&whole_line(id, "bo"), id), "whatever its holder");
-    assert!(!names_run(&whole_line(RunId(21), "ada"), id), "another run");
-    assert!(!names_run(&whole_line(RunId(12), "ada"), id), "another run");
-    assert!(!names_run(&whole_line(id, "ada"), RunId(1)), "another run");
-    assert!(!names_run("ada run=r2 pid=1", id), "not whole");
+    assert!(names_run(&whole_line(id, "ada"), id, MINE));
     assert!(
-        !names_run("ada pid=1 token=0000000000000001\n", id),
+        names_run(&whole_line(id, "bo"), id, MINE),
+        "whatever its holder"
+    );
+    assert!(
+        !names_run(&whole_line(RunId(21), "ada"), id, MINE),
+        "another run"
+    );
+    assert!(
+        !names_run(&whole_line(RunId(12), "ada"), id, MINE),
+        "another run"
+    );
+    assert!(
+        !names_run(&whole_line(id, "ada"), RunId(1), MINE),
+        "another run"
+    );
+    assert!(!names_run("ada run=r2 pid=1", id, MINE), "not whole");
+    assert!(
+        !names_run("ada pid=1 token=0000000000000001\n", id, MINE),
         "the old locks' form"
     );
     assert!(
-        !names_run("ada run=r1 run=r2 pid=1 token=0000000000000001\n", id),
+        !names_run("ada run=r1 run=r2 pid=1 token=0000000000000001\n", id, MINE),
         "not a holder's name"
     );
 }
@@ -1744,11 +1828,11 @@ fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
 #[test]
 fn a_whole_holder_line_gives_its_run_and_holder_and_no_other_line_gives_one() {
     assert_eq!(
-        run_of_line(&whole_line(RunId(2), "ada")),
+        run_of_line(&whole_line(RunId(2), "ada"), MINE),
         Some((RunId(2), "ada"))
     );
     assert_eq!(
-        run_of_line(&whole_line(RunId(21), "bo")),
+        run_of_line(&whole_line(RunId(21), "bo"), MINE),
         Some((RunId(21), "bo"))
     );
     for line in [
@@ -1759,7 +1843,7 @@ fn a_whole_holder_line_gives_its_run_and_holder_and_no_other_line_gives_one() {
         "ada run=r1 run=r2 pid=1 token=0000000000000001\n",
         OTHER,
     ] {
-        assert_eq!(run_of_line(line), None, "{line:?}");
+        assert_eq!(run_of_line(line, MINE), None, "{line:?}");
     }
 }
 
@@ -1826,7 +1910,7 @@ fn may_hold_at(h: &Harness, ids: &[RunId], now: u64) -> Vec<RunId> {
 fn a_live_run_whose_record_stops_parsing_frees_its_slot_at_a_clean_end_and_another_is_admitted() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     assert_eq!(
         h.slots.state.lock().unwrap().held[0].as_deref(),
         Some(line.as_str())
@@ -1882,7 +1966,7 @@ fn a_live_run_whose_record_stops_parsing_frees_its_slot_at_a_clean_end_and_anoth
 fn a_live_run_whose_record_is_removed_frees_its_slot_at_a_clean_end() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     std::fs::remove_file(record_path(&h, a)).unwrap();
     h.runner.finish(a);
 
@@ -1909,7 +1993,7 @@ fn a_live_run_whose_record_is_removed_frees_its_slot_at_a_clean_end() {
 fn a_live_run_whose_record_stops_parsing_keeps_its_slot_when_the_release_fails() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.slots.state.lock().unwrap().fail_release_once = true;
     h.runner.finish(a);
@@ -1939,7 +2023,7 @@ fn a_live_run_whose_record_stops_parsing_keeps_its_slot_when_the_release_fails()
 fn a_live_run_whose_record_stops_parsing_keeps_its_slot_at_a_kept_end() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
 
@@ -1997,7 +2081,7 @@ fn kept_unparsed(h: &Harness, held: &str) -> (RunId, String) {
     child_lives(h);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    let line = whole_line(a, "ada");
+    let line = taken_line(h, a, "ada");
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
     spoil_record(h, a);
     h.runner.finish_held(a, held);
@@ -2222,7 +2306,7 @@ fn a_kept_unparsed_claim_whose_record_is_repaired_by_hand_keeps_its_way_out() {
     child_lives(&h);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
     let good = std::fs::read(record_path(&h, a)).unwrap();
     spoil_record(&h, a);
@@ -2277,7 +2361,7 @@ fn a_kept_unparsed_claim_whose_record_is_repaired_by_hand_keeps_its_way_out() {
 fn after_a_restart_the_attested_reconcile_frees_the_slot_a_lock_names_for_a_set_aside_run() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2448,7 +2532,7 @@ fn after_a_restart_the_attested_reconcile_reads_the_spawn_line_of_a_run_with_no_
         let mut h = spawning_whole();
         let a = h.submit("ada", "k1");
         assert_eq!(h.wait_starts(1), vec![a]);
-        let line = whole_line(a, "ada");
+        let line = taken_line(&h, a, "ada");
         if gone {
             std::fs::remove_file(record_path(&h, a)).unwrap();
         } else {
@@ -2515,7 +2599,7 @@ fn after_a_restart_the_attested_reconcile_reads_the_spawn_line_of_a_run_with_no_
 fn the_attested_reconcile_reads_no_spawn_line_of_another_holders_run_of_the_same_number() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2559,7 +2643,7 @@ fn the_attested_reconcile_reads_no_spawn_line_of_another_holders_run_of_the_same
 fn the_attested_reconcile_reads_a_spawn_line_that_names_no_holder_when_its_holder_has_none() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2624,7 +2708,7 @@ fn append_audit(h: &Harness, bytes: &[u8]) {
 /// started again. Returns ada's run and its lock line.
 fn set_aside_after_restart(h: &mut Harness) -> (RunId, String) {
     let (a, b) = two_running(h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(h, a, "ada");
     spoil_record(h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2749,7 +2833,7 @@ fn the_attested_reconcile_checks_an_untied_spawn_line_of_another_epochs_run_of_i
 fn the_attested_reconcile_of_a_set_aside_run_needs_one_lock_naming_it_and_names_an_unknown_owner() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let own = whole_line(a, "ada");
+    let own = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2803,10 +2887,13 @@ fn no_record(id: RunId, holder: &str) -> String {
 /// The way out a refusal names for the lock in slot `i` when its holder is another run service
 /// that no longer runs.
 fn way_out(i: usize) -> String {
+    let slot = super::admission_tests::slot_path(i);
     format!(
         "if that holder is another run service that no longer runs, nothing ends it: once you \
-         checked by hand that none of its processes remain, remove the lock folder {} by hand",
-        super::admission_tests::slot_path(i).display()
+         checked by hand that none of its processes remain, `free-lock fake-slot-{i} attest` at \
+         this service's console frees it on your word after the checks it can make; at a shell \
+         with no console, remove the lock folder {} by hand",
+        slot.display()
     )
 }
 
@@ -3183,23 +3270,48 @@ fn foreign_line(id: RunId, holder: &str) -> String {
 }
 
 #[test]
-fn a_line_with_a_service_id_names_no_run_of_this_service_and_r01_names_no_run_1() {
+fn a_line_with_another_services_id_names_no_run_of_this_service_and_r01_names_no_run_1() {
     let line = |name: &str| format!("{name} pid=1 token=0000000000000001\n");
     for id in [RunId(1), RunId(2)] {
         let foreign = foreign_line(id, "ada");
-        assert!(!names_run(&foreign, id), "{foreign:?}");
-        assert_eq!(run_of_line(&foreign), None, "{foreign:?}");
+        assert!(!names_run(&foreign, id, MINE), "{foreign:?}");
+        assert_eq!(run_of_line(&foreign, MINE), None, "{foreign:?}");
     }
-    for padded in [line("ada run=r01"), line("ada run=r01 svc=0a1b2c3d")] {
-        assert!(!names_run(&padded, RunId(1)), "{padded:?}");
-        assert_eq!(run_of_line(&padded), None, "{padded:?}");
+    for padded in [
+        line("ada run=r01"),
+        line("ada run=r01 svc=0a1b2c3d"),
+        line("ada run=r01 svc=0a1b2c3e"),
+    ] {
+        assert!(!names_run(&padded, RunId(1), MINE), "{padded:?}");
+        assert_eq!(run_of_line(&padded, MINE), None, "{padded:?}");
     }
     assert_eq!(
-        run_of_line(&line("ada run=r1")),
+        run_of_line(&line("ada run=r1"), MINE),
         Some((RunId(1), "ada")),
         "a line with no id is read as before"
     );
-    assert!(names_run(&line("ada run=r1"), RunId(1)));
+    assert!(names_run(&line("ada run=r1"), RunId(1), MINE));
+}
+
+#[test]
+fn a_line_with_this_services_id_is_its_own_whatever_its_number_and_round_trips() {
+    for id in [
+        RunId(1),
+        RunId(MINE.issued_below),
+        RunId(MINE.issued_below + 100),
+    ] {
+        let own = own_line(id, "ada", MINE.service);
+        assert_eq!(
+            own,
+            format!("ada run={id} svc=0a1b2c3e pid=1 token=0000000000000001\n")
+        );
+        assert_eq!(line_run(&own), Some((id, "ada", Some(0x0a1b_2c3e))));
+        assert_eq!(run_of_line(&own, MINE), Some((id, "ada")), "{own:?}");
+        assert!(names_run(&own, id, MINE), "{own:?}");
+    }
+    // With no id, the counter still decides.
+    let above = whole_line(RunId(MINE.issued_below), "ada");
+    assert_eq!(run_of_line(&above, MINE), None, "{above:?}");
 }
 
 #[test]
@@ -3269,7 +3381,10 @@ fn lines_with_another_services_id_are_another_holders_even_below_this_stores_cou
     {
         let slots = h.slots.state.lock().unwrap();
         assert!(
-            slots.releases.iter().all(|line| !line.contains("svc=")),
+            slots
+                .releases
+                .iter()
+                .all(|line| !line.contains("svc=0a1b2c3d")),
             "{:?}",
             slots.releases
         );
@@ -3325,7 +3440,7 @@ fn a_kept_claim_whose_record_was_removed_and_put_back_by_hand_keeps_its_way_out(
     child_lives(&h);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
     let good = std::fs::read(record_path(&h, a)).unwrap();
     std::fs::remove_file(record_path(&h, a)).unwrap();
@@ -3412,4 +3527,1662 @@ fn a_start_that_cannot_read_every_slot_lock_sweeps_no_run_home() {
     h.restart();
     assert!(home.root.exists(), "{}", home.root.display());
     assert_eq!(events(&h, "home-sweep-skipped").len(), 1);
+}
+
+#[test]
+fn the_line_a_take_writes_carries_this_services_id_and_the_record_keeps_its_exact_bytes() {
+    let h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let mine = mine_of(&h);
+    let line = h.slots.state.lock().unwrap().held[0].clone().unwrap();
+    assert_eq!(line, own_line(a, "ada", mine.service));
+    assert_eq!(line_run(&line), Some((a, "ada", Some(mine.service.0))));
+    assert_eq!(run_of_line(&line, mine), Some((a, "ada")));
+    assert_eq!(
+        meta(&h, a).lock_line.as_deref(),
+        Some(line.as_str()),
+        "the record keeps the bytes the take wrote"
+    );
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    assert!(
+        h.slots.state.lock().unwrap().releases.contains(&line),
+        "the release names those bytes"
+    );
+}
+
+#[test]
+fn a_lock_with_no_id_this_store_wrote_before_still_reads_as_its_own_and_its_claim_frees() {
+    let mut h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let mine = mine_of(&h);
+    h.runner.finish_held(a, WATCH_UNCERTAIN);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let path = record_path(&h, a);
+    h.service.take().unwrap().stop();
+    // The record and the lock as a service that wrote no id left them.
+    let old = whole_line(a, "ada");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let id = format!(" svc={}", mine.service);
+    assert!(text.contains(&id), "{text}");
+    std::fs::write(&path, text.replace(&id, "")).unwrap();
+    h.slots.state.lock().unwrap().held[0] = Some(old.clone());
+    h.serve();
+    assert!(a.0 < mine_of(&h).issued_below);
+    assert_eq!(meta(&h, a).lock_line.as_deref(), Some(old.as_str()));
+
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("another holder's lock"), "{shown}");
+    assert!(!shown.contains("which has no record"), "{shown}");
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&old));
+    assert!(meta(&h, a).lock_released_at.is_some());
+}
+
+#[test]
+fn a_lock_with_this_services_id_and_no_record_is_its_own_lost_claim_whatever_its_number() {
+    let mut h = counted_whole();
+    let mine = mine_of(&h);
+    let x = RunId(mine.issued_below + 100);
+    let line = own_line(x, "ada", mine.service);
+    h.service.take().unwrap().stop();
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    h.serve();
+    assert_eq!(mine_of(&h).service, mine.service, "the id is read back");
+
+    let named = format!(
+        "{} is held by a line naming {x} (ada), which has no record: reconcile {x} attest frees it",
+        super::admission_tests::slot_path(0).display()
+    );
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(
+        started.iter().any(|line| line.contains(&named)),
+        "{started:?}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(shown.contains(&named), "{shown}");
+    assert!(!shown.contains("another holder's lock"), "{shown}");
+    // It is lost, not busy: with the other slot lost too, every submit is refused.
+    h.slots.state.lock().unwrap().held[1] = Some(own_line(RunId(x.0 + 1), "bo", mine.service));
+    assert_eq!(refusal_at(&h, unix_now()), Some(ALL_SLOTS_LOST));
+    h.slots.state.lock().unwrap().held[1] = None;
+
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+}
+
+#[test]
+fn a_start_moves_the_counter_past_a_lock_carrying_this_services_id() {
+    let mut h = counted_whole();
+    let mine = mine_of(&h);
+    let x = RunId(mine.issued_below + 100);
+    h.service.take().unwrap().stop();
+    h.slots.state.lock().unwrap().held[0] = Some(own_line(x, "ada", mine.service));
+    h.serve();
+    assert_eq!(
+        mine_of(&h).issued_below,
+        x.0 + 1,
+        "the counter goes past the lock's number"
+    );
+    let b = h.submit("bo", "k1");
+    assert!(b.0 > x.0, "{b} is not past {x}");
+    assert_eq!(h.wait_starts(1), vec![b], "bo's run takes the other slot");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_start_keeps_its_counter_below_a_lock_of_this_services_id_far_above_it() {
+    let mut h = counted_whole();
+    let service = mine_of(&h).service;
+    let mut last = None;
+    for (round, far) in [Some(u64::MAX), Some(u64::MAX - 1), None]
+        .into_iter()
+        .enumerate()
+    {
+        let before = mine_of(&h).issued_below;
+        let x = RunId(far.unwrap_or(before + PASS_MAX + 1));
+        h.service.take().unwrap().stop();
+        h.slots.state.lock().unwrap().held[0] = Some(own_line(x, "ada", service));
+        h.serve();
+        assert_eq!(mine_of(&h).issued_below, before, "{x}: the counter stays");
+        let slot = super::admission_tests::slot_path(0);
+        let named = format!(
+            "heavy: the lock {} carries this service's id and names run {x}, more than {PASS_MAX} \
+             above the counter {before}",
+            slot.display()
+        );
+        let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+        assert!(
+            started.iter().any(|line| line.starts_with(&named)),
+            "{started:?}"
+        );
+        let no_record = format!("which has no record: reconcile {x} attest frees it");
+        assert!(
+            started.iter().any(|line| line.contains(&no_record)),
+            "{started:?}"
+        );
+        let audited = events(&h, "own-lock-far-above");
+        assert!(
+            audited.iter().any(|row| row["id"] == x.to_string()
+                && row["issued_below"] == before
+                && row["path"] == slot.display().to_string()),
+            "{audited:?}"
+        );
+        // A submit still gets a number and runs in the other slot. The store's own test proves
+        // the take passes over the lock's number.
+        let b = h.submit("bo", &format!("k{round}"));
+        assert!(b.0 >= before, "{b}");
+        until("bo's start", || h.runner.starts().contains(&b));
+        h.runner.finish(b);
+        assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+        last = Some((x, own_line(x, "ada", service)));
+    }
+    // The lock stays this service's claim with no record, which the attested reconcile frees.
+    let (x, line) = last.unwrap();
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+}
+
+#[test]
+fn one_start_moves_the_counter_past_a_near_lock_of_its_id_and_not_to_a_far_one() {
+    let mut h = counted_whole();
+    let mine = mine_of(&h);
+    let base = mine.issued_below;
+    let near = RunId(base + PASS_MAX);
+    let far = RunId(base + PASS_MAX + 1);
+    h.service.take().unwrap().stop();
+    h.slots.state.lock().unwrap().held = [
+        Some(own_line(near, "ada", mine.service)),
+        Some(own_line(far, "bo", mine.service)),
+    ];
+    h.serve();
+    assert_eq!(
+        mine_of(&h).issued_below,
+        near.0 + 1,
+        "the near lock moves the counter past it, and the far one moves it no further"
+    );
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    let far_named = format!(
+        "heavy: the lock {} carries this service's id and names run {far}, more than {PASS_MAX} \
+         above the counter {base}, more than this store can have given out: the counter does not \
+         move to it and no new run is given that number",
+        slot_path(1).display()
+    );
+    assert!(
+        started.iter().any(|line| line.starts_with(&far_named)),
+        "{started:?}"
+    );
+    let near_far = format!("names run {near}, more than {PASS_MAX} above");
+    assert!(
+        !started.iter().any(|line| line.contains(&near_far)),
+        "{started:?}"
+    );
+
+    // With the near lock freed, a new run takes its slot and passes over the far lock's number,
+    // which is the counter's now.
+    let out = reconcile_attest(&h, near);
+    assert!(
+        out.contains(&format!("{near}: released its lock on your word")),
+        "{out}"
+    );
+    let c = h.submit("cy", "k1");
+    assert_eq!(c, RunId(far.0 + 1));
+    assert_eq!(h.wait_starts(1), vec![c]);
+    h.runner.finish(c);
+    assert!(matches!(h.wait("cy", c), Reply::End { .. }));
+    assert_eq!(mine_of(&h).issued_below, far.0 + 2);
+}
+
+#[test]
+fn a_lock_of_this_services_id_written_after_the_start_never_shares_its_number_with_a_new_run() {
+    let h = counted_whole();
+    let mine = mine_of(&h);
+    // The number the next take would give, named by a line no take of this service wrote.
+    let x = RunId(mine.issued_below);
+    let line = own_line(x, "ada", mine.service);
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    let b = h.submit("bo", "k1");
+    assert_eq!(b, RunId(x.0 + 1), "the take passes over the lock's number");
+    assert_eq!(h.wait_starts(1), vec![b], "bo's run takes the other slot");
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+
+    // The lock stays this service's claim with no record, and only it names its run.
+    let held = console(&h, "held\n");
+    let no_record = format!("which has no record: reconcile {x} attest frees it");
+    assert!(held.contains(&no_record), "{held}");
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert!(!out.contains("slot locks name it"), "{out}");
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held, [None, None]);
+    assert!(slots.releases.contains(&line), "{:?}", slots.releases);
+}
+
+#[test]
+fn the_attested_reconciles_refusal_names_the_folder_that_stopped_the_search() {
+    // Every take fails part way and its cleanup cannot remove the folder it made.
+    let ops = LockOps {
+        write: write_half_then_fail,
+        remove_dir: refuse_remove_dir,
+        ..LockOps::SYSTEM
+    };
+    let (h, locks) = start_with(&["ada", "bo"], ops, GateClock::SYSTEM);
+    let recorded_dir = locks.join(LOCK_DIRS[0]);
+    let other = locks.join(LOCK_DIRS[1]);
+    let a = h.submit("ada", "k1");
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    let recorded = meta(&h, a);
+    assert_eq!(recorded.slot.as_ref(), Some(&recorded_dir), "{recorded:?}");
+    assert!(recorded.lock_line.is_none(), "{recorded:?}");
+    // The recorded folder goes by hand, and another folder stands with no holder file.
+    std::fs::remove_dir(&recorded_dir).unwrap();
+    std::fs::create_dir(&other).unwrap();
+
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "the lock folder {} stands with no holder file",
+            other.display()
+        )),
+        "{out}"
+    );
+    let other_name = folder_name(&other);
+    assert!(
+        out.contains(&format!(
+            "`free-lock {other_name} attest` at this service's console frees it on your word"
+        )),
+        "{out}"
+    );
+    let recorded_name = folder_name(&recorded_dir);
+    assert!(
+        !out.contains(&format!("free-lock {recorded_name} ")),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    std::fs::remove_dir(&other).unwrap();
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_attested_reconciles_refusal_points_to_held_when_the_search_names_no_folder() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().panic_take_once = true;
+    let a = h.submit("ada", "k1");
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    h.config.holders.remove("ada");
+    h.restart();
+
+    h.slots.state.lock().unwrap().find_fails = true;
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("cannot read /fake-slot-0: made-up read error")
+            && out.contains(
+                "that error names no lock folder, so read `held` at this service's console, \
+                 which lists every lock folder that stands and its way out"
+            )
+            && !out.contains("<that folder's name>"),
+        "{out}"
+    );
+    // With no folder named, `held` is the only way out the refusal names. The console's banner
+    // lists its commands, so only the refusal's own words are read.
+    let refusal = out.split("refused, nothing changed").nth(1).unwrap();
+    assert!(
+        !refusal.contains("free-lock") && !refusal.contains("by hand"),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    h.slots.state.lock().unwrap().find_fails = false;
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_strict_job_waits_on_a_lock_with_this_services_id_and_no_record_until_it_is_freed() {
+    let h = job_harness(exits_3, false);
+    let mine = mine_of(&h);
+    let x = RunId(mine.issued_below + 100);
+    let line = own_line(x, "ada", mine.service);
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    let job = accepted(&h, "k1");
+    let waits_on = format!("slot locks name runs {x} that have no record");
+    until("the job's wait on the lock", || {
+        job_waits(&h) && active(&h).is_some_and(|held| held.detail().contains(&waits_on))
+    });
+
+    // The way out: the attested reconcile frees the lock, and the job starts at the next look.
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        shared.start_pending_job(&mut inner);
+    }
+    assert!(
+        matches!(h.wait(ORCH, job), Reply::End { code: Some(3), .. }),
+        "the job starts and runs to its own exit"
+    );
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+}
+
+#[test]
+fn a_reconcile_of_a_run_with_a_record_never_frees_another_services_lock_of_its_number() {
+    let h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = h.slots.state.lock().unwrap().held[0].clone().unwrap();
+    let foreign = foreign_line(a, "ada");
+    h.slots.state.lock().unwrap().held[1] = Some(foreign.clone());
+    h.runner.finish_held(a, WATCH_UNCERTAIN);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+
+    // Its record names its slot and its exact line: only those are released.
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0], None);
+    assert_eq!(slots.held[1].as_deref(), Some(foreign.as_str()));
+    assert!(slots.releases.contains(&line), "{:?}", slots.releases);
+    assert!(!slots.releases.contains(&foreign), "{:?}", slots.releases);
+}
+
+#[test]
+fn a_run_found_admitting_with_no_line_recorded_never_takes_another_services_line_as_its_own() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = cut_off_admitting(&mut h, AT_LOCK_LINE);
+    assert!(meta(&h, a).lock_line.is_none());
+    let mine = mine_of(&h);
+    assert_eq!(a_line, own_line(a, "ada", mine.service));
+    // Its own lock went, and another service's line names its number in that slot.
+    let foreign = foreign_line(a, "ada");
+    h.slots.state.lock().unwrap().held[0] = Some(foreign.clone());
+
+    // The search skips the other service's line, so the run holds no lock: only its record is
+    // freed, and the other service's lock stays.
+    let out = reconcile(&h, a);
+    assert!(!out.contains("refused, nothing changed"), "{out}");
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0].as_deref(), Some(foreign.as_str()));
+    assert!(!slots.releases.contains(&foreign), "{:?}", slots.releases);
+}
+
+/// The harness with its two slots counted and listed, the waiting limit at [`LIMIT`] and the tick
+/// off.
+fn listed() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.config.waiting_limit_secs = LIMIT;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.counted = true;
+        slots.listed = true;
+    }
+    h.serve();
+    h
+}
+
+/// Both slots held by another run service's locks, their holder files modified at `modified`.
+fn others_fill_the_slots(h: &Harness, modified: Option<u64>) {
+    let mut slots = h.slots.state.lock().unwrap();
+    slots.held = [
+        Some(foreign_line(RunId(900), "cy")),
+        Some(foreign_line(RunId(901), "cy")),
+    ];
+    slots.modified = [modified; 2];
+}
+
+/// A folder a listing finds standing at `slot`, beside the held slots.
+fn standing_at(slot: PathBuf, holder: HolderRead, modified: Option<u64>) -> Standing {
+    Standing {
+        slot,
+        holder,
+        modified,
+        old_route: None,
+    }
+}
+
+/// Two looks at the queue's head at unix second `now`, under one hold of the service's lock, as
+/// the scheduler makes them, and what each came to.
+fn head_looks_at(h: &Harness, now: u64) -> [&'static str; 2] {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    let mut look = || match shared.head_to_read_at(&mut inner, now) {
+        Head::Read(_) => "read",
+        Head::Idle => "idle",
+        Head::Next => "next",
+    };
+    [look(), look()]
+}
+
+fn other_episodes(h: &Harness) -> Vec<Value> {
+    events(h, "other-locks-past-limit")
+}
+
+/// The first sighting the service keeps of the folder of slot `i` with `line`.
+fn other_sighting(h: &Harness, i: usize, line: &str) -> Option<u64> {
+    let inner = h.service.as_ref().unwrap().shared.lock();
+    inner
+        .others_seen
+        .get(&(slot_path(i), Some(line.to_string())))
+        .copied()
+}
+
+/// The `held` line of the folder of slot `i`, if one names its clock.
+fn clock_line(h: &Harness, i: usize) -> Option<String> {
+    let named = format!("{} stands ", slot_path(i).display());
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    held.into_iter().find(|line| line.starts_with(&named))
+}
+
+/// Ada's run, ended with its slot kept for `no-eof` while the tick is off, so its claim is lost.
+fn one_lost_claim(h: &Harness) -> RunId {
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish_held(a, NO_EOF);
+    until("the kept end", || meta(h, a).state.is_finished());
+    a
+}
+
+#[test]
+fn other_locks_in_every_slot_keep_the_head_queued_to_a_second_before_the_limit_then_end_it() {
+    let h = listed();
+    // On the service's own clock the locks are a minute short of the limit, so its own head
+    // looks keep the run queued.
+    let t0 = unix_now() - LIMIT + MARGIN;
+    others_fill_the_slots(&h, Some(t0));
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued);
+
+    assert_eq!(head_looks_at(&h, t0 + LIMIT - 1), ["idle", "idle"]);
+    assert_eq!(
+        meta(&h, c).state,
+        State::Queued,
+        "a second before the limit"
+    );
+    assert!(other_episodes(&h).is_empty());
+    assert_eq!(
+        head_looks_at(&h, t0 + LIMIT),
+        ["idle", "next"],
+        "the first look at the limit starts the episode and the next ends the head"
+    );
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(OTHERS_PAST_LIMIT));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    let refused: Vec<Value> = events(&h, "dispatch-refused")
+        .into_iter()
+        .filter(|line| line["id"] == c.to_string())
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], OTHERS_PAST_LIMIT);
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let folders = json!([
+        slot_path(0).display().to_string(),
+        slot_path(1).display().to_string()
+    ]);
+    assert_eq!(told[0]["folders"], folders);
+    assert_eq!(told[0]["slots"], 2);
+    assert_eq!(told[0]["lost"], json!([]));
+    assert_eq!(told[0]["old_route"], false);
+    assert!(h.runner.starts().is_empty(), "nothing started");
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0], Some(foreign_line(RunId(900), "cy")));
+    assert_eq!(slots.held[1], Some(foreign_line(RunId(901), "cy")));
+    assert!(slots.releases.is_empty(), "the limit frees nothing");
+}
+
+#[test]
+fn other_holders_locks_end_the_head_at_the_limit_while_a_run_of_this_service_is_live() {
+    let h = listed();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let t0 = unix_now() - LIMIT + MARGIN;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(t0);
+        // A lock of another service in a slot name above this service's count.
+        slots.extra = vec![standing_at(
+            slot_path(2),
+            HolderRead::Line(foreign_line(RunId(902), "cy")),
+            Some(t0),
+        )];
+    }
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert_eq!(head_looks_at(&h, t0 + LIMIT - 1), ["idle", "idle"]);
+    assert_eq!(head_looks_at(&h, t0 + LIMIT), ["idle", "next"]);
+    match h.wait("cy", c) {
+        Reply::End { reason, .. } => assert_eq!(reason.as_deref(), Some(OTHERS_PAST_LIMIT)),
+        other => panic!("not an end: {other:?}"),
+    }
+    assert!(
+        h.service.as_ref().unwrap().shared.lock().live.contains(&a),
+        "ada's run is still live"
+    );
+    assert_eq!(h.runner.starts(), vec![a]);
+    h.runner.finish(a);
+}
+
+#[test]
+fn a_lock_with_another_services_id_counts_lost_at_the_limit() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 0).expect("held names its clock");
+    assert!(
+        shown.contains("stands with a line that names r900 (cy)")
+            && shown.contains("with the run service id svc=0a1b2c3d")
+            && shown.contains(&format!(
+                "its clock started at unix second {t0}, from its holder file's modified time"
+            ))
+            && shown.contains(&format!("s of the {LIMIT}s waiting limit"))
+            && shown.contains("within the limit, so it counts as a busy slot only")
+            && shown.contains(&format!(
+                "remove the lock folder {} by hand",
+                slot_path(0).display()
+            )),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_line_with_no_id_this_store_never_gave_out_counts_lost_at_the_limit() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    let line = whole_line(RunId(500), "cy");
+    assert!(
+        !mine_of(&h).owns(RunId(500), None),
+        "a number never given out"
+    );
+    h.slots.state.lock().unwrap().held[1] = Some(line);
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains("names r500 (cy) with no service id"),
+        "{shown}"
+    );
+}
+
+/// Slot 0 held by another service's lock modified at `t0`, and slot 1 a folder with no line
+/// that `holder` says, with no readable time, while the slots say both are busy.
+fn no_line_beside_another(holder: HolderRead) -> (Harness, u64) {
+    let h = listed();
+    let t0 = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(foreign_line(RunId(900), "cy"));
+        slots.modified[0] = Some(t0);
+        slots.extra = vec![standing_at(slot_path(1), holder, None)];
+        slots.hold = Some(all_busy(2).reason);
+    }
+    (h, t0)
+}
+
+#[test]
+fn a_folder_with_no_holder_file_counts_lost_one_limit_after_its_first_sighting() {
+    let (h, t0) = no_line_beside_another(HolderRead::NoHolder);
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains("stands with no holder file")
+            && shown.contains(&format!(
+                "its clock started at unix second {t0}, from this service's first sighting of it"
+            )),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_folder_whose_holder_file_cannot_be_read_counts_lost_one_limit_after_its_first_sighting() {
+    let why = "cannot read /fake-slot-1/holder: made-up read error";
+    let (h, t0) = no_line_beside_another(HolderRead::Unreadable(why.to_string()));
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains(&format!("with a holder file that cannot be read ({why})")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn lost_claims_and_other_locks_past_the_limit_refuse_together_and_a_free_slot_refuses_nothing() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    let t0 = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(t0);
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT - 1),
+        None,
+        "one lost claim and one lock below the limit"
+    );
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["lost"], ids(&[a]));
+    assert_eq!(
+        told[0]["folders"],
+        json!([slot_path(1).display().to_string()])
+    );
+    assert!(episodes(&h).is_empty(), "not every slot is a lost claim");
+    // The other lock moves to a slot name above the count, so one slot is free.
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = None;
+        slots.extra = vec![standing_at(
+            slot_path(2),
+            HolderRead::Line(foreign_line(RunId(901), "cy")),
+            Some(t0),
+        )];
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT),
+        None,
+        "a free slot refuses nothing"
+    );
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().others_lost.is_none(), "the episode lifted");
+    assert_eq!(other_episodes(&h).len(), 1, "one audit line per episode");
+}
+
+#[test]
+fn an_own_claim_whose_recorded_line_carries_another_id_is_counted_once() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    // Its record keeps its own take's bytes, here with another id, as after a lost id file.
+    let line = foreign_line(a, "ada");
+    let mut record = meta(&h, a);
+    record.lock_line = Some(line.clone());
+    {
+        let service = h.service.as_ref().unwrap();
+        service.shared.lock().store.plant_meta(&record).unwrap();
+    }
+    let now = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(line);
+        slots.modified[0] = Some(0);
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(now);
+    }
+    assert_eq!(
+        refusal_at(&h, now),
+        None,
+        "the lost claim and one lock within the limit fall short of two"
+    );
+    assert_eq!(
+        clock_line(&h, 0),
+        None,
+        "its folder is its claim's, never also another's"
+    );
+    assert!(clock_line(&h, 1).is_some());
+}
+
+#[test]
+fn an_own_claims_folder_left_with_no_holder_file_is_counted_once() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    let t0 = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        // A release cut off half way: its holder file went, and its folder stands.
+        slots.held[0] = None;
+        slots.extra = vec![standing_at(slot_path(0), HolderRead::NoHolder, None)];
+        slots.holds_fails = true;
+        slots.hold = Some(all_busy(2).reason);
+    }
+    assert_eq!(refusal_at(&h, t0), None, "the first read");
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(t0 + LIMIT);
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT),
+        None,
+        "the lost claim and one lock within the limit fall short of two"
+    );
+    assert_eq!(
+        clock_line(&h, 0),
+        None,
+        "its folder is its claim's, never also another's"
+    );
+    assert!(clock_line(&h, 1).is_some());
+    assert_eq!(refusal_at(&h, t0 + 2 * LIMIT), Some(OTHERS_PAST_LIMIT));
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["lost"], ids(&[a]));
+    assert_eq!(
+        told[0]["folders"],
+        json!([slot_path(1).display().to_string()])
+    );
+}
+
+#[test]
+fn a_claim_that_names_only_its_slot_never_hides_another_holders_lock_there() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    let mut record = meta(&h, a);
+    assert_eq!(record.slot, Some(slot_path(0)));
+    record.lock_line = None;
+    {
+        let service = h.service.as_ref().unwrap();
+        service.shared.lock().store.plant_meta(&record).unwrap();
+    }
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    assert!(
+        clock_line(&h, 0).is_some(),
+        "another holder's lock in the claim's slot"
+    );
+}
+
+#[test]
+fn a_read_that_misses_a_lock_keeps_the_episode_and_tells_it_once() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    h.slots.state.lock().unwrap().list_fails = true;
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT + 1),
+        Some(OTHERS_PAST_LIMIT),
+        "a failed read keeps the episode"
+    );
+    h.slots.state.lock().unwrap().list_fails = false;
+    assert_eq!(refusal_at(&h, t0 + LIMIT + 2), Some(OTHERS_PAST_LIMIT));
+    assert_eq!(other_episodes(&h).len(), 1, "one audit line per episode");
+    h.slots.state.lock().unwrap().held[1] = None;
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT + 3),
+        None,
+        "a whole read with a folder gone lifts it"
+    );
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().others_lost.is_none(), "the episode lifted");
+}
+
+#[test]
+fn a_new_line_restarts_a_locks_clock_a_touched_file_does_not_and_a_failed_read_keeps_it() {
+    let h = listed();
+    let t0 = unix_now();
+    let first = foreign_line(RunId(900), "cy");
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held = [Some(first.clone()), Some(foreign_line(RunId(901), "cy"))];
+        slots.modified = [None, Some(0)];
+    }
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(other_sighting(&h, 0, &first), Some(t0));
+    // A read that cannot read every name keeps the sighting.
+    h.slots.state.lock().unwrap().list_fails = true;
+    assert_eq!(refusal_at(&h, t0 + 5), None);
+    assert_eq!(other_sighting(&h, 0, &first), Some(t0));
+    h.slots.state.lock().unwrap().list_fails = false;
+    // A holder file touched since does not move the clock.
+    h.slots.state.lock().unwrap().modified[0] = Some(t0 + LIMIT - 1);
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    // A new take writes a new token: a new line, with its own clock.
+    let second = "cy run=r900 svc=0a1b2c3d pid=1 token=0000000000000002\n".to_string();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(second.clone());
+        slots.modified[0] = None;
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT),
+        None,
+        "the new line starts its own clock"
+    );
+    assert_eq!(
+        other_sighting(&h, 0, &first),
+        None,
+        "the old line's sighting goes"
+    );
+    assert_eq!(other_sighting(&h, 0, &second), Some(t0 + LIMIT));
+    assert_eq!(refusal_at(&h, t0 + 2 * LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + 2 * LIMIT), Some(OTHERS_PAST_LIMIT));
+}
+
+#[test]
+fn a_lock_whose_time_is_in_the_future_or_unreadable_counts_from_its_first_sighting() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, None);
+    h.slots.state.lock().unwrap().modified[0] = Some(t0 + 100 * LIMIT);
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    for i in [0, 1] {
+        let shown = clock_line(&h, i).expect("held names its clock");
+        assert!(
+            shown.contains(&format!(
+                "its clock started at unix second {t0}, from this service's first sighting of it"
+            )),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn a_lock_heavy_run_reads_live_is_not_counted_and_an_ended_one_names_the_old_route() {
+    let h = listed();
+    others_fill_the_slots(&h, Some(0));
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Live);
+    assert_eq!(refusal_at(&h, unix_now()), None, "live far past the limit");
+    assert_eq!(clock_line(&h, 1), None);
+    // Ended: nothing in the service frees it, so it takes the clock; a waiting heavy-run frees
+    // it, so the refusal still names the old route.
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Ended);
+    assert_eq!(refusal_at(&h, unix_now()), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains("heavy-run's rule reads its work ended"),
+        "{shown}"
+    );
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["old_route"], false);
+    // The episode ends when the lock reads live, so the next one is told again.
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Live);
+    assert_eq!(refusal_at(&h, unix_now()), None);
+    let unsure = "its holder line names no process";
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Unproven(unsure.into()));
+    assert_eq!(refusal_at(&h, unix_now()), Some(OTHERS_PAST_LIMIT_HELD));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains(&format!(
+            "it is one of heavy-run's own lock folders, and heavy-run's rule reads it so: {unsure}"
+        )),
+        "{shown}"
+    );
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1]["old_route"], true);
+}
+
+#[test]
+fn other_locks_past_the_limit_deny_a_submit_and_end_a_queued_head_with_either_fixed_text() {
+    let unproven = Some(OldRouteVerdict::Unproven("idle".into()));
+    for (old_route, text) in [
+        (None, OTHERS_PAST_LIMIT),
+        (unproven, OTHERS_PAST_LIMIT_HELD),
+    ] {
+        let h = counted();
+        others_fill_the_slots(&h, Some(0));
+        h.slots.state.lock().unwrap().old_route[0] = old_route;
+        // Unlisted, the slots count no other holder's lock, so the run queues behind them.
+        let c = h.submit("cy", "k1");
+        assert_eq!(meta(&h, c).state, State::Queued);
+        h.slots.state.lock().unwrap().listed = true;
+        match h.wait("cy", c) {
+            Reply::End { state, reason, .. } => {
+                assert_eq!(state, State::Cancelled);
+                assert_eq!(reason.as_deref(), Some(text));
+            }
+            other => panic!("not an end: {other:?}"),
+        }
+        assert_eq!(meta(&h, c).reason.as_deref(), Some(text));
+        assert_eq!(
+            super::requester_text::reason(&meta(&h, c)).as_deref(),
+            Some(text),
+            "a fixed text shows as stored"
+        );
+        assert_eq!(denied(&h, "bo", "k1"), text);
+        assert_eq!(other_episodes(&h).len(), 1, "one audit line per episode");
+        let names_old = text.contains("cargo xtask heavy-run");
+        assert_eq!(names_old, text == OTHERS_PAST_LIMIT, "{text}");
+        assert!(h.runner.starts().is_empty());
+    }
+}
+
+/// A file time far in the past, for every holder file the production slots read.
+fn ancient(_: &Path) -> std::io::Result<SystemTime> {
+    Ok(UNIX_EPOCH + Duration::from_secs(1_000))
+}
+
+/// Each file in heavy-run's own lock folders under `locks`, with its bytes and modified time.
+fn lock_bytes(locks: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+    let mut found = Vec::new();
+    for name in LOCK_DIRS {
+        for file in std::fs::read_dir(locks.join(name)).unwrap() {
+            let file = file.unwrap().path();
+            let modified = std::fs::symlink_metadata(&file)
+                .unwrap()
+                .modified()
+                .unwrap();
+            found.push((file.clone(), std::fs::read(&file).unwrap(), modified));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn heavy_runs_own_folders_past_the_limit_deny_with_held_alone_and_keep_their_bytes() {
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: ancient,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], LockOps::SYSTEM, clock);
+    // Another service's lines whose process is gone, in heavy-run's own lock folders.
+    for (n, name) in LOCK_DIRS.iter().enumerate() {
+        let dir = locks.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let line = format!(
+            "{} svc=0a1b2c3d pid=99999999 token=000000000000000{n}\n",
+            RunId(900 + n as u64).lock_holder("cy")
+        );
+        std::fs::write(dir.join(HOLDER_FILE), line).unwrap();
+    }
+    let before = lock_bytes(&locks);
+    assert_eq!(denied(&h, "cy", "k1"), OTHERS_PAST_LIMIT_HELD);
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    let first = locks.join(LOCK_DIRS[0]).display().to_string();
+    assert!(
+        held.iter().any(
+            |line| line.starts_with(&format!("{first} stands with a line"))
+                && line.contains("past the limit, so it counts as lost for admission")
+                && line.contains("it is one of heavy-run's own lock folders")
+        ),
+        "{held:?}"
+    );
+    assert!(
+        held.iter().any(|line| line.contains("other holders' locks")
+            && line.contains("every session's runs are denied until one goes")),
+        "{held:?}"
+    );
+    assert_eq!(
+        lock_bytes(&locks),
+        before,
+        "the limit removes, rewrites and signals nothing"
+    );
+}
+
+/// A service on the production slots, whose holder files all read as modified at unix second
+/// 1,000, with heavy-run's own lock folders, its slots, in take order.
+fn free_lock_slots() -> (Harness, Vec<PathBuf>) {
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: ancient,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], LockOps::SYSTEM, clock);
+    let dirs = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
+    (h, dirs)
+}
+
+/// The pid another run service's lines name in these tests: no process on this host has it, so
+/// heavy-run's rule never reads it live, and the stand-in process table gives it only the start
+/// time a test plants.
+const OTHER_PID: i32 = 99_999_999;
+
+/// Another run service's line naming run `id` of cy, with [`OTHER_PID`].
+fn other_service_lock(id: RunId) -> String {
+    format!(
+        "{} svc=0a1b2c3d pid={OTHER_PID} token=00000000000000ab\n",
+        id.lock_holder("cy")
+    )
+}
+
+/// Makes the lock folder `dir` holding `file` with `text`, or nothing when `file` is `None`.
+fn plant_lock(dir: &Path, file: Option<&str>, text: &str) {
+    std::fs::create_dir(dir).unwrap();
+    if let Some(file) = file {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+/// The last part of the lock folder `dir`, the name `free-lock` takes.
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// What the console wrote for `free-lock <name> attest`, confirmed by typing the name again.
+fn free_lock(h: &Harness, dir: &Path) -> String {
+    let name = folder_name(dir);
+    console(h, &format!("free-lock {name} attest\n{name}\n"))
+}
+
+/// The `free-lock` audit lines of one kind (`intent`, `evidence` or `outcome`).
+fn free_lock_lines(h: &Harness, kind: &str) -> Vec<Value> {
+    events(h, &format!("free-lock-{kind}"))
+}
+
+#[test]
+fn free_lock_frees_another_services_lock_by_its_folder_and_leaves_a_colliding_record_alone() {
+    let (h, dirs) = free_lock_slots();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    until("the run's release", || {
+        meta(&h, a).lock_released_at.is_some()
+    });
+    let before = meta(&h, a);
+    // Another service's dead lock names the same run number this store gave out and released.
+    let line = other_service_lock(a);
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &line);
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains("already recorded free"), "{out}");
+    assert!(
+        dirs[0].is_dir(),
+        "a reconcile keyed by the run id cannot reach it"
+    );
+
+    let out = free_lock(&h, &dirs[0]);
+    let name = folder_name(&dirs[0]);
+    assert!(
+        out.contains(&format!(
+            "{} holds its holder file alone, whose bytes are {line:?}, modified at unix second \
+             1000",
+            dirs[0].display()
+        )) && out.contains("held says: ")
+            && out.contains("past the limit, so it counts as lost for admission")
+            && out.contains("checks: no live run or claim of this service holds it")
+            && out.contains("no process has the pid its line names")
+            && out.contains("every pid and time here is read on this host only")
+            && out.contains(&format!("type {name} again to free it on your word"))
+            && out.contains(&format!(
+                "free-lock {name}: freed {} on your word",
+                dirs[0].display()
+            )),
+        "{out}"
+    );
+    assert!(!dirs[0].exists(), "the folder is gone");
+    assert_eq!(meta(&h, a), before, "the colliding record is left alone");
+
+    let intent = free_lock_lines(&h, "intent");
+    let evidence = free_lock_lines(&h, "evidence");
+    let outcome = free_lock_lines(&h, "outcome");
+    assert_eq!((intent.len(), evidence.len(), outcome.len()), (1, 1, 1));
+    assert_eq!(intent[0]["folder"], name.as_str());
+    assert_eq!(intent[0]["confirmed"], true);
+    assert_eq!(intent[0]["by"], "console");
+    assert_eq!(evidence[0]["shape"], "holder");
+    assert_eq!(evidence[0]["file"], HOLDER_FILE);
+    assert_eq!(evidence[0]["bytes"], line.as_str());
+    assert_eq!(evidence[0]["modified"], 1000);
+    assert!(evidence[0]["folder_id"].is_array(), "{evidence:?}");
+    assert_eq!(evidence[0]["unchanged_since_preview"], true);
+    assert_eq!(evidence[0]["readings"]["class"], "other");
+    assert_eq!(evidence[0]["readings"]["writer"]["pid"], OTHER_PID);
+    assert!(
+        evidence[0]["readings"]["old_route"]
+            .as_str()
+            .is_some_and(|read| read.starts_with("unproven: ")),
+        "{evidence:?}"
+    );
+    assert_eq!(outcome[0]["outcome"], "freed");
+}
+
+#[test]
+fn free_lock_refuses_an_unknown_name_a_gone_folder_a_live_run_a_kept_claim_and_a_live_heavy_run_lock()
+ {
+    let (h, dirs) = free_lock_slots();
+    let refused = |out: &str, name: &str, why: &str| {
+        assert!(
+            out.contains(&format!("free-lock {name}: refused, nothing changed: "))
+                && out.contains(why)
+                && !out.contains("again to free it"),
+            "{out}"
+        );
+    };
+    let out = console(&h, "free-lock nowhere.lock attest\n");
+    refused(&out, "nowhere.lock", "is not one of the lock folders");
+    let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    refused(&out, &name, &format!("no lock folder {name} stands"));
+
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let out = free_lock(&h, &dirs[0]);
+    refused(
+        &out,
+        &name,
+        &format!("is held by {a}, a live run of this service"),
+    );
+    assert!(dirs[0].join(HOLDER_FILE).is_file());
+    h.runner.finish_held(a, GROUP_LIVE);
+    until("the kept end", || meta(&h, a).state.is_finished());
+    let out = free_lock(&h, &dirs[0]);
+    refused(
+        &out,
+        &name,
+        &format!("is held by a claim this service keeps, of run {a}; reconcile {a} frees it"),
+    );
+    assert!(dirs[0].join(HOLDER_FILE).is_file());
+
+    // Heavy-run's rule reads a line naming this live process live.
+    let live = format!("orch pid={}\n", std::process::id());
+    plant_lock(&dirs[1], Some(HOLDER_FILE), &live);
+    let other = folder_name(&dirs[1]);
+    let out = free_lock(&h, &dirs[1]);
+    refused(&out, &other, "heavy-run's rule reads its holder live");
+    assert_eq!(
+        std::fs::read_to_string(dirs[1].join(HOLDER_FILE)).unwrap(),
+        live
+    );
+
+    let outcome = free_lock_lines(&h, "outcome");
+    assert_eq!(outcome.len(), 5, "{outcome:?}");
+    assert!(outcome.iter().all(|line| line["outcome"] == "refused"));
+    let intent = free_lock_lines(&h, "intent");
+    assert!(
+        intent.iter().all(|line| line["confirmed"].is_null()),
+        "{intent:?}"
+    );
+    std::fs::remove_file(dirs[1].join(HOLDER_FILE)).unwrap();
+    std::fs::remove_dir(&dirs[1]).unwrap();
+}
+
+#[test]
+fn free_lock_refuses_while_the_lines_writer_runs_and_frees_once_its_pid_started_later() {
+    let (h, dirs) = free_lock_slots();
+    let line = other_service_lock(RunId(900));
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &line);
+    let name = folder_name(&dirs[0]);
+    // The holder file reads as modified at unix second 1000; a start within that second counts.
+    for start in [999_000_000, 1_000_000_000, 1_000_999_999] {
+        h.processes
+            .state
+            .lock()
+            .unwrap()
+            .starts
+            .insert(OTHER_PID, start);
+        let out = free_lock(&h, &dirs[0]);
+        assert!(
+            out.contains("refused, nothing changed")
+                && out.contains(&format!(
+                    "process {OTHER_PID}, which the line in holder names"
+                ))
+                && out.contains("so it may be the line's writer and still run")
+                && out.contains(&format!("type free-lock {name} attest again")),
+            "{start}: {out}"
+        );
+        assert!(dirs[0].join(HOLDER_FILE).is_file());
+    }
+    {
+        let mut processes = h.processes.state.lock().unwrap();
+        processes.starts.remove(&OTHER_PID);
+        processes.start_errnos.insert(OTHER_PID, libc::EPERM);
+    }
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains("refused, nothing changed") && out.contains("cannot be read (errno"),
+        "{out}"
+    );
+    {
+        let mut processes = h.processes.state.lock().unwrap();
+        processes.start_errnos.clear();
+        processes.starts.insert(OTHER_PID, 1_001_000_000);
+    }
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains("started after the file was written, so it is another process")
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dirs[0].exists());
+}
+
+#[test]
+fn free_lock_frees_the_three_half_made_shapes_and_refuses_any_other_content() {
+    let (h, dirs) = free_lock_slots();
+    let dir = &dirs[0];
+    let name = folder_name(dir);
+    let line = other_service_lock(RunId(900));
+    let freeing = "holder.freeing-00000000000000ab";
+    for (file, shown) in [
+        (
+            Some(HOLDER_TEMP),
+            "holds only holder.part, as a take cut off after it opened that file",
+        ),
+        (
+            Some(freeing),
+            "holds only holder.freeing-00000000000000ab, as a free cut off midway",
+        ),
+        (
+            None,
+            "holds nothing, as a take cut off between making the folder and opening its file",
+        ),
+    ] {
+        plant_lock(dir, file, &line);
+        let out = free_lock(&h, dir);
+        assert!(out.contains(shown), "{out}");
+        if file.is_some() {
+            assert!(out.contains(&format!("whose bytes are {line:?}")), "{out}");
+        }
+        assert!(out.contains(&format!("free-lock {name}: freed")), "{out}");
+        assert!(!dir.exists(), "{file:?}");
+    }
+    let shapes: Vec<Value> = free_lock_lines(&h, "evidence")
+        .iter()
+        .map(|line| line["shape"].clone())
+        .collect();
+    assert_eq!(shapes, [json!("part"), json!("freeing"), json!("empty")]);
+
+    // A holder file beside a temporary file is none of those shapes.
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    std::fs::write(dir.join(HOLDER_TEMP), &line).unwrap();
+    let out = free_lock(&h, dir);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!("{} holds holder, holder.part;", dir.display()))
+            && out.contains("free-lock frees only a folder that holds nothing, or one file alone"),
+        "{out}"
+    );
+    assert!(dir.join(HOLDER_FILE).is_file() && dir.join(HOLDER_TEMP).is_file());
+    for file in [HOLDER_FILE, HOLDER_TEMP] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn free_lock_refuses_a_folder_made_again_changed_or_gone_since_its_preview() {
+    let (h, dirs) = free_lock_slots();
+    let shared = &h.service.as_ref().unwrap().shared;
+    let dir = &dirs[0];
+    let name = folder_name(dir);
+    let line = other_service_lock(RunId(900));
+    let aside = dir.with_file_name("set-aside-by-the-test");
+
+    // Made again in its place, with the same bytes: the old folder is kept, so the new one has
+    // another folder id.
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    let preview = shared.free_lock_preview(&name).expect("a preview");
+    std::fs::rename(dir, &aside).unwrap();
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    let freed = shared.free_lock(&name, &preview);
+    assert!(
+        matches!(&freed, FreeLocked::Refused(why) if why.contains("changed since the preview")),
+        "{freed:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+        line
+    );
+    assert_eq!(
+        std::fs::read_to_string(aside.join(HOLDER_FILE)).unwrap(),
+        line
+    );
+    // The free itself carries the looked-at folder id, so it removes nothing there either.
+    let LockLookRead::Found(look) = shared.slots.look(&name) else {
+        panic!("the folder stands");
+    };
+    std::fs::rename(dir, aside.with_file_name("set-aside-again")).unwrap();
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    assert_eq!(shared.slots.free_looked(&look), LockFreed::Changed);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+        line
+    );
+
+    // Other bytes since the preview.
+    let preview = shared.free_lock_preview(&name).expect("a preview");
+    std::fs::write(dir.join(HOLDER_FILE), other_service_lock(RunId(901))).unwrap();
+    let freed = shared.free_lock(&name, &preview);
+    assert!(
+        matches!(&freed, FreeLocked::Refused(why) if why.contains("changed since the preview")),
+        "{freed:?}"
+    );
+    assert!(dir.join(HOLDER_FILE).is_file());
+
+    // Gone since the preview.
+    let preview = shared.free_lock_preview(&name).expect("a preview");
+    std::fs::remove_file(dir.join(HOLDER_FILE)).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let freed = shared.free_lock(&name, &preview);
+    let gone = format!("no lock folder {name} stands");
+    assert!(
+        matches!(&freed, FreeLocked::Refused(why) if why.contains(&gone)),
+        "{freed:?}"
+    );
+    let outcomes: Vec<Value> = free_lock_lines(&h, "outcome")
+        .iter()
+        .map(|line| line["outcome"].clone())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [json!("changed"), json!("changed"), json!("refused")]
+    );
+    for kept in [aside.clone(), aside.with_file_name("set-aside-again")] {
+        std::fs::remove_file(kept.join(HOLDER_FILE)).unwrap();
+        std::fs::remove_dir(&kept).unwrap();
+    }
+}
+
+#[test]
+fn free_lock_not_confirmed_changes_nothing_and_audits_three_lines() {
+    let (h, dirs) = free_lock_slots();
+    let line = other_service_lock(RunId(900));
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &line);
+    let name = folder_name(&dirs[0]);
+    let out = console(
+        &h,
+        &format!("free-lock {name} attest\nfable-heavy-2.lock\n"),
+    );
+    assert!(
+        out.contains(&format!("free-lock {name}: not confirmed; nothing changed")),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(),
+        line
+    );
+    assert_eq!(free_lock_lines(&h, "intent")[0]["confirmed"], false);
+    assert_eq!(
+        free_lock_lines(&h, "evidence")[0]["read"],
+        "no: the operator did not confirm"
+    );
+    assert_eq!(
+        free_lock_lines(&h, "outcome")[0]["outcome"],
+        "not-confirmed"
+    );
+    let out = console(&h, &format!("free-lock {name}\n"));
+    assert!(
+        out.contains(&format!("type free-lock {name} attest")),
+        "{out}"
+    );
+    std::fs::remove_file(dirs[0].join(HOLDER_FILE)).unwrap();
+    std::fs::remove_dir(&dirs[0]).unwrap();
+}
+
+#[test]
+fn free_lock_and_heavy_runs_own_free_of_one_folder_remove_it_exactly_once() {
+    let (h, dirs) = free_lock_slots();
+    let shared = &h.service.as_ref().unwrap().shared;
+    let dir = &dirs[0];
+    let name = folder_name(dir);
+    let line = other_service_lock(RunId(900));
+    for round in 0..16 {
+        plant_lock(dir, Some(HOLDER_FILE), &line);
+        let preview = shared.free_lock_preview(&name).expect("a preview");
+        let id = crate::heavy_run::folder_id(dir).expect("a folder id");
+        let start = std::sync::Barrier::new(2);
+        let (by_heavy_run, by_console) = std::thread::scope(|scope| {
+            let heavy_run = scope.spawn(|| {
+                start.wait();
+                crate::heavy_run::free(dir, &line, id)
+            });
+            start.wait();
+            let freed = shared.free_lock(&name, &preview);
+            (heavy_run.join().unwrap(), freed)
+        });
+        let heavy_run_removed = by_heavy_run == crate::heavy_run::Freed::Removed;
+        let console_removed = matches!(by_console, FreeLocked::Freed(_));
+        assert!(
+            heavy_run_removed != console_removed,
+            "round {round}: {by_heavy_run:?} and {by_console:?}"
+        );
+        if heavy_run_removed {
+            assert!(
+                matches!(&by_console, FreeLocked::Refused(why)
+                    if why.contains("stands") || why.contains("changed")),
+                "round {round}: {by_console:?}"
+            );
+        } else {
+            assert_eq!(
+                by_heavy_run,
+                crate::heavy_run::Freed::Changed,
+                "round {round}"
+            );
+        }
+        assert!(!dir.exists(), "round {round}");
+    }
+}
+
+/// The next write of a take on production slots whose ops write by [`write_or_panic`] panics
+/// while set.
+static PANIC_WRITE: AtomicBool = AtomicBool::new(false);
+
+fn write_or_panic(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    if PANIC_WRITE.swap(false, Ordering::SeqCst) {
+        panic!("a made-up panic in the take's write");
+    }
+    (LockOps::SYSTEM.write)(path, text)
+}
+
+/// The holder files of these production slots have no modified time that can be read.
+fn no_time(_: &Path) -> std::io::Result<SystemTime> {
+    Err(std::io::Error::other("a made-up stat error"))
+}
+
+#[test]
+fn free_lock_previews_an_empty_folder_as_a_take_in_flight_that_may_be_a_claims_lock() {
+    let ops = LockOps {
+        write: write_or_panic,
+        ..LockOps::SYSTEM
+    };
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: ancient,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], ops, clock);
+    let dirs: Vec<PathBuf> = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
+    // Ada's take panics, so her claim names neither slot nor line.
+    PANIC_WRITE.store(true, Ordering::SeqCst);
+    let a = h.submit("ada", "k1");
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    // Whatever the take left, the folder now holds nothing, as a take cut off before its file.
+    for dir in &dirs {
+        if dir.is_dir() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
+    plant_lock(&dirs[0], None, "");
+    let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains(IN_FLIGHT)
+            && out.contains(MAYBE_OWN)
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    let evidence = free_lock_lines(&h, "evidence");
+    let readings = &evidence.last().expect("an evidence line")["readings"];
+    assert_eq!(readings["class"], "other", "{readings}");
+    assert_eq!(readings["maybe_own"], true, "{readings}");
+    assert!(readings["writer"]["pid"].is_null(), "{readings}");
+
+    // A line that names a pid is no take in flight, and no claim of no line is its.
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &other_service_lock(RunId(900)));
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        !out.contains(IN_FLIGHT)
+            && !out.contains(MAYBE_OWN)
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dirs[0].exists());
+}
+
+#[test]
+fn free_lock_audits_a_claims_folder_left_with_only_its_temporary_file_as_claim_half_made() {
+    let (h, dirs) = free_lock_slots();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish_held(a, WATCH_UNCERTAIN);
+    until("the kept end", || meta(&h, a).state.is_finished());
+    // As a take cut off before its rename: the run's line is in the temporary file only. While
+    // its writer, this process, runs, heavy-run's rule reads the line live and the command
+    // refuses.
+    let line = std::fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
+    let own = format!(" pid={} ", std::process::id());
+    assert!(line.contains(&own), "{line}");
+    std::fs::write(dirs[0].join(HOLDER_TEMP), &line).unwrap();
+    std::fs::remove_file(dirs[0].join(HOLDER_FILE)).unwrap();
+    let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains(&format!("free-lock {name}: refused, nothing changed: "))
+            && out.contains("heavy-run's rule reads its holder live")
+            && !out.contains("again to free it"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirs[0].join(HOLDER_TEMP)).unwrap(),
+        line
+    );
+    // Found after the service that wrote it is gone: no process has the pid it names.
+    let gone = line.replace(&own, &format!(" pid={OTHER_PID} "));
+    std::fs::write(dirs[0].join(HOLDER_TEMP), gone).unwrap();
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains(&format!("it is the lock of the claim of run {a}"))
+            && !out.contains(IN_FLIGHT)
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    let evidence = free_lock_lines(&h, "evidence");
+    let readings = &evidence.last().expect("an evidence line")["readings"];
+    assert_eq!(readings["class"], "claim-half-made", "{readings}");
+    assert_eq!(readings["claim_run"], a.to_string(), "{readings}");
+    assert_eq!(readings["maybe_own"], false, "{readings}");
+    assert!(!dirs[0].exists());
+}
+
+#[test]
+fn free_lock_refuses_while_the_lines_pid_runs_and_its_files_time_cannot_be_read() {
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: no_time,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], LockOps::SYSTEM, clock);
+    let dir = locks.join(LOCK_DIRS[0]);
+    let name = folder_name(&dir);
+    plant_lock(&dir, Some(HOLDER_FILE), &other_service_lock(RunId(900)));
+    // A process has the pid the line names; with no file time, it may be the line's writer.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .starts
+        .insert(OTHER_PID, 1_001_000_000);
+    let out = free_lock(&h, &dir);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "process {OTHER_PID}, which the line in holder names, runs, and that file's \
+                 modified time cannot be read, so it may be the line's writer"
+            ))
+            && out.contains(&format!("type free-lock {name} attest again")),
+        "{out}"
+    );
+    assert!(dir.join(HOLDER_FILE).is_file());
+    h.processes.state.lock().unwrap().starts.remove(&OTHER_PID);
+    let out = free_lock(&h, &dir);
+    assert!(
+        out.contains("no process has the pid its line names")
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dir.exists());
+
+    // A pid word past what a pid can be names no process this machine can have.
+    let huge = format!(
+        "{} svc=0a1b2c3d pid=3000000000 token=00000000000000ab\n",
+        RunId(901).lock_holder("cy")
+    );
+    plant_lock(&dir, Some(HOLDER_FILE), &huge);
+    let out = free_lock(&h, &dir);
+    assert!(
+        out.contains("its line names a pid no process on this machine can have")
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dir.exists());
+
+    // So does a pid word of digits that is no pid at all: 0, or one past the u32 range, whose
+    // word the evidence keeps.
+    for word in ["0", "4294967296"] {
+        let text = format!(
+            "{} svc=0a1b2c3d pid={word} token=00000000000000ab\n",
+            RunId(902).lock_holder("cy")
+        );
+        plant_lock(&dir, Some(HOLDER_FILE), &text);
+        let out = free_lock(&h, &dir);
+        assert!(
+            out.contains("its line names a pid no process on this machine can have")
+                && !out.contains("its line names no process")
+                && out.contains(&format!("free-lock {name}: freed")),
+            "{word}: {out}"
+        );
+        let evidence = free_lock_lines(&h, "evidence");
+        let writer = &evidence.last().expect("an evidence line")["readings"]["writer"];
+        assert_eq!(writer["pid"], word, "{writer}");
+        assert!(!dir.exists());
+    }
 }

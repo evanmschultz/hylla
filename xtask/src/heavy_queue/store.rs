@@ -2,7 +2,8 @@
 //! make a submit idempotent, restart recovery and the sweep.
 //!
 //! Layout under the config's `state_dir`: `state/next_id`, `state/epoch` (the epoch and the run
-//! number its counter had reached),
+//! number its counter had reached), `state/service_id` (the id every slot lock line of this
+//! service carries, [`ServiceId`]),
 //! `state/keys/<holder>/<key>.json`, and `runs/r<N>/` holding `meta.json` and the run's
 //! `output.log`. Every write a later step relies
 //! on is fsynced, and every rewrite goes through a temp file and a rename, so a crash leaves the old
@@ -48,6 +49,10 @@ const NEXT_ID_FILE: &str = "next_id";
 /// resumes numbering safely, or the next open renews the epoch.
 const EPOCH_FILE: &str = "epoch";
 const EPOCH_BYTES: usize = 16;
+/// The service's id: made once, read at every open, and written into every slot lock line the
+/// service takes, so a reader tells this service's locks from another's ([`ServiceId`]).
+pub const SERVICE_ID_FILE: &str = "service_id";
+const SERVICE_ID_BYTES: usize = 4;
 const TEMP_SUFFIX: &str = ".tmp";
 /// Held for a store's life, so a second service cannot recover runs the first still drives.
 const SERVE_LOCK_FILE: &str = "serve.lock";
@@ -77,10 +82,57 @@ impl fmt::Display for RunId {
     }
 }
 
+/// The id of a run service: four random bytes, shown as 8 lowercase hex digits. Every slot lock
+/// line the service takes carries it (`<holder> run=r<N> svc=<id>`), so the line says whose it is
+/// when another run service shares the lock folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ServiceId(pub u32);
+
+impl fmt::Display for ServiceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:08x}", self.0)
+    }
+}
+
+/// Whose a slot lock line is, as one store reads it: its service's id and its run counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mine {
+    pub service: ServiceId,
+    /// [`Store::issued_below`] when this was read.
+    pub issued_below: u64,
+}
+
+impl Mine {
+    /// Whether a whole holder line that names run `id`, with the service id `service` when it
+    /// carries one, is this store's own. A line with this service's id is, whatever its number:
+    /// only this service writes that id, so no counter guard is needed. A line with another id is
+    /// another service's. A line with no id, as this store wrote before its lines carried one,
+    /// cannot say whose it is, so it is this store's only when it names a number the store gave
+    /// out, below its counter.
+    pub fn owns(self, id: RunId, service: Option<u32>) -> bool {
+        match service {
+            Some(service) => service == self.service.0,
+            None => self.issued(id),
+        }
+    }
+
+    /// Whether this store gave out run `id`'s number: it is below the counter.
+    pub fn issued(self, id: RunId) -> bool {
+        id.0 < self.issued_below
+    }
+}
+
 impl RunId {
-    /// The holder text this run takes its slot under, so a restart can find its lock by line.
+    /// The holder text of this run with no service id: the form of a line this store wrote
+    /// before its lines carried one, which still reads as its own ([`Mine::owns`]).
     pub fn lock_holder(self, holder: &str) -> String {
         format!("{holder} run={self}")
+    }
+
+    /// The holder text this run takes its slot under, carrying `service`'s id, so a restart can
+    /// find its lock by line and a reader can tell it from another service's.
+    pub fn service_lock_holder(self, holder: &str, service: ServiceId) -> String {
+        format!("{} svc={service}", self.lock_holder(holder))
     }
 
     /// Whether `name` names this run: its number in the one spelling the store writes, so a
@@ -89,12 +141,21 @@ impl RunId {
         name.run.is_some_and(|run| run == self.0.to_string())
     }
 
-    /// Whether `line` is a whole holder line this service writes for this run of `holder`. A
-    /// line that carries a service id is another service's, since this one writes none.
-    pub fn owns_line(self, line: &str, holder: &str) -> bool {
+    /// Whether `line` is a whole holder line of this run of `holder` that `mine` owns: one with
+    /// this service's id, or one with no id, as this store wrote before ([`Mine::owns`]). A line
+    /// with another service's id is that service's.
+    pub fn owns_line(self, line: &str, holder: &str, mine: Mine) -> bool {
         lock_line_name(line).is_some_and(|name| {
-            name.service.is_none() && name.holder == holder && self.is_named_by(&name)
+            name.holder == holder && self.is_named_by(&name) && mine.owns(self, name.service)
         })
+    }
+
+    /// Whether `line` is a whole holder line of this run of `holder`, whatever service id it
+    /// carries. Only for the line a record of this store names: this store's own take wrote those
+    /// bytes, under its id of that time, which may since have been replaced. A line found by a
+    /// search of the locks needs [`RunId::owns_line`].
+    pub fn is_line_of(self, line: &str, holder: &str) -> bool {
+        lock_line_name(line).is_some_and(|name| name.holder == holder && self.is_named_by(&name))
     }
 
     fn from_folder_name(name: &str) -> Option<Self> {
@@ -582,7 +643,8 @@ pub struct Leftover {
     /// The live state the restart found it in, or the finished state of a run that ended but
     /// never released its lock.
     pub interrupted: State,
-    /// The holder text this run's slot was taken under; match a lock line with
+    /// The holder text this service takes this run's slot under now, with its id; a run taken
+    /// before lines carried one holds the same text with no ` svc=`. Match a lock line with
     /// [`Leftover::owns_lock_line`].
     pub lock_holder: String,
     pub lock_line: Option<String>,
@@ -590,28 +652,32 @@ pub struct Leftover {
     pub child_pid: Option<i32>,
     pub pgid: Option<i32>,
     pub child_start_time: Option<u64>,
+    /// Whose a lock line is, as the store that found this run reads it.
+    mine: Mine,
 }
 
 impl Leftover {
-    fn of(meta: &Meta) -> Self {
+    fn of(meta: &Meta, mine: Mine) -> Self {
         Self {
             id: meta.id,
             holder: meta.holder.clone(),
             interrupted: meta.interrupted.unwrap_or(meta.state),
-            lock_holder: meta.id.lock_holder(&meta.holder),
+            lock_holder: meta.id.service_lock_holder(&meta.holder, mine.service),
             lock_line: meta.lock_line.clone(),
             slot: meta.slot.clone(),
             child_pid: meta.child_pid,
             pgid: meta.pgid,
             child_start_time: meta.child_start_time,
+            mine,
         }
     }
 
     /// Whether a lock's holder line was written for this run, for a lock whose line meta missed.
-    /// Only a whole line in heavy-run's form for this run's holder text counts, so `r1` never
-    /// matches a line of `r12` and a line cut short is never taken as this run's.
+    /// Only a whole line in heavy-run's form for this run's holder, with this service's id or
+    /// none, counts, so `r1` never matches a line of `r12`, a line cut short is never taken as
+    /// this run's, and another service's line is never this run's.
     pub fn owns_lock_line(&self, line: &str) -> bool {
-        self.id.owns_line(line, &self.holder)
+        self.id.owns_line(line, &self.holder, self.mine)
     }
 }
 
@@ -662,12 +728,28 @@ pub struct Swept {
     pub keys: Vec<(String, String)>,
 }
 
+/// How far above the counter a slot lock with this service's id may name a run and still move
+/// the counter there ([`Store::pass`]). The counter is written before a number is used, so such a
+/// lock names a number above it only when the counter, the epoch file, the run's folder and its
+/// notices were all lost, and then by at most the submits since the last of those marks. A million
+/// submits is years of every session's runs on one machine. A line further above was not written
+/// by this store's take, and moving the counter to it could use up every number left.
+pub const PASS_MAX: u64 = 1_000_000;
+
 pub struct Store {
     root: PathBuf,
     epoch: String,
     /// The lowest counter value this store may give out: every number below it was given out in
     /// this epoch, or was passed over when the epoch began.
     floor: u64,
+    /// This service's id, which every slot lock line it takes carries.
+    service: ServiceId,
+    /// Why the service id file was replaced with a new id at open, when it could not be read.
+    replaced_service_id: Option<String>,
+    /// Numbers at or above the counter a take passes over: a lock with this service's id names
+    /// each, too far above the counter for [`Store::pass`] to move it there. A run given one could
+    /// take that stale lock for its own. Held in memory only; each start reads the locks again.
+    skip: BTreeSet<u64>,
     /// The exclusive lock on `serve.lock`, unlocked when the store drops (an orderly release). A
     /// crash leaves it to the kernel, which frees it when the last copy of the descriptor closes.
     _serve_lock: ServeLock,
@@ -780,11 +862,15 @@ impl Store {
             &state_dir.join(RUNS_DIR),
             &state_dir.join(NOTICES_DIR),
         )?;
+        let (service, replaced_service_id) = settle_service_id(&state)?;
         Ok(Locked {
             store: Self {
                 root: state_dir.to_path_buf(),
                 epoch: settled.epoch,
                 floor: settled.floor,
+                service,
+                replaced_service_id,
+                skip: BTreeSet::new(),
                 _serve_lock: serve_lock,
                 reported_set_aside: BTreeSet::new(),
                 #[cfg(test)]
@@ -826,6 +912,51 @@ impl Store {
         self.floor
     }
 
+    /// This service's id, which every slot lock line it takes carries.
+    pub fn service_id(&self) -> ServiceId {
+        self.service
+    }
+
+    /// Whose a slot lock line is, read now: this service's id and the counter.
+    pub fn mine(&self) -> Mine {
+        Mine {
+            service: self.service,
+            issued_below: self.floor,
+        }
+    }
+
+    /// Why the service id file was replaced with a new id at open, when it could not be read or
+    /// did not hold an id.
+    pub fn replaced_service_id(&self) -> Option<&str> {
+        self.replaced_service_id.as_deref()
+    }
+
+    /// Keeps every number of `ids` from being given out again. Each is a run a slot lock with
+    /// this service's id names, which this store gave out even when a lost counter and lost run
+    /// folders no longer show it; a run given that number again could take that stale lock for its
+    /// own. A number within [`PASS_MAX`] of the counter moves the counter past it, the epoch file
+    /// written first, as a take writes it. A number further above moves nothing: a take passes
+    /// over it instead, so a line any process can write never uses up the counter; so does the
+    /// counter's last number. Those numbers are given back, so the start can name each. No line
+    /// fails this: only a failed write does.
+    pub fn pass(&mut self, ids: &BTreeSet<RunId>) -> Result<Vec<RunId>> {
+        let base = self.floor;
+        let above: Vec<u64> = ids.iter().map(|id| id.0).filter(|&n| n >= base).collect();
+        let (near, far): (Vec<u64>, Vec<u64>) = above
+            .into_iter()
+            .partition(|&n| n - base <= PASS_MAX && n < u64::MAX);
+        self.skip.extend(far.iter().copied());
+        if let Some(after) = near.into_iter().max().map(|n| n + 1) {
+            write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, after)?;
+            write_atomic(
+                &self.state_dir().join(NEXT_ID_FILE),
+                format!("{after}\n").as_bytes(),
+            )?;
+            self.floor = after;
+        }
+        Ok(far.into_iter().map(RunId).collect())
+    }
+
     fn state_dir(&self) -> PathBuf {
         self.root.join("state")
     }
@@ -857,6 +988,19 @@ impl Store {
     /// Answers a resubmit from its key record, or makes a new run in the fixed write order:
     /// counter, run folder, meta, key record. The caller queues the run and replies after.
     pub fn submit(&mut self, spec: &RunSpec, now: u64) -> Result<Submitted, SubmitError> {
+        self.submit_past(spec, now, &BTreeSet::new())
+    }
+
+    /// [`Store::submit`], whose take also passes over every number of `named`: the runs a
+    /// standing slot lock with this service's id names now. A run given such a number would share
+    /// it with that lock, which a line written after the start can name, so the caller reads the
+    /// locks just before. The set serves this take only, so it holds one number per lock.
+    pub fn submit_past(
+        &mut self,
+        spec: &RunSpec,
+        now: u64,
+        named: &BTreeSet<RunId>,
+    ) -> Result<Submitted, SubmitError> {
         if !valid_holder(&spec.holder) {
             return Err(SubmitError::Invalid(format!(
                 "holder {} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
@@ -879,7 +1023,7 @@ impl Store {
                 code: record.code,
             });
         }
-        let id = self.take_id()?;
+        let id = self.take_id(named)?;
         #[cfg(test)]
         self.crash_here(CrashPoint::Counter)?;
         self.create_run_dir(id)?;
@@ -927,8 +1071,8 @@ impl Store {
     /// counter below it, which renews the epoch at the next open. While the store is open, a
     /// counter that is missing, unreadable or below the epoch's mark (or below what this store
     /// already gave out) gives out nothing: only an open may renew the epoch, so numbering never
-    /// starts over inside one epoch.
-    fn take_id(&mut self) -> Result<RunId, SubmitError> {
+    /// starts over inside one epoch. A number in `skip` or in `named` is passed over.
+    fn take_id(&mut self, named: &BTreeSet<RunId>) -> Result<RunId, SubmitError> {
         let path = self.state_dir().join(NEXT_ID_FILE);
         let refuse = |why: String| {
             SubmitError::Numbering(format!(
@@ -967,15 +1111,23 @@ impl Store {
             )));
         }
         // No restore or restart helps here, so this refusal names no remedy.
-        let after = next.checked_add(1).ok_or_else(|| {
+        let at_limit = || {
             SubmitError::Numbering(format!(
                 "{} is at its limit; the store has no run number left to give",
                 path.display()
             ))
-        })?;
+        };
+        let mut next = next;
+        // At most one step per passed number: `pass` adds one per slot lock, and `named` holds
+        // one per slot lock.
+        while self.skip.contains(&next) || named.contains(&RunId(next)) {
+            next = next.checked_add(1).ok_or_else(at_limit)?;
+        }
+        let after = next.checked_add(1).ok_or_else(at_limit)?;
         write_epoch(&epoch_path, &self.epoch, after)?;
         write_atomic(&path, format!("{after}\n").as_bytes())?;
         self.floor = after;
+        self.skip.retain(|&skipped| skipped >= after);
         Ok(RunId(next))
     }
 
@@ -1336,6 +1488,7 @@ impl Store {
     /// cancelled. Returns every run that may still hold a slot or a process. A set-aside record
     /// ([`Store::read_runs`]) is left as it is; the caller reads those apart.
     fn recover(&mut self, now: u64) -> Result<Vec<Leftover>> {
+        let mine = self.mine();
         let mut leftovers = Vec::new();
         for mut meta in self.read_runs()?.metas {
             let was = meta.state;
@@ -1358,7 +1511,7 @@ impl Store {
             // Includes a run that finished but whose lock the old service never released.
             let may_hold = meta.state == State::Lost || meta.lock_open();
             if may_hold && meta.lock_released_at.is_none() {
-                leftovers.push(Leftover::of(&meta));
+                leftovers.push(Leftover::of(&meta, mine));
             }
         }
         Ok(leftovers)
@@ -1617,6 +1770,49 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
         replaced,
         floor,
     })
+}
+
+/// The service id kept in `state/service_id`, made and written when the file is missing, as in a
+/// new state folder. A file that cannot be read or does not hold an id is replaced with a new id,
+/// and the reason is given back, so the start can say so. A new id is safe: a run whose record
+/// names its lock line keeps its claim and its way out, since a recorded line is checked by holder
+/// form only ([`RunId::is_line_of`]); any other standing lock line with the old id reads as
+/// another service's, which this service frees only on the operator's word; it counts as a busy
+/// slot within the waiting limit, and `held` names its folder and its way out, so a person sees
+/// each one. Refusing to start would hold every session's runs until a person repaired the file,
+/// with no way out from the service. A crash before the new file's rename leaves the old file or
+/// none, and no lock carries an id before the open that settled it.
+fn settle_service_id(state: &Path) -> Result<(ServiceId, Option<String>)> {
+    let path = state.join(SERVICE_ID_FILE);
+    let replaced = match read_service_id(&path) {
+        Ok(Some(id)) => return Ok((id, None)),
+        Ok(None) => None,
+        Err(e) => Some(format!("{e:#}")),
+    };
+    let hex = random_hex(SERVICE_ID_BYTES).context("cannot make a service id")?;
+    let id = u32::from_str_radix(&hex, 16)
+        .map(ServiceId)
+        .context("cannot make a service id")?;
+    write_atomic(&path, format!("{id}\n").as_bytes())?;
+    Ok((id, replaced))
+}
+
+/// The service id the file at `path` holds, `None` when there is no file, or why it cannot be
+/// read: exactly 8 lowercase hex digits, with surrounding white space ignored.
+fn read_service_id(path: &Path) -> Result<Option<ServiceId>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let hex = text.trim();
+    let lower_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if hex.len() != SERVICE_ID_BYTES * 2 || !hex.bytes().all(lower_hex) {
+        bail!("{} does not hold a service id", path.display());
+    }
+    let id = u32::from_str_radix(hex, 16)
+        .with_context(|| format!("{} does not hold a service id", path.display()))?;
+    Ok(Some(ServiceId(id)))
 }
 
 /// The highest run number a folder under `runs` carries, if any.
@@ -2049,6 +2245,49 @@ mod tests {
         assert!(matches!(err, SubmitError::KeyReused), "{err:?}");
         assert_eq!(err.to_string(), "key reused with a different request");
         assert_eq!(counter(&dir).as_deref(), Some("2\n"));
+    }
+
+    #[test]
+    fn a_pass_far_above_the_counter_keeps_it_and_the_take_passes_over_that_number() {
+        let (dir, mut store) = fresh();
+        let base = store.issued_below();
+        let far = [u64::MAX, u64::MAX - 1, base + PASS_MAX + 1];
+        let ids: BTreeSet<RunId> = far.iter().copied().map(RunId).collect();
+        let mut passed = store.pass(&ids).unwrap();
+        passed.sort();
+        let mut want: Vec<RunId> = far.iter().copied().map(RunId).collect();
+        want.sort();
+        assert_eq!(passed, want, "every far number is given back");
+        assert_eq!(store.issued_below(), base, "the counter stays");
+        assert_eq!(counter(&dir), Some(format!("{base}\n")));
+        let first = new_run(&mut store, "ada", "k1");
+        assert_eq!(first, RunId(base), "a submit still gets a number");
+
+        // Within the bound the counter moves past the number.
+        let near = RunId(store.issued_below() + PASS_MAX);
+        assert_eq!(store.pass(&BTreeSet::from([near])).unwrap(), Vec::new());
+        assert_eq!(store.issued_below(), near.0 + 1);
+
+        // Once the counter reaches a far number, the take passes over it.
+        let skipped = base + PASS_MAX + 1;
+        let (dir, mut store) = fresh();
+        assert_eq!(
+            store.pass(&BTreeSet::from([RunId(skipped)])).unwrap(),
+            vec![RunId(skipped)]
+        );
+        fs::write(
+            root(&dir).join("state").join(NEXT_ID_FILE),
+            format!("{skipped}\n"),
+        )
+        .unwrap();
+        let id = new_run(&mut store, "ada", "k1");
+        assert_eq!(
+            id,
+            RunId(skipped + 1),
+            "the number a standing lock names is never given"
+        );
+        assert_eq!(counter(&dir), Some(format!("{}\n", skipped + 2)));
+        assert_eq!(new_run(&mut store, "bo", "k1"), RunId(skipped + 2));
     }
 
     #[test]
@@ -2501,20 +2740,24 @@ mod tests {
         drive(&mut store, running, "cy", State::Running, T0);
         let queued = new_run(&mut store, "di", "k1");
         drop(store);
-        let (_store, leftovers) = reopen(&dir, T0 + 1);
+        let (store, leftovers) = reopen(&dir, T0 + 1);
         let by_id = |id: RunId| leftovers.iter().find(|l| l.id == id);
         assert_eq!(leftovers.len(), 3, "{leftovers:?}");
         assert!(by_id(queued).is_none());
 
         let a = by_id(admitting).unwrap();
         assert_eq!(a.interrupted, State::Admitting);
-        assert_eq!(a.lock_holder, "ada run=r1");
+        assert_eq!(
+            a.lock_holder,
+            format!("ada run=r1 svc={}", store.service_id())
+        );
         assert_eq!(a.lock_line, Some(lock_line(admitting, "ada")));
+        // The drive records a line in the form this store wrote before its lines carried an id.
         assert!(
             a.lock_line
                 .as_ref()
                 .unwrap()
-                .starts_with(&format!("{} ", a.lock_holder))
+                .starts_with(&format!("{} ", admitting.lock_holder("ada")))
         );
 
         let s = by_id(spawning).unwrap();
@@ -2958,11 +3201,21 @@ mod tests {
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
     }
 
+    /// Whose a line is for a store whose id is `0a1b2c3e` and that gave out runs below 2.
+    const MINE: Mine = Mine {
+        service: ServiceId(0x0a1b_2c3e),
+        issued_below: 2,
+    };
+
     #[test]
     fn a_leftover_owns_only_its_own_runs_lock_line() {
         let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
-        let leftover = Leftover::of(&meta);
+        let leftover = Leftover::of(&meta, MINE);
         assert!(leftover.owns_lock_line("ada run=r1 pid=7 token=00000000000000ff\n"));
+        assert!(
+            leftover.owns_lock_line("ada run=r1 svc=0a1b2c3e pid=7 token=00000000000000ff\n"),
+            "a line with this service's id"
+        );
         for line in [
             "ada run=r12 pid=7 token=00000000000000ff\n",
             "ada run=r1",
@@ -2976,6 +3229,26 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_line_is_the_runs_by_its_holder_form_whatever_service_id_it_carries() {
+        let id = RunId(1);
+        for line in [
+            "ada run=r1 pid=7 token=00000000000000ff\n",
+            "ada run=r1 svc=0a1b2c3e pid=7 token=00000000000000ff\n",
+            "ada run=r1 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+        ] {
+            assert!(id.is_line_of(line, "ada"), "{line}");
+        }
+        for line in [
+            "ada run=r12 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+            "ada run=r1",
+            "bo run=r1 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+            "ada run=r01 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+        ] {
+            assert!(!id.is_line_of(line, "ada"), "{line}");
+        }
+    }
+
+    #[test]
     fn a_lock_line_gives_its_name_in_parts_and_only_the_stores_own_spelling_names_a_run() {
         let line = "ada run=r12 svc=0a1b2c3d pid=7 token=00000000000000ff\n";
         let named = lock_line_name(line).unwrap();
@@ -2985,13 +3258,18 @@ mod tests {
         );
         assert!(RunId(12).is_named_by(&named));
         assert!(
-            !RunId(12).owns_line(line, "ada"),
-            "a line with a service id is another service's"
+            !RunId(12).owns_line(line, "ada", MINE),
+            "a line with another service's id is that service's"
+        );
+        let own = "ada run=r12 svc=0a1b2c3e pid=7 token=00000000000000ff\n";
+        assert!(
+            RunId(12).owns_line(own, "ada", MINE),
+            "a line with this service's id is its own, whatever its number"
         );
         let padded = lock_line_name("ada run=r01 pid=7 token=00000000000000ff\n").unwrap();
         assert_eq!(padded.run_number(), Some(1));
         assert!(!RunId(1).is_named_by(&padded), "r01 is not r1");
-        assert!(RunId(1).owns_line("ada run=r1 pid=7 token=00000000000000ff\n", "ada"));
+        assert!(RunId(1).owns_line("ada run=r1 pid=7 token=00000000000000ff\n", "ada", MINE));
         for other in [
             "ada run=r1 pid=7",
             "ada run=r1 pid=7 token=00000000000000ff",
@@ -3003,7 +3281,7 @@ mod tests {
     #[test]
     fn a_leftover_refuses_a_lock_line_cut_short() {
         let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
-        let leftover = Leftover::of(&meta);
+        let leftover = Leftover::of(&meta, MINE);
         let line = "ada run=r1 pid=7 token=00000000000000ff\n";
         for cut in 0..line.len() {
             assert!(!leftover.owns_lock_line(&line[..cut]), "{:?}", &line[..cut]);
@@ -3478,6 +3756,79 @@ mod tests {
             None,
             "the new epoch file reads back"
         );
+    }
+
+    fn service_id_path(dir: &TempDir) -> PathBuf {
+        root(dir).join("state").join(SERVICE_ID_FILE)
+    }
+
+    #[test]
+    fn the_service_id_is_made_once_kept_in_its_file_and_read_back_at_every_open() {
+        let (dir, store) = fresh();
+        let id = store.service_id();
+        assert_eq!(
+            store.replaced_service_id(),
+            None,
+            "a new folder has no file to replace"
+        );
+        assert_eq!(
+            fs::read_to_string(service_id_path(&dir)).unwrap(),
+            format!("{id}\n")
+        );
+        assert_eq!(id.to_string().len(), 8);
+        assert_eq!(
+            store.mine(),
+            Mine {
+                service: id,
+                issued_below: store.issued_below()
+            }
+        );
+        drop(store);
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.service_id(), id, "the id is read, not made again");
+        assert_eq!(store.replaced_service_id(), None);
+    }
+
+    #[test]
+    fn a_service_id_temp_file_left_before_its_rename_is_replaced_by_a_written_id() {
+        let dir = TempDir::new().unwrap();
+        let state = root(&dir).join("state");
+        fs::create_dir_all(&state).unwrap();
+        let temp = state.join(format!("{SERVICE_ID_FILE}{TEMP_SUFFIX}"));
+        fs::write(&temp, b"0a1b2c3d\n").unwrap();
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.replaced_service_id(), None, "no id file stood");
+        assert_eq!(
+            fs::read_to_string(service_id_path(&dir)).unwrap(),
+            format!("{}\n", store.service_id())
+        );
+        assert!(!temp.exists(), "the write renamed its temp file into place");
+    }
+
+    #[test]
+    fn a_damaged_or_unreadable_service_id_file_is_replaced_with_a_new_id_and_named() {
+        for (bytes, why) in [
+            (&b"not-hex\n"[..], "does not hold a service id"),
+            (&b"0A1B2C3D\n"[..], "does not hold a service id"),
+            (&b"0a1b2c3\n"[..], "does not hold a service id"),
+            (&b"\xff\xfe\n"[..], "cannot read"),
+        ] {
+            let (dir, store) = fresh();
+            drop(store);
+            fs::write(service_id_path(&dir), bytes).unwrap();
+            let (store, _) = reopen(&dir, T0);
+            let replaced = store.replaced_service_id().unwrap().to_string();
+            assert!(replaced.contains(why), "{bytes:?}: {replaced}");
+            let id = store.service_id();
+            assert_eq!(
+                fs::read_to_string(service_id_path(&dir)).unwrap(),
+                format!("{id}\n")
+            );
+            drop(store);
+            let (store, _) = reopen(&dir, T0);
+            assert_eq!(store.service_id(), id, "{bytes:?}: the new id reads back");
+            assert_eq!(store.replaced_service_id(), None);
+        }
     }
 
     #[test]

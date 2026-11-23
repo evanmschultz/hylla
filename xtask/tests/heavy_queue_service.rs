@@ -179,7 +179,8 @@ impl FakeSlots {
 
     /// The state in the meta of the run a lock holder text names (`<holder> run=r<N>`).
     fn recorded_state(&self, holder: &str) -> Option<String> {
-        let run = holder.split("run=").nth(1)?;
+        // The holder text is `<holder> run=r<N> svc=<id>`: the run's folder is the word after `run=`.
+        let run = holder.split("run=").nth(1)?.split(' ').next()?;
         let meta = self.state_dir.join("runs").join(run).join("meta.json");
         let meta: Value = serde_json::from_str(&fs::read_to_string(meta).ok()?).ok()?;
         meta["state"].as_str().map(str::to_string)
