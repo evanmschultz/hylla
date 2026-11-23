@@ -488,7 +488,8 @@ impl Shared {
             .collect();
         if !gone.is_empty() {
             waits.push(format!(
-                "slot locks name runs {} that have no record; reconcile <run id> attest frees                  each, on your word",
+                "slot locks name runs {} that have no record; reconcile <run id> attest frees \
+                 each, on your word",
                 gone.join(", ")
             ));
         }
