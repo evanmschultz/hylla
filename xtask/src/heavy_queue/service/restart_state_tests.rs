@@ -2538,6 +2538,53 @@ fn job_held_job_gone(form: JobForm) {
 }
 
 #[test]
+fn reconcile_attest_of_a_job_held_past_its_end_whose_record_does_not_parse_is_left_to_clear_job() {
+    for form in [JobForm::Strict, JobForm::Beside] {
+        let h = job_harness(leaves_its_marker, form, |_, _| {});
+        let job = job_ended_held(&h);
+        thread_ended(&h);
+        assert!(job_holds(&h), "{form:?}: its marker keeps the hold");
+        let path = record_path(&h, job);
+        let good = fs::read(&path).unwrap();
+        spoil_record(&h, job);
+
+        // Its record does not parse and no claim of it is in memory, but the job held in memory
+        // names it: its clear-job owns that hold, so the attested reconcile frees nothing.
+        let out = console(&h, &format!("reconcile {job} attest\n{job}\n"));
+        assert!(
+            out.contains(&format!("{job}: refused, nothing changed: "))
+                && out.contains(&format!(
+                    "; it is the operator job that holds admission, so clear-job {job} owns its \
+                     hold"
+                )),
+            "{form:?}: {out}"
+        );
+        assert!(
+            h.slots.state.lock().unwrap().releases.is_empty(),
+            "{form:?}: nothing is released"
+        );
+        let outcomes: Vec<Value> = events(&h, "reconcile-outcome")
+            .into_iter()
+            .filter(|row| row["id"] == job.to_string())
+            .map(|row| row["outcome"].clone())
+            .collect();
+        assert_eq!(outcomes, [json!("refused")], "{form:?}");
+        assert!(job_holds(&h), "{form:?}: the hold still stands");
+        assert_eq!(
+            active(&h).map(|active| active.id),
+            Some(job),
+            "{form:?}: the job held in memory is the same"
+        );
+
+        // Its record put back, the marker's removal frees the hold by itself.
+        fs::write(&path, good).unwrap();
+        fs::remove_file(root(&h).join("job-marker")).unwrap();
+        until("the hold's lift", || !job_holds(&h));
+        assert!(meta(&h, job).lock_released_at.is_some(), "{form:?}");
+    }
+}
+
+#[test]
 fn a_lock_folder_with_only_the_takes_temporary_file_is_found_by_the_real_find_in_as_unknown() {
     let h = Harness::unstarted(&["ada"]);
     let locks = root(&h).join("locks");

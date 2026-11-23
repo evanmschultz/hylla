@@ -30,6 +30,7 @@ use super::identity::{GrantRef, grants_match};
 use super::outbox::NOTICES_DIR;
 use super::owned::OpenKey;
 use super::request::{Request, echo, valid_holder, valid_key};
+use crate::heavy_run::QueueName;
 
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
@@ -80,6 +81,20 @@ impl RunId {
     /// The holder text this run takes its slot under, so a restart can find its lock by line.
     pub fn lock_holder(self, holder: &str) -> String {
         format!("{holder} run={self}")
+    }
+
+    /// Whether `name` names this run: its number in the one spelling the store writes, so a
+    /// name with `r01` never names `r1`.
+    pub fn is_named_by(self, name: &QueueName<'_>) -> bool {
+        name.run.is_some_and(|run| run == self.0.to_string())
+    }
+
+    /// Whether `line` is a whole holder line this service writes for this run of `holder`. A
+    /// line that carries a service id is another service's, since this one writes none.
+    pub fn owns_line(self, line: &str, holder: &str) -> bool {
+        lock_line_name(line).is_some_and(|name| {
+            name.service.is_none() && name.holder == holder && self.is_named_by(&name)
+        })
     }
 
     fn from_folder_name(name: &str) -> Option<Self> {
@@ -596,8 +611,20 @@ impl Leftover {
     /// Only a whole line in heavy-run's form for this run's holder text counts, so `r1` never
     /// matches a line of `r12` and a line cut short is never taken as this run's.
     pub fn owns_lock_line(&self, line: &str) -> bool {
-        crate::heavy_run::is_holder_line_of(line, &self.lock_holder)
+        self.id.owns_line(line, &self.holder)
     }
+}
+
+/// The queue name a whole holder line in heavy-run's form holds, read in its parts by
+/// [`QueueName::parse`]: the name before the line's ` pid=` and ` token=`. `None` for any
+/// other line, a line cut short among them.
+pub fn lock_line_name(line: &str) -> Option<QueueName<'_>> {
+    let (rest, _) = line.strip_suffix('\n')?.rsplit_once(" token=")?;
+    let (name, _) = rest.rsplit_once(" pid=")?;
+    if !crate::heavy_run::is_holder_line_of(line, name) {
+        return None;
+    }
+    QueueName::parse(name)
 }
 
 /// How long finished things stay, and the total the run folders may take.
@@ -2967,8 +2994,35 @@ mod tests {
             "ada run=r1",
             "bo run=r1 pid=7 token=00000000000000ff\n",
             "ada run=r2 pid=7 token=00000000000000ff\n",
+            "ada run=r01 pid=7 token=00000000000000ff\n",
+            "ada run=r1 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
         ] {
             assert!(!leftover.owns_lock_line(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_lock_line_gives_its_name_in_parts_and_only_the_stores_own_spelling_names_a_run() {
+        let line = "ada run=r12 svc=0a1b2c3d pid=7 token=00000000000000ff\n";
+        let named = lock_line_name(line).unwrap();
+        assert_eq!(
+            (named.holder, named.run, named.service),
+            ("ada", Some("12"), Some(0x0a1b_2c3d))
+        );
+        assert!(RunId(12).is_named_by(&named));
+        assert!(
+            !RunId(12).owns_line(line, "ada"),
+            "a line with a service id is another service's"
+        );
+        let padded = lock_line_name("ada run=r01 pid=7 token=00000000000000ff\n").unwrap();
+        assert_eq!(padded.run_number(), Some(1));
+        assert!(!RunId(1).is_named_by(&padded), "r01 is not r1");
+        assert!(RunId(1).owns_line("ada run=r1 pid=7 token=00000000000000ff\n", "ada"));
+        for other in [
+            "ada run=r1 pid=7",
+            "ada run=r1 pid=7 token=00000000000000ff",
+        ] {
+            assert_eq!(lock_line_name(other), None, "{other:?}");
         }
     }
 

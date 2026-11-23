@@ -66,7 +66,8 @@
 //! processes can be checked, and audits the reason `no-spawn-line`. A spawn line of another
 //! holder's run of the same number is never read, nor one of another epoch; one that names no
 //! holder is read when its holder has none, refuses while its child runs, and its free audits the
-//! reason `unmatched-spawn-line`. It refuses while a line that may be the run's spawn line cannot
+//! reason `unmatched-spawn-line`, and the console says, before it asks for the id again and in
+//! its answer, that the checks ran on a line that cannot be tied to the run. It refuses while a line that may be the run's spawn line cannot
 //! be read, and frees on the word alone once the person moves the audit file aside; it refuses a
 //! lock whose run's spawn line is followed by that run's end with its slot released. It refuses a
 //! lock that names the set-aside run under another holder than its owner, and two locks that
@@ -76,7 +77,10 @@
 //! its number. Lines that name run numbers this
 //! store never gave out are another holder's: they keep their slots busy, so a submit queues
 //! behind them, they start no episode, `held` does not name them, and the attested reconcile
-//! refuses them. In memory, the attested reconcile refuses a claim kept for its group while the
+//! refuses them. Lines that carry another service's id are another holder's the same way, even
+//! when their numbers are below this store's counter and have no record, and the start line names
+//! none; the attested reconcile says they carry another service's id. The same number with no id
+//! reads as this store's claim with no record, and a name with `r01` names no run 1. In memory, the attested reconcile refuses a claim kept for its group while the
 //! group lists members. A kept end whose record was removed is not recorded, so a record put back
 //! by hand is not trusted and the claim keeps its way out. A start that cannot read every slot
 //! lock sweeps no run's folders, and says so once in the audit.
@@ -2366,6 +2370,20 @@ const NOT_WRITTEN: &str = "no record was written, since none can be read";
 const NO_SPAWN_READ: &str =
     "no spawn line of it can be read, so none of its processes can be checked";
 
+/// What the console says, before it frees and in its answer, when the run's processes were checked
+/// on a spawn line that cannot be tied to it.
+const UNTIED: &str = "its processes were checked on a spawn line that cannot be tied to this run \
+                      by holder and epoch, so the checks may be of another run";
+
+/// What the console shows before it asks for the id again for an attested reconcile of run `id`
+/// whose only spawn line cannot be tied to it.
+fn untied_preview(id: RunId) -> String {
+    format!(
+        "run {id}: {UNTIED}; the reconcile frees its slot on your word once those checks \
+         pass\n"
+    )
+}
+
 /// One sweep of the store, under the service's lock, as each recorded end makes it.
 fn sweep(h: &Harness) {
     let shared = &h.service.as_ref().unwrap().shared;
@@ -2565,9 +2583,10 @@ fn the_attested_reconcile_reads_a_spawn_line_that_names_no_holder_when_its_holde
         procs.groups.clear();
     }
     let out = reconcile_attest(&h, a);
+    assert!(out.contains(&untied_preview(a)), "{out}");
     assert!(
         out.contains(&format!(
-            "{a}: released its lock on your word; {NOT_WRITTEN}\n"
+            "{a}: released its lock on your word; {NOT_WRITTEN}; {UNTIED}\n"
         )),
         "{out}"
     );
@@ -2698,12 +2717,14 @@ fn the_attested_reconcile_checks_an_untied_spawn_line_of_another_epochs_run_of_i
         procs.groups.clear();
     }
     let out = reconcile_attest(&h, a);
+    assert!(out.contains(&untied_preview(a)), "{out}");
     assert!(
         out.contains(&format!(
-            "{a}: released its lock on your word; {NOT_WRITTEN}\n"
+            "{a}: released its lock on your word; {NOT_WRITTEN}; {UNTIED}\n"
         )),
         "{out}"
     );
+    assert!(!out.contains(NO_SPAWN_READ), "{out}");
     assert_eq!(h.slots.state.lock().unwrap().releases.last(), Some(&line));
     let evidence = last_of(&h, "reconcile-evidence", a)["evidence"].clone();
     assert_eq!(evidence["spawn_line"], "read-unnamed", "{evidence}");
@@ -2896,6 +2917,118 @@ fn lines_that_name_run_numbers_this_store_never_gave_out_are_another_holders() {
         );
     }
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+/// Run `id`'s holder line of `holder` as another run service writes it, with its id.
+fn foreign_line(id: RunId, holder: &str) -> String {
+    format!(
+        "{} svc=0a1b2c3d pid=1 token=0000000000000001\n",
+        id.lock_holder(holder)
+    )
+}
+
+#[test]
+fn a_line_with_a_service_id_names_no_run_of_this_service_and_r01_names_no_run_1() {
+    let line = |name: &str| format!("{name} pid=1 token=0000000000000001\n");
+    for id in [RunId(1), RunId(2)] {
+        let foreign = foreign_line(id, "ada");
+        assert!(!names_run(&foreign, id), "{foreign:?}");
+        assert_eq!(run_of_line(&foreign), None, "{foreign:?}");
+    }
+    for padded in [line("ada run=r01"), line("ada run=r01 svc=0a1b2c3d")] {
+        assert!(!names_run(&padded, RunId(1)), "{padded:?}");
+        assert_eq!(run_of_line(&padded), None, "{padded:?}");
+    }
+    assert_eq!(
+        run_of_line(&line("ada run=r1")),
+        Some((RunId(1), "ada")),
+        "a line with no id is read as before"
+    );
+    assert!(names_run(&line("ada run=r1"), RunId(1)));
+}
+
+#[test]
+fn lines_with_another_services_id_are_another_holders_even_below_this_stores_counter() {
+    let mut h = counted_whole();
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish(id);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+    let dirs = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let inner = shared.lock();
+        [inner.store.run_dir(a), inner.store.run_dir(b)]
+    };
+    h.service.take().unwrap().stop();
+    // Their records are gone and another service's lines name their numbers.
+    for dir in &dirs {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(foreign_line(a, "ada"));
+        slots.held[1] = Some(foreign_line(b, "bo"));
+    }
+    h.serve();
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    assert!(a.0 < issued_below && b.0 < issued_below, "{issued_below}");
+
+    // The start line names neither, nothing is lost and nothing refuses: the slots are busy.
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(
+        started
+            .iter()
+            .all(|line| !line.contains("which has no record")),
+        "{started:?}"
+    );
+    assert!(lost_at(&h, unix_now()).is_none());
+    assert_eq!(refusal_at(&h, unix_now()), None);
+    let c = h.submit("cy", "k1");
+    head_hold_with(&h, "all 2 slots busy");
+    assert!(
+        !h.runner.starts().contains(&c),
+        "the run queues behind the busy slots"
+    );
+    assert!(episodes(&h).is_empty(), "{:?}", episodes(&h));
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("which has no record"), "{shown}");
+
+    // The attested reconcile refuses each, says why, gives no advice, and frees nothing.
+    for id in [a, b] {
+        let out = reconcile_attest(&h, id);
+        assert!(
+            out.contains(&format!("{id}: refused, nothing changed"))
+                && out.contains("carries another run service's id (svc=0a1b2c3d)"),
+            "{out}"
+        );
+        assert!(!out.contains(NO_SPAWN_READ), "{out}");
+        assert!(!out.contains(UNTIED), "{out}");
+    }
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert!(
+            slots.releases.iter().all(|line| !line.contains("svc=")),
+            "{:?}",
+            slots.releases
+        );
+        assert_eq!(
+            slots.held[0].as_deref(),
+            Some(foreign_line(a, "ada").as_str())
+        );
+        assert_eq!(
+            slots.held[1].as_deref(),
+            Some(foreign_line(b, "bo").as_str())
+        );
+    }
+
+    // The same number with no id reads as this store's claim with no record, as before.
+    h.slots.state.lock().unwrap().held[0] = Some(whole_line(a, "ada"));
+    let shown = console(&h, "held\n");
+    assert!(shown.contains("which has no record"), "{shown}");
 }
 
 #[test]
