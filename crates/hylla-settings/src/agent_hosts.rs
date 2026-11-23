@@ -172,7 +172,7 @@ impl AgentHost {
         if claimed.is_err() {
             // WHY ignored: a claim that failed leaves nothing of its own behind where it can.
             // What stays is under its staging name, which no pass reads; a folder that was
-            // already published is a gone host with no record, which the next pass removes.
+            // already published is a gone host with no record: nothing proves it, so it stays.
             let _ = std::fs::remove_file(staging.join(LOCK_FILE));
             let _ = std::fs::remove_dir(&staging);
         }
@@ -397,7 +397,17 @@ struct GoneHost {
     id: String,
     // While it is open no other pass can prove this host gone.
     lock: File,
+    // Where the lock file is published, read again at the write and at the removal.
+    lock_path: PathBuf,
     rows: Vec<Candidate>,
+}
+
+/// Whether `path` names, now, the very file `held` is open on. Any doubt is no.
+fn still_names(path: &Path, held: &File) -> bool {
+    match (held_identity(held), named_identity(path)) {
+        (Ok(Some(held)), Ok(Some(named))) => held == named,
+        _ => false,
+    }
 }
 
 /// What a try at a host's lock found.
@@ -579,6 +589,7 @@ impl SettingsDb {
                     if !proven.is_empty() {
                         pass.hosts_gone += 1;
                         gone.push(GoneHost {
+                            lock_path: host_folder(hosts, &id).join(LOCK_FILE),
                             id,
                             lock,
                             rows: proven,
@@ -591,12 +602,17 @@ impl SettingsDb {
         let gone = if gone.is_empty() {
             gone
         } else {
-            let (marked, gone) = self
+            let (marked, proven, moved) = self
                 .conn()
                 .with_conn(move |conn| mark_lost(conn, gone))
                 .await?;
             pass.marked_lost = marked;
-            gone
+            for host in moved {
+                pass.hosts_gone -= 1;
+                pass.unproven
+                    .extend(host.rows.into_iter().map(|row| row.short_id));
+            }
+            proven
         };
         self.remove_gone_folders(hosts, own, gone, &mut pass).await;
         pass.unproven.sort();
@@ -736,15 +752,28 @@ impl SettingsDb {
 }
 
 /// Marks lost, in one immediate transaction, each record of each gone host that still stands
-/// as the pass read it, and hands the hosts back with their locks still held. On any failure
-/// the transaction rolls back before the hosts, and their locks, are dropped.
+/// as the pass read it, and hands the hosts back with their locks still held: first those
+/// written, then those whose published path no longer names the held lock file, which are not
+/// written and prove nothing. On any failure the transaction rolls back before the hosts, and
+/// their locks, are dropped.
+#[expect(
+    clippy::type_complexity,
+    reason = "three plain lists, read once by the one caller"
+)]
 fn mark_lost(
     conn: &rusqlite::Connection,
     gone: Vec<GoneHost>,
-) -> Result<(Vec<ShortId>, Vec<GoneHost>), SettingsError> {
+) -> Result<(Vec<ShortId>, Vec<GoneHost>, Vec<GoneHost>), SettingsError> {
     let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
     let mut marked = Vec::new();
-    for host in &gone {
+    let (mut proven, mut moved) = (Vec::new(), Vec::new());
+    for host in gone {
+        // The probe's path check is old by now. The write is what counts, so the path is read
+        // again here, inside the transaction that writes.
+        if !still_names(&host.lock_path, &host.lock) {
+            moved.push(host);
+            continue;
+        }
         for row in &host.rows {
             let changed = tx
                 .run(
@@ -765,9 +794,10 @@ fn mark_lost(
                 marked.push(row.short_id.clone());
             }
         }
+        proven.push(host);
     }
     commit_with_lock_retry(tx)?;
-    Ok((marked, gone))
+    Ok((marked, proven, moved))
 }
 
 /// Every published host folder under `root` but `own` and those in `held`, whose lock was
@@ -836,8 +866,9 @@ fn scan(
 }
 
 /// Removes a gone host's folder while `lock` still holds its lock file: the lock file first,
-/// then the folder. A folder that holds anything else is kept whole. `Ok(false)` when it was
-/// gone already.
+/// then the folder. A folder that holds anything else is kept whole. The unlink goes by name,
+/// so the name must still lead to the held file: a lock file or a folder put in its place is
+/// not this host's and stays. `Ok(false)` when nothing was removed.
 fn remove_published(dir: &Path, lock: File) -> Result<bool, io::ErrorKind> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -848,6 +879,9 @@ fn remove_published(dir: &Path, lock: File) -> Result<bool, io::ErrorKind> {
         if entry.map_err(|e| e.kind())?.file_name() != LOCK_FILE {
             return Err(io::ErrorKind::DirectoryNotEmpty);
         }
+    }
+    if !still_names(&dir.join(LOCK_FILE), &lock) {
+        return Ok(false);
     }
     match std::fs::remove_file(dir.join(LOCK_FILE)) {
         Ok(()) => {}
@@ -1092,6 +1126,55 @@ mod tests {
                     "{case:?}: a folder an open record names stays"
                 );
             }
+        }
+    }
+
+    /// A lock file replaced after the pass probed it and before it writes proves nothing any
+    /// more: the record stays starting, the host is not counted gone, and the replacement and
+    /// its folder stay. The control is the gone host whose path is unchanged, which is marked.
+    /// Fails when the write or the cleanup trusts the path check the probe made.
+    #[tokio::test]
+    async fn a_leaf_replaced_after_the_probe_stops_the_write_and_the_cleanup() {
+        let (db, type_id) = store_with_type().await;
+        let hosts = tempfile::tempdir().expect("tempdir");
+        let host = AgentHost::claim(hosts.path()).expect("claim");
+        let leaf = host_folder(hosts.path(), host.id()).join(LOCK_FILE);
+        let id = save(&db, &type_id, "aaaaaa", "builder-1", mark(&host), None).await;
+        drop(host);
+        let replaced = leaf.clone();
+        let pass = db
+            .agent_records_lost_pass_with(hosts.path(), None, move || async move {
+                std::fs::remove_file(&replaced).expect("remove the probed leaf");
+                File::create(&replaced).expect("put another in its place");
+            })
+            .await
+            .expect("pass");
+        assert!(pass.marked_lost.is_empty(), "{pass}");
+        assert_eq!(pass.unproven, vec![id.clone()], "{pass}");
+        assert_eq!(pass.hosts_gone, 0, "{pass}");
+        assert_eq!(pass.folders_removed, 0, "{pass}");
+        assert_eq!(stored(&db, &id).await, starting());
+        assert!(leaf.exists(), "the replacement was removed");
+    }
+
+    /// The folder's removal goes by name, so it checks that the name still leads to the held
+    /// file: a lock file put in its place stays, with its folder. The control: unchanged, the
+    /// folder goes. Fails when the removal unlinks whatever the path names.
+    #[test]
+    fn a_folder_is_removed_only_while_its_path_names_the_held_lock() {
+        let hosts = tempfile::tempdir().expect("tempdir");
+        for replace in [true, false] {
+            let host = AgentHost::claim(hosts.path()).expect("claim");
+            let folder = host_folder(hosts.path(), host.id());
+            drop(host);
+            let leaf = folder.join(LOCK_FILE);
+            let held = File::open(&leaf).expect("open");
+            if replace {
+                std::fs::remove_file(&leaf).expect("remove");
+                File::create(&leaf).expect("put back");
+            }
+            assert_eq!(remove_published(&folder, held), Ok(!replace), "{replace}");
+            assert_eq!(leaf.exists(), replace, "{replace}");
         }
     }
 
