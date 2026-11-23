@@ -756,6 +756,21 @@ async fn main() -> Result<(), BoxError> {
     // and the router state has its `updated_at` donor.
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
     seed_shipped(&settings).await?;
+    // An agent record whose host process is gone is marked lost before this host starts an
+    // agent. A failure is logged and never stops the devserver.
+    match &dirs {
+        Some(dirs) => match settings
+            .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
+            .await
+        {
+            Ok(pass) if pass.needs_a_look() => tracing::warn!("{pass}"),
+            Ok(pass) => tracing::info!("{pass}"),
+            Err(e) => {
+                tracing::warn!(error = %e, "agent records whose host is gone were not checked");
+            }
+        },
+        None => tracing::info!("no data folder is declared, so no agent record's host is checked"),
+    }
 
     // ONE lock over the ONE settings connection, shared by the router's settings
     // writes and the rows an ingest records.
