@@ -194,6 +194,59 @@ async fn a_text_too_long_for_the_model_is_marked_and_never_sent() {
     assert_eq!(row.state, "too_long");
 }
 
+#[tokio::test]
+async fn eighth_request_reaches_provider_and_ninth_waits_for_next_turn() {
+    use hylla_board_embed::Turn;
+
+    let rig = Rig::answering(
+        "embed_a",
+        false,
+        Box::new(|call| {
+            if call.inputs.len() == 1 {
+                rig::vectors(call)
+            } else {
+                EmbeddingsReply::Status(400, r#"{"error":{"code":"context_length_exceeded"}}"#.into())
+            }
+        }),
+    )
+    .await;
+    let mut cards = Vec::new();
+    for title in ["ash", "elm", "oak", "fir", "yew"] {
+        let card = rig.card(title, "todo", title, "tree").await;
+        cards.push((card.id, format!("{title}\n\ntree")));
+    }
+    // Tied waiting rows are served in node-id order, not title order.
+    cards.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    let [a, b, c, d, e] = std::array::from_fn(|i| cards[i].1.as_str());
+    let received = || {
+        rig.calls.lock().expect("receiver log").iter()
+            .map(|request| request.inputs.clone()).collect::<Vec<_>>()
+    };
+    let (mut worker, _) = rig.worker();
+    assert!(matches!(worker.turn().await, Turn::Closed { .. }));
+    assert_eq!(worker.turn().await, Turn::RequestLimit);
+
+    let mut expected = vec![
+        vec![a, b, c, d, e], vec![a, b], vec![a], vec![b],
+        vec![c, d, e], vec![c], vec![d, e], vec![d],
+    ];
+    assert_eq!(received(), expected);
+    for (id, _) in &cards[..4] {
+        assert_eq!(rig.open_vectors(id), 1);
+        assert!(rig.queue_row(id).is_none());
+    }
+    let pending = &cards[4].0;
+    assert_eq!(rig.open_vectors(pending), 0);
+    let row = rig.queue_row(pending).expect("unsent piece still queued");
+    assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
+
+    assert!(matches!(worker.turn().await, Turn::Published { embedded: 1, .. }));
+    expected.push(vec![e]);
+    assert_eq!(received(), expected);
+    assert_eq!(rig.open_vectors(pending), 1);
+    assert_eq!(rig.queued(), 0);
+}
+
 struct Permit(bool);
 
 #[async_trait::async_trait]
