@@ -9,17 +9,17 @@
 //! from the host's own handle at its claim.
 //!
 //! The folder is locked before it becomes visible under its `host-` name: it is built as
-//! `staging-<id>/`, locked, then renamed. Nothing here ever reads or removes a `staging-`
-//! folder.
+//! `staging-<id>/`, locked, then renamed. The pass never reads a `staging-` folder.
 //!
 //! [`SettingsDb::agent_records_lost_pass`] marks a starting or living record lost only when it
 //! took the lock of the record's host without waiting, the file it locked has the device and
 //! inode the record stored, and the published path still names that file. Anything less
-//! proves nothing, and the record is left alone. The folder of a gone host is removed only on
-//! the same proof, from an identity one of its records stored. A
-//! record with a terminal is never marked: a terminal outlives the app on purpose, so the end
-//! of the host that saved it says nothing of the agent. Lost changes the state alone; the
-//! record keeps its name.
+//! proves nothing, and the record is left alone. A record with a terminal is never marked: a
+//! terminal outlives the app on purpose, so the end of the host that saved it says nothing of
+//! the agent. Lost changes the state alone; the record keeps its name.
+//!
+//! The pass only marks records. It never removes a file or a folder: a gone host's folder
+//! stays until a cleanup can prove that what it removes is that host's and nothing else.
 //!
 //! Lock order, as [`crate::board_claim`] states it for this crate: a host lock is only ever
 //! tried, never waited on, and every host lock is taken before the store write transaction
@@ -30,7 +30,7 @@
 //! Two machines on one shared data folder are out of scope, as they are for the records. Off
 //! Unix a host stores no lock identity and the pass proves nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 #[cfg(unix)]
 use std::fs::TryLockError;
@@ -326,20 +326,16 @@ pub struct AgentLostPass {
     pub hosts_live: usize,
     /// Hosts proven gone that named a starting or living record.
     pub hosts_gone: usize,
-    /// Folders of gone hosts removed.
-    pub folders_removed: usize,
-    /// The kind of each file system step that failed; each such host or folder was left alone.
+    /// The kind of each file system step that failed; each such host was left alone.
     pub host_errors: Vec<io::ErrorKind>,
-    /// The records could not be read again after the write, so no folder was removed.
-    pub cleanup_unread: bool,
 }
 
 impl AgentLostPass {
-    /// Whether the pass left something a person may need to look at: an unproven record, a
-    /// failed step, or folders it could not clean.
+    /// Whether the pass left something a person may need to look at: an unproven record or a
+    /// failed step.
     #[must_use]
     pub fn needs_a_look(&self) -> bool {
-        !self.unproven.is_empty() || !self.host_errors.is_empty() || self.cleanup_unread
+        !self.unproven.is_empty() || !self.host_errors.is_empty()
     }
 }
 
@@ -354,23 +350,16 @@ impl fmt::Display for AgentLostPass {
         write!(
             f,
             "agent records whose host is gone: {} marked lost [{}], {} not proven either way \
-             [{}]; hosts: {} live, {} gone; {} host folders removed",
+             [{}]; hosts: {} live, {} gone",
             self.marked_lost.len(),
             ids(&self.marked_lost),
             self.unproven.len(),
             ids(&self.unproven),
             self.hosts_live,
             self.hosts_gone,
-            self.folders_removed,
         )?;
         if !self.host_errors.is_empty() {
             write!(f, "; failed file steps: {:?}", self.host_errors)?;
-        }
-        if self.cleanup_unread {
-            write!(
-                f,
-                "; no folder removed, the records could not be read again"
-            )?;
         }
         Ok(())
     }
@@ -397,7 +386,7 @@ struct GoneHost {
     id: String,
     // While it is open no other pass can prove this host gone.
     lock: File,
-    // Where the lock file is published, read again at the write and at the removal.
+    // Where the lock file is published, read again at the write.
     lock_path: PathBuf,
     rows: Vec<Candidate>,
 }
@@ -469,14 +458,14 @@ where
 }
 
 impl SettingsDb {
-    /// Marks lost every starting or living agent record whose host is proven gone, then
-    /// removes the folders of gone hosts that no starting or living record names. `hosts` is
+    /// Marks lost every starting or living agent record whose host is proven gone. `hosts` is
     /// the data root's agent hosts folder; `own` is this process's own claim, when it has
     /// made one, whose lock is never opened.
     ///
     /// Read first: with no record a gone host saved, it opens no write transaction. A record
     /// is marked only on the proof the module states, and only its state changes. Every host
-    /// lock it takes is held until the write has ended and the host's folder is removed.
+    /// lock it takes is held until the write has ended. The pass never removes a file or a
+    /// folder: a gone host's folder stays until a cleanup can prove what it removes.
     ///
     /// # Errors
     /// Contention past the budget, a stored short id that does not parse, or driver failures.
@@ -599,9 +588,7 @@ impl SettingsDb {
             }
         }
 
-        let gone = if gone.is_empty() {
-            gone
-        } else {
+        if !gone.is_empty() {
             let (marked, proven, moved) = self
                 .conn()
                 .with_conn(move |conn| mark_lost(conn, gone))
@@ -612,9 +599,9 @@ impl SettingsDb {
                 pass.unproven
                     .extend(host.rows.into_iter().map(|row| row.short_id));
             }
-            proven
-        };
-        self.remove_gone_folders(hosts, own, gone, &mut pass).await;
+            // The transaction has ended: the host locks go now.
+            drop(proven);
+        }
         pass.unproven.sort();
         Ok(pass)
     }
@@ -642,112 +629,6 @@ impl SettingsDb {
             })
         })
         .collect()
-    }
-
-    /// The hosts that a record not ended and not lost names. A word this build does not know
-    /// counts as open, so its host's folder stays.
-    async fn hosts_named_open(&self) -> Result<BTreeSet<String>, SettingsError> {
-        let rows = self
-            .conn()
-            .query(
-                "SELECT DISTINCT host FROM agent_records \
-                 WHERE host IS NOT NULL AND state NOT IN (?1, ?2)",
-                [
-                    Value::Text(AgentState::Ended.as_str().to_owned()),
-                    Value::Text(AgentState::Lost.as_str().to_owned()),
-                ],
-            )
-            .await
-            .seal()?;
-        rows.map(|row| row.get::<String>(0).seal()).collect()
-    }
-
-    /// The lock identity each host stored with its records, whatever their state. A host no
-    /// record names is not here: nothing proves its folder, so the cleanup leaves it.
-    async fn hosts_stored(&self) -> Result<BTreeMap<String, Vec<HostLockIdentity>>, SettingsError> {
-        let rows = self
-            .conn()
-            .query(
-                "SELECT DISTINCT host, host_lock FROM agent_records \
-                 WHERE host IS NOT NULL AND host_lock IS NOT NULL",
-                Vec::<Value>::new(),
-            )
-            .await
-            .seal()?;
-        let mut stored: BTreeMap<String, Vec<HostLockIdentity>> = BTreeMap::new();
-        for row in rows {
-            let host: String = row.get(0).seal()?;
-            let lock: String = row.get(1).seal()?;
-            if let Some(identity) = HostLockIdentity::parse(&lock) {
-                stored.entry(host).or_default().push(identity);
-            }
-        }
-        Ok(stored)
-    }
-
-    /// Takes the lock of every other published host folder whose lock file is the one a
-    /// record of that host stored and the one the folder holds, reads which hosts open
-    /// records name, and only then removes the folder of each gone host none names. A host
-    /// that saves a record holds its lock, so no record can name a host after its lock was
-    /// taken here. A folder no record's stored identity proves is never removed.
-    async fn remove_gone_folders(
-        &self,
-        hosts: &Path,
-        own: Option<String>,
-        gone: Vec<GoneHost>,
-        pass: &mut AgentLostPass,
-    ) {
-        let stored = match self.hosts_stored().await {
-            Ok(stored) => stored,
-            Err(_unread) => {
-                pass.cleanup_unread = true;
-                return;
-            }
-        };
-        let root = hosts.to_path_buf();
-        let held: BTreeSet<String> = gone.iter().map(|host| host.id.clone()).collect();
-        let Some((scanned, errors)) =
-            blocking(move || scan(&root, own.as_deref(), &held, &stored)).await
-        else {
-            pass.host_errors.push(io::ErrorKind::Other);
-            return;
-        };
-        pass.host_errors.extend(errors);
-        let named = match self.hosts_named_open().await {
-            Ok(named) => named,
-            Err(_unread) => {
-                pass.cleanup_unread = true;
-                return;
-            }
-        };
-        let removable: Vec<(PathBuf, File)> = gone
-            .into_iter()
-            .map(|host| (host.id, host.lock))
-            .chain(scanned)
-            .filter(|(id, _)| !named.contains(id))
-            .map(|(id, lock)| (host_folder(hosts, &id), lock))
-            .collect();
-        if removable.is_empty() {
-            return;
-        }
-        let Some(removed) = blocking(move || {
-            removable
-                .into_iter()
-                .map(|(dir, lock)| remove_published(&dir, lock))
-                .collect::<Vec<_>>()
-        })
-        .await
-        else {
-            pass.host_errors.push(io::ErrorKind::Other);
-            return;
-        };
-        for each in removed {
-            match each {
-                Ok(true) => pass.folders_removed += 1,
-                Ok(false) => {}
-                Err(kind) => pass.host_errors.push(kind),
-            }
-        }
     }
 }
 
@@ -798,103 +679,6 @@ fn mark_lost(
     }
     commit_with_lock_retry(tx)?;
     Ok((marked, proven, moved))
-}
-
-/// Every published host folder under `root` but `own` and those in `held`, whose lock was
-/// taken here and whose lock file is one that host's records stored and the one the folder
-/// holds now; with the kind of each step that failed. A folder of a host `stored` does not
-/// name, and a `staging-` folder, is never read.
-#[cfg(unix)]
-fn scan(
-    root: &Path,
-    own: Option<&str>,
-    held: &BTreeSet<String>,
-    stored: &BTreeMap<String, Vec<HostLockIdentity>>,
-) -> (Vec<(String, File)>, Vec<io::ErrorKind>) {
-    let mut found = Vec::new();
-    let mut errors = Vec::new();
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return (found, errors),
-        Err(e) => {
-            errors.push(e.kind());
-            return (found, errors);
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                errors.push(e.kind());
-                continue;
-            }
-        };
-        let name = entry.file_name();
-        let Some(id) = name.to_str().and_then(|n| n.strip_prefix(HOST_PREFIX)) else {
-            continue;
-        };
-        if !is_host_id(id) || own == Some(id) || held.contains(id) {
-            continue;
-        }
-        let Some(known) = stored.get(id) else {
-            continue;
-        };
-        let lock_path = host_folder(root, id).join(LOCK_FILE);
-        match probe(&lock_path) {
-            Probe::Taken { lock, identity } if !known.contains(&identity) => drop(lock),
-            Probe::Taken { lock, identity } => match named_identity(&lock_path) {
-                Ok(Some(named)) if named == identity => found.push((id.to_owned(), lock)),
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => errors.push(e.kind()),
-            },
-            Probe::Held | Probe::Absent => {}
-            Probe::Failed(kind) => errors.push(kind),
-        }
-    }
-    (found, errors)
-}
-
-#[cfg(not(unix))]
-fn scan(
-    _root: &Path,
-    _own: Option<&str>,
-    _held: &BTreeSet<String>,
-    _stored: &BTreeMap<String, Vec<HostLockIdentity>>,
-) -> (Vec<(String, File)>, Vec<io::ErrorKind>) {
-    (Vec::new(), Vec::new())
-}
-
-/// Removes a gone host's folder while `lock` still holds its lock file: the lock file first,
-/// then the folder. A folder that holds anything else is kept whole. The unlink goes by name,
-/// so the name must still lead to the held file: a lock file or a folder put in its place is
-/// not this host's and stays. `Ok(false)` when nothing was removed.
-fn remove_published(dir: &Path, lock: File) -> Result<bool, io::ErrorKind> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.kind()),
-    };
-    for entry in entries {
-        if entry.map_err(|e| e.kind())?.file_name() != LOCK_FILE {
-            return Err(io::ErrorKind::DirectoryNotEmpty);
-        }
-    }
-    if !still_names(&dir.join(LOCK_FILE), &lock) {
-        return Ok(false);
-    }
-    match std::fs::remove_file(dir.join(LOCK_FILE)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.kind()),
-    }
-    let removed = match std::fs::remove_dir(dir) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.kind()),
-    };
-    drop(lock);
-    removed
 }
 
 #[cfg(test)]
@@ -1001,8 +785,9 @@ mod tests {
 
     /// Once its host is gone, a starting and a living record are marked lost: only the state
     /// moves, the name stays held, so a serve on that name is still refused, and no end time
-    /// is written. An ended record of the same host is untouched, the host's folder goes, and
-    /// a second pass marks nothing. Fails when the pass frees the name or sets an end.
+    /// is written. An ended record of the same host is untouched, the host's folder and its
+    /// lock file stay, and a second pass marks nothing. Fails when the pass frees the name,
+    /// sets an end, or removes the gone host's folder.
     #[tokio::test]
     async fn a_gone_hosts_records_are_marked_lost_and_keep_their_names() {
         let (db, type_id) = store_with_type().await;
@@ -1031,11 +816,14 @@ mod tests {
             "{pass}"
         );
         assert!(pass.unproven.is_empty(), "{pass}");
-        assert_eq!((pass.hosts_gone, pass.folders_removed), (1, 1), "{pass}");
+        assert_eq!(pass.hosts_gone, 1, "{pass}");
         assert_eq!(stored(&db, &first).await, lost());
         assert_eq!(stored(&db, &second).await, lost());
         assert_eq!(stored(&db, &ended).await, ended_before);
-        assert!(!folder.exists(), "the gone host's folder stayed");
+        assert!(
+            folder.join(LOCK_FILE).is_file(),
+            "the pass removed the gone host's folder"
+        );
         match claim_living_board_name(&db, sessions.path(), "builder-2", "builder-2").await {
             Err(BoardNameClaimError::HeldByRecord { short_id, .. }) => {
                 assert_eq!(short_id, second.as_str());
@@ -1123,7 +911,7 @@ mod tests {
             if matches!(case, Case::ReplacedLockFile | Case::Terminal) {
                 assert!(
                     folder.join(LOCK_FILE).exists(),
-                    "{case:?}: a folder an open record names stays"
+                    "{case:?}: the pass removed a lock file"
                 );
             }
         }
@@ -1131,10 +919,10 @@ mod tests {
 
     /// A lock file replaced after the pass probed it and before it writes proves nothing any
     /// more: the record stays starting, the host is not counted gone, and the replacement and
-    /// its folder stay. The control is the gone host whose path is unchanged, which is marked.
-    /// Fails when the write or the cleanup trusts the path check the probe made.
+    /// its folder stay. Fails when the write trusts the path check the probe made, or when the
+    /// pass removes the folder.
     #[tokio::test]
-    async fn a_leaf_replaced_after_the_probe_stops_the_write_and_the_cleanup() {
+    async fn a_leaf_replaced_after_the_probe_stops_the_write() {
         let (db, type_id) = store_with_type().await;
         let hosts = tempfile::tempdir().expect("tempdir");
         let host = AgentHost::claim(hosts.path()).expect("claim");
@@ -1152,30 +940,8 @@ mod tests {
         assert!(pass.marked_lost.is_empty(), "{pass}");
         assert_eq!(pass.unproven, vec![id.clone()], "{pass}");
         assert_eq!(pass.hosts_gone, 0, "{pass}");
-        assert_eq!(pass.folders_removed, 0, "{pass}");
         assert_eq!(stored(&db, &id).await, starting());
-        assert!(leaf.exists(), "the replacement was removed");
-    }
-
-    /// The folder's removal goes by name, so it checks that the name still leads to the held
-    /// file: a lock file put in its place stays, with its folder. The control: unchanged, the
-    /// folder goes. Fails when the removal unlinks whatever the path names.
-    #[test]
-    fn a_folder_is_removed_only_while_its_path_names_the_held_lock() {
-        let hosts = tempfile::tempdir().expect("tempdir");
-        for replace in [true, false] {
-            let host = AgentHost::claim(hosts.path()).expect("claim");
-            let folder = host_folder(hosts.path(), host.id());
-            drop(host);
-            let leaf = folder.join(LOCK_FILE);
-            let held = File::open(&leaf).expect("open");
-            if replace {
-                std::fs::remove_file(&leaf).expect("remove");
-                File::create(&leaf).expect("put back");
-            }
-            assert_eq!(remove_published(&folder, held), Ok(!replace), "{replace}");
-            assert_eq!(leaf.exists(), replace, "{replace}");
-        }
+        assert!(leaf.is_file(), "the pass removed the lock file");
     }
 
     /// Two passes racing over one gone host mark each record once: the first holds the
@@ -1217,9 +983,8 @@ mod tests {
 
     /// Records saved after the pass read the records stay starting: one under a new host,
     /// and one more under the gone host itself, while the gone host's first record is
-    /// marked. Both hosts' folders stay, since an open record names each. Fails when the
-    /// write is keyed on the host rather than on the rows the pass read, when the cleanup
-    /// does not read afresh, or when the scan takes a live host's folder.
+    /// marked. Both hosts' folders stay. Fails when the write is keyed on the host rather than
+    /// on the rows the pass read.
     #[tokio::test]
     async fn a_start_after_the_read_keeps_its_record() {
         let (db, type_id) = store_with_type().await;
@@ -1268,29 +1033,25 @@ mod tests {
         assert_eq!(stored(&db, &id).await, starting());
         assert_eq!(stored(&db, &again).await, starting());
         assert!(host_folder(hosts.path(), host.id()).is_dir());
-        assert!(gone_folder.is_dir(), "a folder an open record names stays");
+        assert!(gone_folder.is_dir(), "the pass removed a folder");
     }
 
-    /// The cleanup removes the folder of a gone host whose records have all ended, proven by
-    /// the lock identity they stored. It keeps the folder of a gone host no record names
-    /// (nothing proves it), a live host's, and never reads a staging folder, even one whose
-    /// lock nobody holds. Fails when a folder is removed by its name and a free lock alone,
-    /// when an ended host's folder stays for ever, or when staging folders are swept.
+    /// The pass removes nothing on disk: the folder and lock file of a gone host whose record
+    /// it marks, of a gone host no record names, of a live host, and a staging folder with an
+    /// unheld lock file all stay. Fails when the pass unlinks a lock file or removes a folder.
     #[tokio::test]
-    async fn the_cleanup_needs_a_stored_identity_and_leaves_staging_alone() {
+    async fn the_pass_removes_nothing_on_disk() {
         let (db, type_id) = store_with_type().await;
         let hosts = tempfile::tempdir().expect("tempdir");
-        let ended = AgentHost::claim(hosts.path()).expect("claim");
-        let ended_folder = host_folder(hosts.path(), ended.id());
-        let done = save(&db, &type_id, "aaaaaa", "builder-1", mark(&ended), None).await;
-        db.agent_record_mark_living(&done).await.expect("living");
-        let at = OffsetDateTime::from_unix_timestamp(1_800_000_100).expect("a time");
-        db.agent_record_mark_ended(&done, at).await.expect("ended");
-        drop(ended);
+        let marked = AgentHost::claim(hosts.path()).expect("claim");
+        let marked_folder = host_folder(hosts.path(), marked.id());
+        let id = save(&db, &type_id, "aaaaaa", "builder-1", mark(&marked), None).await;
+        drop(marked);
         let unnamed = AgentHost::claim(hosts.path()).expect("claim");
         let unnamed_folder = host_folder(hosts.path(), unnamed.id());
         drop(unnamed);
         let live = AgentHost::claim(hosts.path()).expect("claim");
+        let live_folder = host_folder(hosts.path(), live.id());
         let staging = hosts.path().join(format!("{STAGING_PREFIX}1-2-3"));
         std::fs::create_dir(&staging).expect("staging");
         File::create(staging.join(LOCK_FILE)).expect("an unheld staging lock");
@@ -1299,18 +1060,13 @@ mod tests {
             .agent_records_lost_pass(hosts.path(), None)
             .await
             .expect("pass");
-        assert_eq!(pass.folders_removed, 1, "{pass}");
-        assert!(pass.marked_lost.is_empty(), "{pass}");
-        assert!(!ended_folder.exists(), "an ended host's folder stayed");
-        assert!(
-            unnamed_folder.is_dir(),
-            "a folder nothing proves was removed"
-        );
-        assert!(host_folder(hosts.path(), live.id()).is_dir());
-        assert!(
-            staging.join(LOCK_FILE).exists(),
-            "a staging folder was touched"
-        );
+        assert_eq!(pass.marked_lost, vec![id], "{pass}");
+        for folder in [&marked_folder, &unnamed_folder, &live_folder, &staging] {
+            assert!(
+                folder.join(LOCK_FILE).is_file(),
+                "the pass removed {folder:?} or its lock file"
+            );
+        }
     }
 
     /// The pass on a missing hosts folder reads, finds nothing and writes nothing.
@@ -1323,7 +1079,6 @@ mod tests {
             .await
             .expect("pass");
         assert!(!pass.needs_a_look(), "{pass}");
-        assert_eq!(pass.folders_removed, 0);
     }
 
     const CHILD_ENV: &str = "HYLLA_AGENT_HOST_CHILD";
