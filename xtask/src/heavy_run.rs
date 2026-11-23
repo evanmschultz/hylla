@@ -173,7 +173,9 @@ holder file's modified time) and the reason. A hold in an older format or anothe
 (not the run service's), whose process is gone, is recorded once per wait or refusal, and a
 person must free it:
 remove <lock>/holder, then the folder. A take stopped between writing its line and renaming it
-leaves <lock>/holder.part: remove that file too before the folder. A hold whose wrapper never
+leaves <lock>/holder.part, and a free stopped midway leaves <lock>/holder.freeing-<token>: remove
+that file too before the folder. At a run service's console, free-lock <folder name> attest
+frees such a lock on the operator's word after its own checks. A hold whose wrapper never
 recorded its program stays held unrecorded: the program may still run. The file is kept under
 256 KiB.
 

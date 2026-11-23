@@ -4181,18 +4181,27 @@ fn a_lock_whose_time_is_in_the_future_or_unreadable_counts_from_its_first_sighti
 }
 
 #[test]
-fn a_lock_heavy_run_reads_live_or_ended_is_never_counted_and_an_unproven_one_names_held_alone() {
+fn a_lock_heavy_run_reads_live_is_not_counted_and_an_ended_one_names_the_old_route() {
     let h = listed();
     others_fill_the_slots(&h, Some(0));
-    for verdict in [OldRouteVerdict::Live, OldRouteVerdict::Ended] {
-        h.slots.state.lock().unwrap().old_route[1] = Some(verdict.clone());
-        assert_eq!(
-            refusal_at(&h, unix_now()),
-            None,
-            "{verdict:?} far past the limit"
-        );
-        assert_eq!(clock_line(&h, 1), None, "{verdict:?}");
-    }
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Live);
+    assert_eq!(refusal_at(&h, unix_now()), None, "live far past the limit");
+    assert_eq!(clock_line(&h, 1), None);
+    // Ended: nothing in the service frees it, so it takes the clock; a waiting heavy-run frees
+    // it, so the refusal still names the old route.
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Ended);
+    assert_eq!(refusal_at(&h, unix_now()), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains("heavy-run's rule reads its work ended"),
+        "{shown}"
+    );
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["old_route"], false);
+    // The episode ends when the lock reads live, so the next one is told again.
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Live);
+    assert_eq!(refusal_at(&h, unix_now()), None);
     let unsure = "its holder line names no process";
     h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Unproven(unsure.into()));
     assert_eq!(refusal_at(&h, unix_now()), Some(OTHERS_PAST_LIMIT_HELD));
@@ -4204,8 +4213,8 @@ fn a_lock_heavy_run_reads_live_or_ended_is_never_counted_and_an_unproven_one_nam
         "{shown}"
     );
     let told = other_episodes(&h);
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0]["old_route"], true);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1]["old_route"], true);
 }
 
 #[test]

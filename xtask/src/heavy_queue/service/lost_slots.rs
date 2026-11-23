@@ -157,8 +157,9 @@
 //! admitting before its line was recorded, a set-aside run while the locks cannot be read whole),
 //! so one such folder per such claim is not counted. In heavy-run's own lock folders a line takes
 //! the clock only when heavy-run's rule ([`judge`](crate::heavy_run::judge)) does not read it as
-//! live: a live one is never counted, and an ended one is left to heavy-run, which frees it at
-//! its next try; one it reads idle or unsure takes the clock. A lock orch takes by hand, such as
+//! live: a live one is never counted. One it reads ended, idle or unsure takes the clock: only a
+//! later heavy-run frees an ended one, and none may come, so its refusal still names the old
+//! route. A lock orch takes by hand, such as
 //! the reservation `heavy accept` reads, reads as its line does: unsure when the line names no
 //! process, live while the process its last `pid=` word names runs, idle once that process is
 //! gone. So it takes the clock unless the process it names lives.
@@ -337,7 +338,11 @@ impl OtherClock {
                 "; it is one of heavy-run's own lock folders, and heavy-run's rule reads it so: \
                  {why}"
             ),
-            Some(OldRouteVerdict::Live | OldRouteVerdict::Ended) | None => String::new(),
+            Some(OldRouteVerdict::Ended) => "; it is one of heavy-run's own lock folders, and \
+                                             heavy-run's rule reads its work ended: the next \
+                                             heavy-run that waits for a lock frees it"
+                .to_string(),
+            Some(OldRouteVerdict::Live) | None => String::new(),
         };
         let counts = if self.maybe_own {
             "it is not counted, since it may be the lock of a claim of this service that no search \
@@ -1611,7 +1616,7 @@ impl Shared {
     /// with its clock at unix second `now`, and whether every name was read; `None` when the slots
     /// do not list their folders or the listing panics. The first sightings are kept on `inner`:
     /// one goes only when a read of every name finds its folder gone or its line changed. A folder
-    /// heavy-run's rule reads live or ended takes no clock. Of the folders with no readable line,
+    /// heavy-run's rule reads live takes no clock. Of the folders with no readable line,
     /// as many as `owned` counts claims no search ties to a folder are left uncounted, those past
     /// the limit first.
     fn other_clocks(
@@ -1637,11 +1642,9 @@ impl Shared {
         let limit = self.config.waiting_limit_secs;
         let mut clocks = Vec::new();
         for folder in read.folders {
-            if owned.holds(&folder, mine)
-                || matches!(
-                    folder.old_route,
-                    Some(OldRouteVerdict::Live | OldRouteVerdict::Ended)
-                )
+            // A lock heavy-run reads live is its holder's to end. One it reads ended takes the
+            // clock: only a later heavy-run frees it, and none may come.
+            if owned.holds(&folder, mine) || matches!(folder.old_route, Some(OldRouteVerdict::Live))
             {
                 continue;
             }
@@ -1716,7 +1719,11 @@ impl Shared {
             lost: claims.lost.clone(),
             slots: count,
             limit_secs: self.config.waiting_limit_secs,
-            old_route: past.iter().any(|clock| clock.folder.old_route.is_some()),
+            // A waiting heavy-run frees a lock it reads ended, so only an unproven one makes the
+            // old route no help.
+            old_route: past
+                .iter()
+                .any(|clock| matches!(clock.folder.old_route, Some(OldRouteVerdict::Unproven(_)))),
         });
         (found, whole)
     }
