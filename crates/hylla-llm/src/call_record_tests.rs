@@ -566,3 +566,27 @@ async fn usage_is_recorded_with_and_without_a_reported_cost() {
         ]
     );
 }
+
+/// A key too short to be a secret is searched for nowhere: a one-letter or
+/// word-like placeholder key of a local gateway sits inside ordinary field
+/// names and values.
+#[test]
+fn a_short_placeholder_key_refuses_no_honest_request_extra() {
+    for (key, declared) in [
+        ("x", r#"{"max_tokens":512}"#),
+        ("a", r#"{"reasoning":{"max_tokens":1}}"#),
+        ("ollama", r#"{"provider":"ollama"}"#),
+        ("1234567", r#"{"seed":1234567}"#),
+    ] {
+        client("http://127.0.0.1:1/v1", Some(key))
+            .with_request_extra(declared)
+            .unwrap_or_else(|err| panic!("key {key:?} with {declared}: {err:?}"));
+    }
+
+    // The shortest key that is searched for is still refused.
+    let err = client("http://127.0.0.1:1/v1", Some("12345678"))
+        .with_request_extra(r#"{"seed":12345678}"#)
+        .err()
+        .expect("a key of the least length is refused");
+    assert!(matches!(err, LlmError::RequestExtraHoldsApiKey), "{err:?}");
+}

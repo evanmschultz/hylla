@@ -19,7 +19,7 @@
 //! `CODEX_HOME/auth.json`. A symlink back to the parent `~/.codex/auth.json`
 //! would let the harness's token-refresh writes mutate the caller's real
 //! credential file; an owner-only copy keeps refresh churn confined to the
-//! short-lived run tree (INV-200's universal-isolation default).
+//! short-lived run tree (the universal-isolation default).
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -32,7 +32,7 @@ use thiserror::Error;
 /// api key, never BYOK-only).
 ///
 /// NEVER `Serialize`/`Deserialize`: a credential must not reach `settings.db` or
-/// any wire form (SPEC §12 — key NAMES persist, resolved values are spawn-time
+/// any wire form (key NAMES persist, resolved values are spawn-time
 /// only). Manual [`fmt::Debug`] redacts the auth source path so nothing sensitive
 /// leaks into logs/panics. The [`ApiKey`](Self::ApiKey) value itself rides
 /// [`crate::profile::HarnessProfile::env`] (also `#[serde(skip)]`), verified
@@ -160,7 +160,7 @@ impl SensitiveCopy {
     /// Copy `source` → `dest` as a REGULAR file with owner-only (0600) perms.
     ///
     /// Copy — never symlink — so the harness's token-refresh writes mutate the
-    /// isolated run copy, never the caller's parent `auth.json` (INV-200).
+    /// isolated run copy, never the caller's parent `auth.json`.
     /// `dest` is opened with `create_new` (O_CREAT|O_EXCL): it MUST NOT
     /// pre-exist — a freshly-seeded run tree never has one, so a pre-existing
     /// `dest` (regular file OR planted symlink) is always a bug, and O_EXCL

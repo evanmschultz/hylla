@@ -67,6 +67,7 @@ mod granularity;
 mod harness;
 mod labels;
 mod lagom_assets;
+pub mod launcher_arguments;
 mod lsp;
 mod lsp_session;
 mod migrate;
@@ -177,7 +178,7 @@ pub use enrich_kinds::{
 };
 pub(crate) use error::SealDriverError;
 pub use error::{BackendError, SettingsError};
-pub use event_log::EventRow;
+pub use event_log::{EventRow, MarkedEvent};
 pub use file_trust::{FileDecision, FileTrust};
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};

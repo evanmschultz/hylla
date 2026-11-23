@@ -72,6 +72,9 @@ DENIED_BY_NAME = [
     f"python3 -B .claude/tools/stable_install.py --app $(cat {NAMED_DATA}/app-control.token)",
     f"python3 .claude/tools/stable_install.py --note {NAMED_DATA}/app-control.sock",
     f"python3 -B {TOOL} --note {NAMED_DATA}/app-control.token",
+    # The install script gets no exception either: an argument naming either file is refused.
+    f"scripts/stable-install.sh /tmp/new/Hylla.app /tmp/new/hylla {NAMED_DATA}/app-control.token",
+    f"scripts/stable-install.sh --dry-run A B log; cat {NAMED_DATA}/app-control.sock",
 ]
 
 ALLOWED_BY_NAME = [
@@ -83,6 +86,10 @@ ALLOWED_BY_NAME = [
     "rg -n SOCKET_FILE app/src-tauri/src/update_now.rs",
     f"ls {NAMED_DATA}",
     "cargo nextest run -p hylla-app update_now",
+    # The install script's own command line names neither file, so it runs.
+    "scripts/stable-install.sh /tmp/new/Hylla.app /tmp/new/hylla /tmp/stable-install.log",
+    "scripts/stable-install.sh --dry-run /tmp/new/Hylla.app /tmp/new/hylla /tmp/stable-install.log",
+    f"{REPO}/scripts/stable-install.sh /tmp/new/Hylla.app /tmp/new/hylla /tmp/stable-install.log",
 ]
 
 

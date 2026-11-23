@@ -1,5 +1,4 @@
-//! The `usage_skills` repo: Hylla's harness usage-skill store (Hylla ships harness
-//! usage skills).
+//! The `usage_skills` repo: Hylla's harness usage-skill store.
 //!
 //! WHY it exists: `hylla skill install` renders the human onboarding skill (and, later, the
 //! per-spawn agent-protocol skill) and persists the canonical editable copy HERE, keyed by

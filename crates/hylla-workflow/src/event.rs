@@ -137,9 +137,9 @@ impl EventName {
     /// Fusion ran in a degraded mode (e.g. fell back to naive).
     pub const FusionDegraded: EventName =
         EventName::seed("fusion_degraded", EventScope::Fusion, None);
-    /// Hylla spawned an isolated agent (RunDir; §14.1 linkage).
+    /// Hylla spawned an isolated agent (RunDir linkage).
     pub const AgentSpawned: EventName = EventName::seed("agent_spawned", EventScope::Agent, None);
-    /// A completed agent's transcript was promoted to audit.db (§14.5).
+    /// A completed agent's transcript was promoted to audit.db.
     pub const AgentPromotedToAudit: EventName =
         EventName::seed("agent_promoted_to_audit", EventScope::Agent, None);
 }
@@ -702,7 +702,7 @@ impl EventEmitter {
 
     /// Replays the log for `run` (or the whole log when `run` is `None`) from
     /// `after` (`None`/`"0"` = from the start), draining or reporting
-    /// truncation per SPEC §1.1.22.
+    /// truncation.
     ///
     /// # Errors
     /// [`EventError::Persist`] on a storage failure, [`EventError::UnknownName`]
@@ -757,7 +757,7 @@ struct EventTarget {
 }
 
 /// A cursored slice of the event log: the events plus whether an explicit
-/// `limit` truncated the full set (SPEC §1.1.22, never a silent cap).
+/// `limit` truncated the full set (never a silent cap).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventListing {
     /// Events in ascending-id (== emission) order.

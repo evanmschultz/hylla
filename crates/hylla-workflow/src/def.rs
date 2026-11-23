@@ -1,4 +1,4 @@
-//! Declarative typed-DAG workflow definition (INV-209).
+//! Declarative typed-DAG workflow definition.
 //!
 //! The definition is the FE-renderable, serde-JSON skeleton persisted in
 //! `settings.db` and statically validated ([`fn@crate::validate`]) before a run.
@@ -229,7 +229,7 @@ pub struct Arm {
 
 /// A declared fan-out: one agent per item a feed tool yields, until it yields
 /// none it has not already tried. The engine knows no tool and no process; every
-/// name here is the definition's (DL-311).
+/// name here is the definition's.
 ///
 /// Each item's agent is handed the prompt `context_tool` renders for it, and its
 /// mint pins `bind` to that item, so the agent writes that item only.
@@ -251,7 +251,7 @@ pub struct ForEach {
     pub retry: Option<ItemRetry>,
 }
 
-/// A fan-out's per-item retry (DL-311 item 3). An item fails when its agent
+/// A fan-out's per-item retry. An item fails when its agent
 /// fails, or finishes while the feed still offers the item — nothing it wrote
 /// was accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -299,16 +299,15 @@ impl ForEach {
     }
 }
 
-/// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
-/// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
+/// The executable node kinds, internally tagged by `kind`.
+/// The leaf kinds (`agent`, `agent_of_type`) carry `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
 /// serde layer *only* so the validator can reject its absence as a typed error
 /// rather than serde silently defaulting an unbounded loop.
 ///
 /// A COMPOSITE (`judge`, `fusion`, anything a user names) is NOT a variant here:
 /// it is a [`CompositeDef`] resolved away by [`CompositeLibrary::resolve`] before
-/// the engine sees the graph, so a new composite needs an edit, never a recompile
-/// (DL-196).
+/// the engine sees the graph, so a new composite needs an edit, never a recompile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
@@ -334,6 +333,26 @@ pub enum Node {
         /// steps declare none, and inline it would size every node for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         for_each: Option<Box<ForEach>>,
+    },
+    /// A step that starts one agent of a declared agent type for one task. `agent_type` is the
+    /// NAME of an agent type (a settings entry such as `builder`, `researcher` or `orch`),
+    /// never a route name: a route is how Hylla calls a harness to enrich a corpus, and only
+    /// [`Node::Agent`] names one. Nothing runs this kind yet: the engine fails the step, and the
+    /// runtime refuses a definition that holds one before its run starts.
+    ///
+    /// This kind keeps [`DEFINITION_SCHEMA_VERSION`] at 3. It only adds a shape, so every stored
+    /// version-3 row still decodes; a bump would refuse every stored and shipped definition,
+    /// because nothing converts them.
+    AgentOfType {
+        /// Node id (unique across the whole definition).
+        id: String,
+        /// The name of the agent type to start; never a route name.
+        agent_type: String,
+        /// The prompt the task text renders from, rendered as an agent step's `prompt` is.
+        task: PromptKey,
+        /// Named inputs resolved from upstream steps.
+        #[serde(default)]
+        inputs: Inputs,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -382,6 +401,7 @@ impl Node {
     pub fn id(&self) -> &str {
         match self {
             Node::Agent { id, .. }
+            | Node::AgentOfType { id, .. }
             | Node::Parallel { id, .. }
             | Node::Pipeline { id, .. }
             | Node::Conditional { id, .. }
@@ -389,7 +409,7 @@ impl Node {
         }
     }
 
-    /// The human gate this node declares; only an agent step can carry one.
+    /// The human gate this node declares; only an `agent` step can carry one.
     pub fn gate(&self) -> Option<&Gate> {
         match self {
             Node::Agent { gate, .. } => gate.as_ref(),
@@ -403,7 +423,9 @@ impl Node {
     /// edge-backed selector validation leaves get (W9-D AC2).
     pub fn inputs(&self) -> Option<&Inputs> {
         match self {
-            Node::Agent { inputs, .. } | Node::Conditional { inputs, .. } => Some(inputs),
+            Node::Agent { inputs, .. }
+            | Node::AgentOfType { inputs, .. }
+            | Node::Conditional { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -412,7 +434,9 @@ impl Node {
     /// lowering rewrites through, so binding cannot drift from the read side.
     pub fn inputs_mut(&mut self) -> Option<&mut Inputs> {
         match self {
-            Node::Agent { inputs, .. } | Node::Conditional { inputs, .. } => Some(inputs),
+            Node::Agent { inputs, .. }
+            | Node::AgentOfType { inputs, .. }
+            | Node::Conditional { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -457,7 +481,7 @@ pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_
 
 /// JSON Schema (draft 2020-12, via `schemars` 1.x) for the [`WorkflowDefinition`]
 /// wire — the GENERATED artifact FE editors / MCP tool docs contract against
-/// (GENERATED TOOL DOCS invariant, SPEC §1.1.26). Derived straight from the serde
+/// (GENERATED TOOL DOCS invariant). Derived straight from the serde
 /// types so it can never drift from the wire: `#[serde(deny_unknown_fields)]`
 /// surfaces as `"additionalProperties": false`, the internally-tagged [`Node`]
 /// (`tag = "kind"`, snake_case) as a `oneOf` of `kind`-const subschemas.
@@ -483,7 +507,7 @@ pub struct SchemaShapeError(
 /// arm of `Node`'s `oneOf`.
 ///
 /// A variant added to [`Node`] enters this set by construction, so a caller can
-/// assert the vocabulary is exactly the five primitives and have that assertion
+/// assert the vocabulary is exactly the declared kinds and have that assertion
 /// survive a rename or a macro — which a source-text scan cannot.
 ///
 /// # Errors
@@ -507,19 +531,19 @@ pub fn executable_node_kinds() -> Result<BTreeSet<String>, SchemaShapeError> {
 }
 
 // ---------------------------------------------------------------------------
-// Composites: the declaration layer above the five executable primitives.
+// Composites: the declaration layer above the executable node kinds.
 // ---------------------------------------------------------------------------
 
 /// Wire `kind` a DECLARATION node uses to reference a [`CompositeDef`]. A
 /// declaration-layer word only — [`CompositeLibrary::resolve`] lowers it away, so
-/// it never reaches [`Node`] and the executable vocabulary stays the five.
+/// it never reaches [`Node`] and the executable vocabulary stays the [`Node`] kinds.
 pub const COMPOSITE_KIND: &str = "composite";
 
 /// A named, user-editable composition — the definition asset `judge`/`fusion`
-/// ship as instead of compiled `Node` variants (DL-196).
+/// ship as instead of compiled `Node` variants.
 ///
-/// `body` is typed [`Graph`], so a composite is expressed in the five primitives
-/// BY CONSTRUCTION: there is no variant for it to smuggle a sixth kind through.
+/// `body` is typed [`Graph`], so a composite is expressed in the [`Node`] kinds
+/// BY CONSTRUCTION: there is no variant for it to smuggle another kind through.
 /// A body selector naming a body-local node id is intra-body wiring; every OTHER
 /// body selector names a PARAMETER the reference site must bind, and an unbound
 /// one is a typed refusal rather than a lexical reach into the caller's scope.
@@ -818,7 +842,7 @@ impl CompositeLibrary {
     }
 
     /// Lowers every `{"kind":"composite",…}` node in a raw DECLARATION into the
-    /// five primitives, then parses the result as an executable definition.
+    /// executable kinds, then parses the result as an executable definition.
     ///
     /// A reference becomes a [`Node::Parallel`] scope wrapping the composite's
     /// body: readiness over the body's OWN declared edges, so lowering imposes no
@@ -1066,7 +1090,7 @@ fn locate_node(n: &Value, path: &str) -> String {
             .get("body")
             .and_then(|b| locate_graph(b, &format!("{path}/body"))),
         Some("conditional") => locate_arms(map.get("arms"), path),
-        Some("agent") => None,
+        Some("agent" | "agent_of_type") => None,
         _ => return format!("{path}/kind"),
     };
     nested.unwrap_or_else(|| path.to_string())
@@ -1119,7 +1143,7 @@ fn collect_ids(g: &Graph, out: &mut BTreeSet<String>) {
                     collect_ids(&a.body, out);
                 }
             }
-            Node::Agent { .. } => {}
+            Node::Agent { .. } | Node::AgentOfType { .. } => {}
         }
     }
 }
@@ -1169,7 +1193,7 @@ fn bind_node(
                 }
             }
         }
-        Node::Agent { .. } => {}
+        Node::Agent { .. } | Node::AgentOfType { .. } => {}
     }
     Ok(())
 }
@@ -1557,15 +1581,96 @@ mod tests {
 
     /// W1b-2 AC2: the internally-tagged `Node` (`tag = "kind"`, snake_case) expands
     /// to a `oneOf` whose `kind` const on each subschema enumerates EXACTLY the
-    /// five primitives — no drift from the serde variant set.
+    /// six kinds — no drift from the serde variant set.
     #[test]
-    fn schema_node_kind_enumerates_five_primitives() {
+    fn schema_node_kind_enumerates_six_kinds() {
         let kinds = executable_node_kinds().expect("schema shape");
-        let expected: BTreeSet<String> = ["agent", "parallel", "pipeline", "conditional", "loop"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        assert_eq!(kinds, expected, "Node kind consts must be exactly the five");
+        let expected: BTreeSet<String> = [
+            "agent",
+            "agent_of_type",
+            "parallel",
+            "pipeline",
+            "conditional",
+            "loop",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(kinds, expected, "Node kind consts must be exactly the six");
+    }
+
+    /// An `agent_of_type` step decodes from its wire shape, with `inputs` defaulted when
+    /// absent, and re-serializes to the same bytes.
+    #[test]
+    fn an_agent_of_type_step_decodes_and_round_trips() {
+        let wire = r#"{"kind":"agent_of_type","id":"build","agent_type":"builder",
+            "task":{"group":"g","node_type":"builder","action":"build"}}"#;
+        let node: Node = serde_json::from_str(wire).expect("agent_of_type node");
+        assert_eq!(
+            node,
+            Node::AgentOfType {
+                id: "build".into(),
+                agent_type: "builder".into(),
+                task: PromptKey::new("g", "builder", "build"),
+                inputs: Inputs::new(),
+            }
+        );
+        assert_eq!(node.gate(), None);
+        let bytes = serde_json::to_string(&node).expect("ser");
+        let back: Node = serde_json::from_str(&bytes).expect("de");
+        assert_eq!(back, node);
+        assert_eq!(serde_json::to_string(&back).expect("ser2"), bytes);
+    }
+
+    /// An `agent_of_type` step has no gate and no fan-out: either key, or any other key
+    /// it does not declare, is an unknown-field error, never a silently dropped field.
+    #[test]
+    fn an_agent_of_type_step_refuses_a_gate_a_fan_out_and_unknown_fields() {
+        let base = r#""kind":"agent_of_type","id":"b","agent_type":"builder",
+            "task":{"group":"g","node_type":"builder","action":"build"}"#;
+        for extra in [
+            r#""gate":{"recipient":"dev","timeout_ms":5,"on_expiry":"fail"}"#,
+            r#""for_each":{"feed_tool":"f","context_tool":"c","bind":"node_id"}"#,
+            r#""prompt":{"group":"g","node_type":"builder","action":"build"}"#,
+            r#""junk":1"#,
+        ] {
+            let wire = format!("{{{base},{extra}}}");
+            let err = serde_json::from_str::<Node>(&wire).unwrap_err();
+            assert!(err.to_string().contains("unknown field"), "{extra}: {err}");
+        }
+    }
+
+    /// Control: an existing `agent` step's wire shape still decodes to the same value,
+    /// so adding the new kind changed no stored shape.
+    #[test]
+    fn an_existing_agent_step_decodes_unchanged() {
+        let wire = r#"{"kind":"agent","id":"a","agent_type":"enrichment",
+            "prompt":{"group":"g","node_type":"enrichment","action":"act"},"inputs":{}}"#;
+        let node: Node = serde_json::from_str(wire).expect("agent node");
+        assert_eq!(
+            node,
+            Node::Agent {
+                id: "a".into(),
+                agent_type: "enrichment".into(),
+                prompt: key("enrichment"),
+                inputs: Inputs::new(),
+                gate: None,
+                for_each: None,
+            }
+        );
+    }
+
+    /// A reader that does not know a kind refuses it LOUDLY, naming the unknown tag,
+    /// rather than skipping the step or reading it as another kind.
+    #[test]
+    fn an_unknown_kind_is_refused_naming_the_variant() {
+        let wire = r#"{"kind":"agent_of_some_later_kind","id":"x","agent_type":"builder"}"#;
+        let err = serde_json::from_str::<Node>(wire).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unknown variant `agent_of_some_later_kind`"),
+            "{err}"
+        );
     }
 
     /// W1b-2 AC3: the top-level definition object requires `id/name/schema_version/

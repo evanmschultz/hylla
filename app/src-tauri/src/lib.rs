@@ -2032,8 +2032,9 @@ async fn remote_link_network_check_save<R: tauri::Runtime>(
 }
 
 /// The main page's answer to an update that asked to quit the app. The quit
-/// waits for it: "shown" lets it go on, "held" with the count of unsaved files
-/// makes it wait while the person saves them, "declined" calls it off.
+/// waits for it: "shown" lets it go on, "held" with the count of drafts the
+/// page could not keep makes it wait for the person's choice, "declined"
+/// calls it off.
 #[tauri::command]
 fn app_update_answer(
     app: tauri::AppHandle,
@@ -2068,23 +2069,22 @@ fn app_update_answer(
     }
 }
 
-/// The page in this window asks before every quit from now on; until it says
-/// so, a quit goes through, as nobody could be asked.
+/// The page in this window saves before every quit from now on; until it
+/// says so, a quit goes through at once, as no page holds anything to save.
 #[tauri::command]
 fn app_quit_guard_ready(window: tauri::Window) {
     quit_guard::listening(window.label());
 }
 
-/// The person answered Quit to "Quit Hylla?".
+/// The page has saved what it could before a quit: the app ends now.
+/// `not_saved` names what it could not save; the page ends with the app, so
+/// the app's log is where that stays readable.
 #[tauri::command]
-fn app_quit(app: tauri::AppHandle) {
+fn app_quit(app: tauri::AppHandle, not_saved: Option<String>) {
+    if let Some(left) = not_saved {
+        log::error!("quit: not saved: {left}");
+    }
     quit_guard::quit_now(&app);
-}
-
-/// The person answered Cancel: the window they kept is theirs as it is now.
-#[tauri::command]
-fn app_quit_cancelled() {
-    quit_guard::forget_kept_frames();
 }
 
 /// What the window-state store saves and restores. Not VISIBLE: the front end
@@ -2535,11 +2535,15 @@ pub fn run() {
                 log::error!("agent notifications: {failure}");
             }
             notices::install(_app.handle());
-            // Not a refusal: without it the window's close still asks, and
-            // the log says Cmd-Q and the Dock's Quit do not.
+            // Not a refusal: without it the window's close still waits for
+            // the page's saves, and the log says Cmd-Q and the Dock's Quit
+            // do not.
             #[cfg(target_os = "macos")]
             if let Err(e) = quit_guard::install(_app.handle()) {
-                log::error!("quit: Cmd-Q, the menu's Quit and the Dock's Quit will not ask: {e}");
+                log::error!(
+                    "quit: Cmd-Q, the menu's Quit and the Dock's Quit will not wait for the \
+                     page's saves: {e}"
+                );
             }
             // productName is the one source: a test build's config renames the
             // build, a compiled title would not follow it.
@@ -2656,9 +2660,6 @@ pub fn run() {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
             tauri::RunEvent::Exit => {
-                // After the window-state plugin saved what it saw: this
-                // callback runs after every plugin's.
-                quit_guard::put_kept_frames_back();
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     state.kill_all();
                 }
@@ -2726,7 +2727,6 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pty::pty_service_notice,
         pty::pty_reattach,
         pty::pty_idle,
-        pty::pty_quit_ends,
         pty::pty_has_foreground_process,
         pty::pty_has_foreground_job,
         pty::pty_cwd,
@@ -2817,7 +2817,6 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         app_update_answer,
         app_quit_guard_ready,
         app_quit,
-        app_quit_cancelled,
         remote_connections,
         terminal_owner,
         terminal_take,

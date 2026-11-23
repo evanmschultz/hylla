@@ -1,20 +1,19 @@
-//! The one way to quit Hylla without the quit question: an install tool's
-//! "update now" (DL-645 item 2).
+//! The one way another program quits Hylla: an install tool's "update now".
 //!
-//! Every quit a person starts goes through the app's own close guard. An
-//! update has to quit the app while nobody may be at the keyboard, so the app
-//! listens on a socket in its data directory for exactly one request,
-//! `update_now`. It is never silent: every window is told who asked, the main
+//! A quit a person starts is held by the app itself while its page saves
+//! (`quit_guard`). An update has to quit the app from outside it, while
+//! nobody may be at the keyboard, so the app listens on a socket in its data
+//! directory for exactly one request, `update_now`. It is never silent: every window is told who asked, the main
 //! page shows "Updating Hylla…" naming them, and the request is recorded. The
 //! terminal-session daemon is left running, so every terminal lives on into
 //! the updated app.
 //!
-//! AN UPDATE NEVER DROPS AN UNSAVED FILE. The main page answers the request
-//! first: no unsaved file, and the quit goes on; unsaved files, and the page
-//! asks the person while the update waits, telling the asker so. It goes on
-//! once every file is saved, and not at all if the person says not now or the
-//! asker stops waiting. A page that never answers while it could hold files
-//! quits nothing.
+//! AN UPDATE NEVER DROPS UNSAVED WORK. The main page answers the request
+//! first: it saves what it holds, and the quit goes on; when it holds
+//! something it could not save, the page asks the person while the update
+//! waits, telling the asker so. It goes on once the page says so, and not at
+//! all if the person says not now or the asker stops waiting. A page that
+//! never answers while it could hold unsaved work quits nothing.
 //!
 //! A request that is refused, however it fails, quits nothing and leaves one
 //! audit line.
@@ -75,8 +74,8 @@ struct Request {
 }
 
 /// Sent before the [`Reply`], one line of JSON, while the update waits for
-/// the person to save their files; sent again each [`ASKER_CHECK`] while it
-/// waits, which is how a gone asker is found.
+/// the person to choose about drafts that could not be kept; sent again each
+/// [`ASKER_CHECK`] while it waits, which is how a gone asker is found.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Waiting {
     pub waiting: String,
@@ -348,7 +347,7 @@ fn program_of(_pid: u32) -> Option<String> {
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
 /// Whether an update is quitting the app now: a quit meanwhile, Cmd-Q or the
-/// Dock's, goes through without asking (`quit_guard`).
+/// Dock's, goes through at once, not held for the page's saves (`quit_guard`).
 pub fn updating() -> bool {
     UPDATING.load(Ordering::SeqCst)
 }
@@ -358,11 +357,11 @@ pub fn updating() -> bool {
 pub enum PageAnswer {
     /// Nothing yet.
     Silent,
-    /// "Updating Hylla…" is on screen and no file is unsaved: the quit may
-    /// go on.
+    /// "Updating Hylla…" is on screen and the page has saved what it holds:
+    /// the quit may go on.
     Shown,
-    /// This many files have unsaved changes: the person is asked, and the
-    /// update waits until they are saved.
+    /// The page holds this many drafts it could not keep: the person is
+    /// asked, and the update waits until the page answers again.
     Held(u32),
     /// The person said not now.
     Declined,
@@ -434,8 +433,8 @@ pub trait Quit: Send + 'static {
     fn announce(&self, requester: &str);
     /// Tells every window the update it heard of will not happen now.
     fn called_off(&self, why: &str);
-    /// Whether a page is there that could hold unsaved files, and so must
-    /// answer before the app quits.
+    /// Whether a page is there that could hold unsaved work, and so must
+    /// keep it and answer before the app quits.
     fn page_listens(&self) -> bool;
     /// Ends the app.
     fn exit(&self);
@@ -524,7 +523,7 @@ enum Outcome {
 }
 
 /// What the page's answer to an accepted request comes to, waiting with the
-/// asker on `stream` for as long as the person is saving files.
+/// asker on `stream` for as long as the page holds the update.
 fn settle(
     quit: &impl Quit,
     gate: &Gate,
@@ -537,7 +536,7 @@ fn settle(
     let declined = |unsaved: Option<u32>| Outcome::Stop {
         outcome: "declined",
         why: match unsaved {
-            Some(n) => format!("the person chose not to update now: {}", files(n)),
+            Some(n) => format!("the person chose not to update now: {}", not_kept(n)),
             None => "the person chose not to update now".to_owned(),
         },
     };
@@ -547,8 +546,8 @@ fn settle(
         PageAnswer::Silent => Outcome::Stop {
             outcome: "refused",
             why: format!(
-                "the app's window did not answer within {} ms, so it could not check for \
-                 unsaved files; nothing quit",
+                "the app's window did not answer within {} ms, so its unsaved work may not \
+                 be kept; nothing quit",
                 notice.as_millis()
             ),
         },
@@ -556,8 +555,8 @@ fn settle(
         PageAnswer::Held(unsaved) => {
             let waiting = Waiting {
                 waiting: format!(
-                    "{}; the person was asked, and the update waits until they are saved",
-                    files(unsaved)
+                    "{}; the person was asked, and the update waits for their choice",
+                    not_kept(unsaved)
                 ),
             };
             gate.record(
@@ -587,11 +586,12 @@ fn settle(
     }
 }
 
-/// How many files are unsaved, in the words the asker and the record read.
-fn files(n: u32) -> String {
+/// The count a page held the update for, in the words the asker and the
+/// record read: the drafts and recovery copies the page could not keep.
+fn not_kept(n: u32) -> String {
     match n {
-        1 => "1 file has unsaved changes".to_owned(),
-        n => format!("{n} files have unsaved changes"),
+        1 => "1 draft could not be kept".to_owned(),
+        n => format!("{n} drafts could not be kept"),
     }
 }
 
@@ -981,11 +981,11 @@ mod tests {
         }
     }
 
-    /// An update never drops an unsaved file (DL-645 item 2): with files
-    /// unsaved, the page holds it, the asker hears that it waits, and
-    /// nothing quits until the page says every file is saved.
+    /// An update never drops unsaved work: with drafts it could not keep,
+    /// the page holds it, the asker hears that it waits, and nothing quits
+    /// until the page says the person chose to go on.
     #[test]
-    fn an_update_waits_while_files_are_unsaved_and_goes_on_once_they_are_saved() {
+    fn an_update_waits_while_drafts_are_not_kept_and_goes_on_once_the_person_says_so() {
         let dir = tempfile::Builder::new()
             .prefix("un")
             .tempdir()
@@ -1016,8 +1016,8 @@ mod tests {
             (
                 vec!["announce socket test".to_owned()],
                 Some(
-                    "2 files have unsaved changes; the person was asked, and the update waits \
-                     until they are saved"
+                    "2 drafts could not be kept; the person was asked, and the update waits \
+                     for their choice"
                         .to_owned()
                 ),
                 serde_json::json!(true),
@@ -1052,7 +1052,7 @@ mod tests {
         wait_for_outcome(dir.path(), "waiting");
         page.answer(PageAnswer::Declined);
         let lines = asker.join().expect("the asker");
-        let why = "the person chose not to update now: 1 file has unsaved changes";
+        let why = "the person chose not to update now: 1 draft could not be kept";
         assert_eq!(
             (lines.last().map(|l| l["error"].clone()), quit.seen()),
             (
@@ -1096,8 +1096,8 @@ mod tests {
         );
     }
 
-    /// A page that could hold unsaved files and never answers quits
-    /// nothing: no answer is never read as "nothing unsaved".
+    /// A page that could hold unsaved work and never answers quits
+    /// nothing: no answer is never read as "everything kept".
     #[test]
     fn a_page_that_never_answers_quits_nothing() {
         let dir = tempfile::Builder::new()

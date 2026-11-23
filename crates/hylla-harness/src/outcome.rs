@@ -125,7 +125,7 @@ pub enum OutcomeStatus {
 ///
 /// Bounded because a looping agent must not exhaust memory. `truncated_bytes`
 /// is ALWAYS populated, so truncation is read off the value, never inferred
-/// from a suspiciously round length (SPEC §1.1.22 NO SILENT CAPS).
+/// from a suspiciously round length (NO SILENT CAPS).
 ///
 /// Carries the child's stream ONLY — never the resolved env a spawn was handed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

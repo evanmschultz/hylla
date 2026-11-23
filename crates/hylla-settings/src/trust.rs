@@ -63,7 +63,7 @@
 //!   directories so there is no same-dir authority hole either way.
 //! - `İ` (U+0130) folds to `i` + combining dot (U+0307) under full folding, NOT
 //!   to plain ASCII `i`, so `İ`↔`i` is NOT folded — again different dir names on
-//!   APFS/NTFS, no hole.
+//!   APFS/NTFS, no hole. If a future filesystem folds these, revisit this trade.
 
 use std::future::Future;
 
@@ -1336,7 +1336,7 @@ mod tests {
         );
     }
 
-    /// The NFD/NFC APFS escape is closed: a denied prefix stored in
+    /// F1 — an NFD query cannot escape an NFC-stored denied prefix: a denied prefix stored in
     /// composed (NFC) form STILL denies a query written in decomposed (NFD)
     /// form. `café` = `caf` + `é`; NFC `é` = U+00E9, NFD `é` = `e` + U+0301.
     /// Pre-fix (`to_lowercase`, no NFC) the two byte-differed and the query
@@ -1359,7 +1359,7 @@ mod tests {
         );
     }
 
-    /// Greek final sigma no longer diverges. Denied `ΟΔΟΣ` (uppercase,
+    /// F2 — Greek final sigma folds the same on both sides. Denied `ΟΔΟΣ` (uppercase,
     /// medial Σ U+03A3); query `οδος` ends in final sigma `ς` (U+03C2). Under the
     /// old `to_lowercase` the stored side became medial `σ` (U+03C3) while the
     /// query kept `ς`, so it escaped to `Unknown`. Full case-fold maps BOTH
@@ -1423,8 +1423,7 @@ mod tests {
     /// `ß`→`ss` mapping DOES fold on the denied side: a denied `/b/ss` also
     /// denies a `/b/ß` query. This over-denies (false-deny = safe); on
     /// mainstream filesystems `ß` and `ss` name DIFFERENT dirs so there is no
-    /// same-dir authority hole. (Deviates from the pre-impl assumption
-    /// that ß↔ss would be un-folded — surfaced for doc ratification.)
+    /// same-dir authority hole.
     #[tokio::test]
     async fn eszett_folds_to_ss_denied_documented() {
         let db = SettingsDb::open_in_memory().await.expect("open");

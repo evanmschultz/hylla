@@ -24,7 +24,7 @@
 //!   BY VALUE; the engine never re-reads `settings.db`, so editing the stored def
 //!   mid-run cannot perturb an in-flight run (`content_hash` is stamped into the
 //!   `run_started` event).
-//! - **Agent steps route through the spawner seam (SPEC INV-200 binds it).**
+//! - **Agent steps route through the spawner seam.**
 //!   Every `agent`/`judge`/`fusion` leaf resolves to ONE [`AgentSpawner::spawn`]
 //!   carrying the run's pinned `branch` + `snapshot` — the seam a hylla-harness
 //!   `RunDir` + lagom policy impl plugs into. This crate holds NO hylla-harness
@@ -52,7 +52,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use xxhash_rust::xxh64::xxh64;
 
-use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsError};
+use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsDb, SettingsError};
 
 use crate::def::{
     Arm, ForEach, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, Subscription,
@@ -318,8 +318,8 @@ fn fsync_dir(dir: &Path) -> Result<(), EngineError> {
 
 /// The workflow + artifact identity a real spawner CANNOT infer from a bare
 /// branch+snapshot (G14-D): which workflow definition owns this run and which
-/// pinned artifact the lagom policy scopes it to (SPEC INV-201 authority +
-/// INV-213 audit linkage). Atomic — an `artifact_id` is only meaningful UNDER
+/// pinned artifact the lagom policy scopes it to (for authority and audit
+/// linkage). Atomic — an `artifact_id` is only meaningful UNDER
 /// its owning workflow, so both travel as ONE unit rather than as separable
 /// fields a spawner could receive half of. Every dispatch route — engine step,
 /// standalone audit, fusion sub-agent — supplies one; none may INVENT an artifact.
@@ -332,7 +332,7 @@ pub struct SpawnAuthority {
 }
 
 /// The resolved request one agent step hands the spawner. Carries the run's
-/// PINNED `branch` + `snapshot` (SPEC INV-201 lagom authority: the real impl mints a
+/// PINNED `branch` + `snapshot` (lagom authority: the real impl mints a
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
 /// or write another branch/snapshot), the [`SpawnAuthority`] (workflow + artifact
 /// identity the spawner cannot infer, G14-D), plus the resolved upstream `inputs`.
@@ -405,7 +405,7 @@ pub struct AgentOutcome {
     /// The step's output value.
     pub output: Value,
     /// The child audit run id the HARNESS minted (UUIDv7 per RunMeta) and
-    /// promoted its transcript under (SPEC INV-213). The workflow TRANSPORTS this
+    /// promoted its transcript under. The workflow TRANSPORTS this
     /// id and does not substitute the workflow run id, which many steps share.
     /// `Some` ⇒ the engine emits one [`EventName::AgentPromotedToAudit`];
     /// `None` ⇒ no promotion.
@@ -437,12 +437,17 @@ pub enum AgentSpawnError {
     /// The spawn itself failed (exec/io) before a terminal disposition.
     #[error("agent spawn error: {0}")]
     Spawn(String),
+    /// The attempt's end is unknown: its process is not proven gone (its wait failed, or the
+    /// bounded reap ran out). Never retried, because a second agent could run beside the first.
+    #[error("agent end unknown, its process is not proven gone: {0}")]
+    EndUnknown(String),
 }
 
 /// The promoted child audit run id carried by a spawn RETURN (success or a
 /// terminal promoted failure), or `None` when nothing was promoted. Single source
 /// the engine consults to emit exactly one [`EventName::AgentPromotedToAudit`] per
-/// returned promotion (AC3) — a `Spawn` error (no run) never promotes.
+/// returned promotion (AC3) — a `Spawn` error (no run) never promotes, and neither does an
+/// unknown end: its child may still run, so the port names no promotion as returned.
 fn returned_audit_run_id(res: &Result<AgentOutcome, AgentSpawnError>) -> Option<&str> {
     match res {
         Ok(o) => o.audit_run_id.as_deref(),
@@ -451,7 +456,7 @@ fn returned_audit_run_id(res: &Result<AgentOutcome, AgentSpawnError>) -> Option<
     }
 }
 
-/// The single agent-spawn seam (SPEC INV-200 binds it). The engine models
+/// The single agent-spawn seam. The engine models
 /// an `agent`/`judge`/`fusion` leaf as ONE call here; the real impl resolves
 /// it to a hylla-harness `RunDir` spawn under a lagom policy pinning
 /// `req.branch` + `req.snapshot`. Returns an `impl Future + Send` (RPITIT with an
@@ -500,8 +505,8 @@ pub trait RunAdmission {
 /// re-read — the def-snapshot pin (AC6).
 ///
 /// EVERY FIELD IS PRIVATE AND [`RunSpec::admitted`] IS THE ONLY CONSTRUCTOR, so
-/// from outside this crate a run cannot be DRIVEN from a definition alone — DL-283
-/// wants an unadmitted run unexpressible, not merely refused by whichever entry
+/// from outside this crate a run cannot be DRIVEN from a definition alone — an
+/// unadmitted run must be unexpressible, not merely refused by whichever entry
 /// point happens to ask. Restoring a public field, or adding a proof-free
 /// constructor, makes the two `compile_fail` locks below COMPILE and therefore
 /// fail.
@@ -791,6 +796,24 @@ pub enum EngineError {
     /// Reading or writing a gate's durable continuation state failed.
     #[error("gate continuation store failed: {0}")]
     GateStore(#[source] SettingsError),
+    /// Reading the run's event log before a drive failed. The drive is refused: a log that
+    /// cannot be read cannot show that no agent of the run may still be running.
+    #[error("reading the workflow event log failed: {0}")]
+    EventLog(#[source] SettingsError),
+    /// The run has a step whose agent's end is unknown: that agent may still run, so the run
+    /// is not driven again, neither fresh nor by a resume.
+    #[error(
+        "run {run_id:?} has a step whose agent's end is unknown (step {step_key:?}, event \
+         {event}), so the run is not driven again"
+    )]
+    EndUnknown {
+        /// The refused run.
+        run_id: String,
+        /// The step whose agent's end is unknown.
+        step_key: Option<String>,
+        /// The `step_failed` event that recorded it.
+        event: String,
+    },
     /// [`Engine::resume`] named a gate that is not waiting — never opened, or
     /// already answered or expired. Refused, never re-armed.
     #[error("run {run_id:?} has no waiting gate at step {step_key:?} (gate is {state})")]
@@ -867,6 +890,15 @@ pub enum EngineError {
         step_key: String,
         /// What invariant broke.
         detail: String,
+    },
+    /// A step of a kind this engine cannot run yet. The run fails at that step before
+    /// anything is spawned for it, rather than running it as some other kind.
+    #[error("step {step_key:?} is of kind {kind}, which cannot be run yet")]
+    StepKindNotRunnable {
+        /// The step's key.
+        step_key: String,
+        /// The step's declared kind.
+        kind: &'static str,
     },
     /// A workflow admission carrying no [`SpawnLineage`]. WHY its own variant
     /// rather than a defaulted depth: an unlineaged run treated as a NEW top-level
@@ -1047,11 +1079,20 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// never leaves a phantom forever-in-flight run). `Err` is reserved for INFRA
     /// failures (cache io, event persist, invalid def); a failed/cancel run is a
     /// successful `Ok(RunReport)` with the matching [`RunStatus`].
+    ///
+    /// # Errors
+    /// Infra failures as above; [`EngineError::EndUnknown`] when the run's log holds a step
+    /// whose agent's end is unknown, and [`EngineError::EventLog`] when the log cannot be read
+    /// to tell: both refuse the drive before `run_started`, so nothing is logged or spawned.
     pub async fn run(&self, spec: RunSpec, cancel: CancelToken) -> Result<RunReport, EngineError> {
         self.drive(spec, cancel).await.result
     }
 
     /// [`Self::run`], also reporting whether THIS drive logged the run's `run_started`.
+    ///
+    /// # Errors
+    /// In [`Driven::result`], as [`Self::run`]; the [`EngineError::EndUnknown`] and
+    /// [`EngineError::EventLog`] refusals report [`RunStart::NotStarted`].
     pub async fn drive(&self, spec: RunSpec, cancel: CancelToken) -> Driven {
         let mut start = RunStart::NotStarted;
         let result = self.drive_inner(spec, cancel, &mut start).await;
@@ -1085,6 +1126,9 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         // the run outright rather than failing mid-run at the arm that names it.
         let hook_kinds = Arc::new(HookKindRegistry::with_shipped(&spec.definition.hook_kinds)?);
         check_arm_hook_kinds(&spec.definition.graph, &hook_kinds)?;
+        // Last door: a run with an agent of unknown end may still have that agent running, so
+        // nothing of this drive is logged and no step is spawned.
+        refuse_unknown_end(self.emitter.settings(), &spec.run_id).await?;
         let content_hash = format!("{:016x}", spec.definition.content_hash());
         let resumed_by = spec.caused_by.clone();
 
@@ -1224,7 +1268,9 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// answer is recorded); [`EngineError::GateNotWaiting`] when `gate` names no
     /// waiting gate of this run; [`EngineError::GateExpired`] past the declared
     /// deadline; [`EngineError::GateWorkflowMismatch`] under another definition;
-    /// otherwise as [`Self::run`].
+    /// [`EngineError::EndUnknown`] when the run has a step whose agent's end is unknown and
+    /// [`EngineError::EventLog`] when the log cannot be read to tell, both checked before the
+    /// answer is recorded, so the gate stays waiting; otherwise as [`Self::run`].
     pub async fn resume(
         &self,
         spec: RunSpec,
@@ -1238,6 +1284,11 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// [`Self::resume`], also reporting whether THIS drive logged the run's `run_started`. A
     /// resume refused at the gate — including one that lost the answer to a concurrent resume —
     /// reports [`RunStart::NotStarted`], whatever that other drive went on to log.
+    ///
+    /// # Errors
+    /// In [`Driven::result`], as [`Self::resume`]. The [`EngineError::EndUnknown`] and
+    /// [`EngineError::EventLog`] refusals come first, before the gate is read or answered, and
+    /// report [`RunStart::NotStarted`].
     pub async fn drive_resume(
         &self,
         spec: RunSpec,
@@ -1245,6 +1296,13 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         answer: Value,
         cancel: CancelToken,
     ) -> Driven {
+        // Before the answer: a refused resume must leave the waiting gate and its answer unspent.
+        if let Err(refused) = refuse_unknown_end(self.emitter.settings(), &spec.run_id).await {
+            return Driven {
+                start: RunStart::NotStarted,
+                result: Err(refused),
+            };
+        }
         match self.answer_gate(&spec, gate, answer).await {
             Ok(answered) => self.drive(spec.resumed_by(answered), cancel).await,
             Err(refused) => Driven {
@@ -1318,6 +1376,32 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             return Err(not_waiting("settled concurrently"));
         }
         Ok(answered.id)
+    }
+}
+
+/// The `step_failed` payload key the leaf runner sets to `true` when an agent is not proven
+/// gone. Written by the leaf runner and read by [`refuse_unknown_end`].
+const END_UNKNOWN_KEY: &str = "end_unknown";
+
+/// Refuses a drive of `run_id` when its log holds a `step_failed` marked `end_unknown: true`:
+/// that agent may still run, and another drive would start a second one beside it. A failed
+/// read refuses too.
+///
+/// # Errors
+/// [`EngineError::EndUnknown`] naming the first such step and event; [`EngineError::EventLog`]
+/// when the log cannot be read.
+pub async fn refuse_unknown_end(settings: &SettingsDb, run_id: &str) -> Result<(), EngineError> {
+    let marked = settings
+        .event_first_marked(run_id, EventName::StepFailed.wire(), END_UNKNOWN_KEY)
+        .await
+        .map_err(EngineError::EventLog)?;
+    match marked {
+        None => Ok(()),
+        Some(found) => Err(EngineError::EndUnknown {
+            run_id: run_id.to_string(),
+            step_key: found.step_key,
+            event: found.event_id,
+        }),
     }
 }
 
@@ -1630,7 +1714,9 @@ fn run_graph<S: AgentSpawner + 'static>(
     })
 }
 
-/// Dispatch one node by kind: leaf kinds spawn an agent, containers recurse.
+/// Dispatch one node by kind: an `agent` leaf spawns an agent, an `agent_of_type` leaf
+/// fails as a kind that cannot run yet (its own `step_failed`, then the typed run error),
+/// containers recurse.
 /// `handlers` are the dormant expiry handlers of `node`'s own scope.
 async fn run_node<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
@@ -1674,6 +1760,23 @@ async fn run_node<S: AgentSpawner + 'static>(
                     settle_gate(ctx, site, scopes, output, done).await
                 }
             }
+        }
+        // Refused before anything is spawned: starting an agent of a type has no runner yet.
+        // The step's own `step_failed` lets an event reader tie the failure to the step.
+        Node::AgentOfType { id, .. } => {
+            let step_key = base_key.push(StepSeg::Step(id)).render();
+            let err = EngineError::StepKindNotRunnable {
+                step_key: step_key.clone(),
+                kind: "agent_of_type",
+            };
+            ctx.emit_caused(
+                EventName::StepFailed,
+                cause,
+                Some(step_key),
+                json!({ "attempts": 0, "error": err.to_string() }),
+            )
+            .await?;
+            Err(StepOrEngine::Engine(err))
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
@@ -1767,7 +1870,7 @@ fn check_arm_hook_kinds(graph: &Graph, kinds: &HookKindRegistry) -> Result<(), E
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 check_arm_hook_kinds(body, kinds)?;
             }
-            Node::Agent { .. } => {}
+            Node::Agent { .. } | Node::AgentOfType { .. } => {}
         }
     }
     Ok(())
@@ -2301,7 +2404,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
         drop(_permit);
 
-        // Transport the harness-returned promotion (SPEC INV-213): exactly ONE
+        // Transport the harness-returned promotion: exactly ONE
         // `agent_promoted_to_audit` per spawn RETURN that carries an audit run id
         // — success OR a terminal promoted failure. A cache hit returns earlier
         // (no spawn), so it can never reach here ⇒ NONE for cache hits (AC3).
@@ -2326,6 +2429,23 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     .emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
                     .await?;
                 return Ok((result.output, Some(completed)));
+            }
+            // Terminal before the cancel check and before any retry: a retry could start a
+            // second agent beside one that may still run, and a cancel does not make the first
+            // one's end known, so this diagnosis outranks a plain cancellation.
+            Err(e @ AgentSpawnError::EndUnknown(_)) => {
+                let detail = e.to_string();
+                ctx.emit(
+                    EventName::StepFailed,
+                    Some(key_str.clone()),
+                    json!({ "attempts": attempt + 1, "error": detail, END_UNKNOWN_KEY: true }),
+                )
+                .await?;
+                return Err(StepOrEngine::Step(StepFailure {
+                    step_key: key_str,
+                    attempts: attempt + 1,
+                    detail,
+                }));
             }
             Err(e) => {
                 // A cancel that raced the spawn surfaces as a spawn `Err`; that
@@ -3028,14 +3148,14 @@ mod tests {
     }
 
     // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept hold no
-    // direct spawn path (SPEC INV-200 binds the spawner) ----
+    // direct spawn path ----
 
     #[tokio::test]
     async fn ac5_every_spawn_pins_branch_and_snapshot() {
         let (_tmp, cache) = cache_dir();
         let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
         let received = fake.received.clone();
-        // agent_types cover the internal-agent kinds SPEC INV-200 names.
+        // agent_types cover the internal-agent kinds the spawner seam binds.
         let g = Graph {
             nodes: vec![
                 agent("e", "enrichment", Inputs::new()),
@@ -3195,7 +3315,7 @@ mod tests {
         assert_eq!(promos, 1, "cache-hit resume emits no new promotion event");
     }
 
-    /// SPEC INV-200 source-scan lock: over every `.rs` file under
+    /// Spawner-seam source-scan lock: over every `.rs` file under
     /// `crates/hylla-enrich/src` and `crates/hylla-concept/src` this test asserts
     /// none contains `Command::new(`, `std::process::Command`, `tokio::process`
     /// or `process::Command`, and neither manifest names `hylla-harness`.
@@ -3221,7 +3341,7 @@ mod tests {
                 for pat in forbidden {
                     assert!(
                         !text.contains(pat),
-                        "{crate_name} has a direct spawn path ({pat}) in {}: SPEC INV-200 binds the spawner",
+                        "{crate_name} has a direct spawn path ({pat}) in {}: the spawner seam alone spawns",
                         f.display()
                     );
                 }
@@ -4131,6 +4251,474 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 2, "one fail + one success");
     }
 
+    /// Returns an unknown end on every call, firing the run's own cancel token first when
+    /// `cancel_first` is set, and counts its calls.
+    struct EndUnknownSpawner {
+        calls: Arc<AtomicUsize>,
+        cancel_first: bool,
+    }
+
+    impl AgentSpawner for EndUnknownSpawner {
+        async fn spawn(
+            &self,
+            _req: AgentSpawnRequest,
+            cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.cancel_first {
+                cancel.cancel();
+            }
+            Err(AgentSpawnError::EndUnknown(
+                "the bounded reap ran out".into(),
+            ))
+        }
+    }
+
+    /// Runs one step under `EndUnknownSpawner` with two retries left; gives the report, the
+    /// spawner's call count and the run's events.
+    async fn run_end_unknown(run_id: &str, cancel_first: bool) -> (RunReport, usize, Vec<Event>) {
+        let (_tmp, cache) = cache_dir();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let spawner = EndUnknownSpawner {
+            calls: calls.clone(),
+            cancel_first,
+        };
+        let d = def(
+            "wf-end-unknown",
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        let emitter = emitter().await;
+        let engine = Engine::new(
+            spawner,
+            cache,
+            emitter.clone(),
+            2,
+            RetryPolicy {
+                max_retries: 2,
+                base_backoff_ms: 1,
+                max_backoff_ms: 4,
+            },
+        );
+        let report = engine
+            .run(spec(run_id, d), CancelToken::new())
+            .await
+            .expect("run");
+        let evs = emitter
+            .events_after(Some("0"), Some(run_id), None)
+            .await
+            .expect("evs");
+        (report, calls.load(Ordering::SeqCst), evs.items)
+    }
+
+    /// The unknown end fails the step at once, marked as such. Fails if the variant is treated
+    /// as an ordinary error: the spawner is called three times and `step_retrying` appears.
+    #[tokio::test]
+    async fn an_unknown_end_is_never_retried() {
+        let (report, calls, evs) = run_end_unknown("run-end-unknown", false).await;
+        assert_eq!(report.status, RunStatus::Failed);
+        assert_eq!(calls, 1, "one agent only, though two retries were left");
+        assert!(
+            !evs.iter().any(|e| e.name == EventName::StepRetrying),
+            "no retry is scheduled"
+        );
+        let failed = evs
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted");
+        assert_eq!(failed.payload["end_unknown"], json!(true));
+        assert_eq!(failed.payload["attempts"], json!(1));
+        let error = failed.payload["error"].as_str().expect("error text");
+        assert!(error.contains("the bounded reap ran out"), "{error}");
+    }
+
+    /// A cancel that raced the unknown end does not hide it. Fails if the cancel check runs
+    /// first: the run reads `Cancelled` and no `step_failed` carries the mark.
+    #[tokio::test]
+    async fn an_unknown_end_outranks_a_racing_cancel() {
+        let (report, calls, evs) = run_end_unknown("run-end-unknown-cancel", true).await;
+        assert_eq!(calls, 1);
+        assert_eq!(report.status, RunStatus::Failed, "{report:?}");
+        let error = report.error.expect("failure detail");
+        assert!(error.contains("not proven gone"), "{error}");
+        assert!(!evs.iter().any(|e| e.name == EventName::StepRetrying));
+        let failed = evs
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted");
+        assert_eq!(failed.payload["end_unknown"], json!(true));
+    }
+
+    /// Control: an ordinary failure with retries left is retried. Fails if the unknown-end path
+    /// also catches ordinary errors: the spawner is called once and the run fails.
+    #[tokio::test]
+    async fn an_ordinary_failure_is_still_retried() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Fail);
+        let spawns = fake.spawns.clone();
+        let d = def(
+            "wf-retry-count",
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        let emitter = emitter().await;
+        let engine = Engine::new(
+            fake,
+            cache,
+            emitter.clone(),
+            2,
+            RetryPolicy {
+                max_retries: 2,
+                base_backoff_ms: 1,
+                max_backoff_ms: 4,
+            },
+        );
+        let r = engine
+            .run(spec("run-retry-count", d), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Failed);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            3,
+            "one attempt plus two retries"
+        );
+        let evs = emitter
+            .events_after(Some("0"), Some("run-retry-count"), None)
+            .await
+            .expect("evs");
+        let failed = evs
+            .items
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted");
+        assert_eq!(failed.payload.get("end_unknown"), None);
+    }
+
+    // ---- A run with an agent of unknown end is never driven again ----
+
+    /// One settings store and one step cache that outlive the engines driving over them, so a
+    /// second drive sees exactly what the first one left, as a restarted process would.
+    struct SharedStores {
+        _tmp: TmpDir,
+        cache: StepCache,
+        db: SettingsDb,
+        emitter: Arc<EventEmitter>,
+    }
+
+    impl SharedStores {
+        async fn new() -> Self {
+            let (tmp, cache) = cache_dir();
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            Self {
+                _tmp: tmp,
+                cache,
+                db,
+                emitter,
+            }
+        }
+
+        /// A fresh engine over these stores, with `max_retries` retries left.
+        fn engine<S: AgentSpawner + 'static>(&self, spawner: S, max_retries: u32) -> Engine<S> {
+            Engine::new(
+                spawner,
+                self.cache.clone(),
+                self.emitter.clone(),
+                2,
+                RetryPolicy {
+                    max_retries,
+                    base_backoff_ms: 1,
+                    max_backoff_ms: 4,
+                },
+            )
+        }
+
+        /// How many rows of `run_id` carry each of `names`, in that order.
+        async fn counts(&self, run_id: &str, names: &[&str]) -> Vec<usize> {
+            let rows = all_rows(&self.db, run_id).await;
+            names
+                .iter()
+                .map(|name| rows.iter().filter(|r| r.name == *name).count())
+                .collect()
+        }
+
+        /// Appends a `step_failed` of `run_id` at `step` marked as an agent of unknown end.
+        async fn mark_unknown_end(&self, run_id: &str, workflow: &str, step: &str) -> Event {
+            self.emitter
+                .emit_caused(
+                    EventName::StepFailed,
+                    None,
+                    Some(run_id.to_string()),
+                    Some(workflow.to_string()),
+                    Some(step.to_string()),
+                    json!({ "attempts": 1, "error": "reap ran out", END_UNKNOWN_KEY: true }),
+                )
+                .await
+                .expect("append the marked step_failed")
+        }
+    }
+
+    /// The events a started drive logs before any step ends.
+    const DRIVE_ROWS: [&str; 4] = [
+        "run_started",
+        "step_scheduled",
+        "step_started",
+        "agent_spawned",
+    ];
+
+    fn one_step_def(id: &str) -> WorkflowDefinition {
+        def(
+            id,
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        )
+    }
+
+    /// A second drive of a run whose agent's end is unknown is refused before it logs or spawns
+    /// anything. Fails without the refusal in `drive_inner`: the second drive reports
+    /// `Started` and the spawner is called a second time.
+    #[tokio::test]
+    async fn a_run_with_an_unknown_end_is_not_driven_again() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unknown-end-again";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let spawner = || EndUnknownSpawner {
+            calls: calls.clone(),
+            cancel_first: false,
+        };
+        let first = stores
+            .engine(spawner(), 2)
+            .run(
+                spec(run_id, one_step_def("wf-unknown-end")),
+                CancelToken::new(),
+            )
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Failed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let failed = row_for(&all_rows(&stores.db, run_id).await, "step_failed", "s").clone();
+        let before = stores.counts(run_id, &DRIVE_ROWS).await;
+
+        let second = stores
+            .engine(spawner(), 2)
+            .drive(
+                spec(run_id, one_step_def("wf-unknown-end")),
+                CancelToken::new(),
+            )
+            .await;
+        assert_eq!(second.start, RunStart::NotStarted, "{:?}", second.result);
+        match second.result {
+            Err(EngineError::EndUnknown {
+                run_id: refused,
+                step_key,
+                event,
+            }) => {
+                assert_eq!(refused, run_id);
+                assert_eq!(step_key.as_deref(), Some("s"));
+                assert_eq!(event, failed.id, "the refusal names the marked step_failed");
+            }
+            other => panic!("expected the unknown-end refusal, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no second agent");
+        assert_eq!(
+            stores.counts(run_id, &DRIVE_ROWS).await,
+            before,
+            "nothing logged"
+        );
+    }
+
+    /// A refused resume leaves the waiting gate and its answer unspent. Fails without the
+    /// refusal in `drive_resume`: the answer is logged as `human_gate_resumed` and the gate row
+    /// is settled `answered`, although the drive after it is refused.
+    #[tokio::test]
+    async fn a_refused_resume_does_not_spend_the_waiting_gate() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unknown-end-resume";
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let first = stores
+            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+        stores
+            .mark_unknown_end(run_id, &definition.id, "elsewhere")
+            .await;
+        let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(
+            gate_before.as_ref().map(|g| g.status),
+            Some(GateStatus::Waiting)
+        );
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let refused = stores
+            .engine(fake, 0)
+            .drive_resume(
+                spec(run_id, definition),
+                "ask",
+                json!("ship it"),
+                CancelToken::new(),
+            )
+            .await;
+        assert_eq!(refused.start, RunStart::NotStarted);
+        assert!(
+            matches!(refused.result, Err(EngineError::EndUnknown { .. })),
+            "{:?}",
+            refused.result
+        );
+        let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(gate_after, gate_before, "the gate row is untouched");
+        let gate_after = gate_after.expect("the gate row stays");
+        assert_eq!(gate_after.answer, None);
+        assert_eq!(gate_after.settled_event, None);
+        assert_eq!(
+            stores.counts(run_id, &["human_gate_resumed"]).await,
+            [0_usize]
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+    }
+
+    /// A refused plain drive does not expire a gate past its deadline. Fails without the
+    /// refusal in `drive_inner`: the drive reaches the gate, logs `human_gate_expired` and
+    /// settles the row `expired`.
+    #[tokio::test]
+    async fn a_refused_drive_does_not_expire_the_waiting_gate() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unknown-end-expiry";
+        let definition = gate_def(30, GateExpiry::Fail);
+        let first = stores
+            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+        stores
+            .mark_unknown_end(run_id, &definition.id, "elsewhere")
+            .await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(
+            gate_before.as_ref().map(|g| g.status),
+            Some(GateStatus::Waiting)
+        );
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let refused = stores
+            .engine(fake, 0)
+            .drive(spec(run_id, definition), CancelToken::new())
+            .await;
+        assert_eq!(refused.start, RunStart::NotStarted);
+        assert!(
+            matches!(refused.result, Err(EngineError::EndUnknown { .. })),
+            "{:?}",
+            refused.result
+        );
+        let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
+        assert_eq!(gate_after, gate_before, "the gate row is untouched");
+        assert_eq!(
+            stores.counts(run_id, &["human_gate_expired"]).await,
+            [0_usize]
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+    }
+
+    /// Control: a run that failed in the ordinary way is driven again and spawns again. Fails if
+    /// the refusal catches every `step_failed`: the second drive is refused unstarted.
+    #[tokio::test]
+    async fn a_run_that_failed_in_the_ordinary_way_is_driven_again() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-ordinary-failure-again";
+        let first_fake = FakeHarness::new(|_| Behavior::Fail);
+        let first_spawns = first_fake.spawns.clone();
+        let first = stores
+            .engine(first_fake, 0)
+            .run(
+                spec(run_id, one_step_def("wf-ordinary")),
+                CancelToken::new(),
+            )
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Failed);
+        assert_eq!(first_spawns.load(Ordering::SeqCst), 1);
+
+        let second_fake = FakeHarness::new(|_| Behavior::Fail);
+        let second_spawns = second_fake.spawns.clone();
+        let second = stores
+            .engine(second_fake, 0)
+            .drive(
+                spec(run_id, one_step_def("wf-ordinary")),
+                CancelToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(second.start, RunStart::Started(_)),
+            "{:?}",
+            second.result
+        );
+        let report = second.result.expect("the second drive runs");
+        assert_eq!(report.status, RunStatus::Failed);
+        assert_eq!(
+            second_spawns.load(Ordering::SeqCst),
+            1,
+            "the step spawns again"
+        );
+    }
+
+    /// Control: on the same shared stores, a resume of an unmarked waiting gate settles it
+    /// `answered` and drives the run on. Fails if the refusal fires without a marked row.
+    #[tokio::test]
+    async fn an_unmarked_waiting_gate_still_resumes() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-unmarked-resume";
+        let definition = gate_def(600_000, GateExpiry::Fail);
+        let first = stores
+            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let resumed = stores
+            .engine(fake, 0)
+            .drive_resume(
+                spec(run_id, definition),
+                "ask",
+                json!("ship it"),
+                CancelToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(resumed.start, RunStart::Started(_)),
+            "{:?}",
+            resumed.result
+        );
+        let report = resumed.result.expect("the resume drives the run");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+        let gate = stores
+            .db
+            .gate_get(run_id, "ask")
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(gate.status, GateStatus::Answered);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "only the step after the gate"
+        );
+    }
+
     #[tokio::test]
     async fn cancel_stops_the_run() {
         // Long-running steps; cancel mid-flight → run reports Cancelled and drains
@@ -4396,6 +4984,71 @@ mod tests {
             1,
             "pipeline peak intra-concurrency must be 1 (total order)"
         );
+    }
+
+    /// An `agent_of_type` step fails the run with the typed not-runnable error,
+    /// logs its own `step_failed` and spawns nothing for itself, while the route step
+    /// before it in the pipeline still ran.
+    #[tokio::test]
+    async fn an_agent_of_type_step_fails_loudly_and_spawns_nothing() {
+        let (_tmp, cache) = cache_dir();
+        let d = def(
+            "wf-agent-of-type",
+            Graph {
+                nodes: vec![Node::Pipeline {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes: vec![
+                            agent("route", "enrichment", Inputs::new()),
+                            Node::AgentOfType {
+                                id: "build".into(),
+                                agent_type: "builder".into(),
+                                task: PromptKey::new("g", "builder", "build"),
+                                inputs: Inputs::new(),
+                            },
+                        ],
+                        edges: vec![],
+                    },
+                }],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let received = fake.received.clone();
+        let emitter = emitter().await;
+        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+        let err = engine
+            .run(spec("run-agent-of-type", d), CancelToken::new())
+            .await
+            .expect_err("an agent_of_type step must fail the run");
+        assert!(
+            matches!(
+                &err,
+                EngineError::StepKindNotRunnable { step_key, kind }
+                    if step_key == "p/build" && *kind == "agent_of_type"
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("cannot be run yet"), "{err}");
+        let spawned: Vec<String> = received
+            .lock()
+            .expect("received")
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(spawned, ["p/route"], "only the route step may spawn");
+        let evs = emitter
+            .events_after(Some("0"), Some("run-agent-of-type"), None)
+            .await
+            .expect("evs")
+            .items;
+        let failed = evs
+            .iter()
+            .find(|e| e.name == EventName::StepFailed)
+            .expect("step_failed emitted for the agent_of_type step");
+        assert_eq!(failed.step_key.as_deref(), Some("p/build"));
+        let error = failed.payload["error"].as_str().expect("error text");
+        assert!(error.contains("cannot be run yet"), "{error}");
     }
 
     // ---- W5-fix / AC4 (real kill): re-exec self as a child, SIGKILL it mid-run
@@ -4694,7 +5347,7 @@ mod tests {
         assert_eq!(keys, vec!["c/s2".to_string(), "c/s3".to_string()]);
     }
 
-    // ---- DL-311 item 1: every activation durably records the event that caused it ----
+    // ---- Every activation durably records the event that caused it ----
 
     /// The rows one run emitted after `after`, read back from settings.db itself.
     async fn rows_after(
@@ -4861,7 +5514,7 @@ mod tests {
         assert_ne!(started.caused_by.as_deref(), Some(answer.id.as_str()));
     }
 
-    // ---- DL-311 item 2: a declared human gate suspends, survives a restart,
+    // ---- A declared human gate suspends, survives a restart,
     // and resumes on an answer or its declared expiry ----
 
     /// `s0 → ask(gated) → next`, where `next` reads the gate's answer as a
@@ -5224,7 +5877,7 @@ mod tests {
         );
     }
 
-    // ---- DL-311 item 1: a definition-supplied subscriber ----
+    // ---- A definition-supplied subscriber ----
 
     /// `s0` plus a DORMANT `handler` no edge touches. The only thing that can
     /// start `handler` is a subscription match, so its presence in the log is

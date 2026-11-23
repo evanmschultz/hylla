@@ -1,5 +1,5 @@
-//! The `lsp_servers` repo: the BYO Language Server registry (UNIT L1 —
-//! settings.db is the ratified home).
+//! The `lsp_servers` repo: the BYO Language Server registry, held in
+//! settings.db.
 //!
 //! WHY it exists: code ingest builds cross-file edges from a real language
 //! server, and the GDD-IDE stack (hover/goto/format/lint) launches one too.

@@ -1,10 +1,10 @@
 //! GDD edit-session identity registry (D7/D8, full-equality binding).
 //!
-//! Closes the cross-shadow-session clobber: the pre-D7 authority gate
-//! only PRESENCE-checked a bound spawn's [`crate::TrustBinding`]-adjacent shadow
-//! identity, so TWO distinct session identities computing the SAME working band
-//! (identical artifact head) could each land open rows in it — the second
-//! silently clobbering the first's uncommitted work. This table pins a working
+//! Closes the cross-shadow-session clobber: a check of a bound spawn's
+//! [`crate::TrustBinding`]-adjacent shadow identity for PRESENCE alone would let
+//! TWO distinct session identities computing the SAME working band (identical
+//! artifact head) each land open rows in it — the second silently clobbering
+//! the first's uncommitted work. This table pins a working
 //! band to the FIRST identity that writes it: a later write by a DIFFERENT
 //! identity is a fail-loud [`SessionBind::Conflict`], never a silent adoption.
 //!
