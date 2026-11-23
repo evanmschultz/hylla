@@ -37,12 +37,16 @@
 //! holder line names it, or while the slot locks cannot be read whole ([`SetAsideEvidence`]). When
 //! every lock reads and none names it, it holds no slot: admission takes a slot by making its lock
 //! folder, which fails while any lock stands, so a run no lock names holds nothing a take could
-//! hand out twice. It counts as lost then only within the waiting limit from its first sighting,
-//! the same clock and the same `waiting_limit_secs` the waiting claims use, so a bad record cannot
-//! refuse every session for good. A strict operator job waits on such a run by the same count
-//! ([`Shared::set_aside_may_hold`]), its first sighting taken by the job's wait too. One search
-//! of the slot locks per read serves every set-aside run. No command frees a record that does not
-//! parse: a person repairs or removes it by hand and restarts the service.
+//! hand out twice. It counts as lost then only within the waiting limit, `waiting_limit_secs`,
+//! from its first sighting, so a bad record cannot refuse every session for good. That sighting
+//! lives in memory only, as a waiting claim's does: a restart counts it again from its own first
+//! look, so the limit bounds each start of the service, not the span across restarts. A strict
+//! operator job waits on such a run by the same count ([`Shared::set_aside_may_hold`]), its first
+//! sighting taken by the job's wait too; on a live run this service started it waits as on any
+//! live run that drains, until that run ends or the job's `max_drain_secs`, whatever the count
+//! says. One search of the slot locks per read
+//! serves every set-aside run. No command frees a record that does not parse: a person repairs or
+//! removes it by hand and restarts the service.
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that

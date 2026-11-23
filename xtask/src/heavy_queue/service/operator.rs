@@ -386,8 +386,9 @@ impl Shared {
 
     /// What the operator job run `id`, which waits to start, still waits on at unix second `now`,
     /// or `None` when nothing: its marker, then, for a strict job only, a run's start in flight,
-    /// every other run that is live or holds a slot claim and every set-aside run the slot claims
-    /// count, and last its floor; with the live ordinary runs among them, which drain.
+    /// every other run that is live or holds a slot claim, every live run of this service whose
+    /// record does not parse and every other set-aside run the slot claims count, and last its
+    /// floor; with the live runs among them, which drain.
     fn job_waits(
         &self,
         inner: &mut Inner,
@@ -413,9 +414,9 @@ impl Shared {
 
     /// Adds to `waits` what keeps a strict job, run `id`, from starting beside ordinary runs at
     /// unix second `now`: a run's start in flight, every other run that is live, every one that
-    /// holds a slot claim with no live process of its own, and every set-aside run that is not a
-    /// live run of this service while [`Shared::set_aside_may_hold`] counts it. Returns the ones
-    /// recorded running, which drain.
+    /// holds a slot claim with no live process of its own, every live run of this service whose
+    /// record does not parse, and every other set-aside run while [`Shared::set_aside_may_hold`]
+    /// counts it. Returns the ones recorded running and the live set-aside ones, which drain.
     fn ordinary_waits(
         &self,
         inner: &mut Inner,
@@ -439,14 +440,24 @@ impl Shared {
                 return Vec::new();
             }
         };
-        // A run whose record does not parse is waited on as the slot claims count it. Its first
-        // sighting is taken here too, so its waiting limit runs even when no claims read does.
-        let set_aside: Vec<RunId> = runs
+        // A live run of this service whose record does not parse has a live child whatever its
+        // record says, and no meta lists it below, so the job waits until it ends; it drains as a
+        // live run does. Any other run whose record does not parse is waited on as the slot claims
+        // count it. Its first sighting is taken here too, so its waiting limit runs even when no
+        // claims read does.
+        let (live_set_aside, set_aside): (Vec<RunId>, Vec<RunId>) = runs
             .unreadable
             .iter()
             .map(|bad| bad.id)
-            .filter(|bad| !inner.live.contains(bad))
-            .collect();
+            .partition(|bad| inner.live.contains(bad));
+        if !live_set_aside.is_empty() {
+            let ids: Vec<String> = live_set_aside.iter().map(RunId::to_string).collect();
+            waits.push(format!(
+                "runs {} are live and their records do not parse: the job waits until they end; \
+                 the wait limit does not count meanwhile, and the drain limit does",
+                ids.join(", ")
+            ));
+        }
         for &bad in &set_aside {
             inner.claims_seen.entry(bad).or_insert(now);
         }
@@ -483,7 +494,10 @@ impl Shared {
                 named(&claimed)
             ));
         }
-        live.iter().map(|meta| meta.id).collect()
+        live.iter()
+            .map(|meta| meta.id)
+            .chain(live_set_aside)
+            .collect()
     }
 
     /// Ends the operator job run `id`, which waits to start, cancelled with `reason`, and lifts its
