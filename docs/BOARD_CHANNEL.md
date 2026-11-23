@@ -92,10 +92,12 @@ One `kind` per item:
 
 - `<who>` is the writer's board name. The desktop and the phone write as `developer`.
 - The item arrives in full, every line of it.
-- Files on it are named as `N files: hylla_card_get`.
-- The rest of the card: `hylla_card_get` with the event's `card_id`.
+- Files and links on it are named as `N files: hylla_board_entry_get` and
+  `N links: hylla_board_entry_get`; on a card item, with `hylla_card_get`.
+- The rest of the card: `hylla_card_get` with the event's `card_id` and
+  `include_threads: true`. Without it, the read leaves the thread out.
   The orchestrator may also give the start of a key, or use
-  `hylla_board_get` with `card_ids`.
+  `hylla_board_get` with `card_ids` and `include_threads: true`.
 - A comment, question or answer alone again: `hylla_board_entry_get` with the
   event's `item_id` as `entry_id`. A card item reads with `hylla_card_get`.
 
@@ -116,7 +118,7 @@ One `kind` per item:
   - `not-addressed`: the item is not addressed to this serve's name;
   - `card-outside-pin`: a pinned serve, and another card.
 
-`hylla_card_ack` is how Hylla knows an agent saw an item (DL-439 item 6). It is
+`hylla_card_ack` is how Hylla knows an agent saw an item. It is
 open to a better mechanism, and it will change if MCP or Claude Code channels
 come to report it for us.
 
@@ -202,6 +204,13 @@ an offer and a line on work that cannot be handed over.
 - If the card moves back first, no second line goes. `hylla_board_holes` shows the
   row as `not_started` once `quiet_seconds` have passed.
 - `hylla_board_available` has the same limit.
+
+## Duties on a deleted card
+
+A delete ends each unfinished duty on its card in the queue's first finished state and
+keeps the row; `hylla_card_delete` names them in `duties_ended`. A row it could not read
+stays open, and so does every row when the step after the delete fails: that reply says so
+in `queue_push_failed`. A board with no queue declared ends no duty.
 
 ## Rows on a removed column
 
@@ -295,11 +304,11 @@ The item's details say "Not delivered yet", "Delivered, not yet received" or "Re
 
 Why not stop at `delivered`: Claude Code drops events from a channel it has
 not approved, and Hylla cannot see that. Stopping there would lose the item
-for good (DL-555 item 1).
+for good.
 
 ## Limits
 
-- Not built yet (DL-555 item 2), still owed by DL-439 item 7:
+- Not built yet, still owed:
   - a notice to the person and the orchestrator when an item stays
     unreceived past a declared time;
   - a "failed delivery" state;

@@ -19,7 +19,6 @@
 //! already migrated real state once in this repo.
 
 use std::collections::BTreeSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -28,6 +27,7 @@ use hylla_runtime::admission::{MintedCapability, mint_and_record_root};
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
 };
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
 };
@@ -217,11 +217,10 @@ async fn declare_prompts(settings: &SettingsDb) {
 }
 
 /// Writes an executable `/bin/sh` script. Absolute interpreter: the harness spawns
-/// with an EMPTY environment, so nothing may depend on `PATH`.
+/// with an EMPTY environment, so nothing may depend on `PATH`. The file is started once
+/// here, so the run's own waits never time the OS's check of a new program file.
 fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write the stub script");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("make the stub executable");
+    write_admitted_script(path, &format!("#!/bin/sh\n{body}"));
 }
 
 /// A stub harness: records its FINAL argv element — where the adapter places the
@@ -381,7 +380,7 @@ async fn declare_route_with(
         .routes_set(&AgentRouteRow {
             agent_type: ROUTED_AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-run-executes-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
             upstream_command: upstream.to_str().expect("utf8 tempdir").to_owned(),
@@ -393,6 +392,7 @@ async fn declare_route_with(
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");

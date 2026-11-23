@@ -35,6 +35,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { DraftOffer } from "./DraftOffer";
+import { EditorRecovery } from "./EditorRecovery";
 import { useFocusAutoSave } from "./lib/autoSave";
 import {
   clampTextZoom,
@@ -182,7 +183,7 @@ function formatBytes(n: number): string {
 }
 
 /**
- * Find in the code (DL-677 item 5), with CodeMirror's own search query: every
+ * Find in the code with CodeMirror's own search query: every
  * hit is marked (`findMarks.ts`) and the current one brought to the middle.
  * The selection and focus are left alone, so a phone's keyboard stays down.
  */
@@ -283,8 +284,14 @@ export const EditorPane = memo(
       path,
       onDirtyChange,
     });
+    // Whether the editor is built, so a kept draft can be put into it.
+    const [viewReady, setViewReady] = useState(false);
     const draft = useEditorDraft({
-      enabled: isPhoneBuild(),
+      enabled: true,
+      // The phone asks before it restores; the desktop reopens a file as it
+      // was left, unsaved changes included.
+      auto: !isPhoneBuild(),
+      canApply: viewReady,
       path,
       ready: doc.status === "ready",
       failed: doc.status === "error",
@@ -689,13 +696,14 @@ export const EditorPane = memo(
     );
 
     // A card's file on the phone: its words zoom by pinch and it can be
-    // searched from the controls a tap shows (DL-677 items 2 and 5).
+    // searched from the controls a tap shows.
     const inCardFile = full !== null;
     const [zoomHost, setZoomHost] = useState<HTMLElement | null>(null);
     // Stable, so React hands it the editor once rather than on every render.
     const attachEditor = useCallback((r: ReactCodeMirrorRef | null) => {
       cmRef.current = r;
       setZoomHost(r?.editor ?? null);
+      setViewReady(r?.view != null);
     }, []);
     const { level: textZoom, gestures: textGestures } = useViewZoom(
       inCardFile ? zoomHost : null,
@@ -788,6 +796,7 @@ export const EditorPane = memo(
               onDiscard={draft.discard}
             />
           ) : null}
+          <EditorRecovery key={path} draft={draft} unopened />
           <div className="flex flex-1 items-center justify-center p-4">
             <Alert variant="destructive" data-tone="error" className="max-w-md">
               <AlertTitle>Can't open this file</AlertTitle>
@@ -850,12 +859,13 @@ export const EditorPane = memo(
         {draft.offer ? (
           <DraftOffer
             savedAt={draft.offer.savedAt}
-            unopened={false}
+            typedSince={draft.typedSince}
             onRestore={draft.restore}
             onSaveAsNew={() => void saveDraftAsNew()}
             onDiscard={draft.discard}
           />
         ) : null}
+        <EditorRecovery key={path} draft={draft} />
         <CodeMirror
           ref={attachEditor}
           value={doc.content}

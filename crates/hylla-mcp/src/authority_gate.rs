@@ -1135,7 +1135,7 @@ mod tests {
         );
     }
 
-    /// A `shadow_id`-only identity is NON-hollow (a shadow-lifecycle leg rides it):
+    /// A `shadow_id`-only identity is NON-hollow:
     /// the gate accepts it and returns it, proving `is_hollow` keys on EITHER id,
     /// not `session_id` alone.
     #[test]

@@ -8,8 +8,8 @@
 //! AUTO-INHERITS `.claude`/`.codex`/`.cursor` dirs FROM THE RUN DIR (cwd) — so
 //! the runner spawns in the clean seeded `workspace/` and pre-seeds ONLY Hylla's
 //! own `.mcp.json` there BEFORE the first run, meaning that auto-inherit finds
-//! exactly Hylla's servers and nothing from `~/.claude`+`~/.codex`
-//! (INV-200). `PI_CODING_AGENT_DIR` ("Session storage directory (default:
+//! exactly Hylla's servers and nothing from `~/.claude`+`~/.codex`.
+//! `PI_CODING_AGENT_DIR` ("Session storage directory (default:
 //! `~/.omp/agent`)", `omp --help`) is redirected into the run tree so even
 //! session/cache state never touches `~/.omp`.
 //!
@@ -26,11 +26,11 @@
 //! ([`AdapterError::ArgNamesNoFlag`]), which would end option parsing before
 //! either reached omp.
 //!
-//! ## Default-deny profile (SPEC §1.1.29, DL-61)
+//! ## Default-deny profile
 //!
 //! A run-tree-rooted `config.yml` (loaded via the documented `--config` overlay
 //! flag) carries a `tools.approval` deny record built from the ROUTE'S DECLARED
-//! deny set ([`render_deny_config_yml`], DL-304 item 1). omp has NO structural
+//! deny set ([`render_deny_config_yml`]). omp has NO structural
 //! tool-removal surface, so approval-deny IS the mechanism — a denied tool stays
 //! advertised and only its CALL fails closed, overriding the default `yolo`
 //! `tools.approvalMode`. A tool the declaration omits stays reachable: `mcp__*`
@@ -47,14 +47,14 @@
 //! placeholder, so an empty value means the caller never finalized the profile
 //! for a run; refusing prevents a fallback to parent state.
 //!
-//! ## The argv property (refuse-unless-vouched, DL-375)
+//! ## The argv property (refuse-unless-vouched)
 //!
 //! EVERY DECLARED element of an omp spawn's argv is a token the floor vouches
 //! for — `prefix`, the program, `headless_cmd` and `args`, all four, because a
 //! gate that skips one gates nothing. THE PROMPT IS NOT DECLARED AND NO CHECK
 //! HERE SEES IT.
 //!
-//! **THIS IS NOT THE CAPABILITY BOUNDARY** (DL-375 item 3, DL-197). It governs
+//! **THIS IS NOT THE CAPABILITY BOUNDARY**. It governs
 //! what a DECLARATION may carry into a spawn. The boundary stays the lagom seal
 //! plus pinned arguments.
 
@@ -102,7 +102,7 @@ impl HarnessAdapter for OmpAdapter {
             return Err(AdapterError::OmpUnseeded);
         }
         // omp honours the deny list through its approval overlay, plus the argv vouch set every
-        // harness route uses (DL-375 item 1). The rest refuse by name.
+        // harness route uses. The rest refuse by name.
         if let Some(field) = deny.first_unhonoured_field(OMP_HONOURS) {
             return Err(AdapterError::FloorFieldUnsupported {
                 kind: HarnessKind::Omp,
@@ -132,7 +132,7 @@ impl HarnessAdapter for OmpAdapter {
         // Fresh per-run profile name ⇒ isolated auth/sessions/settings/caches.
         let profile_name = format!("hylla-{}", run.run_id());
 
-        // Default-deny config overlay (SPEC §1.1.29, DL-61): a run-tree-rooted
+        // Default-deny config overlay: a run-tree-rooted
         // `config.yml` carrying the `tools.approval` deny record, loaded via the
         // documented `--config <file>` overlay flag (verified `omp --help`,
         // omp/16.3.12: "Load an extra config.yml-style overlay for this run").
@@ -150,7 +150,7 @@ impl HarnessAdapter for OmpAdapter {
         // A declaration repeating `--config` lands LAST and wins, displacing the
         // overlay that IS omp's whole deny surface; repeating `--profile` puts
         // the run back on shared state. argv is last-wins, so accepting either
-        // would drop one side silently (§8).
+        // would drop one side silently.
         let mut plan = ArgvPlan::for_profile(HarnessKind::Omp, profile);
         plan.push(ArgOrigin::Generated, generated);
         plan.push(ArgOrigin::ProfileArgs, profile.args.clone());
@@ -213,8 +213,8 @@ impl HarnessAdapter for OmpAdapter {
 /// no per-tool disable; `tools.<name>.enabled` toggles exist only for a subset).
 /// So approval-deny IS the mechanism: a denied tool STAYS ADVERTISED to the
 /// model, and only the CALL fails closed (`tools.approval.<tool> = deny`
-/// overrides the global `tools.approvalMode`, which defaults to `yolo`). Per
-/// DL-197 that buys authority-gating-by-refusal and buys NOTHING for context
+/// overrides the global `tools.approvalMode`, which defaults to `yolo`). That
+/// buys authority-gating-by-refusal and buys NOTHING for context
 /// minimality here. A tool the declaration omits — `mcp__*`, and the read tier
 /// `read`/`grep`/`glob`/`lsp` — stays fully reachable.
 ///
@@ -249,7 +249,7 @@ mod tests {
 
     /// The set these tests hand the adapter: the shipped `omp-default` floor itself, read
     /// rather than restated, so the generated `config.yml` snapshot stays the shipped shape and
-    /// a widened vouch list cannot stay green (DL-375). That the shipped set is what a real
+    /// a widened vouch list cannot stay green. That the shipped set is what a real
     /// route resolves is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
         crate::deny::shipped_floor("omp-default")
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn generated_config_yml_carries_exact_tools_approval_deny_map() {
-        // SPEC §1.1.29 / DL-61 default-deny: the generated config.yml must carry
+        // Default-deny: the generated config.yml must carry
         // the EXACT tools.approval deny record — pre-G12a-2 omp emitted only
         // .mcp.json (no config.yml at all), so this is the previously-FALSE
         // shape. Assert the full byte content + the --config wiring + that MCP /
@@ -600,9 +600,9 @@ mod tests {
         );
     }
 
-    /// THE PROPERTY (DL-375 item 1): an unvouched declared token is refused by name, from every
+    /// THE PROPERTY: an unvouched declared token is refused by name, from every
     /// declaration — `prefix` and the program included, because `prefix` runs BEFORE the program
-    /// and can replace it. An EMPTY vouch set refuses even the program (item 4).
+    /// and can replace it. An EMPTY vouch set refuses even the program.
     #[test]
     fn an_unvouched_token_refuses_from_every_declaration() {
         let (_tmp, run) = seeded();

@@ -8,29 +8,31 @@
 # ci-job lint` holds the two in parity and refuses a lapsed one. An npm advisory has no deny.toml
 # twin, since cargo-deny reads only Cargo graphs: its `reason` starts "npm: " to declare that.
 
-# zvariant, zbus_names and zvariant_derive: unmaintained, no fixed release. Reached only through
-# zbus 5.17, which notify-rust (tauri-plugin-notification) and tauri-plugin-opener use for D-Bus on
-# Linux; the macOS and iOS builds do not compile it.
+# zvariant, zbus_names and zvariant_derive: unmaintained, no fixed release; zbus 6 holds their code.
+# Reached only through zbus 5.17, which notify-rust (tauri-plugin-notification) and
+# tauri-plugin-opener use for D-Bus on Linux; the macOS and iOS builds do not compile it.
+# notify-rust 4.19.0 asks for zbus 6, but tauri-plugin-opener 2.7.3, the newest, still asks for
+# zbus ^5.9, so the three stay in the lockfiles until it moves.
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
-ignoreUntil = 2026-11-17
+ignoreUntil = 2026-12-01
 reason = "zvariant: unmaintained, no fix; held by zbus 5.17 under notify-rust and tauri-plugin-opener (Linux D-Bus only)"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0371"
-ignoreUntil = 2026-11-17
+ignoreUntil = 2026-12-01
 reason = "zbus_names: unmaintained, no fix; held by zbus 5.17 under notify-rust and tauri-plugin-opener (Linux D-Bus only)"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
-ignoreUntil = 2026-11-17
+ignoreUntil = 2026-12-01
 reason = "zvariant_derive: unmaintained, no fix, build-time proc macro; held by zbus 5.17 (Linux D-Bus only)"
 
 # proc-macro-error 1.0.4: unmaintained, no fixed release, compile-time only. Reached through
 # glib-macros and gtk3-macros 0.18, the gtk 0.18 stack wry uses for the Linux webview.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0370"
-ignoreUntil = 2026-11-21
+ignoreUntil = 2026-12-01
 reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros and gtk3-macros 0.18 (Tauri's Linux gtk stack)"
 
 # block-buffer 0.10.4: a panic caught inside a compress callback can corrupt the buffer cursor.
@@ -47,7 +49,7 @@ reason = "block-buffer 0.10.4: caught-panic cursor corruption, fixed only in 0.1
 # decoders.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = 2026-11-21
+ignoreUntil = 2026-12-01
 reason = "paste: unmaintained, no fix, build-time proc macro; held by rav1e 0.8.1 via ravif, and by pulp 0.22.3 via exr in the Tauri graph"
 
 # glib 0.18.5: the fix is 0.20.0, and nothing below Tauri can take it — gtk 0.18 pins the whole
@@ -55,8 +57,69 @@ reason = "paste: unmaintained, no fix, build-time proc macro; held by rav1e 0.8.
 # cairo-rs 0.18 as well.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0429"
-ignoreUntil = 2026-11-21
+ignoreUntil = 2026-12-01
 reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)"
+
+# chrono 0.4.45: declared unmaintained, no fixed release. Reached only through lopdf 0.44, the
+# PDF reader under hylla-doc. Leaving it means replacing or forking lopdf, which is its own piece.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2026-12-01
+reason = "chrono: unmaintained, no fix; held by lopdf 0.44 under hylla-doc (PDF reading)"
+
+# picomatch up to 4.0.7: a crafted glob pattern backtracks without end; no fixed release. Reached
+# only through build and test tools (vite, vitest, knip, tinyglobby, fdir, micromatch, the rolldown
+# babel plugin, the bundle visualizer). The app's own source does not import it, and every glob
+# those tools match comes from this repository's own config, never from a user.
+[[IgnoredVulns]]
+id = "GHSA-fc5q-39xc-vjpf"
+ignoreUntil = 2026-12-01
+reason = "npm: picomatch <=4.0.7 ReDoS on a crafted glob, no fix; build and test tools only, globs are our own config"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0574"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0575"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0576"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0577"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0578"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0579"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0580"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0581"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0582"
+ignoreUntil = 2026-12-15
+reason = "gix holds faster-hex 0.10 on heapless 0.8; std disables its heapless encoding path"
 
 # minimatch is fixed by an override in app/pnpm-workspace.yaml, so it is not ignored here: an
 # ignore the lock no longer needs would hide a regression of the same id.

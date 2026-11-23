@@ -1,7 +1,7 @@
 /**
- * "What should change?": the small sheet a marked copy is sent from
- * (DL-577, DL-585). It shows the copy, says what it is a copy of, and holds
- * the one composer (DL-540 item 3) with its "To" row and Send. Sent, the copy
+ * "What should change?": the small sheet a marked copy is sent from.
+ * It shows the copy, says what it is a copy of, and holds
+ * the one composer with its "To" row and Send. Sent, the copy
  * goes on a new comment on the card, linked to the file it was made from, in
  * the same write as the comment.
  *
@@ -23,6 +23,7 @@ import type {
   HyllaClient,
   LinkRequest,
   MarkupCopySend,
+  NotHeld,
   SavedAttachment,
 } from "@/lib/hylla";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
@@ -81,7 +82,11 @@ export interface MarkupSheetProps {
   engine?: PdfEngine;
   /** What Send attaches: each copy on the desktop and its original. */
   upload: () => Promise<MarkupCopySend[]>;
-  onSent: (nodeId: string) => void;
+  /**
+   * The comment landed, as this node. `told` is what the core said of the
+   * names nobody holds, when its answer came back and said something.
+   */
+  onSent: (nodeId: string, told?: NotHeld) => void;
   onDiscard: () => Promise<void>;
   /** The sheet closed unsent; the copies stay kept. */
   onLater: () => void;
@@ -240,7 +245,7 @@ export function MarkupSheet({
 }: MarkupSheetProps): ReactElement {
   const [text, setText, draftSent] = useFieldDraft(markupDraftKey(markupId));
   const [to, setTo] = useState<string[]>(() => [...defaultTo]);
-  // What the text links and mentions, sent beside it (DL-644, DL-681).
+  // What the text links and mentions, sent beside it.
   const [links, setLinks] = useState<LinkRequest[]>([]);
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [sending, setSending] = useState(false);
@@ -268,23 +273,26 @@ export function MarkupSheet({
       const sentTo = [...to];
       const paths = files.map((f) => f.path);
       const sentLinks = linksInText(text, links);
+      // Only an answer from the core can say it; a send found saved has none.
+      let told: NotHeld | undefined;
       const nodeId = await keys.send(
         { text, to: sentTo, files: paths, links: sentLinks },
-        async (key) =>
-          (
-            await client.kanbanCardComment(
-              cardId,
-              key,
-              text,
-              sentTo,
-              paths,
-              copies,
-              sentLinks,
-            )
-          ).node_id,
+        async (key) => {
+          const outcome = await client.kanbanCardComment(
+            cardId,
+            key,
+            text,
+            sentTo,
+            paths,
+            copies,
+            sentLinks,
+          );
+          told = outcome.not_held;
+          return outcome.node_id;
+        },
       );
       draftSent();
-      onSent(nodeId);
+      onSent(nodeId, told);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {

@@ -56,6 +56,8 @@ pub struct WorkHead {
     delivery_candidates: Option<std::collections::HashSet<NodeId>>,
     /// A Compact file's receipt rows held here; none on Legacy.
     receipts: HeldReceipts,
+    /// The building graph's note of edge kinds this build does not know.
+    unknown_edge_kinds: Arc<crate::UnknownEdgeKinds>,
 }
 
 /// What writes changed between a view's pin and the pin it moves to.
@@ -392,31 +394,20 @@ impl WorkHead {
         Ok(self.row(id)?.core.name.as_str())
     }
 
-    /// `id`'s outgoing edges.
+    /// `id`'s outgoing edges. An edge of a kind this build does not know is
+    /// skipped and its kind noted on the graph that built this view.
     ///
     /// # Errors
-    /// An edge of a kind the work graph does not write.
+    /// An edge with no kind.
     pub fn edges_from(&self, id: &NodeId) -> Result<Vec<WorkEdge>, WorkError> {
-        self.from
-            .get(id)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .map(|e| {
-                let kind = e
-                    .relation_kind
-                    .as_deref()
-                    .and_then(WorkEdgeKind::from_token)
-                    .ok_or_else(|| WorkError::Corrupt {
-                        id: e.from.clone(),
-                        reason: format!("unknown edge kind {:?}", e.relation_kind),
-                    })?;
-                Ok(WorkEdge {
-                    from: e.from.clone(),
-                    kind,
-                    to: e.to.clone(),
-                })
-            })
-            .collect()
+        crate::decode_edges(
+            self.from
+                .get(id)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(Arc::as_ref),
+            &self.unknown_edge_kinds,
+        )
     }
 
     /// Automatic questions use current card words while open and answer-time words once answered.
@@ -452,8 +443,7 @@ impl WorkHead {
                 }) {
                     return self.current_question_words(card);
                 }
-                // The person wrote this text and may read it; an agent may not
-                // (DL-574 item 3).
+                // The person wrote this text and may read it; an agent may not.
                 if sight.reader() == Reader::Agent && self.private_era_text_at(card, at).await? {
                     return self.current_question_words(card);
                 }
@@ -477,9 +467,9 @@ impl WorkHead {
 
     /// Whether the card's title or text, as they read at `at`, was last put
     /// there by a write made while the card's column was the person's alone:
-    /// the write's own thread line carries the fixed words as its mark
-    /// (DL-574 item 3). The title an agent would read at `at` is exactly what
-    /// the last title-changing write put there, and the text what the last
+    /// the write's own thread line carries the fixed words as its mark. The
+    /// title an agent would read at `at` is exactly what the last
+    /// title-changing write put there, and the text what the last
     /// text-changing write did, so those writes' marks decide; a write that
     /// changed no text decides nothing.
     ///
@@ -560,6 +550,21 @@ impl WorkHead {
         card: &NodeId,
     ) -> Result<Option<(Option<String>, String)>, WorkError> {
         let node = self.node(question)?;
+        if self.raised_by_card(question, card)? {
+            return Ok(None);
+        }
+        Ok(Some((node.title, node.body)))
+    }
+
+    /// Whether `question` is the one `card` raised about itself: its single
+    /// `caused_by` edge points at `card`, and it hangs `on` it. Read from the
+    /// stored edges alone, so a question whose own row is damaged still
+    /// answers; a question asked on purpose or a follow-up answers `false`.
+    ///
+    /// # Errors
+    /// [`WorkError::Corrupt`] for an edge with no kind, more than one cause,
+    /// or a question caused by `card` but not on it.
+    pub fn raised_by_card(&self, question: &NodeId, card: &NodeId) -> Result<bool, WorkError> {
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
             .iter()
@@ -572,7 +577,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(Some((node.title, node.body)));
+            return Ok(false);
         }
         if !edges
             .iter()
@@ -583,7 +588,7 @@ impl WorkHead {
                 reason: "automatic question is not on its causing card".into(),
             });
         }
-        Ok(None)
+        Ok(true)
     }
 
     fn question_word_source(
@@ -734,8 +739,7 @@ impl WorkHead {
     /// The attachment the attachment `id` is a marked copy of, if it is one.
     ///
     /// # Errors
-    /// An edge of a kind the work graph does not write, or a copy whose
-    /// original has no open row here.
+    /// An edge with no kind, or a copy whose original has no open row here.
     pub fn copy_of(&self, id: &NodeId) -> Result<Option<WorkNode>, WorkError> {
         self.edges_from(id)?
             .into_iter()
@@ -769,8 +773,7 @@ impl WorkHead {
     /// body holds. `None` for a card on no column.
     ///
     /// # Errors
-    /// A missing or malformed row, or an edge of a kind the graph does not
-    /// write.
+    /// A missing or malformed row, or an edge with no kind.
     pub fn column_of(&self, id: &NodeId) -> Result<Option<String>, WorkError> {
         let card = self.node_ref(id)?;
         if card.column.is_some() {
@@ -784,7 +787,7 @@ impl WorkHead {
     }
 
     /// The latest write to card `id` or to its thread: an edit, a move, a
-    /// pin, a comment, a question, an answer or an outcome (DL-616 item 1).
+    /// pin, a comment, a question, an answer or an outcome.
     /// Files attached later do not count, as the board's own `updated_seq`
     /// does not count them. `created` is the card's first write.
     ///
@@ -870,10 +873,10 @@ impl WorkHead {
         Ok(latest)
     }
 
-    /// "Your order" (DL-574 item 2) for every column, and the archived cards
-    /// newest-archived first.
+    /// "Your order" for every column, and the archived cards newest-archived
+    /// first.
     ///
-    /// The board follows activity (DL-616 item 1, DL-619 items 2-3). In each
+    /// The board follows activity. In each
     /// column, pinned cards come first, the latest activity first among them;
     /// then every card with activity since the person last put the column in
     /// order, the latest first: a new card, a comment, an answer or any other
@@ -1695,6 +1698,7 @@ impl WorkGraph {
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             receipts: HeldReceipts::empty(self.format),
+            unknown_edge_kinds: Arc::clone(&self.unknown_edge_kinds),
         }
     }
 
@@ -2392,6 +2396,7 @@ impl WorkGraph {
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
             receipts: HeldReceipts::empty(self.format),
+            unknown_edge_kinds: Arc::clone(&self.unknown_edge_kinds),
         };
         head.hold_receipts_of(self, &items).await?;
         Ok(head)
@@ -2499,6 +2504,7 @@ impl WorkGraph {
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
             receipts: HeldReceipts::empty(self.format),
+            unknown_edge_kinds: Arc::clone(&self.unknown_edge_kinds),
         }
     }
 
@@ -2556,6 +2562,7 @@ impl WorkGraph {
             storage: Arc::clone(&self.storage),
             question_words: HashMap::new(),
             receipts: HeldReceipts::empty(self.format),
+            unknown_edge_kinds: Arc::clone(&self.unknown_edge_kinds),
         };
         head.hold_every_receipt(self).await?;
         Ok(head)

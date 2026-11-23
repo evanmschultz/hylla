@@ -206,7 +206,10 @@ test.describe("marking up a card's file (live devserver)", () => {
     });
     expect(readFileSync(shot).equals(PNG)).toBe(true);
     // An agent reading the card sees the same.
-    const viaAgent = workWrite("hylla_card_get", { card_id: card.key }) as {
+    const viaAgent = workWrite("hylla_card_get", {
+      card_id: card.key,
+      include_threads: true,
+    }) as {
       comments: { body: string; attachments: Attachment[] }[];
     };
     const agentComment = viaAgent.comments.find(

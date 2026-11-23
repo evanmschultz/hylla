@@ -2,7 +2,7 @@
 //! per-language declaration in settings.db names: the shipped `text` rules make
 //! `line` graph-only, so the file node alone carries a content vector — resolved
 //! from its whole-file region, because the bytes themselves are stored once, in
-//! the line pieces (DL-348 item 7) — and a user who redeclares `line` as a unit
+//! the line pieces — and a user who redeclares `line` as a unit
 //! gets line vectors on the next ingest.
 
 use std::collections::BTreeMap;
@@ -110,7 +110,7 @@ fn embedded_kinds(conn: &rusqlite::Connection, artifact: &str) -> BTreeMap<Strin
 }
 
 /// The stored content of every open node of `artifact`, in offset order:
-/// `None` for a node whose bytes live in its pieces (DL-348 item 7).
+/// `None` for a node whose bytes live in its pieces.
 fn stored_contents(conn: &rusqlite::Connection, artifact: &str) -> Vec<(String, Option<String>)> {
     pairs(
         conn,
@@ -160,7 +160,7 @@ async fn text_lines_are_graph_only_and_the_file_carries_every_byte() {
     );
     // Every byte is stored once: the holder keeps none of them and its pieces —
     // the lines plus the separators between them — read in offset order are the
-    // file (DL-348 item 7). The vector above is the holder's, resolved from its
+    // file. The vector above is the holder's, resolved from its
     // whole-file region.
     let stored = stored_contents(&conn, artifact);
     let holder: Vec<&Option<String>> = stored

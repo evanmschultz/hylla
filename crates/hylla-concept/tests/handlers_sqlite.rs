@@ -319,9 +319,9 @@ async fn resolve_alias_rejects_zero_multiple_dangling_and_alias_targets() {
 ///
 /// WHY `ResolveSenseError::AliasCycle`'s self-arm is NOT dead code: maintenance
 /// SQL bypasses `Edge::validate` and can re-open pre-existing invalid rows —
-/// `hylla-storage-sqlite/src/promote.rs:381` (`UPDATE edges SET version_start`),
-/// `reconcile.rs:167` (`REOPEN_EDGE_GUARDED_SQL`), `ingest_checkpoint.rs:542`
-/// (`UPDATE edges SET version_end = NULL`). An already-ingested corpus can
+/// in `hylla-storage-sqlite/src/edge_rows.rs`, `PROMOTE_OPEN_SQL`
+/// (`UPDATE edges SET version_start`), `REOPEN_EDGE_GUARDED_SQL` and
+/// `REOPEN_ENDED_AT_SQL` (`UPDATE edges SET version_end = NULL`). An already-ingested corpus can
 /// therefore still surface a self-referential alias; resolve-time detection
 /// stays defence in depth.
 #[tokio::test]

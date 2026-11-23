@@ -184,7 +184,7 @@ impl SettingsDb {
     /// Lists all settings ordered by key.
     ///
     /// `limit = None` drains every row (`truncated = false`); an explicit
-    /// `limit` truncates and reports it (SPEC §1.1.22).
+    /// `limit` truncates and reports it (no silent caps).
     ///
     /// # Errors
     /// Reconstruction or driver failures.

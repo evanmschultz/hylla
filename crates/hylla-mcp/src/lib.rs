@@ -37,10 +37,16 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_agent_type_{upsert,get,list,delete}` — orch-only
+    /// administration of the types of agent a user defines.
+    pub mod admin_agent_types;
     /// `hylla_admin_artifact_type_{list,get,create,update,delete,default_set}`
     /// and `hylla_admin_prompt_set_types_set` — orch-only artifact-type
     /// registry administration.
     pub mod admin_artifact_types;
+    /// `hylla_admin_declared_run_{upsert,get,list,delete}` — orch-only
+    /// administration of the runs a user or a workflow declares by name.
+    pub mod admin_declared_runs;
     /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
     /// orch-only prompt-group administration.
     pub mod admin_groups;
@@ -123,9 +129,6 @@ pub mod tools {
     /// `hylla_settings_request` and the gate every settings write passes:
     /// nothing changes until the person approves in the app.
     pub mod settings_request;
-    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` /
-    /// `hylla_shadow_delete` — the shadow-workspace lifecycle.
-    pub mod shadow;
     /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
     /// skill layer.
     pub mod skill;
@@ -1292,7 +1295,6 @@ impl HyllaServer {
             + Self::concept_flow_tool_router()
             + Self::skill_tool_router()
             + Self::gdd_tool_router()
-            + Self::shadow_tool_router()
             + Self::ingest_tool_router()
             + Self::audit_tool_router()
             + Self::settings_tool_router()
@@ -1304,6 +1306,8 @@ impl HyllaServer {
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
+            + Self::admin_agent_types_tool_router()
+            + Self::admin_declared_runs_tool_router()
             + Self::admin_phone_link_tool_router()
             + Self::terminal_tool_router()
             + Self::card_tool_router()
@@ -1930,7 +1934,12 @@ fn close_failure(cause: &hylla_audit::AuditError) -> String {
         | A::EmptyAdmissionScope { .. }
         | A::EmptyWorkflowId
         | A::Backend(_)
-        | A::LockContended { .. } => nothing_written(board_channel::one_line(cause)),
+        | A::LockContended { .. }
+        | A::BlankModelCallField { .. }
+        | A::InvalidModelCall { .. }
+        | A::ModelCallNotFound { .. }
+        | A::ModelCallDivergence { .. }
+        | A::InvalidModelCallRetention { .. } => nothing_written(board_channel::one_line(cause)),
     }
 }
 
@@ -2843,17 +2852,13 @@ mod tests {
             .map(|spec| spec.wire_name)
             .collect();
         assert!(ghosts.is_empty(), "planned ghosts remain: {ghosts:?}");
-        // The GDD write family, including the shadow lifecycle, is live-and-routed.
+        // The GDD write family is live-and-routed.
         for live in [
             "hylla_graph_edit",
             "hylla_graph_edit_add_node",
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
-            "hylla_shadow_copy",
-            "hylla_shadow_diff",
-            "hylla_shadow_merge",
-            "hylla_shadow_delete",
         ] {
             let spec = crate::registry::find(live).unwrap_or_else(|| panic!("{live} registered"));
             assert!(!spec.planned, "{live} must be live (not planned)");
@@ -4547,11 +4552,7 @@ mod tests {
         // Each anchor is the file's deepest `hylla_`-prefixed span, and the
         // assertion below holds it in that POSITION rather than merely present.
         const SOURCES: &[(&str, &str, &str)] = &[
-            (
-                "registry.rs",
-                include_str!("registry.rs"),
-                "hylla_shadow_delete",
-            ),
+            ("registry.rs", include_str!("registry.rs"), "hylla_gdd_read"),
             (
                 "error.rs",
                 include_str!("error.rs"),
@@ -4615,13 +4616,21 @@ mod tests {
     /// — a routed tool the header omits is the defect `tools/gdd.rs` carried.
     ///
     /// Only the summary paragraph binds; later prose may reference sibling
-    /// modules' tools (`tools/shadow.rs` legitimately does).
+    /// modules' tools.
     #[test]
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
             (
+                "tools/admin_agent_types.rs",
+                include_str!("tools/admin_agent_types.rs"),
+            ),
+            (
                 "tools/admin_artifact_types.rs",
                 include_str!("tools/admin_artifact_types.rs"),
+            ),
+            (
+                "tools/admin_declared_runs.rs",
+                include_str!("tools/admin_declared_runs.rs"),
             ),
             (
                 "tools/admin_groups.rs",
@@ -4684,7 +4693,6 @@ mod tests {
                 "tools/settings_request.rs",
                 include_str!("tools/settings_request.rs"),
             ),
-            ("tools/shadow.rs", include_str!("tools/shadow.rs")),
             ("tools/skill.rs", include_str!("tools/skill.rs")),
             ("tools/terminal.rs", include_str!("tools/terminal.rs")),
             (

@@ -9,7 +9,7 @@
 //! before the run tree is collected.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, ProfileName, SettingsDb, SettingsError,
 };
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     CancelToken, DEFINITION_SCHEMA_VERSION, EventEmitter, Graph, Inputs, Node, PromptKey,
     RetryPolicy, RunStatus, WorkflowDefinition,
@@ -77,23 +78,18 @@ fn pin_tools() -> Vec<ToolDef> {
 /// its argv, and its own environment, then answers.
 fn write_capture_script(dir: &str) -> String {
     let path = format!("{dir}/capture.sh");
-    std::fs::write(
-        &path,
-        format!(
+    // Started once here, so the spawn's own limit does not pay the OS's check of a new file; that
+    // start ends before the script copies or records anything.
+    write_admitted_script(
+        Path::new(&path),
+        &format!(
             "#!/bin/sh\nprev=\nfor a in \"$@\"; do\n  case \"$prev\" in\n    \
              --mcp-config) cp \"$a\" '{dir}/cap-mcp.json' ;;\n    \
              --settings) cp \"$a\" '{dir}/cap-settings.json' ;;\n  esac\n  prev=\"$a\"\ndone\n\
              printf '%s\\n' \"$@\" > '{dir}/cap-argv.txt'\nenv > '{dir}/cap-env.txt'\n\
              echo agent-ran\n"
         ),
-    )
-    .expect("write the capture script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the capture script executable");
-    }
+    );
     path
 }
 
@@ -134,7 +130,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: "claude".to_string(),
-        profile_name: PROFILE.to_string(),
+        profile_name: Some(PROFILE.to_string()),
         model: "seed-model".to_string(),
         base_policy_ref: "enrichment".to_string(),
         upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_string(),
@@ -143,6 +139,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny_set_ref),
         effort: Some(EFFORT.to_string()),
+        max_turns: None,
     }
 }
 
@@ -366,7 +363,7 @@ async fn a_route_naming_the_data_dir_variable_is_refused() {
         .await
         .expect("seed referents");
     let mut route = declared_route("claude-default".to_string());
-    route.profile_name = "claude".to_string();
+    route.profile_name = Some("claude".to_string());
     route.upstream_env_names = vec![DATA_DIR_VAR.to_string()];
     let err = settings
         .routes_set(&route)

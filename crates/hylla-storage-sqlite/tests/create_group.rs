@@ -1,8 +1,8 @@
 //! `CreateGroup`: several new nodes and their own links as ONE guarded write.
 //!
 //! Every check here reads the rows back from the file on a separate
-//! connection, with `count(node_id)` / `count(from_id)`, never `count(*)`
-//! (DL-192): a refused group must leave no row of ANY member behind.
+//! connection, with `count(node_id)` / `count(from_id)`, never `count(*)`:
+//! a refused group must leave no row of ANY member behind.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;

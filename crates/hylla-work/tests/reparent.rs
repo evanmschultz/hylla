@@ -1,5 +1,5 @@
-//! Putting a card under another card and taking it out again (DL-665 items
-//! 3-4) on the real stores: a real `work.db` and a real `settings.db`,
+//! Putting a card under another card and taking it out again
+//! on the real stores: a real `work.db` and a real `settings.db`,
 //! through the public surface every caller uses.
 //!
 //! A re-parent changes only the parent link: the card keeps its id, text,
@@ -282,7 +282,7 @@ async fn read_as_person(s: &Stores, line: &WorkNode) -> String {
 
 /// The stored line holds no parent's title or id in its text, so a parent
 /// that turns private later is never named by it; a reader names each parent
-/// when it reads the line, by the title it has then (DL-684 item 3).
+/// when it reads the line, by the title it has then.
 #[tokio::test]
 async fn the_stored_line_names_no_parent_and_each_read_names_it_afresh() {
     let s = stores().await;

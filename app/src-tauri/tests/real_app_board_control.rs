@@ -661,12 +661,12 @@ async fn author_id(data: &Path, node: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// DL-576 on the recipient picker's sessions (card 28e9f4e5): the window and
+/// The recipient picker's sessions (card 28e9f4e5): the window and
 /// the remove action abused over the real IPC, then the app stopped and
 /// started on the same data. What was refused wrote nothing; what was kept
 /// survives the relaunch; the person's kept id is the same on both sides of
-/// it; and the To list the person sees afterwards offers exactly the sessions
-/// the window and the removals leave.
+/// it; and the To list the person sees afterwards offers, of the sessions the
+/// window and the removals leave, only the one whose name is held now.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
@@ -758,7 +758,7 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
         .await
         .expect("the person's card stores the person's id");
 
-    // DL-576: stopped and started again on the same data.
+    // Stopped and started again on the same data.
     let app = RealApp::launch(&bin, data.path()).await;
     let again = app.run_async_with(SESSIONS_AGAIN, json!([fresh])).await;
     assert_eq!(again["ok"], json!(true), "{again}");
@@ -780,8 +780,14 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
     assert_eq!(names(&again["sessions"]), [fresh, live], "{again}");
     let offered = names(&picker["offered"]);
     assert!(
-        offered.iter().any(|n| n == fresh) && offered.iter().any(|n| n == live),
-        "the To list offers both sessions: {offered:?}"
+        offered.iter().any(|n| n == live),
+        "the To list offers the session whose name is held: {offered:?}"
+    );
+    // Bound and within the window, so the person may still remove it, but
+    // nothing holds its name now.
+    assert!(
+        !offered.iter().any(|n| n == fresh),
+        "a session no one holds now is not offered: {offered:?}"
     );
     assert!(
         !offered.iter().any(|n| n == stale),
@@ -812,6 +818,249 @@ async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
         ],
         "the sessions left keep their ids"
     );
+}
+
+/// The board read's two name lists: whom the pickers offer, and the sessions
+/// the person may remove.
+const PEOPLE: &str = r"
+const done = arguments[arguments.length - 1];
+window.__TAURI_INTERNALS__.invoke('hylla_kanban_board', {})
+  .then((b) => done({ ok: true, participants: b.participants, sessions: b.sessions }),
+    (e) => done({ ok: false, error: typeof e === 'string' ? e : JSON.stringify(e) }));
+";
+
+/// Reads the open To list (`PICKER`) until `wanted` holds for the names it
+/// offers, and answers them. The list follows the board's mark, so it changes
+/// while the app runs. A list that opened and never changed is a wrong value,
+/// not a slow one.
+async fn offered_until(
+    app: &RealApp,
+    what: &str,
+    wanted: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let within = std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        let seen = app.run_async(PICKER).await;
+        let open = seen["ok"] == json!(true);
+        if open {
+            let offered = names(&seen["offered"]);
+            if wanted(offered.as_slice()) {
+                return offered;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: not within {within:?}; the To list offers {offered:?}"
+            );
+        } else if std::time::Instant::now() >= deadline {
+            real_app::until_ok_expired(
+                &format!("the New card form's To list open: not within {within:?}"),
+                &seen,
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// The To list offers a session only while an agent holds its name: offered
+/// while its board-name lock is held, gone once the hold ends, and back when
+/// the name is taken again, all in one run of the app with its list open. The
+/// person may remove the session the whole time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_to_list_offers_a_session_only_while_its_name_is_held() {
+    let bin = wdio_bin("real_app_to_list_offers_a_session_only_while_its_name_is_held");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let name = "realapp-held";
+    {
+        let settings_db =
+            Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+        hylla_settings::SettingsDb::open(&settings_db)
+            .await
+            .expect("settings.db")
+            .board_identity_bind(name, "u-held")
+            .await
+            .expect("bind");
+    }
+    let locks = data.path().join("board-sessions");
+    // As a live `hylla serve` holds its name.
+    let held = hylla_settings::claim_board_name(&locks, name).expect("hold the name");
+
+    let app = RealApp::launch(&bin, data.path()).await;
+    app.until_ok(
+        "the New card form's To list open",
+        std::time::Duration::from_secs(60),
+        PICKER,
+    )
+    .await;
+    // The list may open before the first board read lands.
+    offered_until(&app, "a held name is offered", |o| {
+        o.iter().any(|n| n == name)
+    })
+    .await;
+
+    drop(held);
+    offered_until(&app, "the To list drops the name once its hold ends", |o| {
+        !o.iter().any(|n| n == name)
+    })
+    .await;
+    let people = app.run_async(PEOPLE).await;
+    assert_eq!(people["ok"], json!(true), "{people}");
+    assert!(
+        !names(&people["participants"]).iter().any(|n| n == name),
+        "the board read offers it no more: {people}"
+    );
+    assert_eq!(
+        names(&people["sessions"]),
+        [name],
+        "the person may still remove it: {people}"
+    );
+
+    let again = hylla_settings::claim_board_name(&locks, name).expect("take the name again");
+    let back = offered_until(&app, "the To list offers the name again", |o| {
+        o.iter().any(|n| n == name)
+    })
+    .await;
+    if let Ok(dir) = std::env::var(real_app::SHOT_DIR_ENV) {
+        app.screenshot(&std::path::PathBuf::from(dir).join("held-name-back-in-picker.png"))
+            .await;
+    }
+    drop(app.end().await);
+    drop(again);
+    assert_eq!(
+        back.iter().filter(|n| *n == name).count(),
+        1,
+        "offered once: {back:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_removes_a_stored_session_only_after_its_name_is_released() {
+    let bin = wdio_bin("real_app_removes_a_stored_session_only_after_its_name_is_released");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let shots = std::env::var_os(real_app::SHOT_DIR_ENV)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| data.path().to_owned());
+    let name = "realapp-removal";
+    let other = "realapp-kept";
+    {
+        let path = Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 path");
+        let settings = hylla_settings::SettingsDb::open(&path)
+            .await
+            .expect("settings");
+        for (n, id) in [(name, "u-removal"), (other, "u-kept")] {
+            settings.board_identity_bind(n, id).await.expect("bind");
+        }
+    }
+    let locks = data.path().join("board-sessions");
+    let held = hylla_settings::claim_board_name(&locks, name).expect("hold the name");
+    let app = RealApp::launch(&bin, data.path()).await;
+    let within = std::time::Duration::from_secs(30);
+    app.until_ok(
+        "open the To list",
+        std::time::Duration::from_secs(60),
+        PICKER,
+    )
+    .await;
+    offered_until(&app, "held name offered", |o| o.iter().any(|n| n == name)).await;
+    drop(held);
+    offered_until(&app, "released name not offered", |o| {
+        !o.iter().any(|n| n == name)
+    })
+    .await;
+    let stored = app.run_async(PEOPLE).await;
+    assert!(
+        names(&stored["sessions"]).iter().any(|n| n == name),
+        "{stored}"
+    );
+
+    // Hit-test the visible control before activation. Never click through an overlay.
+    async fn control(app: &RealApp, selector: &str, click: bool) {
+        let script = format!(
+            r#"
+          const done = arguments[arguments.length - 1];
+          const el = document.querySelector({selector});
+          const r = el?.getBoundingClientRect();
+          const hit = r && document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
+          const ok = !!(hit && el.contains(hit) && el.checkVisibility({{checkOpacity:true, checkVisibilityCSS:true}}));
+          if (ok && {click}) el.click();
+          done({{ok}});"#,
+            selector = json!(selector)
+        );
+        app.until_ok(selector, std::time::Duration::from_secs(30), &script)
+            .await;
+    }
+    let manage = "[role=menu] [data-session-remove-open]";
+    let row = format!("[role=menu] [aria-label='Take {name} off the list']");
+    control(&app, manage, true).await;
+    control(&app, &row, false).await;
+    app.screenshot(&shots.join("native-removal-row.png")).await;
+    let reclaimed = hylla_settings::claim_board_name(&locks, name).expect("reclaim the name");
+    control(&app, &row, true).await;
+
+    async fn notice(app: &RealApp, role: &str, text: &str) {
+        let script = format!(
+            r#"
+          const done = arguments[arguments.length - 1];
+          const nodes = [...document.querySelectorAll('[data-testid="kanban-new-card-form"] [role="{role}"]')];
+          done({{ok: nodes.some(n => {{
+            const r = n.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
+            return hit && n.contains(hit) && n.innerText.trim() === {text} && n.checkVisibility({{checkOpacity:true, checkVisibilityCSS:true}});
+          }}),
+                 seen: nodes.map(n => n.innerText)}});"#,
+            text = json!(text)
+        );
+        app.until_ok(text, std::time::Duration::from_secs(30), &script)
+            .await;
+    }
+    notice(
+        &app,
+        "alert",
+        &format!("{name} is connected now, so it stays on the list. Close that session first."),
+    )
+    .await;
+    let retained = app.run_async(PEOPLE).await;
+    assert!(
+        names(&retained["sessions"]).iter().any(|n| n == name),
+        "{retained}"
+    );
+    app.screenshot(&shots.join("native-removal-refusal.png"))
+        .await;
+    drop(reclaimed);
+    app.until_ok("reopen the To list", within, PICKER).await;
+    control(&app, manage, true).await;
+    control(&app, &row, true).await;
+    notice(
+        &app,
+        "status",
+        &format!("Took {name} off the list. It comes back when it connects again."),
+    )
+    .await;
+
+    assert_eq!(app.run("document.documentElement.dataset.beforeRemovalReload = 'yes'; setTimeout(() => location.reload(), 0); return true;").await, json!(true));
+    app.until_ok("a new board document", within, "arguments[arguments.length-1]({ok: !document.documentElement.dataset.beforeRemovalReload && document.readyState === 'complete'});").await;
+    let after = app.run_async(PEOPLE).await;
+    assert_eq!(names(&after["sessions"]), [other], "{after}");
+    app.until_ok("open the reloaded To list", within, PICKER)
+        .await;
+    control(&app, manage, true).await;
+    control(
+        &app,
+        &format!("[role=menu] [aria-label='Take {other} off the list']"),
+        false,
+    )
+    .await;
+    assert_eq!(
+        app.run(&format!(
+            "return document.querySelector({}) === null;",
+            json!(row)
+        ))
+        .await,
+        json!(true)
+    );
+    drop(app.end().await);
 }
 
 /// The concept-link thresholds row driven the way the Settings panel's Tauri
@@ -864,7 +1113,7 @@ const out = {};
 /// careless value refused with nothing written, ten writes from one read
 /// leaving exactly one landed and nine refused as changed elsewhere, and the
 /// kept row the same after the app is stopped and started again on the same
-/// data (DL-576).
+/// data.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
@@ -945,7 +1194,7 @@ async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
         "{out}"
     );
 
-    // DL-576: stopped and started again on the same data.
+    // Stopped and started again on the same data.
     let app = RealApp::launch(&bin, data.path()).await;
     let again = app
         .run_async_with(

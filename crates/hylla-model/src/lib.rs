@@ -83,8 +83,8 @@ use thiserror::Error;
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ModelError {
     /// `ArtifactRef` requires both fields non-empty — `branch` is part of the
-    /// identity-triple foundation key, never treated as a wildcard (SPEC
-    /// identity-triple round-trip contract).
+    /// identity-triple foundation key, never treated as a wildcard
+    /// (identity-triple round-trip contract).
     #[error("artifact_id must not be empty")]
     EmptyArtifactId,
 
@@ -129,7 +129,7 @@ pub enum ModelError {
     /// outside `1..SCALE` — `seq < 1` (incl. NEGATIVE) aliases/underflows the
     /// committed band (`working(3,-1)` would encode `2_999_999`, colliding with
     /// `working(2,999_999)`), `>= SCALE` leaks into the next band. Rejected
-    /// loudly, never clamped (SPEC §6.7.6.x three-tier temporal encoding).
+    /// loudly, never clamped (three-tier temporal encoding).
     #[error("working snapshot seq {seq} out of range 1..SCALE")]
     WorkingSeqOutOfRange { seq: i64 },
 
@@ -157,7 +157,7 @@ pub enum ModelError {
     /// [`release::Version::from_semver`] was given a semver component
     /// `>= 2^21` ([`release::Version::MAX_COMPONENT`]). Rejected loudly rather
     /// than masking to the low 21 bits, which would alias distinct releases
-    /// onto one packed value (SPEC §3.1.2.1 fail-loud). `component` names which
+    /// onto one packed value (fail-loud). `component` names which
     /// field overflowed so callers branch typed, never on `Display` text.
     #[error("semver {component:?} component {value} exceeds max 2^21")]
     SemverOverflow {

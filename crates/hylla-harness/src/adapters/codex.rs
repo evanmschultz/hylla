@@ -22,29 +22,29 @@
 //!   `args`) AND `mcp_seed` carries ≥1 server,
 //!   [`prepare`](CodexAdapter::prepare) returns
 //!   [`AdapterError::CodexSchemaWithMcp`] (fail-loud, not a silently-corrupt
-//!   run). Ref: <https://github.com/openai/codex/issues/15451>. GUARD KEPT: the
-//!   DL-83 live repro (2026-07-20) reported schema-conforming `--output-schema`
-//!   output WITH MCP active, which HINTS #15451 is fixed at 0.144.6 — but DL-83
+//!   run). Ref: <https://github.com/openai/codex/issues/15451>. GUARD KEPT: a
+//!   live repro (2026-07-20) reported schema-conforming `--output-schema`
+//!   output WITH MCP active, which HINTS #15451 is fixed at 0.144.6 — but that repro
 //!   scoped only #24135, so relaxing this fail-loud is a separate ruling
 //!   (flagged UNKNOWN, do not silently drop a guard). Re-verify before relaxing.
 //! - **#24135** — MCP tool calls are auto-CANCELLED in `exec` because the
 //!   approval prompt cannot be answered (stdin closed). FIXED-as-configurable at
-//!   0.144.6 (DL-83, live-verified 2026-07-20): `approval_policy = "never"` alone
+//!   0.144.6 (live-verified 2026-07-20): `approval_policy = "never"` alone
 //!   is NOT enough — it still auto-cancels MCP calls ("user cancelled MCP tool
 //!   call"). The working mitigation WITHOUT dropping the OS sandbox is the
 //!   per-server `default_tools_approval_mode = "auto"` key ([`render_config_toml`]),
 //!   which auto-permits the (lagom-gated) tools unattended while
-//!   `sandbox_mode = "read-only"` + the tmp-dir + lagom containment stay in force
-//!   (INV-200, INV-201). We still do NOT use
+//!   `sandbox_mode = "read-only"` + the tmp-dir + lagom containment stay in force.
+//!   We still do NOT use
 //!   `--dangerously-bypass-approvals-and-sandbox` (would forfeit the sandbox).
-//!   NOTE (DL-83 gate 2): codex 0.144.6 lazy-loads MCP tools via `tool_search` —
+//!   NOTE: codex 0.144.6 lazy-loads MCP tools via `tool_search` —
 //!   tools are NOT auto-injected; the agent must be PROMPTED to search. That
-//!   prompt is a caller/skill concern (§6.14 usage skills, hylla-llm prompt
+//!   prompt is a caller/skill concern (usage skills, hylla-llm prompt
 //!   registry), NOT this adapter's — the adapter only guarantees the tools are
 //!   REACHABLE + auto-permitted. Ref:
 //!   <https://github.com/openai/codex/issues/24135>.
 //!
-//! ## Default-deny profile (SPEC §1.1.29, DL-61)
+//! ## Default-deny profile
 //!
 //! The generated `config.toml` pins `sandbox_mode = "read-only"` (OS sandbox
 //! denies ALL writes + shell-write vectors structurally) plus
@@ -71,7 +71,7 @@
 //! floor's `argv_allow` and `config_allow` name what a declaration may pass, and
 //! [`AdapterError::UnvouchedArg`] / [`AdapterError::UnvouchedConfigKey`] refuse the rest by name.
 //!
-//! **NOT THE CAPABILITY BOUNDARY (DL-375 item 3, DL-197).** This gate governs what a DECLARATION
+//! **NOT THE CAPABILITY BOUNDARY.** This gate governs what a DECLARATION
 //! may carry into a spawn. The boundary is the lagom seal plus pinned arguments.
 //!
 //! **ONE SURFACE, ONE FIELD.** `--enable <FEATURE>` is "Equivalent to `-c features.<name>=true`"
@@ -135,8 +135,8 @@ use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 use crate::seed::SpawnCredentials;
 
-/// MCP-server cold-start budget (seconds) seeded per `[mcp_servers.*]` table
-/// (DL-83 gate 3). Overrides codex's 10s default with generous headroom so a slow
+/// MCP-server cold-start budget (seconds) seeded per `[mcp_servers.*]` table.
+/// Overrides codex's 10s default with generous headroom so a slow
 /// handshake never trips the init window; a constant (no pre-warm machinery) since
 /// Hylla's native lagom binary is low-risk.
 const MCP_STARTUP_TIMEOUT_SEC: u32 = 30;
@@ -168,8 +168,8 @@ impl HarnessAdapter for CodexAdapter {
         // OS sandbox plus whole-FEATURE switches (`shell_tool`, `unified_exec`),
         // and there is no `tools.<name> = deny` key to stamp a declared list
         // into. Accepting the declaration and rendering nothing would report a
-        // tool policy nobody enforces, so a non-empty set is refused by name
-        // (DL-197). An EMPTY declaration is honoured exactly — it asks for no
+        // tool policy nobody enforces, so a non-empty set is refused by name.
+        // An EMPTY declaration is honoured exactly — it asks for no
         // per-tool denial, which is what this adapter applies.
         if !deny.is_empty() {
             return Err(AdapterError::DenySetUnsupported {
@@ -274,6 +274,9 @@ fn generated_config_keys(servers: &Map<String, Value>) -> Vec<String> {
     let mut keys = vec![
         "approval_policy".to_string(),
         "sandbox_mode".to_string(),
+        "check_for_update_on_startup".to_string(),
+        "analytics.enabled".to_string(),
+        "feedback.enabled".to_string(),
         "features.shell_tool".to_string(),
         "features.unified_exec".to_string(),
     ];
@@ -403,26 +406,31 @@ fn dotted_overlap(a: &str, b: &str) -> bool {
 }
 
 /// Render the generated `$CODEX_HOME/config.toml` = the codex default-deny
-/// profile (SPEC §1.1.29, DL-61). Emits, in TOML key-order (scalars → tables):
+/// profile. Emits, in TOML key-order (scalars → tables):
 ///
 /// - `approval_policy = "never"` — #24135 mitigation (unattended MCP; stdin is
 ///   closed in `exec`).
 /// - `sandbox_mode = "read-only"` — THE enforcement leg: the OS sandbox denies
 ///   ALL writes + shell-write vectors structurally, so no pattern allowlist is
-///   needed (mirrors the claude Bash-whole deny rationale, DL-60 fork 6).
+///   needed (mirrors the claude Bash-whole deny rationale).
 ///   Verified `SandboxMode::ReadOnly` ⇒ `"read-only"` at codex rust-v0.144.6
 ///   (protocol/src/config_types.rs:87 `#[serde(rename="read-only")]`).
+/// - `check_for_update_on_startup = false`, `[analytics] enabled = false` and
+///   `[feedback] enabled = false` — Hylla sends no telemetry, so codex's update
+///   check at start, its built-in Statsig metrics and its `/feedback` upload are
+///   off. Keys from codex's configuration reference
+///   (developers.openai.com/codex/config-reference).
 /// - `[features] shell_tool=false, unified_exec=false` — belt-and-suspenders:
 ///   drops the exec/shell tool surfaces so the agent reaches code ONLY via the
 ///   gated GDD MCP. Verified canonical feature toggle keys at rust-v0.144.6
 ///   (features/src/lib.rs:807/819; `FeaturesToml` flattens `BTreeMap<String,bool>`).
 /// - one `[mcp_servers."<name>"]` table per seeded server — deny NEVER strips
-///   MCP (the gated GDD MCP must stay usable, §14.1). Each table also carries:
-///   - `default_tools_approval_mode = "auto"` — DL-83 gate 1: the ACTUAL leg that
+///   MCP (the gated GDD MCP must stay usable). Each table also carries:
+///   - `default_tools_approval_mode = "auto"` — the ACTUAL leg that
 ///     lets MCP tools EXECUTE unattended under `exec`. `approval_policy="never"`
 ///     alone auto-CANCELS an MCP tool call (#24135); this per-server `"auto"`
 ///     auto-permits the (lagom-gated) tools WITHOUT forfeiting the OS sandbox.
-///   - `startup_timeout_sec = 30` ([`MCP_STARTUP_TIMEOUT_SEC`]) — DL-83 gate 3:
+///   - `startup_timeout_sec = 30` ([`MCP_STARTUP_TIMEOUT_SEC`]):
 ///     cold-start headroom over codex's 10s default. Both keys verified accepted
 ///     by a REAL strict-config parse (`CODEX_HOME=<iso> codex --strict-config
 ///     exec --skip-git-repo-check <prompt>`) at codex 0.144.6, 2026-07-20 — an
@@ -434,7 +442,7 @@ fn dotted_overlap(a: &str, b: &str) -> bool {
 /// String values are TOML basic strings via JSON escaping (valid for MCP
 /// command/arg/env content).
 ///
-/// TODO(G12a-2 / requirements-pin, DL-61): the `allowed_permission_profiles`
+/// TODO(G12a-2 / requirements-pin): the `allowed_permission_profiles`
 /// pin from the R11 spec is NOT wired — DISPROVEN as CODEX_HOME-deliverable at
 /// codex rust-v0.144.6. `allowed_permission_profiles` is a
 /// `BTreeMap<String,bool>` (config_requirements.rs:859, keyed `":read-only"`),
@@ -447,7 +455,10 @@ fn dotted_overlap(a: &str, b: &str) -> bool {
 /// enforcement. Re-verify vs future codex before adding a system-managed pin.
 fn render_config_toml(servers: &Map<String, Value>) -> String {
     let mut out = String::from(
-        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\n\n\
+        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\n\
+         check_for_update_on_startup = false\n\n\
+         [analytics]\nenabled = false\n\n\
+         [feedback]\nenabled = false\n\n\
          [features]\nshell_tool = false\nunified_exec = false\n",
     );
     for (name, spec) in servers {
@@ -463,7 +474,7 @@ fn render_config_toml(servers: &Map<String, Value>) -> String {
                 .collect();
             out.push_str(&format!("args = [{}]\n", rendered.join(", ")));
         }
-        // #24135 (DL-83 gate 1): the REAL auto-permit leg. Under `exec` with a
+        // #24135: the REAL auto-permit leg. Under `exec` with a
         // closed stdin, `approval_policy="never"` still AUTO-CANCELS an MCP tool
         // call ("user cancelled MCP tool call") — the scalar approval knob does
         // NOT unblock MCP execution. This per-server key does: `"auto"` permits
@@ -474,7 +485,7 @@ fn render_config_toml(servers: &Map<String, Value>) -> String {
         // invalid variant fails-loud there (`unknown variant`); `exec --help`
         // never parses config. Possible values `auto|prompt|writes|approve`.
         out.push_str("default_tools_approval_mode = \"auto\"\n");
-        // DL-83 gate 3: cold-start budget. codex's default MCP-handshake window is
+        // Cold-start budget. codex's default MCP-handshake window is
         // 10s; a slow server (uv-launched python) can exceed it and get reaped
         // mid-init. Hylla's native lagom binary is low-risk, but the headroom is
         // free insurance — a constant (no pre-warm machinery, YAGNI). Verified key
@@ -519,7 +530,7 @@ mod tests {
 
     use super::*;
 
-    /// The SHIPPED `codex-default` floor, read rather than restated (DL-375): no per-tool deny
+    /// The SHIPPED `codex-default` floor, read rather than restated: no per-tool deny
     /// (codex has no surface for one), and the vouch set it declares. The non-empty-deny refusal
     /// is locked in `hylla-runtime/tests/declared_deny_set_reaches_the_spawn.rs`.
     fn deny_set() -> BuiltinDenySet {
@@ -1316,7 +1327,7 @@ mod tests {
 
     #[test]
     fn generated_config_carries_default_deny_hardening_keys() {
-        // SPEC §1.1.29 / DL-61 default-deny: the generated config.toml must pin
+        // Default-deny: the generated config.toml must pin
         // read-only sandbox + drop the shell/exec tool surfaces so the agent
         // reaches code ONLY via the gated GDD MCP. Asserts the exact
         // hardening lines (pre-G12a-2 config had NONE of these — this is the
@@ -1346,23 +1357,79 @@ mod tests {
             toml.contains("unified_exec = false"),
             "unified_exec not disabled: {toml}"
         );
-        // deny NEVER strips MCP — the gated GDD MCP must stay reachable (§14.1).
+        // deny NEVER strips MCP — the gated GDD MCP must stay reachable.
         assert!(
             toml.contains("[mcp_servers.\"hylla\"]"),
             "deny stripped the MCP server table: {toml}"
         );
         // TOML validity: scalars precede the first table.
-        let features_at = toml.find("[features]").unwrap();
+        let first_table_at = toml.find("\n[").unwrap();
         assert!(
-            toml.find("approval_policy").unwrap() < features_at
-                && toml.find("sandbox_mode").unwrap() < features_at,
+            toml.find("approval_policy").unwrap() < first_table_at
+                && toml.find("sandbox_mode").unwrap() < first_table_at
+                && toml.find("check_for_update_on_startup").unwrap() < first_table_at,
             "top-level scalars must precede the first table: {toml}"
         );
     }
 
+    /// Hylla sends no telemetry: the generated config turns off codex's update check at start,
+    /// its built-in analytics and its `/feedback` upload. Read through a real TOML parse, so a
+    /// switch written under the wrong table fails here rather than passing on a substring.
+    #[test]
+    fn generated_config_turns_off_codex_telemetry() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "x", &deny_set())
+            .unwrap();
+        let text = &prep.seed_files[0].contents;
+        let config: toml::Table = toml::from_str(text).expect("the generated config is TOML");
+        assert_eq!(
+            config.get("check_for_update_on_startup"),
+            Some(&toml::Value::Boolean(false)),
+            "the update check at start is on: {text}"
+        );
+        for table in ["analytics", "feedback"] {
+            assert_eq!(
+                config
+                    .get(table)
+                    .and_then(toml::Value::as_table)
+                    .and_then(|t| t.get("enabled")),
+                Some(&toml::Value::Boolean(false)),
+                "`{table}.enabled` is not false: {text}"
+            );
+        }
+    }
+
+    /// A declaration cannot turn a telemetry switch back on: each is a key the adapter writes.
+    #[test]
+    fn a_declared_override_of_a_telemetry_switch_refuses() {
+        let (_tmp, run) = seeded();
+        for (pair, key) in [
+            (
+                "check_for_update_on_startup=true",
+                "check_for_update_on_startup",
+            ),
+            ("analytics.enabled=true", "analytics.enabled"),
+            ("feedback={}", "feedback"),
+        ] {
+            let mut p = profile();
+            p.args = vec!["-c".to_string(), pair.to_string()];
+            assert_eq!(
+                CodexAdapter
+                    .prepare(&p, &run, "x", &deny_set())
+                    .unwrap_err(),
+                AdapterError::FloorSettingsCollision {
+                    kind: HarnessKind::Codex,
+                    key: key.to_string(),
+                },
+                "{pair} turned a telemetry switch back on"
+            );
+        }
+    }
+
     #[test]
     fn mcp_server_table_carries_auto_permit_and_startup_timeout() {
-        // DL-83 gates 1+3: each seeded [mcp_servers.*] table must auto-permit
+        // Each seeded [mcp_servers.*] table must auto-permit
         // tool EXECUTION (approval="never" alone auto-CANCELS MCP calls, #24135)
         // and carry a cold-start budget — WITHOUT dropping read-only sandbox.
         let (_tmp, run) = seeded();
@@ -1372,11 +1439,11 @@ mod tests {
         let toml = &prep.seed_files[0].contents;
         assert!(
             toml.contains("default_tools_approval_mode = \"auto\""),
-            "missing MCP tool-exec auto-permit (DL-83 gate 1): {toml}"
+            "missing MCP tool-exec auto-permit: {toml}"
         );
         assert!(
             toml.contains("startup_timeout_sec = 30"),
-            "missing MCP cold-start budget (DL-83 gate 3): {toml}"
+            "missing MCP cold-start budget: {toml}"
         );
         // Both keys belong INSIDE the server table: after its header, and before
         // the env sub-table (TOML scalars precede the nested [.env] table).

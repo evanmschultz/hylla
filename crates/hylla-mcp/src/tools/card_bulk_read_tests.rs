@@ -44,6 +44,7 @@ fn create(key: &str, column: &str, parent: Option<&str>) -> CardCreateParams {
         attachments: Vec::new(),
         to: Vec::new(),
         links: Vec::new(),
+        ask: None,
     }
 }
 
@@ -125,6 +126,7 @@ impl Rig {
             .server
             .run_board_get(BoardGetParams {
                 include_archived: true,
+                include_threads: Some(true),
                 include_position: Some(true),
                 ..BoardGetParams::default()
             })
@@ -168,6 +170,7 @@ async fn an_unfiltered_board_read_takes_no_bulk_read() {
     let rig = Rig::new().await;
     let params = || BoardGetParams {
         include_archived: true,
+        include_threads: Some(true),
         ..BoardGetParams::default()
     };
     let (read, bulk) = rig
@@ -338,6 +341,7 @@ async fn a_second_placed_move_anchors_on_the_order_the_first_wrote() {
                 author: ORCH.into(),
                 column: "ready".into(),
                 position: Some(position),
+                ask: None,
             })
             .await
             .unwrap_or_else(|e| panic!("placing {key}: {e:?}"));
@@ -439,6 +443,7 @@ async fn named_cards_take_no_bulk_read_and_read_as_the_whole_board_does() {
             include_archived: true,
             columns: None,
             card_ids: Some(vec!["parent".into()]),
+            include_threads: Some(true),
             include_position: Some(true),
             ..BoardGetParams::default()
         }))
@@ -472,6 +477,7 @@ async fn a_move_takes_no_bulk_read_and_lands_where_the_whole_board_says() {
             author: ORCH.into(),
             column: "ready".into(),
             position: None,
+            ask: None,
         }))
         .await;
     assert!(moved.expect("move").changed);
@@ -495,6 +501,7 @@ async fn a_placed_move_keeps_the_order_the_whole_board_reads() {
             author: ORCH.into(),
             column: "ready".into(),
             position: Some(1),
+            ask: None,
         }))
         .await;
     moved.expect("move");
@@ -523,6 +530,7 @@ fn named(keys: &[&str]) -> BoardGetParams {
     BoardGetParams {
         include_archived: true,
         card_ids: Some(keys.iter().map(|key| (*key).to_owned()).collect()),
+        include_threads: Some(true),
         include_position: Some(true),
         ..BoardGetParams::default()
     }
@@ -544,6 +552,7 @@ fn move_to(key: &str, column: &str, position: Option<u32>) -> CardMoveParams {
         author: ORCH.into(),
         column: column.into(),
         position,
+        ask: None,
     }
 }
 
@@ -1142,6 +1151,7 @@ async fn a_batch_item_fails_on_a_bad_row_with_no_trace_when_applied_and_when_pla
             card_key: card_key.into(),
             column: "ready".into(),
             position,
+            ask: None,
         }],
     };
     let applied = rig
@@ -1217,6 +1227,7 @@ async fn a_batch_move_whose_question_hits_a_bad_row_is_partial_and_drops_the_row
             card_key: "other".into(),
             column: waiting.clone(),
             position: None,
+            ask: None,
         }],
     }))
     .await;
@@ -1850,8 +1861,8 @@ async fn an_entry_whose_on_edge_names_no_card_stays_not_found() {
 fn get_card(key: &str) -> CardGetParams {
     CardGetParams {
         card_id: key.into(),
+        include_threads: Some(true),
         include_position: Some(true),
-        ..CardGetParams::default()
     }
 }
 
@@ -2673,6 +2684,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
             parent_card_key: None,
             to: Vec::new(),
             links,
+            ask: None,
         };
         let batch_ask = |work_refs: Vec<String>, links: Vec<LinkWire>| BoardBatchItem::Ask {
             card_key: "parent".into(),
@@ -2697,6 +2709,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
                     parent_card_key: Some(MISSING.into()),
                     to: Vec::new(),
                     links: Vec::new(),
+                    ask: None,
                 },
             ),
             (
@@ -2706,6 +2719,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
                     card_key: MISSING.into(),
                     column: "ready".into(),
                     position: None,
+                    ask: None,
                 },
             ),
             (
@@ -3477,8 +3491,8 @@ async fn card_read(rig: &Rig, key: &str) -> serde_json::Value {
         .server
         .run_card_get(CardGetParams {
             card_id: key.to_owned(),
+            include_threads: Some(true),
             include_position: Some(true),
-            ..CardGetParams::default()
         })
         .await
         .expect("the card read");
@@ -4066,6 +4080,7 @@ async fn pending_survives_identity_writes_mid_read_and_refuses_a_name_change() {
         let external = hylla_settings::SettingsDb::open(&rig.settings_path)
             .await
             .expect("external handle");
+        let sessions = rig.settings_path.with_file_name("board-sessions");
         let mid_read: futures::future::BoxFuture<'static, ()> = Box::pin(async move {
             let written = match write {
                 MidReadWrite::Heartbeat => external
@@ -4078,9 +4093,12 @@ async fn pending_survives_identity_writes_mid_read_and_refuses_a_name_change() {
                     .map(drop),
                 MidReadWrite::AliasToReader | MidReadWrite::AliasBeforeFirstToken => {
                     external
-                        .board_aliases_set(&hylla_settings::BoardAliases {
-                            aliases: [("agent-old".to_owned(), AGENT.to_owned())].into(),
-                        })
+                        .board_aliases_set(
+                            sessions.as_std_path(),
+                            &hylla_settings::BoardAliases {
+                                aliases: [("agent-old".to_owned(), AGENT.to_owned())].into(),
+                            },
+                        )
                         .await
                 }
             };

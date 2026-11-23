@@ -785,6 +785,127 @@ async fn an_external_open_comment_reference_preserves_its_archived_target() {
     );
 }
 
+/// Writes an open edge of a kind no build writes from `from` to `to`,
+/// straight through storage, as a later build with a new kind would.
+async fn write_later_kind_edge(
+    work: &WorkGraph,
+    from: &hylla_model::NodeId,
+    to: &hylla_model::NodeId,
+) {
+    use hylla_model::{
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Scope, Snapshot, SnapshotWindow,
+    };
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next band");
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: Vec::new(),
+            edges: vec![Edge {
+                from: from.clone(),
+                to: to.clone(),
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some("kind_from_a_later_build".into()),
+                scope,
+                algo_provenance: "fixture".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                version: SnapshotWindow::open(at),
+                span: None,
+            }],
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("edge of a later build's kind");
+}
+
+#[tokio::test]
+async fn an_external_reference_of_an_unknown_kind_preserves_its_archived_target() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let target = work
+        .create_card(card("external-target"), &columns)
+        .await
+        .expect("target");
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let anchor = work
+        .create_card(card("anchor"), &columns)
+        .await
+        .expect("anchor");
+    let comment = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "external-comment".into(),
+                author: author("orch"),
+                body: "standalone reference".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::RefersTo, anchor.id.clone())],
+        )
+        .await
+        .expect("standalone comment");
+    write_later_kind_edge(&work, &comment.id, &target.id).await;
+    let plan = work
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
+        .await
+        .expect("plan");
+    assert!(plan.delete_keys.is_empty(), "{:?}", plan.delete_keys);
+    let reasons = plan
+        .kept
+        .iter()
+        .find(|kept| kept.key == "external-target")
+        .map(|kept| kept.reasons.clone());
+    assert_eq!(
+        reasons,
+        Some(vec!["referenced by an external open node".to_owned()])
+    );
+}
+
+/// A live card's own edge of an unknown kind does not keep its archived
+/// target through the thread walk, which skips the kind, but the scan of
+/// every edge still finds it: the plan reports a conflict and closes nothing.
+#[tokio::test]
+async fn a_live_cards_edge_of_an_unknown_kind_refuses_the_purge_of_its_target() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let target = work
+        .create_card(card("target"), &columns)
+        .await
+        .expect("target");
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let live = work
+        .create_card(card("live-source"), &columns)
+        .await
+        .expect("source");
+    write_later_kind_edge(&work, &live.id, &target.id).await;
+    let plan = work
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
+        .await
+        .expect("an unknown kind does not fail the plan");
+    assert_eq!(
+        plan.conflicts,
+        ["linked: selection would leave an incoming edge from an open node"]
+    );
+    let before = work.head().await.expect("head").at();
+    let error = work
+        .execute_archive_purge(&plan)
+        .await
+        .expect_err("conflict refuses");
+    assert!(
+        matches!(error, hylla_work::WorkError::Corrupt { reason, .. } if reason.starts_with("archive purge policy conflicts:"))
+    );
+    assert_eq!(work.head().await.expect("unchanged").at(), before);
+    assert!(work.node(&target.id).await.is_ok());
+}
+
 #[tokio::test]
 async fn live_child_keeps_its_archived_parent() {
     let (_dir, work) = fixture().await;

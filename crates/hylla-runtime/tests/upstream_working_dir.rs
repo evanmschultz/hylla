@@ -17,6 +17,7 @@ use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, SettingsDb,
 };
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
 };
@@ -34,9 +35,11 @@ fn write_recording_server(dir: &Path) -> PathBuf {
 /// [`write_recording_server`], running `before_initialize` before it answers the handshake.
 fn write_server(dir: &Path, before_initialize: &str) -> PathBuf {
     let path = dir.join("server.sh");
-    std::fs::write(
+    // Started once here, so the probe's own limit does not pay the OS's check of a new file; that
+    // start ends before the server records its working dir.
+    write_admitted_script(
         &path,
-        format!(
+        &format!(
             "#!/bin/sh\npwd -P > '{record}'\n\
              while IFS= read -r line; do\n  case \"$line\" in\n    \
              *'\"initialize\"'*) {before_initialize} printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}' ;;\n    \
@@ -44,14 +47,7 @@ fn write_server(dir: &Path, before_initialize: &str) -> PathBuf {
              esac\ndone\n",
             record = dir.join("probe-cwd").display()
         ),
-    )
-    .expect("write the server");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the server executable");
-    }
+    );
     path
 }
 
@@ -218,7 +214,7 @@ async fn declared_settings(base: &str, server: &Path) -> SettingsDb {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT_TYPE.to_string(),
             kind: "claude".to_string(),
-            profile_name: PROFILE.to_string(),
+            profile_name: Some(PROFILE.to_string()),
             model: "seed-model".to_string(),
             base_policy_ref: "enrichment".to_string(),
             upstream_command: server.to_str().expect("utf8").to_string(),
@@ -227,6 +223,7 @@ async fn declared_settings(base: &str, server: &Path) -> SettingsDb {
             updated_at: OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: Some("upstream-working-dir-floor".to_string()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("persist the route row");

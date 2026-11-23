@@ -24,6 +24,9 @@ export const ASIDE_PREFIX = "aside/";
 /** Which path set the words aside. */
 export type AsideFrom = "board-version" | "box-text" | "kept-before-typing";
 
+/** Editor copies preserve deliberate blank text; board messages do not. */
+export type AsideContent = "message" | "editor-copy";
+
 /** A draft about to be dropped: its words, and whom and what it named. */
 export interface Dropped {
   text: string;
@@ -33,7 +36,7 @@ export interface Dropped {
 
 export interface Aside {
   key: string;
-  /** Empty when the draft held links and no words. */
+  /** May be blank for an editor copy or a message holding links. */
   text: string;
   /** An `AsideFrom`; another word only if a later build wrote it. */
   from: string;
@@ -84,6 +87,20 @@ function linksOf(raw: unknown): LinkRequest[] {
   }
 }
 
+/**
+ * A box's kept draft as it is dropped: `text`, with the recipients and links
+ * the box keeps beside it (`body`), which belong to that text.
+ */
+export function keptDraft(text: string, body: BoxBody | undefined): Dropped {
+  const to = namesOf(body?.to);
+  const links = linksOf(body?.links);
+  return {
+    text,
+    ...(to.length > 0 ? { to } : {}),
+    ...(links.length > 0 ? { links } : {}),
+  };
+}
+
 /** How many asides this page has made. */
 let made = 0;
 
@@ -113,6 +130,7 @@ export function asideOwner(box: string): string {
 /**
  * Keeps `dropped` under `owner`: its text, or the whole draft. A draft with
  * neither words nor links sets nothing aside; recipients alone are no words.
+ * Editor callers explicitly keep blank copies too; owner names do not opt in.
  *
  * @returns the aside's key, or `null` when nothing was set aside
  * @throws when the store is paused or none is installed: nothing is kept
@@ -123,9 +141,15 @@ export function setAside(
   owner: string,
   dropped: string | Dropped,
   from: AsideFrom,
+  content: AsideContent = "message",
 ): string | null {
   const d = typeof dropped === "string" ? { text: dropped } : dropped;
-  if (d.text.trim() === "" && (d.links?.length ?? 0) === 0) return null;
+  if (
+    content === "message" &&
+    d.text.trim() === "" &&
+    (d.links?.length ?? 0) === 0
+  )
+    return null;
   // The time and this page's count first, so a listing by key is oldest
   // first; the random part keeps two pages' asides apart.
   made += 1;
@@ -155,10 +179,11 @@ export function setAsideKept(
   owner: string,
   dropped: string | Dropped,
   from: AsideFrom,
+  content: AsideContent = "message",
 ): Promise<string | null> {
   let key: string | null;
   try {
-    key = setAside(drafts, owner, dropped, from);
+    key = setAside(drafts, owner, dropped, from, content);
   } catch (e) {
     return Promise.reject(e);
   }
@@ -203,6 +228,7 @@ export function setAsideKept(
 export function asidesOf(
   drafts: DeviceDrafts | null,
   owner: string,
+  content: AsideContent = "message",
 ): Aside[] | null {
   const boxes = drafts?.under(ownerPrefix(owner)) ?? null;
   if (boxes === null) return null;
@@ -211,7 +237,12 @@ export function asidesOf(
       const text = typeof body.text === "string" ? body.text : "";
       const to = namesOf(body.to);
       const links = linksOf(body.links);
-      if (text === "" && links.length === 0) return [];
+      if (
+        text === "" &&
+        links.length === 0 &&
+        !(content === "editor-copy" && typeof body.text === "string")
+      )
+        return [];
       return [
         {
           key,

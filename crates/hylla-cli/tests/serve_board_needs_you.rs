@@ -166,7 +166,11 @@ fn move_to(data_dir: &Path, key: &str, column: &str) -> Value {
 }
 
 fn board_card(data_dir: &Path, key: &str) -> Value {
-    let board = ok(data_dir, "hylla_board_get", json!({}));
+    let board = ok(
+        data_dir,
+        "hylla_board_get",
+        json!({"include_threads": true}),
+    );
     board["cards"]
         .as_array()
         .expect("cards")
@@ -290,13 +294,12 @@ fn moving_in_pushes_and_staying_or_returning_while_open_does_not() {
     );
     move_to(&env.data_dir, "mv", "backlog");
     let reentered = move_to(&env.data_dir, "mv", NEEDS_YOU);
-    assert_eq!(reentered["needs_you"]["raised"], json!(true), "{reentered}");
-    assert_ne!(reentered["needs_you"]["question_id"], question);
     assert_eq!(
-        env.pushed().len(),
-        2,
-        "answered, so a new arrival asks anew"
+        reentered["needs_you"],
+        json!({"question_id": question, "raised": false}),
+        "its question was answered, so it is not asked again"
     );
+    assert_eq!(env.pushed().len(), 1, "no re-push: {:?}", env.pushed());
 }
 
 #[test]
@@ -539,7 +542,11 @@ fn refusal(response: &Value) -> &Value {
 
 /// The stored card, archived or not, with its thread.
 fn stored(data_dir: &Path, key: &str) -> Value {
-    ok(data_dir, "hylla_card_get", json!({"card_id": key}))
+    ok(
+        data_dir,
+        "hylla_card_get",
+        json!({"card_id": key, "include_threads": true}),
+    )
 }
 
 /// An agent's comment tells the developer as the orchestrator's does, through

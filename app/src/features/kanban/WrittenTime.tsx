@@ -29,6 +29,13 @@ function snapshot() {
   return now;
 }
 
+/** A time in the words `WrittenTime` draws it in, on the same clock. */
+export function useWrittenTime(): (at: string) => string {
+  const clock = usePreferencesStore((s) => s.clockFormat);
+  const now = useSyncExternalStore(subscribe, snapshot);
+  return (at) => writtenTime(at, clock, now);
+}
+
 export function WrittenTime({ at }: { at?: string | null }) {
   const clock = usePreferencesStore((s) => s.clockFormat);
   const now = useSyncExternalStore(subscribe, snapshot);

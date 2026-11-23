@@ -1,16 +1,16 @@
 //! Refutation marking: a refuted node's review flag and its BUBBLE to
 //! dependants along real dependency edges.
 //!
-//! The ruling (HYLLA §1 weighted-graph; DL-337 item 3): refutation FLAGS and
+//! Refutation FLAGS and
 //! BUBBLES, never force-recomputes. A dependant receives a review flag and a
 //! credibility reduction — never an automatic rewrite. This module raises the
 //! flag; regenerating a summary belongs to the enrichment pass that later reads
-//! it (DES-100), which is why nothing here touches `summary`.
+//! it, which is why nothing here touches `summary`.
 //!
 //! # Bounded by dependency, never by proximity
 //! Reach is the reverse closure over [`EdgeFamily::DependsOn`] edges whose
 //! `relation_kind` the CALLER declared, plus — when the caller declares it —
-//! containment ANCESTORS (SPEC INV-217). A node adjacent to the refuted node
+//! containment ANCESTORS. A node adjacent to the refuted node
 //! through an undeclared verb, through an edge pointing the other way, or as a
 //! SIBLING under a shared container is NOT reached. Over-reach is worse than no
 //! propagation: a flag that fires on unrelated nodes stops meaning anything.
@@ -20,8 +20,8 @@
 //! A multiply would compound on every re-run and sink an unrelated-to-this-run
 //! node toward zero; a clamp is idempotent by construction and monotone. The
 //! cost is that two independent refutations of the same dependant do not stack
-//! — stacking needs the permanent per-refutation mark store DL-337 item 3
-//! describes, which does not exist yet.
+//! — stacking needs a permanent per-refutation mark store, which does not
+//! exist yet.
 //!
 //! An ABSENT `veracity` is clamped as if it were `1.0` because that is exactly
 //! how the serving blend already reads it: `veracity_factor(None, w) ==
@@ -42,7 +42,7 @@ use hylla_storage::{Storage, StorageError};
 use smol_str::SmolStr;
 use std::collections::{BTreeSet, VecDeque};
 
-/// The seeded default credibility factor (DL-337 item 3). A SEED for a
+/// The seeded default credibility factor. A SEED for a
 /// declaration layer to store and a caller to override — never read implicitly:
 /// [`RefutationPolicy`] has no `Default`, so a call site cannot acquire this
 /// value without naming it.
@@ -50,7 +50,7 @@ pub const SEED_CREDIBILITY_FACTOR: f32 = 0.5;
 
 /// What a refutation bubble is allowed to do, declared by the caller.
 ///
-/// No `Default` impl on purpose (HYLLA §1): a compiled constant a caller cannot
+/// No `Default` impl on purpose: a compiled constant a caller cannot
 /// override is a violation even when its value is the one we want.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefutationPolicy {
@@ -59,7 +59,7 @@ pub struct RefutationPolicy {
     /// The `depends_on` verbs the bubble travels. An edge whose verb is not
     /// listed does not propagate, whatever else it connects.
     pub dependency_verbs: Vec<SmolStr>,
-    /// Whether a CONTAINMENT ANCESTOR counts as a dependant (SPEC INV-217): a
+    /// Whether a CONTAINMENT ANCESTOR counts as a dependant: a
     /// parent's bottom-up summary is accumulated from its children, so a
     /// refuted child does make its ancestors stale. Declared, because whether a
     /// container owes a re-review is the caller's frontier to draw. Travels
@@ -330,8 +330,10 @@ where
     S: Storage + ?Sized,
 {
     let head = storage.graph_head(Some(scope.clone())).await?;
-    let band = Snapshot::new(head.max_snapshot).band();
-    Snapshot::committed(band + 1).map_err(|_| RefutationError::BandOverflow { band })
+    let head = Snapshot::new(head.max_snapshot);
+    let band = head.band();
+    head.next_committed()
+        .map_err(|_| RefutationError::BandOverflow { band })
 }
 
 /// Node ids whose `review_due` is raised, for a caller that wants the frontier

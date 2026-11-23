@@ -2,9 +2,12 @@
 
 import { createHash } from "node:crypto";
 import { DeviceDrafts } from "@/lib/deviceDrafts";
-import { installDeviceDrafts } from "@/lib/fieldDraft";
+import { deviceDrafts, installDeviceDrafts } from "@/lib/fieldDraft";
 import { MemoryRecoveryStore } from "@/lib/fieldDraft.test-support";
+import { flushDrafts } from "@/lib/flushDrafts";
+import { setAsideKept } from "@/lib/setAside";
 import { ThemeProvider } from "@/modules/theme";
+import { EditorView } from "@codemirror/view";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -14,6 +17,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { toast } from "sonner";
 import {
@@ -26,11 +30,11 @@ import {
   vi,
 } from "vitest";
 import { EditorPane } from "./EditorPane";
-import { readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
+import { baseOf, readDraft, useDraftNotice, writeDraft } from "./lib/drafts";
 
 // The editor, its document, its kept drafts and the theme run for real. Only
 // the desktop answers, through Tauri's own IPC mock, in its reply shapes; the
-// phone's recovery store answers from memory under the real store's rules,
+// device's recovery store answers from memory under the real store's rules,
 // and its web storage, which keeps only the closed notice, is a Map, as jsdom
 // here has none.
 await vi.hoisted(async () => {
@@ -203,6 +207,280 @@ describe("a file that is gone", () => {
   });
 });
 
+describe("on the desktop, a file with unsaved changes at a quit", () => {
+  const NOTES = "/w/notes.md";
+  let dirty: boolean[];
+
+  beforeEach(() => {
+    vi.stubEnv("MODE", "test");
+    dirty = [];
+  });
+
+  const open = () =>
+    render(
+      <ThemeProvider>
+        <EditorPane path={NOTES} onDirtyChange={(d) => dirty.push(d)} />
+      </ThemeProvider>,
+    );
+
+  const shown = (container: HTMLElement) =>
+    container.querySelector(".cm-content")?.textContent;
+
+  it("is kept as a recovery copy, and opens again with it as unsaved changes, the file on disk as it was", async () => {
+    files[NOTES] = "on disk\n";
+    const first = open();
+    await waitFor(() => expect(shown(first.container)).toBe("on disk"));
+    const content = first.container.querySelector<HTMLElement>(".cm-content");
+    if (content === null) throw new Error("the editor did not mount");
+    const view = EditorView.findFromDOM(content);
+    act(() =>
+      view?.dispatch({
+        changes: { from: 0, insert: "typed " },
+        userEvent: "input",
+      }),
+    );
+    await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
+    // The quit's own save: it does not wait for the keystroke pause.
+    let left: unknown;
+    await act(async () => {
+      left = await flushDrafts();
+    });
+    expect(left).toEqual([]);
+    expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
+
+    // The next launch: the same store, a new page.
+    cleanup();
+    dirty = [];
+    const second = open();
+    await waitFor(() => expect(shown(second.container)).toBe("typed on disk"));
+    await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
+    // Nothing asked, nothing written: the text is back as unsaved changes.
+    expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull();
+    expect(asked).toEqual([]);
+    expect(files[NOTES]).toBe("on disk\n");
+    expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
+  });
+
+  it("keeps newer typing and the unanswered older copy through quit and reopen", async () => {
+    files[NOTES] = "on disk\n";
+    const store = new MemoryRecoveryStore();
+    const seed = new DeviceDrafts(store);
+    installDeviceDrafts(seed);
+    await seed.load();
+    writeDraft(NOTES, "older unsaved words\n", baseOf("earlier disk\n"));
+    expect(await seed.flush()).toEqual([]);
+
+    const load = store.recoveryLoad.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loader = vi
+      .spyOn(store, "recoveryLoad")
+      .mockImplementation(async () => {
+        await held;
+        return load();
+      });
+    const firstDrafts = new DeviceDrafts(store);
+    installDeviceDrafts(firstDrafts);
+    const loading = firstDrafts.load();
+    try {
+      const first = open();
+      await waitFor(() => expect(shown(first.container)).toBe("on disk"));
+      const content = first.container.querySelector<HTMLElement>(".cm-content");
+      if (content === null) throw new Error("the editor did not mount");
+      const view = EditorView.findFromDOM(content);
+      if (!view) throw new Error("no editor view");
+      act(() => {
+        view.dispatch({
+          changes: { from: 0, insert: "newer typing: " },
+          userEvent: "input",
+        });
+      });
+      await waitFor(() =>
+        expect(shown(first.container)).toBe("newer typing: on disk"),
+      );
+      await act(async () => {
+        release();
+        await loading;
+      });
+      const pending = await offer();
+      expect(
+        within(pending).getByRole("button", { name: "Restore" }),
+      ).toBeTruthy();
+      expect(
+        within(pending).getByText(
+          "You typed here since. Restore replaces what you typed.",
+        ),
+      ).toBeTruthy();
+      await act(async () => {
+        expect(await flushDrafts()).toEqual([]);
+      });
+      first.unmount();
+      loader.mockRestore();
+
+      const reopenedDrafts = new DeviceDrafts(store);
+      installDeviceDrafts(reopenedDrafts);
+      await reopenedDrafts.load();
+      const second = open();
+      await waitFor(() =>
+        expect(shown(second.container)).toBe("newer typing: on disk"),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Restore kept copy",
+        }),
+      );
+      await waitFor(() =>
+        expect(shown(second.container)).toBe("older unsaved words"),
+      );
+      expect(files[NOTES]).toBe("on disk\n");
+      expect(asked).toEqual([]);
+    } finally {
+      release();
+      await loading;
+      loader.mockRestore();
+    }
+  });
+
+  it("keeps a deliberate empty edit recoverable after restoring older words and reloading recovery", async () => {
+    files[NOTES] = "on disk\n";
+    const store = new MemoryRecoveryStore();
+    const drafts = new DeviceDrafts(store);
+    installDeviceDrafts(drafts);
+    await drafts.load();
+    await setAsideKept(drafts, `editor/${NOTES}`, "older words", "box-text");
+    const first = open();
+    await waitFor(() => expect(shown(first.container)).toBe("on disk"));
+    const content = first.container.querySelector<HTMLElement>(".cm-content");
+    if (!content) throw new Error("the editor did not mount");
+    const view = EditorView.findFromDOM(content);
+    if (!view) throw new Error("no editor view");
+    act(() => {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "" },
+        userEvent: "input",
+      });
+    });
+    await waitFor(() => expect(shown(first.container)).toBe(""));
+    await waitFor(() => expect(dirty[dirty.length - 1]).toBe(true));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restore kept copy" }),
+    );
+    await waitFor(() => expect(shown(first.container)).toBe("older words"));
+    await act(async () => {
+      expect(await flushDrafts()).toEqual([]);
+    });
+    first.unmount();
+
+    const reopened = new DeviceDrafts(store);
+    installDeviceDrafts(reopened);
+    await reopened.load();
+    const second = open();
+    await waitFor(() => expect(shown(second.container)).toBe("older words"));
+    // Both choices must survive a fresh recovery load, including deleting all text.
+    const copies = await screen.findAllByRole("button", {
+      name: "Restore kept copy",
+    });
+    expect(copies).toHaveLength(2);
+    const empty = copies.find(
+      (button) =>
+        button.closest("details")?.querySelector("pre")?.textContent === "",
+    );
+    expect(empty).toBeDefined();
+    expect(screen.getByText("Empty copy (no text).")).toBeTruthy();
+    if (!empty) throw new Error("the empty recovery copy is missing");
+    fireEvent.click(empty);
+    await waitFor(() => expect(shown(second.container)).toBe(""));
+    expect(files[NOTES]).toBe("on disk\n");
+    expect(asked).toEqual([]);
+  });
+
+  it("shows a failed discard even when the copy leaves the local list", async () => {
+    files[NOTES] = "on disk\n";
+    const store = new MemoryRecoveryStore();
+    installDeviceDrafts(DeviceDrafts.loaded(store, 1));
+    await setAsideKept(
+      deviceDrafts(),
+      `editor/${NOTES}`,
+      "kept words",
+      "box-text",
+    );
+    const { container } = open();
+    await waitFor(() => expect(shown(container)).toBe("on disk"));
+    store.failWith = new Error("disk full");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard kept copy" }),
+    );
+    expect(
+      (await screen.findByRole("alert", { name: "" })).textContent,
+    ).toContain("Could not finish your choice");
+    expect(shown(container)).toBe("on disk");
+    store.failWith = null;
+    await act(async () => {
+      await deviceDrafts().flush();
+    });
+  });
+
+  it("discovers an aside-only file once and restores it only by choice", async () => {
+    files[NOTES] = "on disk\n";
+    await setAsideKept(
+      deviceDrafts(),
+      `editor/${NOTES}`,
+      "kept words\n",
+      "box-text",
+    );
+    expect(readDraft(NOTES)).toBeNull();
+    expect(bootNotice()?.description).toBe("notes.md");
+    const { container } = open();
+    await waitFor(() => expect(shown(container)).toBe("on disk"));
+    const restore = await screen.findByRole("button", {
+      name: "Restore kept copy",
+    });
+    expect(shown(container)).toBe("on disk");
+    fireEvent.click(restore);
+    await waitFor(() => expect(shown(container)).toBe("kept words"));
+    await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
+    expect(files[NOTES]).toBe("on disk\n");
+    expect(bootNotice()?.description).toBe("notes.md");
+    fireEvent.click(screen.getByRole("button", { name: "Discard kept copy" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Restore kept copy" }),
+      ).toBeNull(),
+    );
+    expect(shown(container)).toBe("kept words");
+  });
+
+  it("with the file changed on disk since, offers the kept text and puts nothing into the file unasked", async () => {
+    files[NOTES] = "changed by another program\n";
+    writeDraft(NOTES, "typed on disk\n", baseOf("on disk\n"));
+    const { container } = open();
+    await waitFor(() =>
+      expect(shown(container)).toBe("changed by another program"),
+    );
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeTruthy();
+    // The newer file is what the editor holds, saved: no auto save can write
+    // the kept text over it until the person chooses.
+    expect(shown(container)).toBe("changed by another program");
+    expect(dirty).not.toContain(true);
+    expect(asked).toEqual([]);
+    expect(files[NOTES]).toBe("changed by another program\n");
+    expect(readDraft(NOTES)?.content).toBe("typed on disk\n");
+  });
+
+  it("with the file gone at the next launch, offers the kept text and writes nothing unasked", async () => {
+    writeDraft(GONE, "kept edit");
+    mount();
+    await offer();
+    expect(
+      screen.getByRole("button", { name: "Save as new file" }),
+    ).toBeTruthy();
+    expect(asked).toEqual([]);
+    expect(readDraft(GONE)?.content).toBe("kept edit");
+  });
+});
+
 describe("on the phone, kept edits for a file that is gone", () => {
   it("are offered where the file was, and Discard deletes them for good", async () => {
     writeDraft(GONE, "kept edit");
@@ -327,5 +605,84 @@ describe("on the phone, kept edits for a file that is gone", () => {
     expect(readDraft(GONE)?.content).toBe("kept edit");
     mount();
     await offer();
+  });
+});
+
+describe("on the phone, older edits offered over what was typed", () => {
+  const HERE = "/w/here.txt";
+  const TYPED = "You typed here since. Restore replaces what you typed.";
+  const DISCARD_EXPLANATION =
+    "Discard dismisses this offer and leaves your current text in the editor.";
+
+  /**
+   * The file open and read while the drafts are still opening, with the
+   * older edits kept before; `typing` is put in before they open.
+   */
+  async function openedLate(typing: string | null) {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    files[HERE] = "disk";
+    const store = new MemoryRecoveryStore();
+    store.epoch = 1;
+    await store.recoveryWrite({
+      key: `editor/${HERE}`,
+      generation: { epoch: 1, seq: 1 },
+      body: { draft: JSON.stringify({ content: "older", savedAt: 1 }) },
+    });
+    const drafts = new DeviceDrafts(store);
+    installDeviceDrafts(drafts);
+    const { container } = render(
+      <ThemeProvider>
+        <EditorPane path={HERE} />
+      </ThemeProvider>,
+    );
+    const text = () => container.querySelector(".cm-content")?.textContent;
+    const el = await waitFor(() => {
+      const found = container.querySelector(".cm-content");
+      if (!(found instanceof HTMLElement)) throw new Error("editor not up");
+      return found;
+    });
+    const view = EditorView.findFromDOM(el);
+    if (!view) throw new Error("no editor view");
+    if (typing !== null) {
+      act(() => {
+        view.dispatch({
+          changes: { from: view.state.doc.length, insert: typing },
+          userEvent: "input",
+        });
+      });
+    }
+    await act(() => drafts.load());
+    return { alert: await offer(), text };
+  }
+
+  it("say nothing of typing when nothing was typed", async () => {
+    const { alert } = await openedLate(null);
+    expect(within(alert).queryByText(TYPED)).toBeNull();
+    expect(within(alert).queryByText(DISCARD_EXPLANATION)).toBeNull();
+  });
+
+  it("say what Restore replaces, and both lines go with Discard, which keeps the typing", async () => {
+    const { alert, text } = await openedLate(" typed");
+    expect(within(alert).getByText(TYPED)).toBeTruthy();
+    expect(within(alert).getByText(DISCARD_EXPLANATION)).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
+    );
+    expect(screen.queryByText(TYPED)).toBeNull();
+    expect(screen.queryByText(DISCARD_EXPLANATION)).toBeNull();
+    expect(text()).toBe("disk typed");
+  });
+
+  it("both lines go with Restore, which puts the older edits in", async () => {
+    const { alert, text } = await openedLate(" typed");
+    expect(within(alert).getByText(TYPED)).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alert", { name: /Unsaved edits/ })).toBeNull(),
+    );
+    expect(screen.queryByText(TYPED)).toBeNull();
+    expect(screen.queryByText(DISCARD_EXPLANATION)).toBeNull();
+    expect(text()).toBe("older");
   });
 });

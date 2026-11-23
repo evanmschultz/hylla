@@ -1,13 +1,13 @@
 //! The query surface's DECLARED defaults: leg weights, hop decay, `k`, and the
 //! graph bounds a caller gets when it names none.
 //!
-//! Defaults ship HERE as a definition; a user's change is a settings.db row
-//! (DL-390 item 2). Reading creates no row, so a new release's default reaches an
+//! Defaults ship HERE as a definition; a user's change is a settings.db row.
+//! Reading creates no row, so a new release's default reaches an
 //! install that never changed it. Every value a query ran with is reported with
 //! where it came from, so a caller can tell a shipped default from a declaration.
 //!
 //! **DECLARED DEFAULTS, MEASURED BUT NOT TUNED.** One golden run measured the leg
-//! weights and hop decay against judged queries (DL-374 item 4). On its one
+//! weights and hop decay against judged queries. On its one
 //! 40-query set, the point chosen on either half scored below them on the other
 //! half; a set that small cannot tune them. No test holds these values; the
 //! measurements are in git history.

@@ -27,9 +27,9 @@ use hylla_model::{ArtifactRef, Page, Scope, SearchHit};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, GranularityError, HarnessProfile, NodeTypeGranularity,
-    OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind,
-    WorkbenchError, WorkbenchLayout, model_setting_key, provider_setting_key,
-    strip_model_setting_prefix, strip_provider_setting_prefix,
+    OutputMode, ProfileName, PromptTemplate, ProviderRowFault, ProviderSettingError, SettingsDb,
+    SettingsError, TrustDecision, TrustKind, WorkbenchError, WorkbenchLayout, model_setting_key,
+    strip_model_setting_prefix,
 };
 use hylla_storage::GraphHead;
 use hylla_work::{WorkError, WorkGraph};
@@ -96,7 +96,9 @@ pub struct RouterState {
     /// the host wired none: vector and mixed board search then refuse.
     board_cascade: Option<Arc<hylla_config::Cascade>>,
     /// Where each live session holds its name, or `None` when the host
-    /// declares no data root: taking a session off the board then refuses.
+    /// declares no data root: taking a session off the board then refuses,
+    /// and a card, a comment or a change of who a card goes to names no
+    /// recipient as held by nobody.
     board_sessions: Option<Arc<std::path::PathBuf>>,
     /// The recovery store the page keeps unsent words in, or `None` when the
     /// host declares no data root: its routes then refuse.
@@ -104,6 +106,10 @@ pub struct RouterState {
     /// One recovery store per session a test browser names, or `None` when
     /// the host keeps none: a request naming a session then refuses.
     recovery_sessions: Option<Arc<RecoverySessions>>,
+    /// The board names a test holds with no serve, or `None` when the host
+    /// holds none: `/test_names_*` then refuse.
+    #[cfg(feature = "devserver")]
+    name_holds: Option<Arc<crate::name_holds::NameHolds>>,
 }
 
 /// The refusal of a host with no recovery store.
@@ -179,6 +185,10 @@ const NO_PERSON: &str = "this host names no person, so a board change has no one
 /// The refusal of a host that cannot tell whether a session is connected.
 const NO_SESSIONS: &str = "this host declares no data root, so it cannot tell whether a session is connected, and takes none off the board";
 
+/// The refusal of a host that holds no board name for a test.
+#[cfg(feature = "devserver")]
+const NO_NAME_HOLDS: &str = "this host holds no board name for a test: it declares no data root, or it is not the test dev server";
+
 /// Why a [`RouterState`] could not be built.
 #[derive(Debug, thiserror::Error)]
 pub enum RouterStateError {
@@ -223,6 +233,8 @@ impl RouterState {
             board_sessions: None,
             recovery: None,
             recovery_sessions: None,
+            #[cfg(feature = "devserver")]
+            name_holds: None,
         })
     }
 
@@ -252,6 +264,21 @@ impl RouterState {
     #[must_use]
     pub fn with_board_sessions(mut self, dir: std::path::PathBuf) -> Self {
         self.board_sessions = Some(Arc::new(dir));
+        self
+    }
+
+    /// Serves `POST /test_names_hold` and `POST /test_names_release`, which
+    /// hold board names in the board sessions folder with no serve, so a test
+    /// can have many names offered. Call it after
+    /// [`RouterState::with_board_sessions`]; with no folder both routes
+    /// answer 501.
+    #[cfg(feature = "devserver")]
+    #[must_use]
+    pub fn with_test_name_holds(mut self) -> Self {
+        self.name_holds = self
+            .board_sessions
+            .as_deref()
+            .map(|dir| Arc::new(crate::name_holds::NameHolds::new(dir.clone())));
         self
     }
 
@@ -321,7 +348,7 @@ impl RouterState {
 /// The whole route table, state bound. Returns `Router<()>` so a host can only
 /// wrap it (`.layer`) — never re-register a route under a different state.
 pub fn router(state: RouterState) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
         .route("/search", post(search))
@@ -459,8 +486,83 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_tag", post(board_tag_route))
         .route("/draft_get", post(draft_get_route))
         .route("/draft_save", post(draft_save_route))
-        .route("/draft_clear", post(draft_clear_route))
-        .with_state(state)
+        .route("/draft_clear", post(draft_clear_route));
+    // Only the test dev server may take a name's lock with no serve.
+    #[cfg(feature = "devserver")]
+    let routes = routes
+        .route("/test_names_hold", post(test_names_hold_route))
+        .route("/test_names_release", post(test_names_release_route));
+    routes.with_state(state)
+}
+
+/// `{ "names": [...] }` for `POST /test_names_hold` and
+/// `POST /test_names_release`, and their answer.
+#[cfg(feature = "devserver")]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TestNames {
+    names: Vec<String>,
+}
+
+#[cfg(feature = "devserver")]
+impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
+    fn from(e: crate::name_holds::NameHoldError) -> Self {
+        use crate::name_holds::NameHoldError;
+        use hylla_settings::BoardNameClaimError;
+        match e {
+            NameHoldError::InvalidName { .. }
+            | NameHoldError::Claim(BoardNameClaimError::InvalidName { .. }) => {
+                SettingsHttpError::Bad(e.to_string())
+            }
+            NameHoldError::Claim(
+                BoardNameClaimError::Taken { .. }
+                | BoardNameClaimError::HeldByRecord { .. }
+                | BoardNameClaimError::IdentityChanged { .. }
+                | BoardNameClaimError::NamesChanging { .. },
+            ) => SettingsHttpError::Conflict(e.to_string()),
+            NameHoldError::Settings(inner) => SettingsHttpError::Settings(inner),
+            NameHoldError::Claim(
+                BoardNameClaimError::Io { .. } | BoardNameClaimError::Store { .. },
+            ) => SettingsHttpError::Internal(e.to_string()),
+        }
+    }
+}
+
+/// `POST /test_names_hold`: holds each name and binds it, as a starting
+/// serve does, and answers the names held.
+#[cfg(feature = "devserver")]
+async fn test_names_hold_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TestNames>,
+) -> Result<Json<TestNames>, SettingsHttpError> {
+    let holds = state
+        .name_holds
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_NAME_HOLDS.to_owned()))?;
+    // The bind writes settings.db; holding the lock for the whole call also
+    // runs one hold at a time, so two never claim the same new name.
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(TestNames {
+        names: holds.hold(&state.settings, &req.names).await?,
+    }))
+}
+
+/// `POST /test_names_release`: lets go of each name held here and answers
+/// the names let go. Each stays bound, as an ended serve's does.
+#[cfg(feature = "devserver")]
+async fn test_names_release_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TestNames>,
+) -> Result<Json<TestNames>, SettingsHttpError> {
+    let holds = state
+        .name_holds
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_NAME_HOLDS.to_owned()))?;
+    // Runs in turn with hold, so a hold never answers a name let go mid-call.
+    let _guard = state.settings_write.lock().await;
+    Ok(Json(TestNames {
+        names: holds.release(&req.names),
+    }))
 }
 
 impl From<crate::drafts::DraftApiError> for SettingsHttpError {
@@ -692,7 +794,16 @@ async fn kanban_board_route(
     State(state): State<RouterState>,
 ) -> Result<Json<KanbanBoard>, SettingsHttpError> {
     Ok(Json(
-        kanban_board(&state.work, &state.settings, state.board_person.as_ref()).await?,
+        kanban_board(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+            state.board_person.as_ref(),
+        )
+        .await?,
     ))
 }
 
@@ -702,7 +813,15 @@ async fn kanban_board_mark_route(
     State(state): State<RouterState>,
 ) -> Result<Json<crate::dto::KanbanBoardMark>, SettingsHttpError> {
     Ok(Json(
-        crate::work_board::kanban_board_mark(&state.work, &state.settings).await?,
+        crate::work_board::kanban_board_mark(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+        )
+        .await?,
     ))
 }
 
@@ -735,6 +854,10 @@ async fn kanban_board_since_route(
         crate::board_sync::kanban_board_since(
             &state.work,
             &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
             state.board_person.as_ref(),
             &request,
         )
@@ -1311,8 +1434,18 @@ async fn card_edit_route(
     let limits = hylla_work::WorkLimits::resolve(cascade)
         .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
     Ok(Json(
-        crate::board_control::kanban_card_edit(&state.work, &state.settings, &limits, req, person)
-            .await?,
+        crate::board_control::kanban_card_edit_with_locks(
+            &state.work,
+            &state.settings,
+            state
+                .board_sessions
+                .as_deref()
+                .map(std::path::PathBuf::as_path),
+            &limits,
+            req,
+            person,
+        )
+        .await?,
     )
     .into_response())
 }
@@ -1675,7 +1808,18 @@ async fn card_create_route(
     };
     // Each file attached is recorded as trusted in settings.db.
     let _write = state.settings_write.lock().await;
-    match crate::card_write::card_create(&state.work, &state.settings, &person, req).await {
+    match crate::card_write::card_create_with_locks(
+        &state.work,
+        &state.settings,
+        state
+            .board_sessions
+            .as_deref()
+            .map(std::path::PathBuf::as_path),
+        &person,
+        req,
+    )
+    .await
+    {
         Ok(made) => Json(made).into_response(),
         Err(e) => write_refused(&e),
     }
@@ -1698,7 +1842,18 @@ async fn card_comment_route(
         Err(e) => return e.into_response(),
     };
     let _write = state.settings_write.lock().await;
-    match crate::card_write::card_comment(&state.work, &state.settings, &person, req).await {
+    match crate::card_write::card_comment_with_locks(
+        &state.work,
+        &state.settings,
+        state
+            .board_sessions
+            .as_deref()
+            .map(std::path::PathBuf::as_path),
+        &person,
+        req,
+    )
+    .await
+    {
         Ok(said) => Json(said).into_response(),
         Err(e) => write_refused(&e),
     }
@@ -1714,7 +1869,7 @@ struct MarkupCopyBody {
 }
 
 /// `POST /markup_copy`: saves a copy of a card's file beside it, for another
-/// app to mark up (DL-585 item 3).
+/// app to mark up.
 async fn markup_copy_route(
     State(state): State<RouterState>,
     WireJson(req): WireJson<MarkupCopyBody>,
@@ -2184,6 +2339,30 @@ impl IntoResponse for SettingsHttpError {
                     // name the variable of a refused env entry, never its value.
                     | SettingsError::InvalidLagomAsset { .. }
                     | SettingsError::UnknownLagomAsset { .. }
+                    // A route the caller declared names a harness profile that
+                    // does not exist: the same class. It names only the profile.
+                    | SettingsError::UnknownRouteProfile { .. }
+                    // A route that names no profile, or declares a turn limit
+                    // no route accepts yet: the caller's to fix.
+                    | SettingsError::RouteNeedsProfile { .. }
+                    | SettingsError::RouteMaxTurnsNotAccepted { .. }
+                    // An agent type name that is blank or padded, or an
+                    // update that left out a field: the caller's to fix.
+                    | SettingsError::InvalidAgentTypeName { .. }
+                    | SettingsError::AgentTypeFieldRequired { .. }
+                    // A fresh-or-kept spelling that is none of its field's
+                    // values: the caller's to fix. It names only the field.
+                    | SettingsError::InvalidFreshOrKept { .. }
+                    // A naming rule that does not parse: the caller's to fix.
+                    // It names the field and at most the slot it used.
+                    | SettingsError::InvalidNamingRule { .. }
+                    // A declared run name that is blank or padded, or an argv
+                    // with nothing to run: the caller's to fix.
+                    | SettingsError::InvalidDeclaredRunName { .. }
+                    | SettingsError::InvalidDeclaredRunArgv { .. }
+                    // An agent record field that is empty, relative, or names
+                    // no stored type: the caller's to fix. It names the field.
+                    | SettingsError::InvalidAgentRecord { .. }
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
@@ -2197,6 +2376,9 @@ impl IntoResponse for SettingsHttpError {
                     // component the request names is absent.
                     | SettingsError::UnknownPromptGroup { .. }
                     | SettingsError::LspNotRegistered { .. }
+                    | SettingsError::AgentTypeNotFound { .. }
+                    | SettingsError::DeclaredRunNotFound { .. }
+                    | SettingsError::AgentRecordNotFound { .. }
                     | SettingsError::NotShipped { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
                     // resource state refuses — distinct from a malformed 400 or
@@ -2230,6 +2412,25 @@ impl IntoResponse for SettingsHttpError {
                     // A board column a workflow event still moves steps to, or a
                     // colour still in use: cleared by changing those first.
                     | SettingsError::BoardDeclarationInUse { .. }
+                    // Another agent type holds the name: cleared by choosing
+                    // another or renaming that one first.
+                    | SettingsError::AgentTypeNameTaken { .. }
+                    // A reset of a shipped agent type the user renamed:
+                    // cleared by renaming it back or removing it first.
+                    | SettingsError::AgentTypeRenamed { .. }
+                    // Another declared run holds the name: the same remedy.
+                    | SettingsError::DeclaredRunNameTaken { .. }
+                    // A short id given before, or a name or terminal another
+                    // agent holds: cleared by choosing another.
+                    | SettingsError::AgentRecordTaken { .. }
+                    // An alias change touching a name a serve or an agent holds,
+                    // or one whose holder could not be read: cleared once that
+                    // holder ends.
+                    | SettingsError::BoardNameHeld { .. }
+                    | SettingsError::BoardNameOwnershipUnknown { .. }
+                    // An agent in another state than the write expects: the
+                    // state refuses it.
+                    | SettingsError::AgentStateRefused { .. }
                     // A write built on a read of a row another writer has
                     // since changed: cleared by reading it again.
                     | SettingsError::ConceptAnalogyPolicyChanged { .. }
@@ -2245,6 +2446,9 @@ impl IntoResponse for SettingsHttpError {
                     // A stored row no request wrote: the operator declares it
                     // again; the request reading it cannot correct it.
                     | SettingsError::UnreadableBoardSearch { .. }
+                    // A stored agent record whose state word this build does
+                    // not know: no request wrote it.
+                    | SettingsError::UnknownAgentState { .. }
                     // A row this host needs is absent: the operator restores
                     // it; no request supplied or can supply it.
                     | SettingsError::Undeclared { .. }
@@ -2276,7 +2480,9 @@ impl IntoResponse for SettingsHttpError {
                     // a rival connection's lock on every retry.
                     SettingsError::DeleteRaceExhausted { .. }
                     | SettingsError::LockRetryExhausted { .. }
-                    | SettingsError::OpenLockContended { .. } => {
+                    | SettingsError::OpenLockContended { .. }
+                    // The board's names stayed busy for the whole bounded wait.
+                    | SettingsError::BoardNamesBusy { .. } => {
                         StatusCode::SERVICE_UNAVAILABLE
                     }
                 };
@@ -2565,7 +2771,7 @@ async fn trust_request_clear(
 ///
 /// `argv` crosses the wire as a JSON ARRAY and is NEVER joined/split — a
 /// string round-trip would shell-split any element containing a space, which
-/// `hylla-harness/src/profile.rs` forbids (DL-168).
+/// `hylla-harness/src/profile.rs` forbids.
 #[derive(Serialize, Deserialize)]
 struct HarnessWire {
     name: String,
@@ -2919,7 +3125,7 @@ struct PromptGroupCreateReq {
 /// write the desktop's `hylla_group_create` makes. 204 once created; 400 for an
 /// unusable name or a blank description; 409 when the name is taken — by a row
 /// or by a shipped component standing beneath the rows — which is refused
-/// rather than merged (DL-383 item 2).
+/// rather than merged.
 async fn prompt_group_create(
     State(state): State<RouterState>,
     WireJson(req): WireJson<PromptGroupCreateReq>,
@@ -3173,10 +3379,9 @@ async fn model_settings_delete(
 
 // ---------------------------------------------------------------------------
 // Provider endpoints, mirroring the Tauri `hylla_provider_settings_*` commands.
-// They live in the flat `settings` KV under the shared canonical
-// `providers.<provider_id>` key ([`hylla_settings::provider_setting_key`]), the
-// same pair of words the config cascade reads, and
-// `ProviderSetting::validate` gates every upsert BEFORE the write.
+// The rows and their rules live in `hylla_settings` (`SettingsDb::provider_*`);
+// these handlers hold only the wire shape and its statuses. The core runs
+// `ProviderSetting::validate` BEFORE every write.
 //
 // SECRETS: the wire carries `key_env_var`, a variable NAME. `validate` runs it
 // through `EnvVarName::parse`, so a pasted VALUE is a 400 with nothing
@@ -3185,7 +3390,8 @@ async fn model_settings_delete(
 // ---------------------------------------------------------------------------
 
 /// One provider endpoint on the wire: routing `provider_id` + its validated
-/// [`ProviderSetting`]; `updated_at` (Unix seconds) is OUTPUT-only.
+/// [`ProviderSetting`]; `updated_at` (Unix seconds) and `fault` are
+/// OUTPUT-only. `fault` is the core's screen of a stored row, passed through.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProviderSettingWire {
@@ -3193,58 +3399,58 @@ struct ProviderSettingWire {
     setting: ProviderSetting,
     #[serde(default)]
     updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fault: Option<ProviderRowFault>,
 }
 
-/// Core of `GET /provider_settings`. A row that fails to deserialize is a LOUD
-/// corrupt-row 500 naming the key — never silently skipped.
+/// This door's status and words for a core provider-setting failure: a bad
+/// setting is a 400, a create-only clash a 409, a corrupt row a 500 naming
+/// the key.
+fn provider_setting_http_error(e: ProviderSettingError) -> SettingsHttpError {
+    match e {
+        ProviderSettingError::Invalid(e) => SettingsHttpError::Bad(e.to_string()),
+        ProviderSettingError::Serialize(e) => {
+            SettingsHttpError::Bad(format!("serialize provider setting: {e}"))
+        }
+        ProviderSettingError::AlreadyExists { provider_id } => SettingsHttpError::Conflict(
+            format!("provider setting for provider_id {provider_id:?} already exists"),
+        ),
+        ProviderSettingError::CorruptRow { key, source } => SettingsHttpError::Settings(
+            SettingsError::CorruptRow(format!("provider setting {key:?}: {source}")),
+        ),
+        ProviderSettingError::Settings(e) => SettingsHttpError::Settings(e),
+    }
+}
+
+/// `GET /provider_settings` on the wire. A corrupt row is a loud 500.
 async fn fetch_provider_settings(
     settings: &SettingsDb,
 ) -> Result<Vec<ProviderSettingWire>, SettingsHttpError> {
-    let listing = settings.setting_list(None).await?;
-    let mut out = Vec::new();
-    for entry in listing.items {
-        let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
-            continue;
-        };
-        let setting: ProviderSetting = serde_json::from_value(entry.value).map_err(|e| {
-            SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
-                "provider setting {:?}: {e}",
-                entry.key
-            )))
-        })?;
-        out.push(ProviderSettingWire {
-            provider_id: provider_id.to_owned(),
-            setting,
+    let entries = settings
+        .provider_list()
+        .await
+        .map_err(provider_setting_http_error)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| ProviderSettingWire {
+            provider_id: entry.provider_id,
+            setting: entry.setting,
             updated_at: entry.updated_at.unix_timestamp(),
-        });
-    }
-    Ok(out)
+            fault: entry.fault,
+        })
+        .collect())
 }
 
-/// Core of `POST /provider_settings`: validates BEFORE any write, then creates
-/// atomically when `create_only` or upserts otherwise.
+/// `POST /provider_settings` on the wire: the core validates before any write.
 async fn store_provider_setting(
     settings: &SettingsDb,
     wire: &ProviderSettingWire,
     create_only: bool,
 ) -> Result<(), SettingsHttpError> {
-    wire.setting
-        .validate(&wire.provider_id)
-        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
-    let value = serde_json::to_value(&wire.setting)
-        .map_err(|e| SettingsHttpError::Bad(format!("serialize provider setting: {e}")))?;
-    let key = provider_setting_key(&wire.provider_id);
-    if create_only {
-        if !settings.setting_create(&key, &value).await? {
-            return Err(SettingsHttpError::Conflict(format!(
-                "provider setting for provider_id {:?} already exists",
-                wire.provider_id
-            )));
-        }
-    } else {
-        settings.setting_set(&key, &value).await?;
-    }
-    Ok(())
+    settings
+        .provider_set(&wire.provider_id, &wire.setting, create_only)
+        .await
+        .map_err(provider_setting_http_error)
 }
 
 /// `GET /provider_settings`: every declared endpoint, fully drained.
@@ -3283,11 +3489,7 @@ async fn provider_settings_delete(
     Query(q): Query<ProviderIdParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let _write = state.settings_write.lock().await;
-    if state
-        .settings
-        .setting_delete(&provider_setting_key(&q.provider_id))
-        .await?
-    {
+    if state.settings.provider_delete(&q.provider_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(SettingsHttpError::NotFound(format!(
@@ -3656,12 +3858,15 @@ struct AgentRouteWire {
 }
 
 impl AgentRouteWire {
-    /// [`AgentRouteRow`] → wire.
-    fn from_row(r: AgentRouteRow) -> Self {
-        AgentRouteWire {
+    /// [`AgentRouteRow`] → wire. The wire names a profile on every route, so
+    /// a stored route with none is refused rather than given a name nobody
+    /// declared; no write stores such a route today.
+    fn from_row(r: AgentRouteRow) -> Result<Self, SettingsError> {
+        let profile_name = r.profile()?.to_owned();
+        Ok(AgentRouteWire {
             agent_type: r.agent_type,
             kind: r.kind,
-            profile_name: r.profile_name,
+            profile_name,
             model: r.model,
             base_policy_ref: r.base_policy_ref,
             upstream_command: r.upstream_command,
@@ -3670,7 +3875,7 @@ impl AgentRouteWire {
             deny_set_ref: r.deny_set_ref,
             effort: r.effort,
             updated_at: r.updated_at.unix_timestamp(),
-        }
+        })
     }
 
     /// Wire → [`AgentRouteRow`]. `updated_at` is copied from the captured
@@ -3680,7 +3885,7 @@ impl AgentRouteWire {
         AgentRouteRow {
             agent_type: self.agent_type,
             kind: self.kind,
-            profile_name: self.profile_name,
+            profile_name: Some(self.profile_name),
             model: self.model,
             base_policy_ref: self.base_policy_ref,
             upstream_command: self.upstream_command,
@@ -3689,6 +3894,7 @@ impl AgentRouteWire {
             updated_at: donor.updated_at,
             deny_set_ref: self.deny_set_ref,
             effort: self.effort,
+            max_turns: None,
         }
     }
 }
@@ -3703,7 +3909,7 @@ async fn routes_list(
             .items
             .into_iter()
             .map(AgentRouteWire::from_row)
-            .collect(),
+            .collect::<Result<_, _>>()?,
     ))
 }
 
@@ -4205,7 +4411,7 @@ mod tests {
         assert!(detail.contains("shot.png"), "{detail}");
 
         // Followed as a link, the edited file still sits in the folder the
-        // yes trusted, so it is not asked about again (DL-677 item 3); gone,
+        // yes trusted, so it is not asked about again; gone,
         // it is a refusal in words, never a server fault.
         let edited = facts(attached.id.as_str()).await.expect("infallible");
         assert_eq!(edited.status(), StatusCode::OK);
@@ -4774,6 +4980,135 @@ mod tests {
             settings.board_identity("planner").await.expect("read"),
             None
         );
+    }
+
+    /// The test dev server holds names with no serve: held names are offered
+    /// and listed as sessions; a name held twice is answered as held; a bad
+    /// name holds and binds nothing; released names are not offered and stay
+    /// removable. A host without the opt-in, or with no folder, answers 501.
+    /// The lock read answers only on macOS, so whom the board offers is
+    /// checked only there.
+    #[cfg(feature = "devserver")]
+    #[tokio::test]
+    async fn test_name_holds_offer_names_until_released() {
+        use crate::work_board::board_people;
+
+        async fn post(app: &Router, path: &str, json: &str) -> (StatusCode, String) {
+            let response = oneshot(
+                app.clone(),
+                axum::http::Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json.to_owned()))
+                    .expect("request"),
+            )
+            .await
+            .expect("infallible");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("body");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_board_sessions()
+            .await
+            .expect("window");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let sessions = tempfile::tempdir().expect("sessions");
+        let state = RouterState::new(api, settings.clone(), empty_work().await)
+            .await
+            .expect("state");
+        let folderless = router(state.clone().with_test_name_holds());
+        let with_folder = state.with_board_sessions(sessions.path().to_path_buf());
+        let not_opted_in = router(with_folder.clone());
+        let app = router(with_folder.with_test_name_holds());
+
+        let three = r#"{"names":["held-a","held-b","held-c"]}"#;
+        for (host, path) in [
+            (&folderless, "/test_names_hold"),
+            (&folderless, "/test_names_release"),
+            (&not_opted_in, "/test_names_hold"),
+            (&not_opted_in, "/test_names_release"),
+        ] {
+            let (status, said) = post(host, path, three).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}: {said}");
+            assert!(said.contains("no data root"), "{path}: {said}");
+        }
+
+        assert_eq!(
+            post(&app, "/test_names_hold", three).await,
+            (StatusCode::OK, three.to_owned())
+        );
+        let held = ["held-a", "held-b", "held-c"].map(str::to_owned).to_vec();
+        let people = board_people(&settings, Some(sessions.path()))
+            .await
+            .expect("people");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                people.participants,
+                held.iter()
+                    .cloned()
+                    .chain([hylla_work::DEVELOPER.to_owned()])
+                    .collect::<Vec<_>>(),
+                "the held names are offered"
+            );
+        }
+        let mut listed = people.sessions.clone();
+        listed.sort();
+        assert_eq!(listed, held, "the held names are sessions");
+
+        assert_eq!(
+            post(&app, "/test_names_hold", r#"{"names":["held-a"]}"#).await,
+            (StatusCode::OK, r#"{"names":["held-a"]}"#.to_owned()),
+            "a name held twice is answered as held"
+        );
+
+        let (status, said) = post(&app, "/test_names_hold", r#"{"names":["held-d","Bad"]}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert!(
+            said.contains("so no name was held"),
+            "the names are checked before any lock: {said}"
+        );
+        assert_eq!(
+            settings.board_identity("held-d").await.expect("read"),
+            None,
+            "a refused call binds nothing"
+        );
+        drop(
+            hylla_settings::claim_board_name(sessions.path(), "held-d")
+                .expect("a refused call holds nothing"),
+        );
+
+        assert_eq!(
+            post(&app, "/test_names_release", three).await,
+            (StatusCode::OK, three.to_owned())
+        );
+        assert_eq!(
+            post(&app, "/test_names_release", r#"{"names":["never-held"]}"#).await,
+            (StatusCode::OK, r#"{"names":[]}"#.to_owned()),
+            "a name not held is no error"
+        );
+        let people = board_people(&settings, Some(sessions.path()))
+            .await
+            .expect("people");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                people.participants,
+                vec![hylla_work::DEVELOPER.to_owned()],
+                "released names are not offered"
+            );
+        }
+        let mut listed = people.sessions;
+        listed.sort();
+        assert_eq!(listed, held, "released names stay removable");
     }
 
     /// The board search routes: a keyword search answers, vector is refused
@@ -5886,7 +6221,7 @@ mod tests {
         );
     }
 
-    /// The nesting routes over real stores (DL-665 items 1-3): the person
+    /// The nesting routes over real stores: the person
     /// puts a card under another and takes it out, each time only the parent
     /// link changing; a card under itself, a loop, a stale version and a
     /// parent gone are 4xx refusals in the person's words that change
@@ -5999,7 +6334,7 @@ mod tests {
         assert_eq!(line["change"]["action"], serde_json::json!("reparented"));
         assert_eq!(line["author"], serde_json::json!("developer"));
         // The person sees every card: the line names the parent by its title,
-        // read when the board is read (DL-684 item 3).
+        // read when the board is read.
         assert_eq!(
             line["body"],
             serde_json::json!(format!(
@@ -7257,7 +7592,7 @@ mod tests {
 
     /// v11 wire contract: `argv` survives `HarnessWire` VERBATIM as a list.
     /// A join/split round-trip would turn `"two words"` into two elements —
-    /// the shell splitting `hylla-harness/src/profile.rs` forbids (DL-168).
+    /// the shell splitting `hylla-harness/src/profile.rs` forbids.
     /// Donor comes from a REAL `SettingsDb` (its `updated_at` type is
     /// un-nameable here).
     #[tokio::test]
@@ -7484,7 +7819,7 @@ mod tests {
         let route = |profile: &str| AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: profile.to_owned(),
+            profile_name: Some(profile.to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7493,6 +7828,7 @@ mod tests {
             updated_at: stamp,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -7514,6 +7850,8 @@ mod tests {
             board_sessions: None,
             recovery: None,
             recovery_sessions: None,
+            #[cfg(feature = "devserver")]
+            name_holds: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -7575,7 +7913,7 @@ mod tests {
         db.routes_set(&AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: "claude".to_owned(),
+            profile_name: Some("claude".to_owned()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7584,6 +7922,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("route");
@@ -7606,6 +7945,8 @@ mod tests {
             board_sessions: None,
             recovery: None,
             recovery_sessions: None,
+            #[cfg(feature = "devserver")]
+            name_holds: None,
         };
         let delete_profile = || {
             harness_delete(
@@ -7686,7 +8027,7 @@ mod tests {
         let route = AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: donor.name.clone(),
+            profile_name: Some(donor.name.clone()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7695,6 +8036,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");
@@ -7729,8 +8071,10 @@ mod tests {
         for bad in ["", "lo w"] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
-            let mut body =
-                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("json");
+            let mut body = serde_json::to_value(
+                AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+            )
+            .expect("json");
             body["effort"] = serde_json::Value::from(bad);
             let response = oneshot(app, route_post(&body)).await.expect("infallible");
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad:?}");
@@ -7848,7 +8192,7 @@ mod tests {
         let stored = AgentRouteRow {
             agent_type: "enricher".to_owned(),
             kind: "claude-code".to_owned(),
-            profile_name: donor.name.clone(),
+            profile_name: Some(donor.name.clone()),
             model: "opus".to_owned(),
             base_policy_ref: "researcher".to_owned(),
             upstream_command: "claude".to_owned(),
@@ -7857,6 +8201,7 @@ mod tests {
             updated_at: donor.updated_at,
             deny_set_ref: Some("claude-default".to_owned()),
             effort: Some("low".to_owned()),
+            max_turns: None,
         };
         db.routes_set(&stored).await.expect("seed route");
         db.routes_get("enricher").await.expect("get").expect("row")
@@ -7876,7 +8221,10 @@ mod tests {
     async fn route_post_of_the_listed_row_keeps_every_declared_column() {
         let (app, db) = harness_app().await;
         let stored = seeded_route(&db).await;
-        let body = serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+        let body = serde_json::to_value(
+            AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+        )
+        .expect("wire");
 
         let response = oneshot(app, route_post(&body)).await.expect("infallible");
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -7900,8 +8248,10 @@ mod tests {
         ] {
             let (app, db) = harness_app().await;
             let stored = seeded_route(&db).await;
-            let mut body =
-                serde_json::to_value(AgentRouteWire::from_row(stored.clone())).expect("wire");
+            let mut body = serde_json::to_value(
+                AgentRouteWire::from_row(stored.clone()).expect("a stored route names a profile"),
+            )
+            .expect("wire");
             body.as_object_mut()
                 .expect("object")
                 .remove(field)
@@ -7929,7 +8279,10 @@ mod tests {
 
         let (app, db) = harness_app().await;
         let stored = seeded_route(&db).await;
-        let mut body = serde_json::to_value(AgentRouteWire::from_row(stored)).expect("wire");
+        let mut body = serde_json::to_value(
+            AgentRouteWire::from_row(stored).expect("a stored route names a profile"),
+        )
+        .expect("wire");
         body["deny_set_ref"] = serde_json::Value::Null;
         let response = oneshot(app, route_post(&body)).await.expect("infallible");
         assert_eq!(
@@ -7986,6 +8339,7 @@ mod tests {
                 provider_id: "openrouter".into(),
                 setting: openrouter_setting(),
                 updated_at: 0,
+                fault: None,
             },
             false,
         )
@@ -8012,6 +8366,7 @@ mod tests {
                 provider_id: "openrouter".into(),
                 setting: pasted,
                 updated_at: 0,
+                fault: None,
             },
             false,
         )
@@ -8791,6 +9146,30 @@ mod tests {
             vec!["enricher"],
             "a refused declaration must leave no row"
         );
+    }
+
+    /// A route naming an undeclared harness profile is the caller's to fix: the
+    /// store refuses it by name before the foreign key fires, so the answer is
+    /// a 400 naming the profile, never a 500 driver fault, and nothing lands.
+    #[tokio::test]
+    async fn a_route_naming_an_undeclared_profile_is_a_bad_request() {
+        let state = declaration_state().await;
+        let refused = routes_set(
+            State(state.clone()),
+            WireJson(route_wire("enricher", "no-such-profile")),
+        )
+        .await
+        .into_response();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_text(refused).await,
+            serde_json::json!({
+                "error": "route names harness profile \"no-such-profile\", which is not declared"
+            })
+            .to_string()
+        );
+        let Json(after) = routes_list(State(state.clone())).await.expect("list");
+        assert!(after.is_empty(), "a refused declaration must leave no row");
     }
 
     fn unknown_composite() -> WorkflowPersistError {

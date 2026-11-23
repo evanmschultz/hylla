@@ -6,7 +6,6 @@
 //! resolves lands there; `work.db` is read back through a fresh handle after the
 //! process exits, so nothing here is satisfied by a handler's return value.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -14,6 +13,7 @@ use hylla_audit::AuditDb;
 use hylla_config::{Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_settings::{AgentRouteRow, ApiAuthMode, OutputMode, ProfileName, SettingsDb};
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_work::{WorkEdgeKind, WorkGraph, WorkNodeKind};
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
@@ -28,11 +28,6 @@ const PROMPT_GROUP: &str = "run-projects-group";
 const NODE_TYPE: &str = "run-projects.step";
 const ACTION: &str = "generate";
 const STEPS: [&str; 2] = ["first", "second"];
-
-fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
-}
 
 /// The cascade the spawned binary resolves its data dirs from, minus the
 /// shipped layers it adds itself.
@@ -88,7 +83,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .expect("prompt body");
 
     let harness = dir.join("harness.sh");
-    write_script(&harness, "printf 'stub harness done\\n'\n");
+    write_admitted_script(&harness, "#!/bin/sh\nprintf 'stub harness done\\n'\n");
     // The route's deny set is the SHIPPED default so this fixture cannot drift from the policy
     // the product actually stamps, with `argv_allow` pointed at the stub this probe runs instead
     // of a real `claude`.
@@ -147,7 +142,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-run-projects-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
@@ -156,6 +151,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) {
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");
@@ -239,7 +235,7 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
         assert_eq!(columns, ["ready", "running", "done"], "card {}", card.id);
     }
     // Every row the run projected stores its writer's id, the one that name
-    // keeps in settings.db (DL-438 item 5); this handle looks no id up.
+    // keeps in settings.db; this handle looks no id up.
     let settings = hylla_settings::SettingsDb::open(&dirs.settings_db.path)
         .await
         .expect("settings.db");

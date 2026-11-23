@@ -1,4 +1,4 @@
-//! Marking up a card's file on the desktop (DL-585 item 3). The desktop app
+//! Marking up a card's file on the desktop. The desktop app
 //! has no markup tools of its own, so Hylla saves a copy of the file beside
 //! it for another app (Preview on a Mac) to mark up. The original is never
 //! written. Send waits until the copy's bytes change, which is the person
@@ -60,7 +60,7 @@ pub fn markup_copy_refusal(e: &MarkupCopyError) -> AttachmentSaveRefusal {
     }
 }
 
-/// The name a marked copy of `file_name` is saved under (DL-585 item 5):
+/// The name a marked copy of `file_name` is saved under:
 /// `<name>-markup` with the original's extension.
 #[must_use]
 pub fn markup_name(file_name: &str) -> String {

@@ -393,6 +393,42 @@ async fn automatic_question_requires_ownership_and_one_cause() {
 }
 
 #[tokio::test]
+async fn only_the_cards_own_question_is_raised_by_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let item = work
+        .create_card(card("raised-by"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let own = work
+        .ask_about_card(&item, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let question = |key: &str| hylla_work::NewQuestion {
+        key: key.into(),
+        author: who("orch"),
+        title: own.title.clone().unwrap(),
+        body: own.body.clone(),
+        refs: Vec::new(),
+        to: Vec::new(),
+        terminal: None,
+    };
+    let asked = work
+        .ask(&item.id, question("same-title"), &limits, &[])
+        .await
+        .unwrap();
+    let follow = work
+        .follow_up(&own.id, question("follow-up"), &limits, &[])
+        .await
+        .unwrap();
+    let head = work.head().await.unwrap();
+    assert!(head.raised_by_card(&own.id, &item.id).unwrap());
+    assert!(!head.raised_by_card(&asked.id, &item.id).unwrap());
+    assert!(!head.raised_by_card(&follow.id, &item.id).unwrap());
+}
+
+#[tokio::test]
 async fn recipient_cached_head_reuses_only_unchanged_decoded_rows() {
     use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4319,6 +4355,155 @@ async fn targeted_thread_retains_follow_up_context_without_its_other_discussion(
     assert!(
         head.node(&unrelated.id).is_err(),
         "support card discussion stays out"
+    );
+}
+
+/// A kind no build writes, as a later build's new kind would look to this one.
+const LATER_KIND: &str = "kind_from_a_later_build";
+
+/// Writes an open edge from `from` to `to` straight through storage, as a
+/// build that knows other kinds would: `kind` as its stored kind text. Storage
+/// takes an edge with no kind text only in a family that holds none, so `None`
+/// writes a `Contains` edge; the work reads take every family.
+async fn write_raw_edge(
+    work: &WorkGraph,
+    from: &hylla_model::NodeId,
+    to: &hylla_model::NodeId,
+    kind: Option<&str>,
+) {
+    use hylla_model::{
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Scope, Snapshot, SnapshotWindow,
+    };
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next band");
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: Vec::new(),
+            edges: vec![Edge {
+                from: from.clone(),
+                to: to.clone(),
+                edge_family: if kind.is_some() {
+                    EdgeFamily::DependsOn
+                } else {
+                    EdgeFamily::Contains
+                },
+                relation_kind: kind.map(Into::into),
+                scope,
+                algo_provenance: "fixture".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                version: SnapshotWindow::open(at),
+                span: None,
+            }],
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("raw edge");
+}
+
+/// A comment on `on` that also has an edge of a later build's kind to `to`.
+async fn comment_with_a_later_kind(
+    work: &WorkGraph,
+    on: &hylla_model::NodeId,
+    to: &hylla_model::NodeId,
+) -> hylla_work::WorkNode {
+    let comment = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "later-kind".into(),
+                author: who("orch"),
+                body: "remark".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, on.clone())],
+        )
+        .await
+        .expect("comment");
+    write_raw_edge(work, &comment.id, to, Some(LATER_KIND)).await;
+    comment
+}
+
+#[tokio::test]
+async fn a_head_skips_an_edge_kind_it_does_not_know_and_notes_it_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("a");
+    let b = work.create_card(card("b"), &columns()).await.expect("b");
+    let comment = comment_with_a_later_kind(&work, &a.id, &b.id).await;
+    assert!(
+        work.take_unknown_edge_kinds().is_empty(),
+        "nothing is noted before a read meets the edge"
+    );
+
+    let head = work.head().await.expect("head");
+    let edges = head
+        .edges_from(&comment.id)
+        .expect("an unknown kind does not fail the read");
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0].kind, WorkEdgeKind::On);
+    assert_eq!(edges[0].to, a.id);
+    assert_eq!(work.take_unknown_edge_kinds(), vec![LATER_KIND.to_owned()]);
+
+    head.edges_from(&comment.id).expect("second read");
+    work.head()
+        .await
+        .expect("new head")
+        .edges_from(&comment.id)
+        .expect("read on a new head");
+    assert!(
+        work.take_unknown_edge_kinds().is_empty(),
+        "a kind already reported is not reported again"
+    );
+}
+
+#[tokio::test]
+async fn the_graph_skips_an_edge_kind_it_does_not_know_and_notes_it_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("a");
+    let b = work.create_card(card("b"), &columns()).await.expect("b");
+    let comment = comment_with_a_later_kind(&work, &a.id, &b.id).await;
+
+    let edges = work
+        .edges_from(&comment.id)
+        .await
+        .expect("an unknown kind does not fail the read");
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0].kind, WorkEdgeKind::On);
+    assert_eq!(edges[0].to, a.id);
+    assert_eq!(work.take_unknown_edge_kinds(), vec![LATER_KIND.to_owned()]);
+
+    work.edges_from(&comment.id).await.expect("second read");
+    assert!(
+        work.take_unknown_edge_kinds().is_empty(),
+        "a kind already reported is not reported again"
+    );
+}
+
+#[tokio::test]
+async fn an_edge_with_no_kind_is_still_corrupt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = work.create_card(card("a"), &columns()).await.expect("a");
+    let b = work.create_card(card("b"), &columns()).await.expect("b");
+    write_raw_edge(&work, &a.id, &b.id, None).await;
+    let head = work.head().await.expect("head");
+    assert!(
+        matches!(head.edges_from(&a.id), Err(WorkError::Corrupt { id, .. }) if id == a.id),
+        "the head refuses an edge with no kind"
+    );
+    assert!(
+        matches!(work.edges_from(&a.id).await, Err(WorkError::Corrupt { id, .. }) if id == a.id),
+        "the graph refuses an edge with no kind"
+    );
+    assert!(
+        work.take_unknown_edge_kinds().is_empty(),
+        "an edge with no kind is not an unknown kind"
     );
 }
 

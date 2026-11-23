@@ -9,7 +9,6 @@
 //! be satisfied by a value the spawner invented.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,6 +17,7 @@ use hylla_config::{Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolv
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_runtime::work_projection::card_key;
 use hylla_settings::{AgentRouteRow, ApiAuthMode, OutputMode, ProfileName, SettingsDb};
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_work::{WorkGraph, WorkNodeKind};
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
@@ -39,11 +39,6 @@ const CEILING: &str = "workflow-step";
 /// Card tools carrying the author as well as the card.
 const CARD_WRITE_TOOLS: [&str; 3] = ["hylla_card_comment", "hylla_card_ask", "hylla_card_outcome"];
 
-fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
-}
-
 /// A harness copying the MCP config it was handed, and the lagom mint record that
 /// config refires, into `record_dir` under one per-process suffix. Builtins only:
 /// the harness runs with an emptied environment and no `PATH`. The RunDir layout
@@ -57,10 +52,10 @@ fn recording_harness(dir: &Path, record_dir: &Path) -> PathBuf {
             record_dir.display()
         )
     };
-    write_script(
+    write_admitted_script(
         &path,
         &format!(
-            "{}{}printf 'stub harness done\\n'\n",
+            "#!/bin/sh\n{}{}printf 'stub harness done\\n'\n",
             copy("../claude/mcp.json", "mcp"),
             copy("../lagom/mint.json", "mint"),
         ),
@@ -175,7 +170,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-spawn-card-pin-model".to_owned(),
             base_policy_ref: CEILING.to_owned(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
@@ -184,6 +179,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");

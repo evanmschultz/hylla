@@ -1,7 +1,7 @@
 //! Integration test: an agent reading a card through the real `hylla` binary
-//! sees a marked copy on the person's comment as a copy, and of which file
-//! (DL-585 items 1-2). The wire is the claim: a unit test on `AttachmentDto`
-//! would pass with the field dropped on the way out.
+//! sees a marked copy on the person's comment as a copy, and of which file.
+//! The wire is the claim: a unit test on `AttachmentDto` would pass with the field
+//! dropped on the way out.
 
 use std::io::Write;
 use std::process::Stdio;
@@ -140,7 +140,11 @@ async fn an_agent_reads_a_marked_copy_as_a_copy_of_its_original() {
         (original.id.to_string(), files[0].id.to_string())
     };
 
-    let card = serve_one_call(&data_dir, "hylla_card_get", json!({"card_id": CARD}));
+    let card = serve_one_call(
+        &data_dir,
+        "hylla_card_get",
+        json!({"card_id": CARD, "include_threads": true}),
+    );
     let on_card = &card["attachments"][0];
     assert_eq!(on_card["attachment_id"], json!(original_id), "{card}");
     assert!(on_card.get("copy_of").is_none(), "{card}");

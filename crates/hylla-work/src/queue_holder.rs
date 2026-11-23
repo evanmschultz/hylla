@@ -80,12 +80,115 @@ pub fn observe_session_holder(dir: &Path, names: &[String]) -> HolderObservation
     }
 }
 
+/// Whether a new holder may take a name now, read for every spelling of it at one moment.
+///
+/// It is stricter than [`observe_session_holder`], which serves the board's delivery: only a
+/// lock proven free, or a lock file absent from a folder proven to be the one opened, admits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    /// No spelling's lock is held: each is free, has no lock file, or is no board name, which
+    /// no serve can claim.
+    Admitted,
+    /// A live process holds the lock of one spelling.
+    Held {
+        /// The spelling whose lock is held.
+        name: String,
+    },
+    /// Not proven free, so not admitted.
+    NotAdmitted {
+        /// The spelling whose lock could not be read; `None` when the folder could not be
+        /// opened and verified, or the platform gives no answer.
+        name: Option<String>,
+        /// Why.
+        why: HolderUnknown,
+    },
+}
+
+/// Reads whether `names`, every spelling of one name, may be taken now in `dir`, the board
+/// sessions folder. Creates, takes and writes nothing.
+///
+/// The folder is opened and verified once, and each lock file is looked up relative to that
+/// open folder, so a folder swapped in meanwhile is never read. A spelling that is no board name
+/// is skipped: the claim refuses such a name, so no serve holds its lock. A held lock on any
+/// spelling is [`Admission::Held`]. Otherwise an unreadable lock, an absent or unverifiable
+/// folder, or a platform with no answer is [`Admission::NotAdmitted`].
+pub fn admission_read(dir: &Path, names: &[String]) -> Admission {
+    #[cfg(target_os = "macos")]
+    {
+        admission_macos(dir, names)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (dir, names);
+        Admission::NotAdmitted {
+            name: None,
+            why: HolderUnknown::UnsupportedPlatform,
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn observe_macos(dir: &Path, name: &str) -> Result<HolderObservation, HolderUnknown> {
+    use lock_read::{Folder, Leaf};
+    match Folder::open(dir)?.leaf(dir, name)? {
+        Leaf::Absent => Err(HolderUnknown::Missing),
+        Leaf::Free => Ok(HolderObservation::Free),
+        Leaf::Held => Ok(HolderObservation::Held),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn admission_macos(dir: &Path, names: &[String]) -> Admission {
+    admission_checked(dir, names, || {})
+}
+
+/// [`admission_macos`], running `before_check` once every lock file is read and before the
+/// folder is checked again, so a test can change the folder there.
+#[cfg(target_os = "macos")]
+fn admission_checked(dir: &Path, names: &[String], before_check: impl FnOnce()) -> Admission {
+    use lock_read::{Folder, Leaf};
+    let refused = |name: Option<&String>, why| Admission::NotAdmitted {
+        name: name.cloned(),
+        why,
+    };
+    let folder = match Folder::open(dir) {
+        Ok(folder) => folder,
+        Err(why) => return refused(None, why),
+    };
+    let mut unreadable = None;
+    for name in names.iter().filter(|n| hylla_config::is_board_name(n)) {
+        match folder.leaf(dir, name) {
+            Ok(Leaf::Held) => return Admission::Held { name: name.clone() },
+            Ok(Leaf::Free | Leaf::Absent) => {}
+            Err(why) => {
+                if unreadable.is_none() {
+                    unreadable = Some((name, why));
+                }
+            }
+        }
+    }
+    if let Some((name, why)) = unreadable {
+        return refused(Some(name), why);
+    }
+    before_check();
+    // An absent lock file says nothing of a folder that was swapped after it was opened.
+    match folder.check(dir) {
+        Ok(()) => Admission::Admitted,
+        Err(why) => refused(None, why),
+    }
+}
+
+/// The lock reads both observers share: one anchored folder, and each lock file read relative
+/// to it.
+#[cfg(target_os = "macos")]
+mod lock_read {
     use std::ffi::CString;
     use std::fs::{File, Metadata, OpenOptions};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Path;
+
+    use super::HolderUnknown;
 
     fn io(operation: &'static str, error: std::io::Error) -> HolderUnknown {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -97,81 +200,118 @@ fn observe_macos(dir: &Path, name: &str) -> Result<HolderObservation, HolderUnkn
             }
         }
     }
+
     fn same(left: &Metadata, right: &Metadata) -> bool {
         left.dev() == right.dev() && left.ino() == right.ino()
     }
 
-    // An anchored directory descriptor prevents a replacement parent redirecting openat.
-    let parent = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir)
-        .map_err(|e| io("open directory", e))?;
-    let parent_identity = parent.metadata().map_err(|e| io("stat directory", e))?;
-    let leaf = CString::new(format!("{name}.lock")).map_err(|_| HolderUnknown::InvalidName)?;
-    // SAFETY: parent is live, leaf is NUL-terminated, and no creation flag is supplied.
-    let fd = unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            leaf.as_ptr(),
-            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-        )
-    };
-    if fd < 0 {
-        return Err(io("open lock", std::io::Error::last_os_error()));
+    /// What one lock file says.
+    pub(super) enum Leaf {
+        /// The folder holds no lock file of this name.
+        Absent,
+        /// No process holds the lock.
+        Free,
+        /// A live process holds the lock.
+        Held,
     }
-    // SAFETY: successful openat returned a new descriptor, owned here exactly once.
-    let file = unsafe { File::from_raw_fd(fd) };
-    let identity = file.metadata().map_err(|e| io("stat lock", e))?;
-    if !identity.is_file() {
-        return Err(HolderUnknown::NotRegular);
+
+    /// The board sessions folder, open, with the identity it had when opened.
+    pub(super) struct Folder {
+        file: File,
+        identity: Metadata,
     }
-    let check_identity = || -> Result<(), HolderUnknown> {
-        let current_parent =
-            std::fs::symlink_metadata(dir).map_err(|e| io("check directory", e))?;
-        if !current_parent.is_dir() || !same(&parent_identity, &current_parent) {
-            return Err(HolderUnknown::IdentityChanged);
+
+    impl Folder {
+        /// Opens `dir` without following a symlink in its place.
+        pub(super) fn open(dir: &Path) -> Result<Self, HolderUnknown> {
+            // An anchored directory descriptor prevents a replacement parent redirecting openat.
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(dir)
+                .map_err(|e| io("open directory", e))?;
+            let identity = file.metadata().map_err(|e| io("stat directory", e))?;
+            Ok(Self { file, identity })
         }
-        // SAFETY: zero is a valid initial stat buffer; both pointers remain live.
-        let mut current: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: fstatat only fills current and does not follow a substituted symlink.
-        if unsafe {
-            libc::fstatat(
-                parent.as_raw_fd(),
-                leaf.as_ptr(),
-                &mut current,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-        {
-            return Err(io("check lock", std::io::Error::last_os_error()));
+
+        /// Whether `dir` still names the folder that was opened.
+        pub(super) fn check(&self, dir: &Path) -> Result<(), HolderUnknown> {
+            let current = std::fs::symlink_metadata(dir).map_err(|e| io("check directory", e))?;
+            if !current.is_dir() || !same(&self.identity, &current) {
+                return Err(HolderUnknown::IdentityChanged);
+            }
+            Ok(())
         }
-        if current.st_dev as u64 != identity.dev()
-            || current.st_ino != identity.ino()
-            || current.st_mode & libc::S_IFMT != libc::S_IFREG
-            || current.st_nlink == 0
-        {
-            return Err(HolderUnknown::IdentityChanged);
+
+        /// Reads `name`'s lock file in this folder without taking, releasing or writing it.
+        pub(super) fn leaf(&self, dir: &Path, name: &str) -> Result<Leaf, HolderUnknown> {
+            let leaf =
+                CString::new(format!("{name}.lock")).map_err(|_| HolderUnknown::InvalidName)?;
+            // SAFETY: the folder is live, leaf is NUL-terminated, and no creation flag is given.
+            let fd = unsafe {
+                libc::openat(
+                    self.file.as_raw_fd(),
+                    leaf.as_ptr(),
+                    libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                )
+            };
+            if fd < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(Leaf::Absent);
+                }
+                return Err(io("open lock", error));
+            }
+            // SAFETY: successful openat returned a new descriptor, owned here exactly once.
+            let file = unsafe { File::from_raw_fd(fd) };
+            let identity = file.metadata().map_err(|e| io("stat lock", e))?;
+            if !identity.is_file() {
+                return Err(HolderUnknown::NotRegular);
+            }
+            let check_identity = || -> Result<(), HolderUnknown> {
+                self.check(dir)?;
+                // SAFETY: zero is a valid initial stat buffer; both pointers remain live.
+                let mut current: libc::stat = unsafe { std::mem::zeroed() };
+                // SAFETY: fstatat only fills current and does not follow a substituted symlink.
+                if unsafe {
+                    libc::fstatat(
+                        self.file.as_raw_fd(),
+                        leaf.as_ptr(),
+                        &mut current,
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                } != 0
+                {
+                    return Err(io("check lock", std::io::Error::last_os_error()));
+                }
+                if current.st_dev as u64 != identity.dev()
+                    || current.st_ino != identity.ino()
+                    || current.st_mode & libc::S_IFMT != libc::S_IFREG
+                    || current.st_nlink == 0
+                {
+                    return Err(HolderUnknown::IdentityChanged);
+                }
+                Ok(())
+            };
+            check_identity()?;
+            // SAFETY: flock is a plain C record; all query fields are explicitly set below.
+            let mut query: libc::flock = unsafe { std::mem::zeroed() };
+            query.l_type = libc::F_WRLCK as _;
+            query.l_whence = libc::SEEK_SET as _;
+            query.l_start = 0;
+            query.l_len = 0;
+            // SAFETY: F_GETLK reads lock state into a live record; it cannot take or unlock a lock.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut query) } == -1 {
+                return Err(io("query lock", std::io::Error::last_os_error()));
+            }
+            check_identity()?;
+            Ok(if query.l_type == libc::F_UNLCK as libc::c_short {
+                Leaf::Free
+            } else {
+                Leaf::Held
+            })
         }
-        Ok(())
-    };
-    check_identity()?;
-    // SAFETY: flock is a plain C record; all query fields are explicitly set below.
-    let mut query: libc::flock = unsafe { std::mem::zeroed() };
-    query.l_type = libc::F_WRLCK as _;
-    query.l_whence = libc::SEEK_SET as _;
-    query.l_start = 0;
-    query.l_len = 0;
-    // SAFETY: F_GETLK reads lock state into a live record; it cannot take or unlock a lock.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut query) } == -1 {
-        return Err(io("query lock", std::io::Error::last_os_error()));
     }
-    check_identity()?;
-    Ok(if query.l_type == libc::F_UNLCK as libc::c_short {
-        HolderObservation::Free
-    } else {
-        HolderObservation::Held
-    })
 }
 
 #[cfg(test)]
@@ -219,6 +359,13 @@ mod tests {
         assert_eq!(
             observe_session_holder(root.path(), &["orch".to_owned()]),
             HolderObservation::Unknown(HolderUnknown::UnsupportedPlatform)
+        );
+        assert_eq!(
+            admission_read(root.path(), &["orch".to_owned()]),
+            Admission::NotAdmitted {
+                name: None,
+                why: HolderUnknown::UnsupportedPlatform
+            }
         );
         assert_eq!(std::fs::read_dir(root.path()).expect("entries").count(), 0);
     }
@@ -436,6 +583,202 @@ mod tests {
                 observe_board_holder(other.path(), "orch"),
                 HolderObservation::Unknown(HolderUnknown::NotRegular)
             );
+        }
+
+        fn spellings(names: &[&str]) -> Vec<String> {
+            names.iter().map(|n| (*n).to_owned()).collect()
+        }
+
+        fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .expect("entries")
+                .map(|e| e.expect("entry").file_name())
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// A spelling with no lock file admits, as does a free lock; a held lock on any
+        /// spelling does not, and names that spelling. The read makes no file and takes no
+        /// lock. Fails when an absent lock file is read as unknown, as the delivery reader
+        /// reads it, or when a held spelling admits.
+        #[test]
+        fn admission_admits_an_absent_or_free_lock_and_not_a_held_one() {
+            let dir = tempfile::tempdir().expect("owned root");
+            let names = spellings(&["b-new", "b-old"]);
+            assert_eq!(admission_read(dir.path(), &names), Admission::Admitted);
+            assert!(entries(dir.path()).is_empty(), "the read made a file");
+            std::fs::write(dir.path().join("b-new.lock"), b"").expect("fixture");
+            assert_eq!(admission_read(dir.path(), &names), Admission::Admitted);
+            let old = hylla_settings::claim_board_name(dir.path(), "b-old").expect("old name");
+            assert_eq!(
+                admission_read(dir.path(), &names),
+                Admission::Held {
+                    name: "b-old".to_owned()
+                }
+            );
+            drop(old);
+            assert_eq!(admission_read(dir.path(), &names), Admission::Admitted);
+            let new = hylla_settings::claim_board_name(dir.path(), "b-new").expect("new name");
+            assert_eq!(
+                admission_read(dir.path(), &names),
+                Admission::Held {
+                    name: "b-new".to_owned()
+                }
+            );
+            drop(new);
+            let before = entries(dir.path());
+            assert_eq!(admission_read(dir.path(), &names), Admission::Admitted);
+            assert_eq!(entries(dir.path()), before);
+            for name in ["b-new", "b-old"] {
+                let lock =
+                    hylla_settings::claim_board_name(dir.path(), name).expect("no lock kept");
+                drop(lock);
+            }
+        }
+
+        /// An absent folder, a symlink in the folder's place and a file in its place do not
+        /// admit, and the read makes nothing. Fails when an absent folder is read as an absent
+        /// lock file, or a folder is followed through a symlink.
+        #[test]
+        fn admission_refuses_an_absent_or_unverifiable_folder() {
+            let root = tempfile::tempdir().expect("owned root");
+            let names = spellings(&["orch"]);
+            let missing = root.path().join("missing");
+            assert_eq!(
+                admission_read(&missing, &names),
+                Admission::NotAdmitted {
+                    name: None,
+                    why: HolderUnknown::Missing
+                }
+            );
+            assert!(!missing.exists(), "the read made the folder");
+            let real = root.path().join("real");
+            std::fs::create_dir(&real).expect("real folder");
+            assert_eq!(
+                admission_read(&real, &names),
+                Admission::Admitted,
+                "control"
+            );
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).expect("symlink");
+            assert!(matches!(
+                admission_read(&link, &names),
+                Admission::NotAdmitted { name: None, .. }
+            ));
+            let plain = root.path().join("plain");
+            std::fs::write(&plain, b"").expect("a file");
+            assert!(matches!(
+                admission_read(&plain, &names),
+                Admission::NotAdmitted { name: None, .. }
+            ));
+            assert!(entries(&real).is_empty(), "the read made a file");
+        }
+
+        /// A lock that cannot be read does not admit and names its spelling: a folder or a
+        /// symlink in its place. A held spelling beside it reads as held. Fails when an
+        /// unreadable lock admits.
+        #[test]
+        fn admission_refuses_an_unreadable_lock() {
+            let dir = tempfile::tempdir().expect("owned root");
+            std::fs::create_dir(dir.path().join("b-old.lock")).expect("folder fixture");
+            assert_eq!(
+                admission_read(dir.path(), &spellings(&["b-new", "b-old"])),
+                Admission::NotAdmitted {
+                    name: Some("b-old".to_owned()),
+                    why: HolderUnknown::NotRegular
+                }
+            );
+            let target = dir.path().join("target");
+            std::fs::write(&target, b"fixture").expect("target");
+            std::os::unix::fs::symlink(&target, dir.path().join("orch.lock")).expect("symlink");
+            assert!(matches!(
+                admission_read(dir.path(), &spellings(&["orch"])),
+                Admission::NotAdmitted { name: Some(name), .. } if name == "orch"
+            ));
+            let held = hylla_settings::claim_board_name(dir.path(), "b-new").expect("held");
+            assert_eq!(
+                admission_read(dir.path(), &spellings(&["b-old", "b-new"])),
+                Admission::Held {
+                    name: "b-new".to_owned()
+                }
+            );
+            drop(held);
+            assert_eq!(std::fs::read(target).expect("target bytes"), b"fixture");
+        }
+
+        /// A spelling that is no board name has no lock any serve could hold, so the read
+        /// skips it and never touches a path built from it. Fails when such a spelling
+        /// refuses the name.
+        #[test]
+        fn admission_skips_a_spelling_no_serve_can_claim() {
+            let dir = tempfile::tempdir().expect("owned root");
+            let names = spellings(&["UPPER", "../orch", "a/b", "orch"]);
+            assert_eq!(admission_read(dir.path(), &names), Admission::Admitted);
+            assert_eq!(admission_read(dir.path(), &[]), Admission::Admitted);
+            let held = hylla_settings::claim_board_name(dir.path(), "orch").expect("held");
+            assert_eq!(
+                admission_read(dir.path(), &names),
+                Admission::Held {
+                    name: "orch".to_owned()
+                }
+            );
+            drop(held);
+            assert_eq!(entries(dir.path()), [std::ffi::OsString::from("orch.lock")]);
+        }
+
+        /// A held lock file that only a spelling no board name allows could reach is never
+        /// read. Fails when the read stops keeping to board names.
+        #[test]
+        fn admission_reads_no_lock_through_a_spelling_that_is_no_board_name() {
+            let dir = tempfile::tempdir().expect("owned root");
+            std::fs::create_dir(dir.path().join("a")).expect("fixture folder");
+            let inner = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.path().join("a").join("b.lock"))
+                .expect("fixture lock");
+            inner.try_lock().expect("held fixture");
+            assert_eq!(
+                admission_read(dir.path(), &spellings(&["a/b"])),
+                Admission::Admitted
+            );
+            drop(inner);
+        }
+
+        /// A folder replaced, or removed, after its lock files were read does not admit: an
+        /// absent lock file there says nothing of the folder the serves use now. Fails when
+        /// the folder is not checked again after the reads.
+        #[test]
+        fn admission_refuses_a_folder_changed_after_the_reads() {
+            let root = tempfile::tempdir().expect("owned root");
+            let names = spellings(&["orch"]);
+            let dir = root.path().join("sessions");
+            std::fs::create_dir(&dir).expect("folder");
+            let swapped = admission_checked(&dir, &names, || {
+                std::fs::rename(&dir, root.path().join("moved")).expect("move away");
+                std::fs::create_dir(&dir).expect("another in its place");
+            });
+            assert_eq!(
+                swapped,
+                Admission::NotAdmitted {
+                    name: None,
+                    why: HolderUnknown::IdentityChanged
+                }
+            );
+            let removed = admission_checked(&dir, &names, || {
+                std::fs::remove_dir(&dir).expect("remove");
+            });
+            assert_eq!(
+                removed,
+                Admission::NotAdmitted {
+                    name: None,
+                    why: HolderUnknown::Missing
+                }
+            );
+            assert_eq!(admission_read(root.path(), &names), Admission::Admitted);
         }
 
         struct OwnedChild(Child);

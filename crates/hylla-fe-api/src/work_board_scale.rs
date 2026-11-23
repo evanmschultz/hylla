@@ -92,9 +92,6 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
     assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
 }
 
-#[path = "question_words_measure.rs"]
-mod question_words_measure;
-
 #[path = "phone_check_measure.rs"]
 mod phone_check_measure;
 
@@ -384,6 +381,17 @@ impl Storage for CallCount {
         }
         self.inner.nodes(q)
     }
+    /// One id range, never a scan: passed on so the adapter's own range read
+    /// runs, not the trait's whole-scope filter.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.open_nodes_with_id_prefix(scope, prefix)
+    }
     async fn nodes_page(
         &self,
         q: NodeQuery,
@@ -447,6 +455,21 @@ impl Storage for CallCount {
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
     }
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offered: std::sync::Arc<std::collections::HashSet<hylla_model::NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        self.call();
+        self.inner
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
+            .await
+    }
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.inner.vector()
     }
@@ -480,6 +503,7 @@ pub(crate) struct Seeded {
 /// another), outcomes, files on cards and comments; and workflow runs with
 /// their step cards. `free` free cards; a run of five steps per fifty.
 pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path::Path) -> Seeded {
+    let seeding = Instant::now();
     let cols = hylla_work::DeclaredColumns::new(["todo", "doing", "done"]).unwrap();
     let policy = hylla_work::AttachPolicy::new(
         hylla_settings::shipped_attachment_limits()
@@ -652,17 +676,79 @@ pub(crate) async fn seed_board(work: &WorkGraph, free: usize, files: &std::path:
             }
         }
     }
+    eprintln!(
+        "SEED_BOARD free={free} ms={:.0}",
+        seeding.elapsed().as_secs_f64() * 1000.0
+    );
     seeded
 }
 
-/// A file-backed work graph behind the counting spy, the way the app opens it.
+/// A file-backed work graph behind the counting spy, opened by the app's own
+/// open of the board file: the work role, the shipped lock policy and the
+/// write-ahead log.
 pub(crate) async fn counted_work(dir: &std::path::Path) -> (WorkGraph, Arc<CallCount>) {
-    let storage = SqliteStorage::open_local(dir.join("work.db"))
+    let path = camino::Utf8PathBuf::from_path_buf(dir.join("work.db")).expect("a UTF-8 path");
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("the shipped lock policy"),
+    );
+    let storage = hylla_work::open_sqlite_at(&path, &cascade)
         .await
         .expect("work.db");
     let spy = Arc::new(CallCount::new(Arc::new(storage)));
     let work = WorkGraph::from_storage(spy.clone()).await.expect("schema");
     (work, spy)
+}
+
+/// One open, seeded board: its folder, its work graph and the counting spy.
+pub(crate) type SeededBoard = (tempfile::TempDir, WorkGraph, Arc<CallCount>);
+
+/// `count` boards of `free` free cards, each in its own folder. One is seeded
+/// through the app's writes; the others are copies of its files, taken after
+/// it is closed, so every board holds the same ids and the same writes.
+/// Seeding is thousands of commits that each wait on the disk, and a copy is
+/// a few file writes.
+pub(crate) async fn seeded_boards(free: usize, count: usize) -> Vec<SeededBoard> {
+    let seeded = tempfile::tempdir().unwrap();
+    {
+        let (work, _spy) = counted_work(seeded.path()).await;
+        seed_board(&work, free, seeded.path()).await;
+    }
+    // No journal and no write-ahead file beside the database: no write is in
+    // flight and none waits outside the file when the folder is copied.
+    for beside in ["work.db-journal", "work.db-wal", "work.db-shm"] {
+        assert!(
+            !seeded.path().join(beside).exists(),
+            "{beside} is beside the seeded database, so a copy could miss a write"
+        );
+    }
+    let mut dirs = vec![seeded];
+    for _ in 1..count {
+        let dir = tempfile::tempdir().unwrap();
+        copy_folder(dirs[0].path(), dir.path());
+        dirs.push(dir);
+    }
+    let mut boards = Vec::with_capacity(count);
+    for dir in dirs {
+        let (work, spy) = counted_work(dir.path()).await;
+        boards.push((dir, work, spy));
+    }
+    boards
+}
+
+/// Copies every file under `from` into `to`, keeping the folders.
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&target).unwrap();
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }
 
 /// Reads the board `n` times, returning the last board, the storage calls of
@@ -704,10 +790,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
         c
     })
     .unwrap();
-    for changed in [0, 10, 100] {
-        let dir = tempfile::tempdir().unwrap();
-        let (work, spy) = counted_work(dir.path()).await;
-        seed_board(&work, 500, dir.path()).await;
+    for (changed, (dir, work, spy)) in [0, 10, 100].into_iter().zip(seeded_boards(500, 3).await) {
         let settings = seeded_settings().await;
         let head = work.head().await.unwrap();
         for (i, id) in head
@@ -750,7 +833,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
                     .unwrap();
             }
         }
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .unwrap();
         fixtures.push((dir, work, spy, settings, changed, Vec::new()));
@@ -761,7 +844,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
             let (_, work, spy, settings, changed, samples) = &mut fixtures[index];
             spy.take();
             let start = Instant::now();
-            let board = crate::work_board::kanban_board(work, settings, None)
+            let board = crate::work_board::kanban_board(work, settings, None, None)
                 .await
                 .unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
@@ -845,7 +928,7 @@ async fn measure_answered_history(total: usize) {
         }
     }
     let (_, (calls, drains), elapsed) = measure(&spy, 5, || async {
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .unwrap()
     })
@@ -910,20 +993,23 @@ async fn one_board_read_at_five_hundred_cards() {
     let (work, spy) = counted_work(dir.path()).await;
     let seeded = seed_board(&work, 500, dir.path()).await;
     let settings = seeded_settings().await;
-    let (per_card, (old_calls, old_streams), old_mean) = measure(&spy, 3, || async {
-        super::legacy::kanban_board(&work, &settings, None)
-            .await
-            .expect("per-card board")
-    })
-    .await;
+    // Read once: the comparison below needs the board and its call count, and
+    // each further read of it costs more than the rest of this test.
+    spy.take();
+    let old_start = Instant::now();
+    let per_card = super::legacy::kanban_board(&work, &settings, None, None)
+        .await
+        .expect("per-card board");
+    let old_once = old_start.elapsed();
+    let (old_calls, old_streams) = spy.take();
     let (board, (calls, streams), mean) = measure(&spy, 5, || async {
-        crate::work_board::kanban_board(&work, &settings, None)
+        crate::work_board::kanban_board(&work, &settings, None, None)
             .await
             .expect("board")
     })
     .await;
     let (_, (mark_calls, mark_streams), mark_mean) = measure(&spy, 20, || async {
-        crate::work_board::kanban_board_mark(&work, &settings)
+        crate::work_board::kanban_board_mark(&work, &settings, None)
             .await
             .expect("mark");
         KanbanBoard::default()
@@ -933,13 +1019,13 @@ async fn one_board_read_at_five_hundred_cards() {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     eprintln!(
         "BOARD_READ cards={} run_cards={} thread_nodes={} wire_bytes={wire}\n  \
-         per_card: storage_calls={old_calls} drains={old_streams} mean_ms={:.1}\n  \
+         per_card: storage_calls={old_calls} drains={old_streams} first_read_ms={:.1}\n  \
          batched:  storage_calls={calls} drains={streams} mean_ms={:.1}\n  \
          mark:     storage_calls={mark_calls} drains={mark_streams} mean_ms={:.2}",
         board.free_cards.len(),
         board.cards.len(),
         seeded.thread_nodes,
-        ms(old_mean),
+        ms(old_once),
         ms(mean),
         ms(mark_mean),
     );
@@ -1006,10 +1092,10 @@ async fn the_batched_read_equals_the_per_card_read_on_a_small_board() {
     let (work, _spy) = counted_work(dir.path()).await;
     seed_board(&work, 60, dir.path()).await;
     let settings = seeded_settings().await;
-    let old = super::legacy::kanban_board(&work, &settings, None)
+    let old = super::legacy::kanban_board(&work, &settings, None, None)
         .await
         .unwrap();
-    let new = crate::work_board::kanban_board(&work, &settings, None)
+    let new = crate::work_board::kanban_board(&work, &settings, None, None)
         .await
         .unwrap();
     pretty_assertions::assert_eq!(new, old);
@@ -1045,7 +1131,7 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
             .find(|c| c.id == target.as_str())
             .map(|c| (c.comments.len(), c.questions.len()))
     };
-    let before = kanban_board(&work, &settings, None).await.unwrap();
+    let before = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(
         thread(&before),
         Some((2, 1)),
@@ -1076,13 +1162,13 @@ async fn a_delete_between_the_node_and_edge_reads_is_not_half_seen() {
         let card = other.node(&gone).await.expect("card");
         other.delete_card(&card).await.expect("delete");
     }));
-    let during = kanban_board(&work, &settings, None).await.unwrap();
+    let during = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(
         thread(&during),
         Some((2, 1)),
         "the read pinned before the delete shows the card whole"
     );
-    let after = kanban_board(&work, &settings, None).await.unwrap();
+    let after = kanban_board(&work, &settings, None, None).await.unwrap();
     assert_eq!(thread(&after), None, "the next read shows it gone");
 }
 
@@ -1095,7 +1181,12 @@ async fn the_mark_moves_on_every_change_and_only_then() {
     let dir = tempfile::tempdir().unwrap();
     let (work, _spy) = counted_work(dir.path()).await;
     let settings = seeded_settings().await;
-    let mark = || async { kanban_board_mark(&work, &settings).await.unwrap().mark };
+    let mark = || async {
+        kanban_board_mark(&work, &settings, None)
+            .await
+            .unwrap()
+            .mark
+    };
     let cols = hylla_work::DeclaredColumns::new(["todo", "doing"]).unwrap();
     let mut seen = vec![mark().await];
     assert_eq!(mark().await, seen[0], "no write, no move");
@@ -1164,6 +1255,181 @@ async fn the_mark_moves_on_every_change_and_only_then() {
     assert_eq!(mark().await, last, "reading moves nothing");
 }
 
+/// Sessions bound within the window in the poll measure below; every other
+/// one holds its lock.
+const RECENT_SESSIONS: usize = 20;
+
+/// Sessions bound outside the window in the poll measure below. Each is two
+/// settings writes in memory; lower it if seeding them is slow.
+const OLD_SESSIONS: usize = 2_000;
+
+/// Polls of the mark before timing, so first-use costs are not measured.
+const MARK_WARM_UP: usize = 3;
+
+/// Timed polls of the mark; the median is printed.
+const MARK_SAMPLES: usize = 21;
+
+/// Polls the mark `MARK_WARM_UP` times, then times `MARK_SAMPLES` polls, and
+/// returns the last mark with the sorted times in milliseconds.
+async fn timed_marks(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    sessions: Option<&std::path::Path>,
+) -> (String, Vec<f64>) {
+    let poll = || async {
+        crate::work_board::kanban_board_mark(work, settings, sessions)
+            .await
+            .expect("mark")
+            .mark
+    };
+    for _ in 0..MARK_WARM_UP {
+        poll().await;
+    }
+    let mut mark = String::new();
+    let mut samples = Vec::with_capacity(MARK_SAMPLES);
+    for _ in 0..MARK_SAMPLES {
+        let start = Instant::now();
+        mark = poll().await;
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(f64::total_cmp);
+    (mark, samples)
+}
+
+/// Prints one line of the poll measure: how many sessions are bound, whether
+/// a lock folder was given, and the times of the polls.
+fn print_marks(old: usize, folder: bool, samples: &[f64]) {
+    eprintln!(
+        "MARK_POLL recent={RECENT_SESSIONS} old={old} folder={folder} samples={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[0],
+        samples[samples.len() - 1]
+    );
+}
+
+/// The mark a reader polls looks at a lock only for a session within the
+/// window that no record holds, so sessions bound long ago add no lock look.
+/// This prints the poll's median time with and without a lock folder, before
+/// and after many old sessions are bound; it judges no time. What holds by
+/// design is checked: old sessions change neither the mark nor whom the
+/// pickers offer, and the mark costs one storage call. The lock read answers
+/// only on macOS, so the check of whom a folder offers runs only there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_poll_does_not_grow_with_sessions_bound_long_ago() {
+    use crate::work_board::board_people;
+    let dir = tempfile::tempdir().unwrap();
+    let (work, spy) = counted_work(dir.path()).await;
+    let settings = seeded_settings().await;
+    settings
+        .seed_default_board_sessions()
+        .await
+        .expect("window");
+    settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["reviewer".to_owned()],
+        })
+        .await
+        .expect("defaults");
+    let sessions = tempfile::tempdir().expect("lock folder");
+    let folder = Some(sessions.path());
+
+    let mut claims = Vec::new();
+    let mut held = Vec::new();
+    let mut recent = Vec::new();
+    for i in 0..RECENT_SESSIONS {
+        let name = format!("recent-{i:02}");
+        settings
+            .board_identity_bind(&name, &format!("u-{name}"))
+            .await
+            .expect("bind");
+        if i % 2 == 0 {
+            claims.push(hylla_settings::claim_board_name(sessions.path(), &name).expect("held"));
+            held.push(name.clone());
+        }
+        recent.push(name);
+    }
+    let tail = [hylla_work::DEVELOPER.to_owned(), "reviewer".to_owned()];
+    let with_folder: Vec<String> = held.iter().cloned().chain(tail.clone()).collect();
+    let without_folder: Vec<String> = recent.iter().cloned().chain(tail).collect();
+    let check_offered = || async {
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                board_people(&settings, folder)
+                    .await
+                    .expect("people")
+                    .participants,
+                with_folder,
+                "a folder offers the held sessions, the person and the default"
+            );
+        }
+        assert_eq!(
+            board_people(&settings, None)
+                .await
+                .expect("people")
+                .participants,
+            without_folder,
+            "no folder offers every session in the window, the person and the default"
+        );
+    };
+    check_offered().await;
+    spy.take();
+    crate::work_board::kanban_board_mark(&work, &settings, folder)
+        .await
+        .expect("mark");
+    assert_eq!(spy.take(), (1, 0), "the mark reads the store once");
+
+    let (folder_mark, folder_times) = timed_marks(&work, &settings, folder).await;
+    let (bare_mark, bare_times) = timed_marks(&work, &settings, None).await;
+    print_marks(0, true, &folder_times);
+    print_marks(0, false, &bare_times);
+
+    // Bound, then dated long before any window, as an old session's row
+    // reads.
+    let seeding = Instant::now();
+    let long_ago = "2026-01-01T00:00:00Z";
+    for i in 0..OLD_SESSIONS {
+        let name = format!("old-{i:04}");
+        settings
+            .board_identity_bind(&name, &format!("u-{name}"))
+            .await
+            .expect("bind");
+        settings
+            .setting_set(
+                &format!("{}{name}", hylla_settings::BOARD_IDENTITY_KEY_PREFIX),
+                &serde_json::json!({"uuid": format!("u-{name}"), "bound_at": long_ago,
+                                    "last_seen": long_ago}),
+            )
+            .await
+            .expect("an old session");
+    }
+    eprintln!(
+        "MARK_POLL_SEED old={OLD_SESSIONS} ms={:.0}",
+        seeding.elapsed().as_secs_f64() * 1000.0
+    );
+
+    check_offered().await;
+    spy.take();
+    crate::work_board::kanban_board_mark(&work, &settings, folder)
+        .await
+        .expect("mark");
+    assert_eq!(spy.take(), (1, 0), "old sessions add no store read");
+
+    let (folder_mark_old, folder_times_old) = timed_marks(&work, &settings, folder).await;
+    let (bare_mark_old, bare_times_old) = timed_marks(&work, &settings, None).await;
+    print_marks(OLD_SESSIONS, true, &folder_times_old);
+    print_marks(OLD_SESSIONS, false, &bare_times_old);
+    assert_eq!(
+        folder_mark, folder_mark_old,
+        "old sessions do not move the mark"
+    );
+    assert_eq!(
+        bare_mark, bare_mark_old,
+        "old sessions do not move the mark with no folder"
+    );
+    drop(claims);
+}
+
 /// One card reads as the board shows it, for a free card and a run's card;
 /// an archived card reads flagged `archived`; a deleted or never-made card
 /// reads as not on the board; the id of another kind of node is refused by
@@ -1175,7 +1441,7 @@ async fn one_card_reads_as_the_board_shows_it() {
     let (work, spy) = counted_work(dir.path()).await;
     seed_board(&work, 60, dir.path()).await;
     let settings = seeded_settings().await;
-    let board = kanban_board(&work, &settings, None).await.unwrap();
+    let board = kanban_board(&work, &settings, None, None).await.unwrap();
 
     for free in board.free_cards.iter().step_by(7) {
         spy.take();

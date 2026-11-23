@@ -37,6 +37,7 @@ use rusqlite::{Connection, Row, Rows, TransactionBehavior};
 
 use crate::distance::COS_DISTANCE_FN;
 use crate::search::parse_node_id;
+use crate::window::window_open;
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
@@ -48,7 +49,7 @@ use crate::{
 ///
 /// The table holds exactly one width, fixed at creation — that width is a
 /// PARAMETER supplied via [`SqliteStorage::configure_embedding_dim`]
-/// (dim-as-parameter ruling DL-88/89), never a hardcoded constant. `dim` is a
+/// (the dim-as-parameter ruling), never a hardcoded constant. `dim` is a
 /// `NonZeroU32` (`> 0` by type) rendered directly into the DDL, so no
 /// SQL-injection surface exists (an integer literal, not caller text).
 ///
@@ -111,7 +112,7 @@ fn embedding_table_columns(conn: &Connection) -> Result<Vec<(String, i64)>, Sqli
 /// Column list + key of the faceted table, shared by the fresh create and the
 /// facet and uuid migrations so the shapes cannot drift.
 ///
-/// `uuid` names one version row (DL-217), as on `nodes`: a new window is a new
+/// `uuid` names one version row, as on `nodes`: a new window is a new
 /// row and so a new uuid, while an in-place re-embed of the same window keeps
 /// its own.
 fn faceted_columns_sql(dim: NonZeroU32) -> String {
@@ -833,11 +834,12 @@ pub(crate) fn close_retired_embedding_windows(
         // leak this close exists to prevent, whichever facet it is.
         let mut open: BTreeMap<EmbeddingFacet, i64> = BTreeMap::new();
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(concat!(
                 "SELECT facet, version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND version_end IS NULL",
-            )?;
+                       AND node_id = ?4 AND ",
+                window_open!()
+            ))?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, retirement.node_id.as_str()))?;
             while let Some(row) = rows.next()? {
@@ -870,11 +872,7 @@ pub(crate) fn close_retired_embedding_windows(
             let changed = if open_start == close_at {
                 returned_rows(
                     tx,
-                    "DELETE FROM node_embeddings
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND version_end IS NULL
-                     RETURNING 1",
+                    crate::embedding_rows::DELETE_RETIRED_AT_START_SQL,
                     (
                         scope_kind,
                         artifact_id,
@@ -887,11 +885,7 @@ pub(crate) fn close_retired_embedding_windows(
             } else {
                 returned_rows(
                     tx,
-                    "UPDATE node_embeddings SET version_end = ?7
-                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                       AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                       AND version_end IS NULL
-                     RETURNING 1",
+                    crate::embedding_rows::CLOSE_RETIRED_SQL,
                     (
                         scope_kind,
                         artifact_id,
@@ -1072,13 +1066,17 @@ macro_rules! open_embedding_windows_sql {
               AND n.branch = e.branch
               AND n.node_id = e.node_id
               AND n.version_start <= e.version_start
-              AND (n.version_end IS NULL
+              AND (",
+            window_open!("n."),
+            "
                    OR n.version_end < 0
                    OR e.version_start < n.version_end)
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
             "
-               AND e.version_end IS NULL
+               AND ",
+            window_open!("e."),
+            "
              ORDER BY e.node_id, e.facet, e.version_start, n.version_start"
         )
     };
@@ -1206,14 +1204,18 @@ macro_rules! open_embeddings_without_live_node_sql {
              WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3",
             $identity,
             "
-               AND e.version_end IS NULL
+               AND ",
+            window_open!("e."),
+            "
                AND NOT EXISTS (
                  SELECT 1 FROM nodes AS n
                  WHERE n.scope_kind = e.scope_kind
                    AND n.artifact_id = e.artifact_id
                    AND n.branch = e.branch
                    AND n.node_id = e.node_id
-                   AND n.version_end IS NULL
+                   AND ",
+            window_open!("n."),
+            "
                    AND n.version_start <= e.version_start
                )"
         )
@@ -1450,11 +1452,13 @@ pub(crate) fn sweep_orphan_embedding_windows_at_open(
 fn sweep_open_scopes(tx: &Connection, writes: SweepWrites) -> Result<SweepOutcome, SqliteError> {
     let scopes: Vec<(String, String, String)> = {
         // Ordered so the scopes sweep, and fail, in the same order every open.
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare(concat!(
             "SELECT DISTINCT scope_kind, artifact_id, branch FROM node_embeddings
-                 WHERE version_end IS NULL
-                 ORDER BY scope_kind, artifact_id, branch",
-        )?;
+                 WHERE ",
+            window_open!(),
+            "
+                 ORDER BY scope_kind, artifact_id, branch"
+        ))?;
         let rows = stmt.query_map((), |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1665,11 +1669,7 @@ fn sweep_embedding_windows(
 
         let changed = returned_rows(
             tx,
-            "UPDATE node_embeddings SET version_end = ?7
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                   AND version_end IS NULL
-                 RETURNING 1",
+            crate::embedding_rows::CLOSE_SWEPT_SQL,
             (
                 scope_kind,
                 artifact_id,
@@ -1773,12 +1773,13 @@ impl SqliteStorage {
              LEFT JOIN nodes m
                ON m.scope_kind = scored.scope_kind AND m.artifact_id = scored.artifact_id
               AND m.branch = scored.branch AND m.node_id = scored.node_id
-              AND m.version_end IS NULL
+              AND {m_open}
              WHERE scored.facet_rank = 1
              ORDER BY scored.distance ASC NULLS LAST, scored.facet ASC,
                       scored.scope_kind ASC, scored.artifact_id ASC, scored.branch ASC,
                       scored.node_id ASC
-             LIMIT ?2"
+             LIMIT ?2",
+                    m_open = window_open!("m.")
                 );
                 let mut params: Vec<Value> =
                     vec![Value::Blob(query), Value::Integer(i64::from(k.get()))];
@@ -1816,7 +1817,7 @@ impl SqliteStorage {
         // Scope binds explicitly at `?3..=?5` because `?1` (query) and `?2`
         // (`k`) may appear after this clause in the SQL, where an anonymous `?`
         // would be numbered onto them.
-        let mut clauses = vec!["n.version_end IS NULL".to_string()];
+        let mut clauses = vec![window_open!("n.").to_string()];
         let mut scope_params: Vec<Value> = Vec::new();
         if let Some(scope) = scope {
             let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -2057,7 +2058,8 @@ impl SqliteStorage {
                 // `name` is its whole source expression and its `content` is
                 // raw source, either of which may legally contain U+0000
                 // (`crate::text`).
-                "SELECT version_start, locator_json,
+                concat!(
+                    "SELECT version_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             CAST(content AS BLOB) AS content,
@@ -2065,7 +2067,9 @@ impl SqliteStorage {
                             length(trim(json_extract(enrichment_json, '$.summary')))
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND version_end IS NULL",
+                       AND ",
+                    window_open!()
+                ),
             )?;
             let mut rows = stmt.query((scope_kind, artifact_id, branch, write.node_id.as_str()))?;
             let Some(row) = rows.next()? else {
@@ -2163,11 +2167,12 @@ impl SqliteStorage {
                 }
             }
 
-            let mut vector_stmt = tx.prepare(
+            let mut vector_stmt = tx.prepare(concat!(
                 "SELECT version_start FROM node_embeddings
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-                       AND facet = ?5 AND version_end IS NULL",
-            )?;
+                       AND facet = ?5 AND ",
+                window_open!()
+            ))?;
             let mut vector_rows = vector_stmt.query((
                 scope_kind,
                 artifact_id,
@@ -2227,9 +2232,7 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                "UPDATE node_embeddings SET version_end = ?6
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
+                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2240,10 +2243,7 @@ impl SqliteStorage {
                                 ),
                             )?;
                             tx.execute(
-                                "INSERT INTO node_embeddings
-                                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                                     version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                                crate::embedding_rows::INSERT_OPEN_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2257,9 +2257,12 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                "UPDATE node_embeddings SET embedding = ?6
+                                concat!(
+                                    "UPDATE node_embeddings SET embedding = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
+                                   AND node_id = ?4 AND facet = ?5 AND ",
+                                    window_open!()
+                                ),
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2272,10 +2275,7 @@ impl SqliteStorage {
                         }
                         None => {
                             tx.execute(
-                                "INSERT INTO node_embeddings
-                                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                                     version_start, version_end)
-                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                                crate::embedding_rows::INSERT_OPEN_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2293,11 +2293,15 @@ impl SqliteStorage {
                     if write.facet == EmbeddingFacet::Content {
                         let changed = returned_rows(
                             tx,
-                            "UPDATE nodes SET embedding_rejected = 0
+                            concat!(
+                                "UPDATE nodes SET embedding_rejected = 0
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                                    AND node_id = ?4 AND version_start = ?5
-                                   AND version_end IS NULL
-                                 RETURNING 1",
+                                   AND ",
+                                window_open!(),
+                                "
+                                 RETURNING 1"
+                            ),
                             (
                                 scope_kind,
                                 artifact_id,
@@ -2320,9 +2324,7 @@ impl SqliteStorage {
                     match vector_head {
                         Some(prior) if prior < write.expected_version_start.value() => {
                             tx.execute(
-                                "UPDATE node_embeddings SET version_end = ?6
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_end IS NULL",
+                                crate::embedding_rows::CLOSE_OPEN_FACET_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2335,10 +2337,7 @@ impl SqliteStorage {
                         }
                         Some(_) => {
                             tx.execute(
-                                "DELETE FROM node_embeddings
-                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                                   AND node_id = ?4 AND facet = ?5 AND version_start = ?6
-                                   AND version_end IS NULL",
+                                crate::embedding_rows::DELETE_OPEN_AT_START_SQL,
                                 (
                                     scope_kind,
                                     artifact_id,
@@ -2353,10 +2352,14 @@ impl SqliteStorage {
                     }
                     let changed = returned_rows(
                         tx,
-                        "UPDATE nodes SET embedding_rejected = 1
+                        concat!(
+                            "UPDATE nodes SET embedding_rejected = 1
                              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL
-                             RETURNING 1",
+                               AND node_id = ?4 AND version_start = ?5 AND ",
+                            window_open!(),
+                            "
+                             RETURNING 1"
+                        ),
                         (
                             scope_kind,
                             artifact_id,
@@ -2400,7 +2403,7 @@ impl SqliteStorage {
     ///   minting a spurious backward window; the equal-snapshot case is an
     ///   idempotent re-embed, not a history event.
     /// - Re-embed at a STRICTLY-EARLIER `snapshot` than the open row ⇒ a
-    ///   forward-only REJECT ([`SqliteError::EmbeddingSnapshotNotForward`], DL-92):
+    ///   forward-only REJECT ([`SqliteError::EmbeddingSnapshotNotForward`]):
     ///   the open row is NEWER, so an in-place overwrite would let a stale /
     ///   out-of-order writer CLOBBER the newer HEAD vector. Zero writes (the txn is
     ///   rolled back) — never a silent backward clobber.
@@ -2415,7 +2418,7 @@ impl SqliteStorage {
     /// [`SqliteError::EmbeddingDimensionMismatch`] if `embedding.len() !=` the
     /// configured width, [`SqliteError::EmbeddingSnapshotNotForward`] if
     /// `snapshot` is strictly earlier than the identity's open embedding row
-    /// (stale-writer clobber, DL-92), or [`SqliteError::Backend`] on a driver
+    /// (stale-writer clobber), or [`SqliteError::Backend`] on a driver
     /// failure.
     #[cfg(test)]
     pub(crate) async fn upsert_node_embedding(
@@ -2445,6 +2448,8 @@ impl SqliteStorage {
         snapshot: Snapshot,
         embedding: &[f32],
     ) -> Result<(), SqliteError> {
+        use hylla_test_support::rows::{EmbeddingRow, ScopeKey, Window};
+
         let this = self.clone();
         let (scope, node_id, embedding) = (scope.clone(), node_id.clone(), embedding.to_vec());
         self.conn
@@ -2527,21 +2532,14 @@ impl SqliteStorage {
                                 snapshot.value(),
                             ),
                         )?;
-                        tx.execute(
-                            "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
-                            (
-                                scope_kind,
-                                artifact_id,
-                                branch,
-                                node_id.as_str(),
-                                facet,
-                                stored.as_slice(),
-                                snapshot.value(),
-                            ),
-                        )?;
+                        EmbeddingRow::new(
+                            ScopeKey::raw(scope_kind, artifact_id, branch),
+                            node_id.as_str(),
+                            facet,
+                            stored.as_slice(),
+                            Window::open(snapshot.value()),
+                        )
+                        .insert(&tx)?;
                     }
                     // Idempotent re-embed at the SAME snapshot as the open row: overwrite
                     // its vector in place, keeping its window. The latest vector wins at
@@ -2561,7 +2559,7 @@ impl SqliteStorage {
                             ),
                         )?;
                     }
-                    // Stale / out-of-order writer (DL-92): the open row is at a STRICTLY
+                    // Stale / out-of-order writer: the open row is at a STRICTLY
                     // LATER snapshot than this write, so overwriting it in place would
                     // clobber the newer HEAD vector. Forward-only reject — roll the txn
                     // back (zero writes) and surface both bands typed, never a silent
@@ -2577,21 +2575,14 @@ impl SqliteStorage {
                     }
                     // First embedding for this identity: open a fresh row at `snapshot`.
                     None => {
-                        tx.execute(
-                            "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                         version_start, version_end)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
-                            (
-                                scope_kind,
-                                artifact_id,
-                                branch,
-                                node_id.as_str(),
-                                facet,
-                                stored.as_slice(),
-                                snapshot.value(),
-                            ),
-                        )?;
+                        EmbeddingRow::new(
+                            ScopeKey::raw(scope_kind, artifact_id, branch),
+                            node_id.as_str(),
+                            facet,
+                            stored.as_slice(),
+                            Window::open(snapshot.value()),
+                        )
+                        .insert(&tx)?;
                     }
                 }
 
@@ -2608,7 +2599,7 @@ impl SqliteStorage {
 /// Whether a node/vector head is committed for embedding-outcome purposes.
 ///
 /// Legacy raw band-zero values `0..SCALE` remain committed content under
-/// Snapshot's DL-71 compatibility ruling even though their non-zero remainder
+/// Snapshot's compatibility ruling even though their non-zero remainder
 /// makes `Snapshot::is_committed` unsuitable here. Negative raw values are
 /// corruption, and positive GDD working-band values are uncommitted.
 fn is_embedding_committed_snapshot(snapshot: Snapshot) -> bool {
@@ -2688,6 +2679,7 @@ fn embedding_row_to_hit(row: &Row<'_>) -> Result<SearchHit, SqliteError> {
 #[cfg(test)]
 mod tests {
     use hylla_model::{ArtifactRef, NodeIdBuilder};
+    use hylla_test_support::rows::{EmbeddingRow, NodeRow, ScopeKey, Window};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -4445,7 +4437,7 @@ mod tests {
         );
     }
 
-    /// RIDER acceptance (i) / DL-92: a re-embed at a STRICTLY-EARLIER snapshot
+    /// RIDER acceptance (i): a re-embed at a STRICTLY-EARLIER snapshot
     /// than the identity's currently-open (HEAD) row is a TYPED forward-only
     /// REJECT — never an in-place clobber of the newer HEAD vector. The stale
     /// write leaves the open [v2,HEAD) row byte-untouched (zero writes; the txn
@@ -5054,15 +5046,16 @@ mod tests {
         version_start: i64,
     ) {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let row = EmbeddingRow::new(
+            ScopeKey::raw(scope_kind, artifact_id, branch),
+            id.as_str(),
+            "content",
+            blob_literal_bytes(AXIS_0_BLOB),
+            Window::open(version_start),
+        );
         storage
             .conn
-            .execute(
-                "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, ?4, 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', ?5, NULL)",
-                (scope_kind, artifact_id, branch, id.as_str(), version_start),
-            )
+            .with_conn_once(move |conn| Ok(row.insert(conn)?))
             .await
             .expect("insert raw vector head");
     }
@@ -6374,13 +6367,11 @@ mod tests {
     /// Inserts an OPEN `nodes` row DIRECTLY in `tx`.
     fn insert_open_node_raw(tx: &Connection, scope: &Scope, id: &NodeId, start: i64) {
         let (sk, aid, br) = scope_columns(scope);
-        tx.execute(
-            "INSERT INTO nodes
-                (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES (?1, ?2, ?3, ?4, 'fn', 'marker', ?5, NULL)",
-            (sk, aid, br, id.as_str(), start),
-        )
-        .expect("open node insert");
+        NodeRow::new(ScopeKey::raw(sk, aid, br), id.as_str(), Window::open(start))
+            .kind("fn")
+            .name("marker")
+            .insert(tx)
+            .expect("open node insert");
     }
 
     /// Inserts an open marker node DIRECTLY in `tx`, so a rolled-back
@@ -7189,25 +7180,28 @@ mod tests {
         let storage = store().await;
         let (sk, aid, br) = scope_columns(&scope);
         let c2 = Snapshot::committed(2).expect("c2");
+        let node = NodeRow::new(
+            ScopeKey::raw(sk, aid, br),
+            "legacy/one",
+            Window::closed(s1().value(), c2.value()),
+        )
+        .kind("fn")
+        .name("legacy");
         storage
             .conn
-            .execute(
-                "INSERT INTO nodes
-                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES (?1, ?2, ?3, 'legacy/one', 'fn', 'legacy', ?4, ?5)",
-                (sk, aid, br, s1().value(), c2.value()),
-            )
+            .with_conn_once(move |conn| Ok(node.insert(conn)?))
             .await
             .expect("a closed legacy node");
+        let vector = EmbeddingRow::new(
+            ScopeKey::raw(sk, aid, br),
+            "legacy/one",
+            "content",
+            blob_literal_bytes(AXIS_0_BLOB),
+            Window::open(s1().value()),
+        );
         storage
             .conn
-            .execute(
-                "INSERT INTO node_embeddings
-                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                     version_start, version_end)
-                 VALUES (?1, ?2, ?3, 'legacy/one', 'content', X'0000803F00000000000000000000000000000000000000000000000000000000', ?4, NULL)",
-                (sk, aid, br, s1().value()),
-            )
+            .with_conn_once(move |conn| Ok(vector.insert(conn)?))
             .await
             .expect("its open vector");
 
@@ -7830,19 +7824,16 @@ mod tests {
     #[tokio::test]
     async fn an_open_vector_without_an_open_node_row_fails_loud() {
         let storage = store().await;
+        let orphan = EmbeddingRow::new(
+            ScopeKey::raw("artifact", "github.com/hylla-io/orphan", "main"),
+            "github.com/hylla-io/orphan@main/ghost",
+            "content",
+            blob_literal_bytes(AXIS_0_BLOB),
+            Window::open(1),
+        );
         storage
             .conn
-            .execute(
-                &format!(
-                    "INSERT INTO node_embeddings
-                        (scope_kind, artifact_id, branch, node_id, facet, embedding,
-                         version_start)
-                     VALUES ('artifact', 'github.com/hylla-io/orphan', 'main',
-                             'github.com/hylla-io/orphan@main/ghost', 'content',
-                             {AXIS_0_BLOB}, 1)"
-                ),
-                (),
-            )
+            .with_conn_once(move |conn| Ok(orphan.insert(conn)?))
             .await
             .expect("seed an orphan vector");
         let k = NonZeroU32::new(4).expect("4");

@@ -100,9 +100,9 @@ const CARGO_DENY: Tool = Tool {
 /// with one judges something other than CI does.
 const CARGO_SHEAR: Tool = Tool {
     what: "cargo-shear",
-    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.0"),
-    hint: "install cargo-shear 1.14.0: \
-           cargo install --locked cargo-shear --version =1.14.0",
+    probe: Probe::Reports("cargo", &["shear", "--version"], "Version: 1.14.1"),
+    hint: "install cargo-shear 1.14.1: \
+           cargo install --locked cargo-shear --version =1.14.1",
 };
 
 /// The retained guard suites need one interpreter version for reproducible local checks.
@@ -431,9 +431,21 @@ pub const TEST: &str = "test";
 const TEST_SHARDS: u32 = 3;
 
 /// The one shard a hosted test job runs, as `<index>/<total>`; nextest gets it as
-/// `--partition hash:<index>/<total>`. Unset or empty runs every test unsharded, as a local
-/// `ci-job test` and the gate want.
+/// `--partition hash:<index>/<total>`. Unset or empty runs every test in one job: a local
+/// `ci-job test` as one unsharded run, `ci-job changed` as [`gate_map::TEST_PARTITIONS`] runs.
 pub const TEST_SHARD_ENV: &str = "XTASK_CI_TEST_SHARD";
+
+/// Which hashed partitions of the selected tests one test job runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestRuns {
+    /// One run of every selected test.
+    Whole,
+    /// The one partition `<index>/<total>` a hosted shard runs.
+    Shard(u32, u32),
+    /// Every partition of this many, one run after another. nextest's run ceiling
+    /// (`global-timeout`) is per run, so each partition has the whole of it.
+    Every(u32),
+}
 
 /// The step a malformed [`TEST_SHARD_ENV`] runs instead of the tests.
 fn test_shard_refused(_: &Path) -> Result<()> {
@@ -447,11 +459,21 @@ fn test_shard_refused(_: &Path) -> Result<()> {
 }
 
 /// The test job's steps from its two variables' values: a malformed shard runs only the refusal.
-fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> Vec<Step> {
-    match shard_value(TEST_SHARD_ENV, shard) {
-        Ok(shard) => test_steps(root, test_scope(packages), shard),
-        Err(_) => vec![task("test shard", test_shard_refused)],
-    }
+/// With no shard, `split` (`ci-job changed`'s [`gate_map::TEST_PARTITIONS`]) runs every partition
+/// of that many in this one job; `None` runs the tests as one run.
+fn test_job_steps(
+    root: &Path,
+    packages: Option<&str>,
+    shard: Option<&str>,
+    split: Option<u32>,
+) -> Vec<Step> {
+    let runs = match (shard_value(TEST_SHARD_ENV, shard), split) {
+        (Ok(Some((i, n))), _) => TestRuns::Shard(i, n),
+        (Ok(None), Some(n)) => TestRuns::Every(n),
+        (Ok(None), None) => TestRuns::Whole,
+        (Err(_), _) => return vec![task("test shard", test_shard_refused)],
+    };
+    test_steps(root, test_scope(packages), runs)
 }
 
 /// The frontend unit job's entry point.
@@ -1045,19 +1067,13 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
     .collect()
 }
 
-/// Each retained guard needs its refusal checked; the git suites exercise the commit hook.
-const HOOK_GUARD_SUITES: [&str; 10] = [
+/// Each retained guard needs its refusal checked.
+const HOOK_GUARD_SUITES: [&str; 4] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
-    ".claude/hooks/subagent_gate_test.py",
-    ".claude/hooks/board_write_guard_test.py",
-    ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     // A parser defect affects every guard that imports it.
     ".claude/hooks/shell_words_test.py",
-    ".githooks/commit_fmt_guard_test.py",
-    ".githooks/image_location_guard_test.py",
-    ".githooks/image_location_guard_e2e_test.py",
 ];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
@@ -1267,6 +1283,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             root,
             mapped_packages.or(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
             std::env::var(TEST_SHARD_ENV).ok().as_deref(),
+            // A mapped run is `ci-job changed`: one job runs every selected test, which one
+            // nextest run cannot do inside its ceiling.
+            mapped.map(|_| gate_map::TEST_PARTITIONS),
         ),
         CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
             .into_iter()
@@ -1559,26 +1578,39 @@ fn e2e_mapped_steps(
 /// whole workspace and runs its packages alone, a package without tests being a warning rather
 /// than a failure, and the foundation ratchet only when the scope names its package.
 ///
-/// `shard` (`None`: unsharded) runs that hashed partition of the selected tests. nextest assigns
-/// each test to one bucket by a hash of its binary id and name, after the filters, so the shards
-/// together run every selected test exactly once. Each shard builds the whole workspace, as the
-/// cache-warm job does, so each restores the same cached units. The foundation ratchet is no
-/// nextest partition, so it runs whole on the first shard only.
-fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>) -> Vec<Step> {
-    let partition = shard.map(|(i, n)| format!("hash:{i}/{n}"));
-    let partitioned = |args: &[&str]| -> Vec<String> {
-        let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        if let Some(p) = &partition {
-            a.push("--partition".to_owned());
-            a.push(p.clone());
-        }
-        a
+/// `runs` names the hashed partitions of the selected tests this job runs. nextest assigns each
+/// test to one bucket by a hash of its binary id and name, after the filters, so the partitions
+/// of one total together run every selected test exactly once. Each hosted shard builds the whole
+/// workspace, as the cache-warm job does, so each restores the same cached units; a job that runs
+/// every partition builds once. The foundation ratchet is no nextest partition, so it runs whole,
+/// once: of the hosted shards, on the first only.
+///
+/// The partitions of [`TestRuns::Every`] are independent steps: each runs tests no other runs, so
+/// a red one must not hide the reds of those after it.
+fn test_steps(root: &Path, scope: Option<Vec<String>>, runs: TestRuns) -> Vec<Step> {
+    let partitions: Vec<Option<String>> = match runs {
+        TestRuns::Whole => vec![None],
+        TestRuns::Shard(i, n) => vec![Some(format!("hash:{i}/{n}"))],
+        TestRuns::Every(n) => (1..=n).map(|i| Some(format!("hash:{i}/{n}"))).collect(),
     };
-    let run = |args: Vec<String>| {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        cmd(root, "cargo", &args)
+    let every = matches!(runs, TestRuns::Every(_));
+    let nextest_runs = |args: &[&str]| -> Vec<Step> {
+        partitions
+            .iter()
+            .map(|partition| {
+                let mut a = args.to_vec();
+                if let Some(p) = partition {
+                    a.extend_from_slice(&["--partition", p.as_str()]);
+                }
+                let step = cmd(root, "cargo", &a);
+                if every { independent(step) } else { step }
+            })
+            .collect()
     };
-    let first = shard.is_none_or(|(i, _)| i == 1);
+    let first = match runs {
+        TestRuns::Shard(i, _) => i == 1,
+        TestRuns::Whole | TestRuns::Every(_) => true,
+    };
     let mut out = Vec::new();
     let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
         None => (Vec::new(), true),
@@ -1593,7 +1625,7 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
     };
     if scope.is_none() {
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(run(partitioned(&nextest_run(
+        out.extend(nextest_runs(&nextest_run(
             root,
             &[
                 "--locked",
@@ -1603,13 +1635,13 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
                 foundation::PACKAGE,
                 "--no-fail-fast",
             ],
-        ))));
+        )));
     } else if let Some(filter) = gate_map::package_filterset(&packages) {
         // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
         // reuses main's cached units; the filterset runs only the selected packages. A small
-        // selection can leave a shard no test, which `--no-tests=warn` already allows.
+        // selection can leave a partition no test, which `--no-tests=warn` already allows.
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(run(partitioned(&nextest_run(
+        out.extend(nextest_runs(&nextest_run(
             root,
             &[
                 "--locked",
@@ -1620,7 +1652,7 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
                 "--no-tests=warn",
                 "--no-fail-fast",
             ],
-        ))));
+        )));
     }
     if foundation_runs && first {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
@@ -1632,10 +1664,29 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>
 
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
-    // Cargo never trims its incremental state, so every run that builds bounds it first.
-    if !matches!(args.first().map(String::as_str), None | Some("list")) {
-        incremental_cap::apply(&capped_target_dirs(root));
-    }
+    // Cargo never trims its incremental state. Every run that builds bounds it at its start, and
+    // again at its end so the state the run added is bounded before the next run.
+    let builds = !matches!(args.first().map(String::as_str), None | Some("list"));
+    let trim = || incremental_cap::apply(&capped_target_dirs(root));
+    trimmed_around(builds, trim, || dispatch(root, args))
+}
+
+/// Runs `body`, calling `trim` before and after it when `on`, on a pass and on a failure alike.
+/// A panic in `trim` becomes one warning line and never changes `body`'s result.
+fn trimmed_around<T>(on: bool, trim: impl Fn(), body: impl FnOnce() -> T) -> T {
+    let trim_quietly = || {
+        if on && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&trim)).is_err() {
+            eprintln!("warning: incremental state: the trim failed; the run's result stands");
+        }
+    };
+    trim_quietly();
+    let out = body();
+    trim_quietly();
+    out
+}
+
+/// The run `args`'s first word names.
+fn dispatch(root: &Path, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("all") => run_jobs(
             root,
@@ -1967,15 +2018,19 @@ fn run_jobs_reusing_with(
             ));
         }
         // Only the e2e job holds a mark beside the build folder, so only it looks one up.
-        let target = if j.name == E2E {
-            gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
+        let (target, marker) = if j.name == E2E {
+            (
+                gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref()),
+                gate_checkout::job_marker(),
+            )
         } else {
-            None
+            (None, None)
         };
         run_job_steps(
             root,
             j.name,
             target.as_deref(),
+            marker.as_deref(),
             &uncovered,
             &mut *runner,
             &mut step_took,
@@ -2004,18 +2059,24 @@ fn run_jobs_reusing_with(
 
 /// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
 /// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
-/// pass and on failure alike, so other sessions start no heavy run while it runs. Each step's
-/// time goes into `took`.
+/// pass and on failure alike, so other sessions start no heavy run while it runs. The e2e job
+/// fails before its first step when its mark has no home, is not `job_marker` (the run
+/// service's marker) when that is named, or cannot be made fresh. Each step's time goes into
+/// `took`.
 fn run_job_steps(
     root: &Path,
     name: &str,
     target_dir: Option<&Path>,
+    job_marker: Option<&Path>,
     steps: &[Step],
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
 ) -> Verdict {
     let _e2e_running = if name == E2E {
-        gate_checkout::e2e_running(root, target_dir)
+        match gate_checkout::e2e_running(root, target_dir, job_marker) {
+            Ok(mark) => mark,
+            Err(e) => return Verdict::Fail(format!("{e:#}")),
+        }
     } else {
         None
     };
@@ -2592,6 +2653,40 @@ pub(crate) mod tests {
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
+    }
+
+    #[test]
+    fn the_trim_runs_before_and_after_a_passing_and_a_failing_run() {
+        use std::cell::RefCell;
+        let log = RefCell::new(Vec::new());
+        let trim = || log.borrow_mut().push("trim");
+        let pass: Result<()> = trimmed_around(true, trim, || {
+            log.borrow_mut().push("body");
+            Ok(())
+        });
+        assert!(pass.is_ok());
+        assert_eq!(*log.borrow(), ["trim", "body", "trim"]);
+        log.borrow_mut().clear();
+        let fail: Result<()> = trimmed_around(true, trim, || {
+            log.borrow_mut().push("body");
+            bail!("red")
+        });
+        assert_eq!(fail.unwrap_err().to_string(), "red");
+        assert_eq!(*log.borrow(), ["trim", "body", "trim"]);
+    }
+
+    #[test]
+    fn a_failing_trim_never_changes_the_result_and_off_means_no_trim() {
+        fn broken_trim(calls: &std::cell::Cell<u32>) {
+            calls.set(calls.get() + 1);
+            panic!("trim broke");
+        }
+        let calls = std::cell::Cell::new(0);
+        let panics = || broken_trim(&calls);
+        assert_eq!(trimmed_around(true, panics, || 7), 7);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(trimmed_around(false, panics, || 8), 8);
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
@@ -4121,10 +4216,16 @@ pub(crate) mod tests {
     }
 
     fn sharded_test_labels(scope: Option<&str>, shard: Option<(u32, u32)>) -> Vec<String> {
-        test_steps(&root(), test_scope(scope), shard)
+        let runs = shard.map_or(TestRuns::Whole, |(i, n)| TestRuns::Shard(i, n));
+        test_steps(&root(), test_scope(scope), runs)
             .into_iter()
             .map(|s| s.label)
             .collect()
+    }
+
+    /// The test job's steps as `ci-job changed` runs them for mapped packages `scope`.
+    fn changed_test_steps(scope: &str) -> Vec<Step> {
+        test_job_steps(&root(), Some(scope), None, Some(gate_map::TEST_PARTITIONS))
     }
 
     /// `cargo nextest run` and `root`'s profile, as a step's label starts (DL-771).
@@ -4300,6 +4401,7 @@ pub(crate) mod tests {
                 gate.path(),
                 name,
                 Some(&build),
+                None,
                 &steps,
                 &mut CommandRunner {
                     status: &mut status,
@@ -4316,8 +4418,42 @@ pub(crate) mod tests {
         }
     }
 
-    /// Unset, the test job is the unsharded run a local `ci-job test` and the gate make, word
-    /// for word.
+    /// In the gate's checkout an e2e mark that cannot be made fails the e2e job before its first
+    /// step, and the verdict names the mark's path.
+    #[test]
+    fn an_e2e_mark_that_cannot_be_made_fails_the_job_before_any_step() {
+        let gate = gate_checkout::tests::checkout(true);
+        let volume = tempfile::tempdir().unwrap();
+        let build = volume.path().join("missing").join("hylla-build-gate");
+        let mark = volume
+            .path()
+            .join("missing")
+            .join(gate_checkout::E2E_RUNNING_FILE);
+        let steps = vec![cmd(gate.path(), "observe", &[])];
+        let mut status = |_: &mut Command| panic!("no step runs without the mark");
+        let mut output = |_: &mut Command| panic!("no output probe");
+        let verdict = run_job_steps(
+            gate.path(),
+            E2E,
+            Some(&build),
+            None,
+            &steps,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            &mut Vec::new(),
+        );
+        let Verdict::Fail(text) = verdict else {
+            panic!("the e2e job did not fail");
+        };
+        assert!(text.contains(&mark.display().to_string()), "{text}");
+        assert!(text.contains("does not start"), "{text}");
+        assert!(!volume.path().join("missing").exists());
+    }
+
+    /// Unset, and not split, the test job is the one unsharded run a local `ci-job test` makes,
+    /// word for word.
     #[test]
     fn an_unset_test_shard_runs_the_whole_workspace_unsharded() {
         assert_eq!(shard_value(TEST_SHARD_ENV, None), Ok(None));
@@ -4337,12 +4473,116 @@ pub(crate) mod tests {
         );
         assert!(!test_labels(None).iter().any(|s| s.contains("--partition")));
         for unset in [None, Some(""), Some(" ")] {
-            let l: Vec<String> = test_job_steps(&root(), None, unset)
+            let l: Vec<String> = test_job_steps(&root(), None, unset, None)
                 .into_iter()
                 .map(|s| s.label)
                 .collect();
             assert_eq!(l, test_labels(None), "{unset:?}");
         }
+    }
+
+    /// `ci-job changed` runs its test job as every partition of [`gate_map::TEST_PARTITIONS`], one
+    /// nextest run each, so no run holds every test: one build first, then the run the unsplit
+    /// job makes once per partition, then the ratchet and the leak check once. A whole-workspace
+    /// scope and a narrowed one split alike, the narrowed one keeping its filter and its
+    /// `--no-tests=warn`.
+    #[test]
+    fn the_changed_test_job_runs_every_partition_once_in_one_job() {
+        let n = gate_map::TEST_PARTITIONS;
+        assert!(n > 1, "one partition is the unsplit run");
+        for (scope, filter) in [
+            ("--workspace", None),
+            (
+                "mapeq hylla-search hylla-foundation",
+                Some("-E package(=mapeq) | package(=hylla-search) --no-tests=warn"),
+            ),
+        ] {
+            let unsplit = test_labels(Some(scope));
+            let run = unsplit
+                .iter()
+                .find(|s| s.starts_with("cargo nextest run") && !s.ends_with("--no-run"))
+                .expect("the unsplit job runs nextest")
+                .clone();
+            if let Some(filter) = filter {
+                assert!(run.contains(filter), "{run}");
+            }
+            let steps = changed_test_steps(scope);
+            let l: Vec<&str> = steps.iter().map(|s| s.label.as_str()).collect();
+            let mut want = vec![format!("cargo {}", TEST_BUILD.join(" "))];
+            want.extend((1..=n).map(|i| format!("{run} --partition hash:{i}/{n}")));
+            want.push("foundation known-red ratchet".to_owned());
+            want.push("tree leaks".to_owned());
+            assert_eq!(l, want, "{scope}");
+            // A red partition stops nothing after it; a red build stops the job.
+            for s in &steps {
+                assert_eq!(
+                    s.independent,
+                    s.label.contains("--partition"),
+                    "{scope}: {}",
+                    s.label
+                );
+            }
+        }
+        // The foundation alone has no nextest run to split.
+        let l: Vec<String> = changed_test_steps("hylla-foundation")
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(l, ["foundation known-red ratchet", "tree leaks"]);
+        // A hosted shard's one partition stops its job when it fails, as an unsplit run does.
+        for runs in [TestRuns::Whole, TestRuns::Shard(2, TEST_SHARDS)] {
+            assert!(
+                test_steps(&root(), None, runs)
+                    .iter()
+                    .all(|s| !s.independent),
+                "{runs:?}"
+            );
+        }
+        // A shard value outranks the split: the job runs that one partition, word for word.
+        let shard: Vec<String> = test_job_steps(&root(), None, Some("2/3"), Some(n))
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(shard, sharded_test_labels(None, Some((2, 3))));
+    }
+
+    /// A failed partition never stops the partitions after it, so one run names every red one.
+    #[test]
+    fn a_failed_test_partition_does_not_stop_the_later_partitions() {
+        fn red(_: &Path) -> Result<()> {
+            bail!("red")
+        }
+        fn green(_: &Path) -> Result<()> {
+            Ok(())
+        }
+        let second = format!("--partition hash:2/{}", gate_map::TEST_PARTITIONS);
+        let steps: Vec<Step> = changed_test_steps("--workspace")
+            .into_iter()
+            .map(|s| Step {
+                action: Action::Task(if s.label.ends_with(&second) {
+                    red
+                } else {
+                    green
+                }),
+                ..s
+            })
+            .collect();
+        let mut took = Vec::new();
+        let e = run_steps_with(
+            &root(),
+            TEST,
+            &steps,
+            &mut CommandRunner {
+                status: &mut Command::status,
+                output: &mut Command::output,
+            },
+            &mut took,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.starts_with("1 step(s) failed: "), "{e}");
+        assert!(e.ends_with(&second), "{e}");
+        assert_eq!(took.len(), steps.len(), "every step ran");
     }
 
     /// Each shard builds the whole workspace, then runs its own hashed partition of the run the
@@ -4409,7 +4649,7 @@ pub(crate) mod tests {
             let e = shard_value(TEST_SHARD_ENV, Some(bad)).unwrap_err();
             assert!(e.starts_with(TEST_SHARD_ENV), "{bad}: {e}");
             assert!(e.contains(&format!("{bad:?}")), "{bad}: {e}");
-            let s = test_job_steps(&root(), None, Some(bad));
+            let s = test_job_steps(&root(), None, Some(bad), None);
             assert_eq!(s.len(), 1, "{bad}: the job runs only the refusal");
             assert!(
                 matches!(s[0].action, Action::Task(f) if std::ptr::fn_addr_eq(
@@ -4423,7 +4663,7 @@ pub(crate) mod tests {
         let e = test_shard_refused(&root()).unwrap_err().to_string();
         assert!(e.contains(TEST_SHARD_ENV), "{e}");
         // A well-formed value runs the tests, the refusal nowhere.
-        let good: Vec<String> = test_job_steps(&root(), None, Some("2/3"))
+        let good: Vec<String> = test_job_steps(&root(), None, Some("2/3"), None)
             .into_iter()
             .map(|s| s.label)
             .collect();
@@ -5276,14 +5516,8 @@ pub(crate) mod tests {
             ".claude/hooks/secret_guard_test.py",
             ".claude/hooks/fail_closed_test.py",
             ".claude/hooks/app_control_guard_test.py",
-            ".claude/hooks/subagent_gate_test.py",
-            ".claude/hooks/board_write_guard_test.py",
-            ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".claude/hooks/shell_words_test.py",
-            ".githooks/commit_fmt_guard_test.py",
-            ".githooks/image_location_guard_test.py",
-            ".githooks/image_location_guard_e2e_test.py",
         ] {
             let want = format!("python3 -B {suite}");
             assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
@@ -5295,7 +5529,7 @@ pub(crate) mod tests {
     fn lint_runs_every_hook_suite_on_disk() {
         let l = labels("lint");
         // Empty or unreadable directories must not pass as fully covered.
-        for (rel, at_least) in [(".claude/hooks", 7), (".githooks", 3)] {
+        for (rel, at_least) in [(".claude/hooks", 5)] {
             let dir = root().join(rel);
             let mut seen = 0;
             for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
@@ -5946,7 +6180,7 @@ pub(crate) mod tests {
         let unrelated = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/hooks/subagent_gate.py",
+            ".claude/hooks/signal_guard.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
             "CLAUDE.md",

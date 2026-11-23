@@ -1,5 +1,4 @@
-//! Production [`AgentSpawner`] — the workflow→harness keystone (unit W9-E,
-//! SPEC §1.1.30 / §14.1 / §14.5).
+//! Production [`AgentSpawner`] — the workflow→harness keystone (unit W9-E).
 //!
 //! [`WorkflowAgentSpawner`] is the ONE concrete impl of `hylla-workflow`'s
 //! [`AgentSpawner`] port: every `agent`/`judge`/`fusion`/`audit` leaf the engine
@@ -17,7 +16,7 @@
 //!    request's [`SpawnAuthority`] needs no check: it is non-optional, so an
 //!    unauthorized request cannot be built.
 //! 2. **Fresh child run id** — a unique UUIDv7 (the audit `run_id`), seeding its
-//!    OWN [`RunDir`] (zero parent-config inheritance, §14.1).
+//!    OWN [`RunDir`] (zero parent-config inheritance).
 //! 3. **Authority mint** — [`compile_authority_overlay`] pins
 //!    `artifact_id`+`branch`+`version_pin=snapshot:<N>` on every kept tool;
 //!    [`mint_and_seed`] persists the [`MintRecord`] + a `.mcp.json` seed
@@ -34,7 +33,13 @@
 //!    returned; only THEN is the rundir GC'd.
 //! 6. **Disposition** — success: terminal text parsed as JSON (else `String`);
 //!    missing text = typed failure (DF-5). Non-success: the promoted child
-//!    `audit_run_id` rides [`AgentSpawnError::FailedAudited`].
+//!    `audit_run_id` rides [`AgentSpawnError::FailedAudited`]. The spawner and
+//!    `spawn_route` give [`AgentSpawnError::EndUnknown`] for a child not proven gone, whatever
+//!    the run returned.
+//!
+//! [`WorkflowAgentSpawner::prepare_route`] stops after step 4 and hands back a
+//! [`PreparedAgentRun`]; [`PreparedAgentRun::run`] does steps 5 and 6 and also says what
+//! became of the child ([`ChildFate`]).
 //!
 //! Startup crash recovery runs [`WorkflowAgentSpawner::recover`] once
 //! ([`recover_pending_promotions`]); every per-run recovery error is surfaced in
@@ -48,10 +53,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use xxhash_rust::xxh64::xxh64;
@@ -72,13 +78,13 @@ use crate::gate::{
 use crate::lagom_gate::GateProgram;
 use crate::outcome::{OutcomeStatus, RunOutcome};
 use crate::parse::parser_for_mode;
-use crate::profile::HarnessProfile;
+use crate::profile::{HarnessProfile, OutputMode};
 use crate::promote::{
     PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
 use crate::rundir::{ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir};
 use crate::seed::{SensitiveCopyError, SpawnCredentials};
-use crate::spawn::{SpawnEngine, SpawnError};
+use crate::spawn::{ChildFate, SpawnEngine, SpawnError, SpawnRequest, TracedRun};
 
 /// The lagom `.mcp.json` server key every seeded spawn uses (matches the isolated
 /// server name the adapters render into their generated config).
@@ -107,13 +113,13 @@ pub struct AgentRoute {
     /// `settings.db`; the per-spawn overlay only ever NARROWS it.
     pub base_policy: Policy,
     /// The route's DECLARED builtin-tool deny set, the one its `deny_set_ref`
-    /// names (DL-304 item 1). Reaches the adapter verbatim.
+    /// names. Reaches the adapter verbatim.
     ///
     /// This is a SECOND, WEAKER mechanism than [`Self::base_policy`], and the two
     /// must not be read as one. The sealed policy governs Hylla's OWN MCP tools
     /// and is enforced server-side with pinned arguments; this list governs the
     /// harness's BUILTIN tools, which never reach Hylla at all, and is enforced
-    /// only by the harness itself refusing the call (DL-197).
+    /// only by the harness itself refusing the call.
     pub deny_tools: BuiltinDenySet,
     /// Live `tools/list` [`ToolDef`]s the authority compiler reads to detect the
     /// authority shape and lagom `validate` confirms pins against.
@@ -148,8 +154,8 @@ pub struct AgentRoute {
     pub effort: Option<String>,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
-    /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
-    /// SPEC §6.14): rendered onboarding/agent-protocol skills the caller (a wiring crate that
+    /// Extra OPAQUE files seeded into the run tree BEFORE spawn (usage-skills wiring):
+    /// rendered onboarding/agent-protocol skills the caller (a wiring crate that
     /// MAY dep `hylla-mcp`) rendered and handed down as bytes. This crate stays content-agnostic
     /// (no `hylla-mcp` edge). Empty = no extra seeds. Each dest is RunDir-relative and
     /// containment-checked at [`SeededRunDir::seed_extra`].
@@ -234,8 +240,7 @@ pub enum WorkflowSpawnError {
     /// transcript could not be read for promotion) struck AFTER the child produced
     /// output but BEFORE promotion. The rundir tree is RETAINED (Drop-GC disarmed)
     /// so the audit trail is not lost — recovery re-drives it where a durable marker
-    /// exists, else this RETAINED `rundir` path IS the surface. NO DATA LOSS
-    /// (SPEC §1.1.22).
+    /// exists, else this RETAINED `rundir` path IS the surface. NO DATA LOSS.
     #[error("post-terminal infra failure; rundir retained at {rundir}: {cause}")]
     RetainedAfterTerminal {
         /// The retained rundir root (fsync'd transcript + configs intact).
@@ -352,6 +357,17 @@ impl WorkflowAgentSpawner {
         spawn_one(self.host(), route, req, cancel)
     }
 
+    /// Make ONE run ready under a route the CALLER built, as [`Self::spawn_route`] does, and
+    /// stop before its process starts. It gives the errors `spawn_route` gives before then.
+    /// Drive the result with [`PreparedAgentRun::run`], or drop it to remove its tree.
+    pub fn prepare_route(
+        &self,
+        route: AgentRoute,
+        req: AgentSpawnRequest,
+    ) -> impl Future<Output = Result<PreparedAgentRun, AgentSpawnError>> + Send + 'static {
+        prepare_one(self.host(), route, req)
+    }
+
     fn host(&self) -> SpawnHost {
         SpawnHost {
             engine: self.engine.clone(),
@@ -460,16 +476,112 @@ impl AgentSpawner for WorkflowAgentSpawner {
     }
 }
 
-/// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future). See
-/// the module docs for the six-step lifecycle; every early return leaves the
-/// seeded rundir to its Drop-GC, and the only paths that KEEP the tree are a
-/// successful promote (which GCs it) or a promote failure (retained for recovery).
+/// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future): prepare it, run it,
+/// and hand back its result, read with its child's fate by [`AgentRunEnd::into_port_result`].
+/// See the module docs for the six-step lifecycle.
 async fn spawn_one(
     host: SpawnHost,
     route: AgentRoute,
     req: AgentSpawnRequest,
     cancel: CancelToken,
 ) -> Result<AgentOutcome, AgentSpawnError> {
+    let prepared = prepare_one(host, route, req).await?;
+    prepared.run(cancel, None).await.into_port_result()
+}
+
+/// One agent run made ready and not yet started: its own seeded tree, its minted and verified
+/// authority, and its spawn plan with every seed on disk. Made by
+/// [`WorkflowAgentSpawner::prepare_route`] and driven by [`Self::run`].
+///
+/// It owns its seeded tree, so dropping it unrun removes the tree, as a refused spawn does, and
+/// no process ever starts. No `Debug`: it holds the audit handle, which has none.
+pub struct PreparedAgentRun {
+    engine: SpawnEngine,
+    request: SpawnRequest,
+    output_mode: OutputMode,
+    promotion: Promotion,
+}
+
+/// What the promote leg needs once the engine has returned. It holds the seeded tree, whose
+/// Drop removes the tree on every path that neither promotes nor keeps it.
+struct Promotion {
+    audit: AuditDb,
+    seeded: SeededRunDir,
+    child_run_id: String,
+    authority: SpawnAuthority,
+    route: AgentRoute,
+    req: AgentSpawnRequest,
+}
+
+/// How one prepared run ended: its result, and what became of its child.
+#[derive(Debug)]
+pub struct AgentRunEnd {
+    /// What [`WorkflowAgentSpawner::spawn_route`] returns for the same run, except that the
+    /// spawner gives [`AgentSpawnError::EndUnknown`] in its place when [`Self::fate`] is
+    /// [`ChildFate::Unconfirmed`].
+    pub result: Result<AgentOutcome, AgentSpawnError>,
+    /// What the engine says became of the child process. A transcript, promotion, audit or
+    /// parse error after the engine returned changes [`Self::result`], never this.
+    pub fate: ChildFate,
+}
+
+impl AgentRunEnd {
+    /// The result to hand a workflow engine for this run, read with its child's fate.
+    ///
+    /// A caller that drives [`PreparedAgentRun::run`] itself uses this, so its engine sees what
+    /// [`WorkflowAgentSpawner`] would return for the same run. A child whose end is not proven
+    /// ([`ChildFate::Unconfirmed`]) gives [`AgentSpawnError::EndUnknown`], whatever the run
+    /// returned: the engine never retries it, so no second agent starts beside a child that may
+    /// still live. A reaped or never-started child gives the result as it is, its audit run id
+    /// intact.
+    ///
+    /// An unconfirmed child comes with an engine error, which the promote leg returns before it
+    /// promotes anything, so the `Ok` arm is defensive; it still names the audit run in the text.
+    pub fn into_port_result(self) -> Result<AgentOutcome, AgentSpawnError> {
+        match (self.fate, self.result) {
+            (ChildFate::Unconfirmed, Err(err)) => Err(AgentSpawnError::EndUnknown(err.to_string())),
+            (ChildFate::Unconfirmed, Ok(outcome)) => Err(AgentSpawnError::EndUnknown(format!(
+                "the run returned (audit {}), but its child was not seen to end",
+                outcome.audit_run_id.as_deref().unwrap_or("none")
+            ))),
+            (ChildFate::LeaderReaped | ChildFate::NeverSpawned, result) => result,
+        }
+    }
+}
+
+impl PreparedAgentRun {
+    /// The folder the child will start in: this run's own workspace inside its seeded tree,
+    /// never the spawner's base.
+    pub fn workspace(&self) -> &Utf8Path {
+        &self.request.cwd
+    }
+
+    /// The child run id, which is also the audit run id the run is promoted under.
+    pub fn run_id(&self) -> &str {
+        &self.promotion.child_run_id
+    }
+
+    /// Drive the run to its end, promote it, and say what became of its child.
+    ///
+    /// `spawned` is fired once, right after the program starts; when no process starts it is
+    /// dropped unfired, so only a received value means "did spawn". The future owns
+    /// everything it touches, so it is `Send` and `'static`.
+    pub fn run(
+        self,
+        cancel: CancelToken,
+        spawned: Option<oneshot::Sender<()>>,
+    ) -> impl Future<Output = AgentRunEnd> + Send + 'static {
+        run_prepared(self, cancel, spawned)
+    }
+}
+
+/// The first half of one spawn: everything before the engine is driven. It starts no process.
+/// Every early return leaves the seeded tree to its Drop-GC.
+async fn prepare_one(
+    host: SpawnHost,
+    route: AgentRoute,
+    req: AgentSpawnRequest,
+) -> Result<PreparedAgentRun, AgentSpawnError> {
     let SpawnHost {
         engine,
         audit,
@@ -487,7 +599,7 @@ async fn spawn_one(
         .await
         .map_err(as_spawn)?;
 
-    // (2b) Seed the route's extra OPAQUE files (rendered usage skills, DL-88) into the run tree
+    // (2b) Seed the route's extra OPAQUE files (rendered usage skills) into the run tree
     // DURABLY, still in the seed leg BEFORE any process is spawned. A containment reject
     // (absolute/`..`-escaping dest) returns early ⇒ `seeded` Drop-GCs (no process ever ran).
     seeded
@@ -587,7 +699,34 @@ async fn spawn_one(
     for c in &prepared.sensitive_copies {
         c.materialize().map_err(as_spawn)?;
     }
+    Ok(PreparedAgentRun {
+        engine,
+        request: prepared.request,
+        output_mode,
+        promotion: Promotion {
+            audit,
+            seeded,
+            child_run_id,
+            authority,
+            route,
+            req,
+        },
+    })
+}
 
+/// The second half of one spawn: drive the engine, then promote. The engine's fate is kept
+/// apart from the result, so a later error changes only the result.
+async fn run_prepared(
+    run: PreparedAgentRun,
+    cancel: CancelToken,
+    spawned: Option<oneshot::Sender<()>>,
+) -> AgentRunEnd {
+    let PreparedAgentRun {
+        engine,
+        request,
+        output_mode,
+        promotion,
+    } = run;
     // (5) Drive the real engine, bridging cancel WITHOUT a leaked relay task: the
     // engine's `CancelToken` and the harness `CancellationToken` are joined inside
     // ONE `select!` — when the workflow token fires we cancel the harness token
@@ -595,9 +734,10 @@ async fn spawn_one(
     let parser = parser_for_mode(output_mode);
     let harness_cancel = CancellationToken::new();
     let started_ms = now_ms();
-    let mut run_fut = std::pin::pin!(engine.run(prepared.request, parser, harness_cancel.clone()));
+    let drive = engine.run_traced(request, parser, harness_cancel.clone(), spawned);
+    let mut run_fut = std::pin::pin!(drive);
     let mut bridged = false;
-    let outcome = loop {
+    let traced = loop {
         tokio::select! {
             biased;
             res = &mut run_fut => break res,
@@ -608,6 +748,29 @@ async fn spawn_one(
         }
     };
     let ended_ms = now_ms();
+    let TracedRun { result, fate } = traced;
+    let result = finish(promotion, result, started_ms, ended_ms).await;
+    AgentRunEnd { result, fate }
+}
+
+/// Everything after the engine returned: retain or promote the tree, close the agent's killed
+/// server runs, and read the disposition. A teardown timeout, a transcript read failure or a
+/// promote that fails after its marker keeps the tree for recovery. A successful promote removes
+/// it; every other path leaves it to its Drop-GC.
+async fn finish(
+    promotion: Promotion,
+    outcome: Result<RunOutcome, SpawnError>,
+    started_ms: i64,
+    ended_ms: i64,
+) -> Result<AgentOutcome, AgentSpawnError> {
+    let Promotion {
+        audit,
+        seeded,
+        child_run_id,
+        authority,
+        route,
+        req,
+    } = promotion;
     // Engine outcome. A teardown TIMEOUT (drain/reap) struck AFTER the child produced
     // a transcript ⇒ RETAIN the tree so its audit trail is not lost (FINDING 2, NO
     // DATA LOSS). Pre-terminal engine errors (empty argv, zero timeout, exec failure)
@@ -887,7 +1050,7 @@ fn inputs_is_empty(inputs: &Value) -> bool {
 }
 
 /// The seeded per-harness config dir forced onto the profile (all config targets
-/// live under the run tree — §14.1 isolation).
+/// live under the run tree — isolation).
 fn run_config_dir(kind: HarnessKind, run: &SeededRunDir) -> Utf8PathBuf {
     match kind {
         HarnessKind::Claude => run.claude(),
@@ -1149,5 +1312,81 @@ mod tests {
     fn as_spawn_folds_to_spawn_variant() {
         let e = as_spawn(WorkflowSpawnError::UnknownAgentType("x".into()));
         assert!(matches!(e, AgentSpawnError::Spawn(_)), "got {e:?}");
+    }
+
+    fn outcome() -> AgentOutcome {
+        AgentOutcome {
+            output: Value::String("done".into()),
+            audit_run_id: Some("audit-1".into()),
+        }
+    }
+
+    /// A child not proven gone reads as an unknown end, carrying the run's own error. Fails if
+    /// the fold passes the error through as an ordinary, retryable one.
+    #[test]
+    fn an_unconfirmed_child_with_an_error_is_an_unknown_end() {
+        let end = AgentRunEnd {
+            result: Err(AgentSpawnError::Spawn("reap timed out".into())),
+            fate: ChildFate::Unconfirmed,
+        };
+        match end.into_port_result() {
+            Err(AgentSpawnError::EndUnknown(detail)) => {
+                assert!(detail.contains("reap timed out"), "{detail}");
+            }
+            other => panic!("expected EndUnknown, got {other:?}"),
+        }
+    }
+
+    /// Even a result that reads well is an unknown end while the child is not proven gone.
+    /// Fails if the fold trusts the result over the fate, or drops the run's audit id.
+    #[test]
+    fn an_unconfirmed_child_with_an_outcome_is_an_unknown_end() {
+        let end = AgentRunEnd {
+            result: Ok(outcome()),
+            fate: ChildFate::Unconfirmed,
+        };
+        match end.into_port_result() {
+            Err(AgentSpawnError::EndUnknown(detail)) => {
+                assert!(detail.contains("audit-1"), "{detail}");
+            }
+            other => panic!("expected EndUnknown, got {other:?}"),
+        }
+    }
+
+    /// A reaped or never-started child leaves the result untouched. Fails if the fold marks
+    /// these ends unknown, or changes their result.
+    #[test]
+    fn a_known_child_fate_keeps_the_result() {
+        for fate in [ChildFate::LeaderReaped, ChildFate::NeverSpawned] {
+            let ok = AgentRunEnd {
+                result: Ok(outcome()),
+                fate,
+            }
+            .into_port_result();
+            assert_eq!(ok.expect("an outcome"), outcome(), "{fate:?}");
+            let err = AgentRunEnd {
+                result: Err(AgentSpawnError::Spawn("exec failed".into())),
+                fate,
+            }
+            .into_port_result();
+            match err {
+                Err(AgentSpawnError::Spawn(m)) => assert_eq!(m, "exec failed", "{fate:?}"),
+                other => panic!("{fate:?}: expected Spawn, got {other:?}"),
+            }
+            let audited = AgentRunEnd {
+                result: Err(AgentSpawnError::FailedAudited {
+                    detail: "agent failed".into(),
+                    audit_run_id: "audit-2".into(),
+                }),
+                fate,
+            }
+            .into_port_result();
+            match audited {
+                Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => {
+                    assert_eq!(audit_run_id, "audit-2", "{fate:?}");
+                }
+                other => panic!("{fate:?}: expected FailedAudited, got {other:?}"),
+            }
+        }
     }
 }

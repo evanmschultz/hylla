@@ -3,6 +3,7 @@ import {
   type BoardNames,
   boardNamesOf,
   cardRecipients,
+  commentStartRecipients,
   currentName,
   DELIVERY_LINE,
   DELIVERY_WORDS,
@@ -113,15 +114,12 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     // Taken off by an older name: it is the same session.
     const off = took(["planner"], { removed: ["hylla-main"] });
     expect(defaultRecipients(names, ME, off)).toEqual(["planner"]);
-    expect(replyRecipients("valv", names, ME, off)).toEqual([
-      "valv",
-      "planner",
-    ]);
+    // A reply goes to whoever asked alone; the person's own question goes
+    // to the defaults still on the card.
+    expect(replyRecipients("valv", names, ME, off)).toEqual(["valv"]);
+    expect(replyRecipients(ME, names, ME, off)).toEqual(["planner"]);
     // A reply to the one taken off still goes to them: they asked.
-    expect(replyRecipients("orch", names, ME, off)).toEqual([
-      "orch",
-      "planner",
-    ]);
+    expect(replyRecipients("orch", names, ME, off)).toEqual(["orch"]);
     // Added back: on the card's list again, so it starts there again.
     const back = took(
       ["planner", "orch"],
@@ -161,24 +159,17 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     const kept = { names: ["orchestrator", "planner"], seen: null };
     const off = sent({ removed: ["orchestrator"] });
     // The three that read the removal: where a default fills the box, the reply
-    // to a question, and a pick kept from before the change. The card's own
-    // comment box starts from `card.to`, which no longer holds the name, so
-    // `cardRecipients` cannot tell these two cards apart.
+    // to the person's own question, and a pick kept from before the change. The
+    // card's own comment box starts from `card.to`, which no longer holds the
+    // name, so `cardRecipients` cannot tell these two cards apart.
     expect(defaultRecipients(names, ME, off)).toEqual(["planner"]);
-    expect(replyRecipients("valv", names, ME, off)).toEqual([
-      "valv",
-      "planner",
-    ]);
+    expect(replyRecipients(ME, names, ME, off)).toEqual(["planner"]);
     expect(keptOnCard(kept, names, off)).toEqual(["planner"]);
     // The control: the same words and the same `to` with no stored removal, so
     // only the change the person's route keeps can leave the default off.
     const none = sent({});
     expect(defaultRecipients(names, ME, none)).toEqual(["orch", "planner"]);
-    expect(replyRecipients("valv", names, ME, none)).toEqual([
-      "valv",
-      "orch",
-      "planner",
-    ]);
+    expect(replyRecipients(ME, names, ME, none)).toEqual(["orch", "planner"]);
     expect(keptOnCard(kept, names, none)).toEqual(["orch", "planner"]);
   });
 
@@ -288,10 +279,8 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     } as unknown as Parameters<typeof defaultRecipients>[2];
     expect(lastRecipientsChange(card)).toBe("line");
     expect(defaultRecipients(names, ME, card)).toEqual(["planner"]);
-    expect(replyRecipients("valv", names, ME, card)).toEqual([
-      "valv",
-      "planner",
-    ]);
+    expect(replyRecipients("valv", names, ME, card)).toEqual(["valv"]);
+    expect(replyRecipients(ME, names, ME, card)).toEqual(["planner"]);
     expect(
       keptOnCard({ names: ["orch", "planner"], seen: null }, names, card),
     ).toEqual(["planner"]);
@@ -313,7 +302,10 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
       outcomes: [],
     } as unknown as Parameters<typeof defaultRecipients>[2];
     expect(defaultRecipients(names, ME, listed)).toBeNull();
-    expect(replyRecipients("valv", names, ME, listed)).toBeNull();
+    // The person's own question needs the defaults, so it waits for them.
+    expect(replyRecipients(ME, names, ME, listed)).toBeNull();
+    // Whoever asked is known without the history: no default is read.
+    expect(replyRecipients("valv", names, ME, listed)).toEqual(["valv"]);
     expect(
       keptOnCard({ names: ["orch", "planner"], seen: null }, names, listed),
     ).toBeNull();
@@ -324,13 +316,217 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
   });
 
-  it("a reply goes to whoever asked, then the default recipients, each once", () => {
+  it("a reply goes to whoever asked and no default beside them", () => {
     expect(replyRecipients("builder", only(["lead", "builder"]), ME)).toEqual([
       "builder",
-      "lead",
     ]);
-    // A reply to the person's own question goes to the defaults alone.
+    // By the name the asker goes by now.
+    expect(replyRecipients("hylla-main", BOARD, ME)).toEqual(["orch"]);
+    // A reply to the person's own question involves no one else: the
+    // defaults, so it is never addressed to no one.
     expect(replyRecipients(ME, only(["lead"]), ME)).toEqual(["lead"]);
+  });
+
+  it("a reply whose asker the board no longer offers starts from the defaults, never with no one", () => {
+    // builder wrote and asked, and its agent has ended: not a participant.
+    expect(replyRecipients("builder", BOARD, ME)).toEqual(["orch"]);
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    expect(replyRecipients("builder", names, ME)).toEqual(["orch", "planner"]);
+    // Less any default the card took off, as for the person's own question.
+    const off = {
+      id: "card",
+      author: "lead",
+      body: "",
+      to: ["planner"],
+      comments: [],
+      history: [
+        {
+          id: "c0",
+          author: ME,
+          body: "changed",
+          change: { action: "recipients", removed: ["orchestrator"] },
+        },
+      ],
+      questions: [],
+      outcomes: [],
+    } as unknown as Parameters<typeof defaultRecipients>[2];
+    expect(replyRecipients("builder", names, ME, off)).toEqual(["planner"]);
+    // While the card's history is not here, the defaults wait for it.
+    const listed = {
+      ...(off as object),
+      thread_held: false,
+    } as unknown as Parameters<typeof defaultRecipients>[2];
+    expect(replyRecipients("builder", names, ME, listed)).toBeNull();
+  });
+
+  it("a reply whose asker the board offers starts with the asker alone", () => {
+    expect(replyRecipients("valv", BOARD, ME)).toEqual(["valv"]);
+    // A declared default is offered, as the core offers it.
+    expect(replyRecipients("orchestrator", BOARD, ME)).toEqual(["orch"]);
+    // Where the read does not say who is offered, the asker still.
+    expect(replyRecipients("builder", only(["lead"]), ME)).toEqual(["builder"]);
+  });
+
+  it("a comment on the person's own card that names no one still starts with no one, whoever the board offers", () => {
+    const mine = {
+      id: "card",
+      title: "A card",
+      author: ME,
+      body: "",
+      to: [],
+      comments: [],
+      history: [],
+      questions: [],
+      outcomes: [],
+    } as unknown as Parameters<typeof commentStartRecipients>[0];
+    expect(commentStartRecipients(mine, BOARD, ME)).toEqual([]);
+    expect(commentStartRecipients(mine, only(["lead"]), ME)).toEqual([]);
+  });
+
+  describe("a comment on a card that names no one but the person, by whether its author is offered", () => {
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    const card = (
+      author: string,
+      to: string[],
+      extra: Record<string, unknown> = {},
+    ) =>
+      ({
+        id: "card",
+        title: "A card",
+        author,
+        body: "",
+        to,
+        comments: [],
+        history: [],
+        questions: [],
+        outcomes: [],
+        ...extra,
+      }) as unknown as Parameters<typeof commentStartRecipients>[0];
+
+    it("starts with the author the board offers", () => {
+      expect(commentStartRecipients(card("valv", [ME]), names, ME)).toEqual([
+        "valv",
+      ]);
+      expect(commentStartRecipients(card("valv", []), names, ME)).toEqual([
+        "valv",
+      ]);
+      // By the name the author goes by now, offered as a default.
+      expect(commentStartRecipients(card("hylla-main", []), names, ME)).toEqual(
+        ["orch"],
+      );
+      // Where the read does not say who is offered, the author still.
+      expect(
+        commentStartRecipients(card("builder", [ME]), only(["lead"]), ME),
+      ).toEqual(["builder"]);
+    });
+
+    it("starts from the defaults where the board no longer offers the author", () => {
+      // builder made the card, and its agent has ended: not a participant.
+      const ended = card("builder", [ME]);
+      expect(commentStartRecipients(ended, names, ME)).toEqual([
+        "orch",
+        "planner",
+      ]);
+      expect(commentStartRecipients(card("builder", []), names, ME)).toEqual([
+        "orch",
+        "planner",
+      ]);
+      // Less any default the card took off.
+      const off = card("builder", [ME], {
+        history: [
+          {
+            id: "line",
+            author: ME,
+            body: "Changed who it goes to.",
+            change: { action: "recipients", removed: ["orchestrator"] },
+          },
+        ],
+      });
+      expect(commentStartRecipients(off, names, ME)).toEqual(["planner"]);
+      // While the card's history is not here, the defaults wait for it.
+      const listed = card("builder", [ME], { thread_held: false });
+      expect(commentStartRecipients(listed, names, ME)).toBeNull();
+      // No defaults at all: no one, and Send waits for a pick.
+      const none = { ...names, defaults: [] };
+      expect(commentStartRecipients(ended, none, ME)).toEqual([]);
+    });
+
+    it("leaves the card's own recipients as they are, held or not", () => {
+      // gone is no participant, yet the card names it: the card's data.
+      expect(
+        commentStartRecipients(card("builder", ["gone", ME]), names, ME),
+      ).toEqual(["gone"]);
+      expect(
+        commentStartRecipients(card("valv", ["gone", "planner"]), names, ME),
+      ).toEqual(["gone", "planner"]);
+    });
+  });
+
+  it("a comment starts with whoever is involved in a board card, no one on the person's own, and the defaults on a step card", () => {
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    const card = (author: string, to: string[], removed?: string[]) =>
+      ({
+        id: "card",
+        title: "A card",
+        author,
+        body: "",
+        to,
+        comments: [],
+        history:
+          removed === undefined
+            ? []
+            : [
+                {
+                  id: "line",
+                  author: ME,
+                  body: "Changed who it goes to.",
+                  change: { action: "recipients", removed },
+                },
+              ],
+        questions: [],
+        outcomes: [],
+      }) as unknown as Parameters<typeof commentStartRecipients>[0];
+    // A card a session wrote to the person: that session alone.
+    expect(commentStartRecipients(card("valv", [ME]), names, ME)).toEqual([
+      "valv",
+    ]);
+    // A card that names sessions: exactly them, no default added.
+    expect(commentStartRecipients(card(ME, ["valv"]), names, ME)).toEqual([
+      "valv",
+    ]);
+    // The person's own card that names no one: no one, and the person picks.
+    expect(commentStartRecipients(card(ME, []), names, ME)).toEqual([]);
+    expect(
+      commentStartRecipients(card(ME, [], ["orchestrator"]), names, ME),
+    ).toEqual([]);
+    // A run's step card is sent to no one: the defaults.
+    const step = {
+      id: "step",
+      step_key: "build",
+      run_id: "run-1",
+      author: "run",
+      body: "",
+      comments: [],
+      questions: [],
+      outcomes: [],
+    } as unknown as Parameters<typeof commentStartRecipients>[0];
+    expect(commentStartRecipients(step, names, ME)).toEqual([
+      "orch",
+      "planner",
+    ]);
+    // No card: the defaults.
+    expect(commentStartRecipients(null, names, ME)).toEqual([
+      "orch",
+      "planner",
+    ]);
+    // A step card whose history is not here: who is off it is not known yet.
+    const listed = { ...step, thread_held: false } as typeof step;
+    expect(commentStartRecipients(listed, names, ME)).toBeNull();
+    // A board card is known without the history, whoever is on it.
+    const asked = { ...card("valv", [ME]), thread_held: false } as typeof step;
+    expect(commentStartRecipients(asked, names, ME)).toEqual(["valv"]);
+    const mine = { ...card(ME, []), thread_held: false } as typeof step;
+    expect(commentStartRecipients(mine, names, ME)).toEqual([]);
   });
 
   it("once a comment is sent, the next goes to the defaults again, in the order the person put them", () => {
@@ -397,10 +593,12 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
 });
 
 describe("anyone known is addable anywhere (DL-619)", () => {
-  it("offers every known session, the defaults and the card's writers, once each, never the person", () => {
-    expect(
-      recipientChoices(BOARD, ["orchestrator", ME, "builder"], ME),
-    ).toEqual(["orch", "planner", "valv", "builder"]);
+  it("offers the defaults and every session the board offers, once each, never the person", () => {
+    expect(recipientChoices(BOARD, ["orchestrator", ME, "valv"], ME)).toEqual([
+      "orch",
+      "planner",
+      "valv",
+    ]);
   });
 
   it("a new card offers every known session, with only the defaults picked", () => {
@@ -425,6 +623,32 @@ describe("anyone known is addable anywhere (DL-619)", () => {
     expect(
       respondAllDiffers(["orchestrator", "orch", ME], "orch", ME, BOARD),
     ).toBe(false);
+  });
+
+  it("never offers a writer the board's participants do not hold: its agent has ended", () => {
+    expect(recipientChoices(BOARD, ["builder"], ME)).not.toContain("builder");
+    expect(recipientChoices(BOARD, ["builder", "planner"], ME)).toEqual([
+      "orch",
+      "planner",
+      "valv",
+    ]);
+  });
+
+  it("offers a writer the board's participants hold, by its current name", () => {
+    expect(recipientChoices(BOARD, ["valv"], ME)).toContain("valv");
+    expect(recipientChoices(BOARD, ["hylla-main"], ME)).toEqual([
+      "orch",
+      "planner",
+      "valv",
+    ]);
+  });
+
+  it("offers the card's writers where the read does not say who is offered", () => {
+    // The core's list always holds the person, so an empty one says nothing.
+    expect(recipientChoices(only(["lead"]), ["builder", ME], ME)).toEqual([
+      "lead",
+      "builder",
+    ]);
   });
 
   it("reads the names off a board read, absent fields as none", () => {

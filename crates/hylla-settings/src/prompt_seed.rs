@@ -1,4 +1,4 @@
-//! Seeds shipped prompt components and profiles ONCE PER NAME (DL-378 item 1).
+//! Seeds shipped prompt components and profiles ONCE PER NAME.
 //!
 //! Three [`seed_set`](crate::seed::seed_set) sets, one per level a user can edit or delete: the
 //! component row (`prompt_groups`, by name), each body (`prompt_templates`, by
@@ -57,8 +57,8 @@ pub struct ProfileSeed {
 }
 
 /// A shipped profile left unwritten because components it names are absent —
-/// a user deleted them — or because they would give it two bodies for one kind
-/// (DL-383 item 2). It is NOT recorded, so it lands once the cause is gone.
+/// a user deleted them — or because they would give it two bodies for one kind.
+/// It is NOT recorded, so it lands once the cause is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedProfile {
     /// The profile.
@@ -71,7 +71,7 @@ pub struct SkippedProfile {
 
 /// A shipped body left unwritten because its component is absent — a user
 /// deleted it — or because it would give a stored profile two bodies for one
-/// kind (DL-383 item 2). NOT recorded, so it lands once the cause is gone.
+/// kind. NOT recorded, so it lands once the cause is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedBody {
     /// The component the body belongs to.
@@ -118,7 +118,7 @@ impl SettingsDb {
     /// its description unless it had none. A body whose component is absent,
     /// and a profile naming an absent component, are skipped, reported, and
     /// left unrecorded — never stored dangling. So is a body or profile that
-    /// would give a profile two bodies for one kind (DL-383 item 2).
+    /// would give a profile two bodies for one kind.
     ///
     /// # Errors
     /// [`SettingsError::BlankPromptTemplate`] or
@@ -281,8 +281,8 @@ fn seed_prompt_defaults_in(
     Ok(report)
 }
 
-/// The shipped prompt definitions that stand beneath the stored rows (DL-390
-/// item 2): what [`SettingsDb::seed_prompt_defaults`] would write now, read
+/// The shipped prompt definitions that stand beneath the stored rows:
+/// what [`SettingsDb::seed_prompt_defaults`] would write now, read
 /// without writing anything.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShippedPromptLayer {

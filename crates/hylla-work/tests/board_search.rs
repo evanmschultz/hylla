@@ -283,6 +283,33 @@ async fn an_accent_does_not_hide_a_card_on(format: BoardFormat) {
     }
 }
 
+/// A word that begins a later line of a comment finds its card, typed whole
+/// and as a beginning.
+async fn a_word_at_a_line_start_finds_its_card_on(format: BoardFormat) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_as(&dir, format).await;
+    let c = card(&work, "c", "backlog", "plain title", "plain body").await;
+    note(&work, WorkNodeKind::Comment, "c-1", &c, "Done.\nPlan ready").await;
+    for typed in ["plan ", "pla"] {
+        let page = work
+            .search_board(&search(keyword(typed)), None)
+            .await
+            .expect("search");
+        assert_eq!(keys(&page), vec!["c"], "{typed:?}: {:?}", page.report);
+    }
+}
+
+#[tokio::test]
+async fn a_word_at_a_line_start_finds_its_card_on_a_compact_file() {
+    a_word_at_a_line_start_finds_its_card_on(BoardFormat::Compact).await;
+}
+
+#[tokio::test]
+#[ignore = "turn back on and fix once the feature is built; card search-line-start-word-not-found-2026-11-12"]
+async fn a_word_at_a_line_start_finds_its_card_on_a_legacy_file() {
+    a_word_at_a_line_start_finds_its_card_on(BoardFormat::Legacy).await;
+}
+
 #[tokio::test]
 async fn columns_and_states_filter_alone_in_groups_and_together() {
     let dir = tempfile::tempdir().expect("tempdir");

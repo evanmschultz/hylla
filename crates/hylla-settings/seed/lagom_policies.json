@@ -148,24 +148,6 @@
             "override": "Keyword search over the graph, or vector nearest-neighbour when `mode` is supplied; never mutates the graph, but records activation for the nodes it serves."
           }
         },
-        "hylla_shadow_copy": {
-          "presence": "keep",
-          "description": {
-            "override": "Creates a shadow workspace from a live snapshot."
-          }
-        },
-        "hylla_shadow_diff": {
-          "presence": "keep",
-          "description": {
-            "override": "Diffs a shadow workspace against its live parent (read-only)."
-          }
-        },
-        "hylla_shadow_merge": {
-          "presence": "keep",
-          "description": {
-            "override": "Promotes a shadow workspace to live as one new snapshot."
-          }
-        },
         "hylla_submit_concepts": {
           "presence": "drop",
           "description": "passthrough"
@@ -201,7 +183,7 @@
         "hylla_board_get": {
           "presence": "keep",
           "description": {
-            "override": "Every kanban card with its comments, questions (and answers) and outcomes. Archived cards only with include_archived."
+            "override": "Every kanban card with the counts of its comments, questions (and answers) and outcomes; the entries themselves only with include_threads true, or one by one with hylla_board_entry_get. Archived cards only with include_archived."
           }
         },
         "hylla_board_search": {
@@ -516,18 +498,6 @@
             }
           }
         },
-        "hylla_shadow_copy": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_shadow_diff": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
-        "hylla_shadow_merge": {
-          "presence": "drop",
-          "description": "passthrough"
-        },
         "hylla_shortest_path": {
           "presence": "keep",
           "description": {
@@ -609,7 +579,7 @@
         "hylla_card_get": {
           "presence": "keep",
           "description": {
-            "override": "Reads this step's card: its body, comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
+            "override": "Reads this step's card: its body, and with include_threads true its comments, questions and outcome. The reply's card_id is your own card's key, the one a link to your card names."
           }
         },
         "hylla_card_outcome": {

@@ -12,10 +12,11 @@
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -108,6 +109,34 @@ pub struct WorkCardPlace {
     pub title: Option<String>,
 }
 
+/// One thread entry the keyword index found, and the card it is on
+/// ([`Storage::work_entry_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntryHit {
+    /// The entry: a comment, question, answer or outcome.
+    pub id: NodeId,
+    /// The card it is on at the pin, by its `on` edge, or an answer's through
+    /// its question's.
+    pub card: NodeId,
+}
+
+/// What one walk of the ranked entry hits found
+/// ([`Storage::work_entry_hits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEntryWalk {
+    /// The hits kept, best match first: each is on an offered card. A hit
+    /// that no open edge ties to a card is on none, and is never kept.
+    pub hits: Vec<WorkEntryHit>,
+    /// How many hits the walk read after those it was told to skip, kept or
+    /// not. The next walk skips these too.
+    pub walked: u64,
+    /// Whether the walk looked past the last hit of the ranking and found no
+    /// more. `false` when it stopped because it held enough, even if the hit
+    /// it stopped on was the last, and always `false` for a walk that wants
+    /// none: a caller loops on what it still lacks, never on this alone.
+    pub ended: bool,
+}
+
 /// One word the keyword index holds on one row, and where in the row
 /// ([`Storage::keyword_terms_at`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -148,12 +177,12 @@ pub struct ArtifactMeta {
     /// The highest version this artifact has been ingested at.
     pub latest_version: hylla_model::Snapshot,
     /// The label of the size-cut split the latest ingest used, when it split
-    /// any file as plain text (DL-386 item 2); `None` when every file was
+    /// any file as plain text; `None` when every file was
     /// parsed or built by a declared file rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_label: Option<hylla_model::SplitLabel>,
-    /// `true` when the latest ingest was a declared structural-only ingest
-    /// (DL-320 item 4): the graph it published holds no content embeddings and
+    /// `true` when the latest ingest was a declared structural-only ingest:
+    /// the graph it published holds no content embeddings and
     /// no summaries, so vector search cannot reach its nodes by meaning. Each
     /// node carries the same label on
     /// [`hylla_model::NodeCore::structural_only`].
@@ -172,12 +201,12 @@ pub struct ArtifactMeta {
 /// Storage stays snapshot/int-domain (F12): the release `value` inside
 /// [`ReleaseStamp`] is carried opaquely — the storage layer never interprets
 /// it, only its paired [`hylla_model::VersionScheme`] (persisted as the
-/// `scheme` TEXT column, DL-25) so V4 orders per-scheme. Every release-side
+/// `scheme` TEXT column) so V4 orders per-scheme. Every release-side
 /// field is `Option`: an artifact with no release notion records a
 /// `version: None` row (⇒ both `version` and `scheme` columns `NULL`), and a
 /// non-git ingest records `git_hash: None`. Pairing `scheme` INSIDE the stamp
-/// makes a value-without-scheme row unrepresentable at the type boundary (DL-25
-/// Q2) — the NULL-pairing invariant holds by construction, not at runtime.
+/// makes a value-without-scheme row unrepresentable at the type boundary
+/// (Q2) — the NULL-pairing invariant holds by construction, not at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotVersion {
     /// The committed snapshot this mapping is keyed at (packed `i64`).
@@ -194,7 +223,7 @@ pub struct SnapshotVersion {
     pub git_hash: Option<String>,
 }
 
-/// When one snapshot was made (DL-595 item 1). Node, edge and embedding rows
+/// When one snapshot was made. Node, edge and embedding rows
 /// carry no time of their own; each dates itself through the snapshot at
 /// either end of its window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,7 +259,7 @@ pub struct RowWindowTimes {
     pub kind: VersionedRowKind,
     /// The scope the row belongs to.
     pub scope: Scope,
-    /// The row's own uuid: one per version row (DL-217).
+    /// The row's own uuid: one per version row.
     pub uuid: String,
     /// When the window opened.
     pub start: SnapshotTime,
@@ -341,25 +370,25 @@ pub struct Activation {
 ///   authority (the retraction pipeline), so the caller's supplied `veracity`
 ///   is KEPT for EVERY id named in its `anchors` map — a multi-paper batch
 ///   preserves every authoritative root's caller veracity, not just the gated
-///   one (DL-43 MAJOR-3). An unnamed node in the batch grafts forward like a
+///   one. An unnamed node in the batch grafts forward like a
 ///   `Structural` node.
 /// - GATE ANCHOR. `Structural` anchors ONE node (`expect.node_id`) on BOTH
 ///   `version_start` (`expect.expected_version_start`) AND its own
 ///   `expected_region_hash` (a byte-addressable code node always has a locator).
 ///   `VeracityWrite` targets paper roots (`locator = None`, docload.rs) with NO
-///   `region_hash`, and gates a PER-NODE anchor MAP (DL-46.1): every entry
+///   `region_hash`, and gates a PER-NODE anchor MAP: every entry
 ///   `{node_id → VeracityAnchor{expected_version_start, expected_content_hash}}`
 ///   — the gated root AND every authoritative sibling — is checked IN THE SAME
 ///   transaction. An anchored node that drifted its `version_start`, drifted its
 ///   content, or has NO open row (evicted / never ingested) is a LOUD
 ///   [`crate::StorageError::CasDrift`]. This closes both the stale-sibling
-///   clobber and the evicted-node resurrection a single-node gate let through
-///   (DL-46.1). The content hash is the paper root's
+///   clobber and the evicted-node resurrection a single-node gate let through.
+///   The content hash is the paper root's
 ///   [`hylla_model::content_fingerprint`] (its region-hash analog): gating on
 ///   `version_start` ALONE let a same-snapshot in-place re-apply mutate content
-///   and slip a stale CAS through (DL-43 MAJOR-1).
+///   and slip a stale CAS through.
 ///
-/// `VeracityWrite` MUST ADVANCE (DL-46.3): each anchored node's batch row must
+/// `VeracityWrite` MUST ADVANCE: each anchored node's batch row must
 /// carry a `version_start` strictly greater than that node's
 /// `expected_version_start` — a same-`version_start` in-place veracity CAS is a
 /// LOUD reject, so two competing same-version writers collide on the version
@@ -371,7 +400,7 @@ pub struct Activation {
 /// `VeracityWrite` also does NOT inherit the GDD working-band exemption: a
 /// veracity write targets a COMMITTED paper root, so a working-band snapshot in
 /// its batch is a caller bug that `reconcile` would destroy — [`Storage::apply_cas`]
-/// fail-loud rejects it (DL-43 MAJOR-2), unlike the legitimate working-band
+/// fail-loud rejects it, unlike the legitimate working-band
 /// `Structural` GDD edit.
 ///
 /// CALLER OBLIGATION (G7): a `VeracityWrite` batch SHOULD carry only its
@@ -488,7 +517,7 @@ pub enum CasIntent {
     Structural {
         /// The `region_hash` the gated node's open-row locator must still carry —
         /// a concurrent in-place edit to THIS node changes it. Moved
-        /// INTO the variant (DL-46.2) so it is UNREPRESENTABLE for the veracity
+        /// INTO the variant so it is UNREPRESENTABLE for the veracity
         /// path that has no region to anchor.
         expected_region_hash: HashHex,
     },
@@ -497,7 +526,7 @@ pub enum CasIntent {
     /// `content_hash` in one transaction (paper roots are locator-less, so no
     /// region anchor exists).
     VeracityWrite {
-        /// Per-node CAS anchors (DL-46.1): the gated root AND every authoritative
+        /// Per-node CAS anchors: the gated root AND every authoritative
         /// sibling a multi-paper retraction batch writes, each mapped to the
         /// `version_start` + `content_fingerprint` its currently-open row MUST
         /// still carry. `Storage::apply_cas` checks EVERY entry in-txn; any
@@ -533,7 +562,7 @@ pub enum CasIntent {
         /// The [`hylla_model::content_fingerprint`] the target's open row (and
         /// the batch's own target payload) must still carry — an in-place
         /// content re-apply at the same `version_start` is invisible to
-        /// [`CasExpectation::expected_version_start`], exactly the DL-44 hole
+        /// [`CasExpectation::expected_version_start`], exactly the hole
         /// the `VeracityWrite` content anchor closes for paper roots.
         expected_content_fingerprint: HashHex,
         /// The EXACT enrichment the target's open row must still carry — `None`
@@ -592,7 +621,7 @@ pub struct RetireAnchor {
 ///
 /// All three anchors are needed: `expected_version_start` closes ABA/forward
 /// re-ingest, `expected_content_hash` catches a same-version in-place content
-/// rewrite (DL-44), and `expected_prior_enrichment` catches a concurrent child
+/// rewrite, and `expected_prior_enrichment` catches a concurrent child
 /// re-summary — the child text the parent's summary actually quoted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnrichmentChildAnchor {
@@ -687,20 +716,20 @@ pub enum InitializeContentExpected {
     Blank,
 }
 
-/// One node's compare-and-set anchor pair for a [`CasIntent::VeracityWrite`]
-/// (DL-46.1): the `version_start` + `content_fingerprint` an authoritative
+/// One node's compare-and-set anchor pair for a [`CasIntent::VeracityWrite`]:
+/// the `version_start` + `content_fingerprint` an authoritative
 /// paper root's currently-open row MUST still match for the veracity batch to
 /// land. Both are needed — `version_start` closes ABA/forward-advance, the
-/// content hash catches a same-`version_start` in-place re-apply (DL-43 MAJOR-1)
+/// content hash catches a same-`version_start` in-place re-apply
 /// a locator-less root has no `region_hash` to guard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VeracityAnchor {
     /// The `version_start` this node's open row must still carry (monotonic
     /// lineage). The batch's row for this node must ADVANCE strictly
-    /// PAST it (DL-46.3), so competing same-version writers collide here.
+    /// PAST it, so competing same-version writers collide here.
     pub expected_version_start: Snapshot,
     /// The [`hylla_model::content_fingerprint`] this node's open row must still
-    /// carry — the second anchor (DL-44) that catches an in-place content
+    /// carry — the second anchor that catches an in-place content
     /// mutation at an unchanged `version_start`.
     pub expected_content_hash: HashHex,
 }
@@ -728,7 +757,7 @@ pub struct VeracityAnchor {
 ///   `InitializeContent { expected: Missing }` ignores it, while
 ///   [`CasIntent::VeracityWrite`] carries each root's version PER-NODE inside
 ///   its `anchors` map.
-/// - The content anchor lives in the [`CasIntent`] (DL-46.2):
+/// - The content anchor lives in the [`CasIntent`]:
 ///   `Structural{expected_region_hash}` for a byte-addressable code node,
 ///   `VeracityWrite{anchors}` for the locator-less paper-root path, and
 ///   `EnrichmentSubmit{expected_content_fingerprint}` for the target summary.
@@ -753,7 +782,7 @@ pub struct CasExpectation {
 }
 
 /// One in-progress GDD working-band edit to apply via
-/// [`Storage::advance_working`] (F5 substrate, DL-5 ruling).
+/// [`Storage::advance_working`] (F5 substrate).
 ///
 /// The edit's SESSION IDENTITY is inferred from the target's open-row state,
 /// not carried here: whether this is a session's first edit (committed open
@@ -775,7 +804,7 @@ pub struct WorkingAdvance {
     /// every subsequent in-place advance.
     pub expected_snapshot: Snapshot,
     /// The content anchor the open row's CAS gates on; a concurrent
-    /// edit changes it. DUAL-ROLE (DL-66 1b): for a LOCATED node it is the
+    /// edit changes it. DUAL-ROLE: for a LOCATED node it is the
     /// `region_hash` the open row's locator must still anchor; for a LOCATOR-LESS
     /// node (a paper root / metadata node with no byte span) it is the
     /// [`hylla_model::content_fingerprint`] the open row's content must still hash
@@ -785,7 +814,7 @@ pub struct WorkingAdvance {
     pub expected_region_hash: HashHex,
 }
 
-/// A window-CLOSE leg of a GDD working-band fold (DL-11) — a mid-session
+/// A window-CLOSE leg of a GDD working-band fold — a mid-session
 /// deletion. Unlike [`WorkingAdvance`] it mints NO successor row: the target's
 /// single open row is closed at `working(N, next seq)` so the node is INVISIBLE
 /// at HEAD yet still resolvable at a prior committed `as_of` (its committed
@@ -803,11 +832,11 @@ pub struct WorkingClose {
     pub id: NodeId,
     /// The snapshot the currently-open row MUST still carry for the CAS to
     /// pass — `committed(N)` when closing a committed row, `working(N, seq)`
-    /// when closing an already-working row (DL-11 close-of-committed and
+    /// when closing an already-working row (close-of-committed and
     /// close-of-working both legal).
     pub expected_snapshot: Snapshot,
     /// The content anchor the open row's CAS gates on; a concurrent
-    /// edit changes it. DUAL-ROLE (DL-66 1b), exactly as
+    /// edit changes it. DUAL-ROLE, exactly as
     /// [`WorkingAdvance::expected_region_hash`]: the `region_hash` for a LOCATED
     /// node, the [`hylla_model::content_fingerprint`] for a LOCATOR-LESS one — the
     /// adapter selects the compare by the open row's locator presence.
@@ -834,8 +863,8 @@ pub struct WorkingClose {
 /// working-band snapshot by that construction (a create is an uncommitted
 /// mid-session mint; a committed mint is `apply`/`promote_working`'s job).
 ///
-/// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3,
-/// DL-73 ruling 2): the adapter does NOT trust the caller's derivation — it
+/// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3):
+/// the adapter does NOT trust the caller's derivation — it
 /// typed-rejects an open whose `version_start` is not a working band
 /// (committed/negative ⇒
 /// [`crate::error::WorkingAdvanceConflict::NonWorkingOpenSnapshot`], killing the
@@ -860,7 +889,7 @@ pub struct WorkingOpen {
 /// Deterministic content fingerprint of an EDGE row's drift-bearing fields —
 /// the GDD working-band CAS anchor for edges (D3s-1a). Edges carry NO locator/
 /// `region_hash` (the node OCC anchor), so their compare-and-set gates on this
-/// hash instead: the `content_hash` idiom (DL-44/DL-67), computed over the
+/// hash instead: the `content_hash` idiom, computed over the
 /// mutable content an in-place rewrite would change.
 ///
 /// Covered: `edge_family` + `relation_kind` (the relation identity), plus the
@@ -935,7 +964,7 @@ pub fn edge_content_fingerprint(
     hylla_model::content_fingerprint("edge", "", Some(&content), None)
 }
 
-/// An OPEN leg of a GDD working-band fold for an EDGE identity (D3s-1a, DL-9
+/// An OPEN leg of a GDD working-band fold for an EDGE identity (D3s-1a,
 /// mid-session relationship CREATE / `move`-dest re-link) — inserts the FIRST
 /// working row for an edge `(from, to, edge_family, relation_kind)` that has NO
 /// open row, at the caller-derived `working(N, seq)`.
@@ -950,8 +979,8 @@ pub fn edge_content_fingerprint(
 /// working-band snapshot by construction — a mid-session mint; a committed mint is
 /// `apply`'s job).
 ///
-/// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3,
-/// DL-73 ruling 2): the adapter typed-rejects an edge open whose `version_start`
+/// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3):
+/// the adapter typed-rejects an edge open whose `version_start`
 /// is not a working band (committed/negative ⇒
 /// [`crate::error::WorkingEdgeConflict::NonWorkingOpenSnapshot`], killing the
 /// executed probe-P2 `committed(3)` edge-mint bypass), a `version_end: Some(_)`
@@ -978,7 +1007,7 @@ pub struct WorkingEdgeOpen {
 }
 
 /// A window-CLOSE leg of a GDD working-band fold for an EDGE identity (D3s-1a,
-/// DL-11 mid-session relationship DELETE / `move`-source unlink) — closes the
+/// mid-session relationship DELETE / `move`-source unlink) — closes the
 /// edge's single OPEN working row at `working(N, next seq)` with NO successor
 /// row, so the relationship is invisible at HEAD yet still resolvable at a prior
 /// committed `as_of`.
@@ -1053,7 +1082,7 @@ pub enum WorkingSetOpIdentity<'a> {
 }
 
 /// One entry in an [`Storage::advance_working_set`] fold — the op discriminant
-/// (DL-9/DL-11) distinguishing an in-band ADVANCE (edit), a window CLOSE
+/// distinguishing an in-band ADVANCE (edit), a window CLOSE
 /// (mid-session delete), and an OPEN (mid-session create / move destination).
 /// An enum, never a bool/flag, so each leg carries exactly its own inputs
 /// ([`WorkingAdvance`]/[`WorkingOpen`] a full node, [`WorkingClose`] only an
@@ -1074,10 +1103,10 @@ pub enum WorkingSetOp {
     /// semantics).
     Advance(WorkingAdvance),
     /// Close the node's open window at `working(N, next seq)` with NO successor
-    /// row (a mid-session deletion, DL-11).
+    /// row (a mid-session deletion).
     Close(WorkingClose),
     /// Open the FIRST working row for a node identity that has NO open row (a
-    /// mid-session create / move destination, DL-9) — see [`WorkingOpen`].
+    /// mid-session create / move destination) — see [`WorkingOpen`].
     Open(WorkingOpen),
     /// Open the FIRST working row for an EDGE identity that has NO open row (a
     /// mid-session relationship create / move-dest re-link, D3s-1a) — see
@@ -1233,11 +1262,11 @@ pub struct WorkingAdvanceReport {
     /// AND for every close (a close never inserts a row).
     pub first_edit: bool,
     /// Version windows this op closed: `1` on a first-edit advance (the
-    /// committed row) or a close (DL-11), `0` for an in-place advance (the
-    /// band-wide "no per-edit history rows" invariant, DL-5(c)).
+    /// committed row) or a close, `0` for an in-place advance (the
+    /// band-wide "no per-edit history rows" invariant).
     pub windows_closed: u64,
     /// `true` when this op was a window-CLOSE leg — a [`WorkingSetOp::Close`]
-    /// (node, mid-session delete, DL-11) OR a [`WorkingSetOp::EdgeClose`] (edge
+    /// (node, mid-session delete) OR a [`WorkingSetOp::EdgeClose`] (edge
     /// relationship delete, D3s-1a): the target's open window was closed with NO
     /// successor row. Distinguishes a close (`first_edit=false,
     /// windows_closed=1`) from a first-edit advance (`first_edit=true,
@@ -1271,7 +1300,7 @@ pub struct PromoteWorking {
     /// the write-once `snapshot_versions` mapping at `committed(N+1)`, or `None`
     /// for an artifact with no release notion. Storage stays
     /// int-domain (F12) — the release `value` is carried opaquely, only its
-    /// paired scheme is persisted for per-scheme ordering (DL-25).
+    /// paired scheme is persisted for per-scheme ordering.
     pub version: Option<ReleaseStamp>,
     /// The display/prerelease label carried alongside the packed release value
     /// (never itself packed), or `None`.
@@ -1303,7 +1332,7 @@ pub struct PromoteReport {
     /// so the durable history closes at the committed boundary, not mid-band.
     pub residue_deleted: u64,
     /// Distinct LIVE working bands OTHER than the promoted one found in the
-    /// SAME atomic promote transaction (DL-70 ruling 7): a promote commits ONE
+    /// SAME atomic promote transaction: a promote commits ONE
     /// band, so any additional working band means a concurrent/abandoned GDD
     /// session's residue is co-resident. Reported (never silently promoted or
     /// swept) so a multi-band situation is a LOUD signal the caller acts on;
@@ -1311,10 +1340,10 @@ pub struct PromoteReport {
     pub other_working_bands: Vec<i64>,
     /// Count of pre-session CLOSED rows whose working-band `version_end` was
     /// RE-STAMPED forward to `committed(N+1)` (nodes + edges) — the W11-1
-    /// BLOCKER-fix mutation (DL-70 ruling 1): a committed row a first-edit closed
+    /// BLOCKER-fix mutation: a committed row a first-edit closed
     /// INTO the band closes at the committed boundary, not mid-band, so the
     /// reconcile/abandon reopen predicate can no longer resurrect the pre-edit
-    /// original. Surfaced (DL-71 ruling 3) so that load-bearing re-stamp is
+    /// original. Surfaced so that load-bearing re-stamp is
     /// AUDITABLE, never silent (NO SILENT CAPS). `0` for a clean
     /// session with no first-edits (nothing closed into the band); edges are
     /// mint-only today (D3s-1a), so this counts node re-stamps until edge
@@ -1331,7 +1360,7 @@ pub struct PromoteReport {
 /// silently discarded (NO SILENT CAPS).
 ///
 /// An ingest report carries one too, and it is always empty there: ingest
-/// refuses on working rows and never sweeps them (DL-234).
+/// refuses on working rows and never sweeps them.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReconcileReport {
     /// Working rows DELETED — open working edits AND closed mid-session residue
@@ -1341,21 +1370,21 @@ pub struct ReconcileReport {
     /// re-opened to `NULL`): the first-edit-closed originals restored to
     /// committed HEAD, so the abandoned session leaves no gap where its
     /// pre-edit row used to be. Folds NODE + EDGE reopens into one int-domain
-    /// count (DL-76 ruling 3 landed the committed-EDGE reopen leg mirroring the
+    /// count (the committed-EDGE reopen leg landed, mirroring the
     /// node leg — the Structural-CAS+evict crash sweep can close a committed
     /// incident edge into the band; both are reported, never dropped).
     pub committed_rows_reopened: u64,
     /// Working BANDS found strictly AHEAD of the `max(head_band, 1)` BASELINE —
     /// the band-ahead crash residual (an `apply`/`upsert_artifact` non-atomicity
     /// signature: content wrote a band the artifact head never advanced to). The
-    /// baseline clamp (DL-72 ruling 4) exempts a ratified band-0-corpus session
+    /// baseline clamp exempts a ratified band-0-corpus session
     /// (working band 1 over committed head 0) from being a FALSE anomaly. Reported
     /// DISTINCTLY (never folded into the removal count) so this fail-loud signal
     /// survives the clean; ascending, deduped.
     pub bands_ahead: Vec<i64>,
-    /// Node identities (by `node_id`) AND edge identities (by `from_id`, DL-76
-    /// ruling 3) whose first-edit-closed committed original was NOT reopened
-    /// because CONFLICTING LATER COMMITTED TRUTH exists (DL-73 ruling 3): the
+    /// Node identities (by `node_id`) AND edge identities (by `from_id`)
+    /// whose first-edit-closed committed original was NOT reopened
+    /// because CONFLICTING LATER COMMITTED TRUTH exists: the
     /// identity already holds an open committed HEAD, a committed successor,
     /// or a later committed close (deletion). Blindly reopening the stale mid-band
     /// close would RESURRECT superseded / committed-deleted state (the executed P8
@@ -1393,11 +1422,11 @@ impl ReconcileReport {
 /// a caller-initiated discard of the WHOLE live band a session holds (not a
 /// stranded-residue scan), so it has NO band-ahead field, and it names the node
 /// vs edge deletion counts SEPARATELY (the shared reconcile report is int-domain
-/// and folds them). Promoted to the PORT (DL-70 ruling 3): consumers hold
+/// and folds them). Promoted to the PORT: consumers hold
 /// `Arc<dyn Storage>`, so an inherent-only abandon was unreachable for the
 /// D7/D8 GDD coordinator that wires the file-side `git restore` alongside it.
 ///
-/// NOT `Copy` (DL-73 ruling 3): [`Self::reopen_anomalies`] owns a `Vec`, so the
+/// NOT `Copy`: [`Self::reopen_anomalies`] owns a `Vec`, so the
 /// report moves rather than copies — a caller needing two owners clones.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AbandonReport {
@@ -1409,13 +1438,13 @@ pub struct AbandonReport {
     /// Committed rows whose first-edit close INTO the working band was UNDONE
     /// (`version_end` re-opened to `NULL`), restoring committed HEAD so the
     /// abandoned session leaves no gap. Folds NODE + EDGE reopens into one
-    /// int-domain count (DL-76 ruling 3 landed the committed-EDGE reopen leg
+    /// int-domain count (the committed-EDGE reopen leg landed,
     /// mirroring the reconcile sweep, so an abandon no longer erases a committed
     /// incident edge a Structural-CAS+evict closed into the band).
     pub committed_rows_reopened: u64,
-    /// Node identities (by `node_id`) AND edge identities (by `from_id`, DL-76
-    /// ruling 3) whose first-edit-closed committed original was NOT reopened
-    /// because CONFLICTING LATER COMMITTED TRUTH exists (DL-73 ruling 3) — same
+    /// Node identities (by `node_id`) AND edge identities (by `from_id`)
+    /// whose first-edit-closed committed original was NOT reopened
+    /// because CONFLICTING LATER COMMITTED TRUTH exists — same
     /// fail-loud anomaly as [`ReconcileReport::reopen_anomalies`]: a blind reopen
     /// would resurrect superseded / committed-deleted state, so the candidate is
     /// left closed and surfaced here rather than silently repaired.
@@ -1708,11 +1737,11 @@ pub struct IngestFinalize {
     pub result_receipt: Vec<u8>,
     /// The artifact metadata's split label, published with the head: the
     /// plain-text split this ingest used, or `None`, which clears a label an
-    /// earlier ingest left (DL-386 item 2).
+    /// earlier ingest left.
     pub split_label: Option<hylla_model::SplitLabel>,
     /// Whether this ingest was a declared structural-only ingest, published
     /// with the head so the artifact's label always describes its latest
-    /// graph (DL-320 item 4).
+    /// graph.
     pub structural_only: bool,
 }
 
@@ -1960,7 +1989,7 @@ pub trait Storage: Send + Sync {
     /// A first application checks for GDD working rows inside its transaction,
     /// before any other check, and refuses with
     /// [`StorageError::IngestWorkingStateDrift`] when any exist, writing
-    /// nothing and leaving the rows as found (DL-234). The caller's
+    /// nothing and leaving the rows as found. The caller's
     /// earlier check holds no lock, so this is the one that cannot race.
     ///
     /// The default performs no writes and fails loudly.
@@ -2332,7 +2361,7 @@ pub trait Storage: Send + Sync {
     /// write.
     ///
     /// A batch carrying TWO+ rows for ONE node/edge identity is a deterministic
-    /// caller bug (DL-63 ruling 1): the ordered in-place upsert would clobber and
+    /// caller bug: the ordered in-place upsert would clobber and
     /// its `[open, closed]` shape slips the eviction re-add filter (dangling open
     /// incident edge, PROBE-D). Rejected LOUD as
     /// [`StorageError::DuplicateBatchIdentity`] with ZERO writes — never a benign
@@ -2346,7 +2375,7 @@ pub trait Storage: Send + Sync {
     /// READ-SIDE-DEFENDED (B3/B4d filter dangling edges at query time), never
     /// write-side-guaranteed (a batch may still add an edge to a never-present
     /// endpoint). Closes are PER-ROW, forward-only-guarded, with a PER-IDENTITY
-    /// close version (DL-63 ruling 2): an identity the batch RE-OPENS (carries an
+    /// close version: an identity the batch RE-OPENS (carries an
     /// OPEN window) is closed by its own upsert at the identity's new
     /// `version_start`; an identity the batch RE-STATES with a PRE-CLOSED window
     /// `[c2,c3)` has its prior open window closed HERE at that restatement's OWN
@@ -2396,14 +2425,14 @@ pub trait Storage: Send + Sync {
     ///   value). Working-band snapshots in `cs` are EXEMPT (the legitimate GDD
     ///   edit path).
     /// - [`CasIntent::VeracityWrite`] — the external-fact path. Gates a
-    ///   PER-NODE anchor map (DL-46.1): EVERY entry `{id → {version_start,
+    ///   PER-NODE anchor map: EVERY entry `{id → {version_start,
     ///   content_hash}}` — the gated root AND every authoritative sibling — must
     ///   match its open row IN THE SAME transaction; any drifted OR absent
     ///   (evicted/never-ingested) anchored node fails LOUD. The caller's
     ///   `veracity` is KEPT for every anchored id (a multi-paper batch preserves
     ///   all named roots, MAJOR-3); an unnamed batch node grafts forward. Each
     ///   anchored node's batch row MUST ADVANCE its `version_start` strictly past
-    ///   the anchor (DL-46.3) — a same-version in-place veracity CAS is a reject.
+    ///   the anchor — a same-version in-place veracity CAS is a reject.
     ///   A working-band snapshot in `cs` is REJECTED (a committed paper-root
     ///   write, MAJOR-2). Retry idempotency is a caller read-check-skip, never a
     ///   re-issued same-version write.
@@ -2446,12 +2475,12 @@ pub trait Storage: Send + Sync {
     ///   in the batch scope may still start or end at an anchored or created
     ///   node. Any failure is `AnchorDrift` naming the node, with zero writes.
     ///
-    /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
+    /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
     /// `expect.node_id` on `version_start` + `region_hash`, so it is blind to
     /// (f) a SAME-`version_start` locator drift that keeps `region_hash` but
     /// changes `file_hash`/offset (the `content_fingerprint` second anchor is wired
-    /// to `VeracityWrite` only, DL-46.2), and (g) writes every OTHER node in `cs`
+    /// to `VeracityWrite` only), and (g) writes every OTHER node in `cs`
     /// UNGATED — a re-ingest intersection batch grafts veracity/enrichment forward
     /// but overwrites a concurrently-applied committed sibling's STRUCTURAL fields
     /// with the batch's stale read. Both await a per-batch-node Structural anchor
@@ -2478,7 +2507,7 @@ pub trait Storage: Send + Sync {
     /// - [`StorageError::CasDrift`] — an anchored node has no open row, drifted
     ///   its `version_start`/`region_hash`/`content_hash`, has multiple open rows
     ///   (corrupt lineage), a `VeracityWrite` batch row failed to ADVANCE past
-    ///   its anchor (DL-46.3), a concept target/alias inventory/membership
+    ///   its anchor, a concept target/alias inventory/membership
     ///   precondition drifted, an `EnrichmentSubmit` payload/frontier/target or
     ///   child drifted (including duplicate live containment identity), a
     ///   non-membership `cs` omits `expect.node_id`, or an `EnrichmentSubmit`
@@ -2524,7 +2553,7 @@ pub trait Storage: Send + Sync {
     /// [`CasIntent::EnrichmentSubmit`] together with the summary's own vector,
     /// in ONE transaction.
     ///
-    /// A summary is ALWAYS embedded (DL-320 item 3), which makes the text and
+    /// A summary is ALWAYS embedded, which makes the text and
     /// its vector one decision rather than two calls: a submit that landed the
     /// summary and then lost the vector would leave the node permanently
     /// unsearchable by that summary, with no retry left — the ready frontier
@@ -2654,27 +2683,27 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ForwardWriteUnsupported)
     }
 
-    /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate,
-    /// DL-5 ruling) — the primitive that keeps an in-progress edit session
+    /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate)
+    /// — the primitive that keeps an in-progress edit session
     /// from minting a new committed snapshot (or ANY history row) per
     /// keystroke.
     ///
-    /// Session identity is INFERRED FROM ROW STATE (DL-5(a)), never a session
+    /// Session identity is INFERRED FROM ROW STATE, never a session
     /// handle:
     /// - open row COMMITTED (`version_start` on a band boundary) ⇒ FIRST edit:
     ///   the committed row is closed at `working(N,1)` and ONE new working row
     ///   is inserted at `working(N,1)` — the only history row an edit session
     ///   ever creates. Enrichment carries forward from the committed row.
     ///   `N` is the ARTIFACT SESSION BAND = `max(head, 1)` where `head` is the
-    ///   artifact's committed HEAD band read IN-TXN (DL-72 ruling 2; DL-73 ruling
-    ///   1 authoritative source), NOT the edited row's OWN band — the row band is
+    ///   artifact's committed HEAD band read IN-TXN
+    ///   (authoritative source), NOT the edited row's OWN band — the row band is
     ///   ONLY the CAS anchor. After a prior commit advanced HEAD to `N+1`, a later
     ///   session's first edit of a not-yet-touched `committed(N)` row mints at the
     ///   CURRENT band, never re-minting the retired band into an uncommittable edit.
     /// - open row already WORKING ⇒ IN-PLACE advance: the open working row is
     ///   `UPDATE`d to `working(N, seq+1)` with the new fields; NO new row and
     ///   enrichment untouched (the band-wide "no per-edit history rows"
-    ///   invariant, DL-5(c)).
+    ///   invariant).
     ///
     /// CAS (BOTH fields, never string-matched): the write proceeds ONLY if the
     /// open row still carries `expected_snapshot` AND its locator still anchors
@@ -2708,15 +2737,15 @@ pub trait Storage: Send + Sync {
     }
 
     /// Advances a WHOLE SET of GDD working-band ops — one intersection fold
-    /// (DL-9/DL-11 + D3s-1a edges) — in ONE atomic transaction. Each
+    /// (+ D3s-1a edges) — in ONE atomic transaction. Each
     /// [`WorkingSetOp`] is one of:
     /// - ADVANCE (per-node semantics exactly [`Storage::advance_working`] —
     ///   first edit closes committed + inserts one working row; in-place UPDATEs
     ///   the open working row);
     /// - CLOSE (a mid-session node deletion: the open row's window is closed at
     ///   `working(N, next seq)` with NO successor row, so the node is invisible
-    ///   at HEAD but still resolvable at a prior committed `as_of`, DL-11);
-    /// - OPEN (a mid-session node create / move-dest, DL-9);
+    ///   at HEAD but still resolvable at a prior committed `as_of`);
+    /// - OPEN (a mid-session node create / move-dest);
     /// - EDGEOPEN (a mid-session relationship create / move-dest re-link,
     ///   D3s-1a — inserts the first working row for an edge identity with no
     ///   open row; MINT-ONLY, promote/reconcile land in D3s-2);
@@ -2724,7 +2753,7 @@ pub trait Storage: Send + Sync {
     ///   identity's open working window with NO successor row).
     ///
     /// Edge legs anchor their CAS on [`edge_content_fingerprint`] (the
-    /// locator-less `content_hash` idiom, DL-67) rather than a node's
+    /// locator-less `content_hash` idiom) rather than a node's
     /// `region_hash`. A mixed fold of node + edge legs commits together or not
     /// at all.
     ///
@@ -2753,7 +2782,7 @@ pub trait Storage: Send + Sync {
     ///   [`StorageError::Validation`] for any op's CAS drift or invalid fields —
     ///   zero writes for the whole set. An OPEN/EDGEOPEN whose band is not the
     ///   artifact's session band `max(head_committed_band, 1)` rejects with the
-    ///   `SessionBandMismatch` discriminant (DL-73 ruling 2 — retired band P3 /
+    ///   `SessionBandMismatch` discriminant (retired band P3 /
     ///   future-leapfrog band P7).
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — the
     ///   embedded SQLite adapter OVERRIDES this with the real batch primitive.
@@ -2817,8 +2846,8 @@ pub trait Storage: Send + Sync {
     ///   (`version_start` in the band, `version_end IS NOT NULL`) — a
     ///   create-then-delete / edit-then-delete node that never reached commit
     ///   does NOT persist.
-    /// - RE-STAMP FORWARD every PRE-SESSION close (DL-70 ruling 1; DL-72 ruling 1
-    ///   band-0 extension): a committed row a first-edit closed INTO the band —
+    /// - RE-STAMP FORWARD every PRE-SESSION close
+    ///   (band-0 extension): a committed row a first-edit closed INTO the band —
     ///   `version_start` on a committed boundary (`committed(≤N)`) OR a legacy
     ///   BAND-0 RAW original (`< SCALE`, e.g. `Snapshot::new(7)`), i.e. the
     ///   COMPLEMENT of a working band; `version_end` a working snapshot in the
@@ -2833,7 +2862,7 @@ pub trait Storage: Send + Sync {
     ///   [`Storage::record_snapshot_version`] enforces.
     /// - ADVANCE the artifact's `latest_version` bookkeeping (via
     ///   [`Storage::get_artifact`]) to `committed(N+1)` in the SAME atomic step
-    ///   (DL-79 head-band unify): that column is the caller-side band-PREDICTION
+    ///   (head-band unify): that column is the caller-side band-PREDICTION
     ///   source (e.g. MCP `next_working`), while the derived committed head this
     ///   promote already moves is storage's band-ENFORCEMENT source. Advancing
     ///   the column here keeps the two from DIVERGING — otherwise the next
@@ -2843,11 +2872,11 @@ pub trait Storage: Send + Sync {
     ///   never regressed); a rolled-back promote leaves it UNADVANCED.
     ///
     /// [`PromoteReport::other_working_bands`] surfaces any OTHER live working
-    /// band co-resident at commit time (DL-70 ruling 7) — a promote commits ONE
+    /// band co-resident at commit time — a promote commits ONE
     /// band, so a second is never silently swept.
     ///
     /// The band MUST be a real GDD working band (`N >= 1`); `band < 1` is a typed
-    /// reject (DL-70 ruling 2 — band 0 addresses legacy raw committed content).
+    /// reject (band 0 addresses legacy raw committed content).
     ///
     /// A SECOND promote of the same band is a typed
     /// [`StorageError::SnapshotVersionConflict`] with ZERO writes: after the
@@ -2865,15 +2894,15 @@ pub trait Storage: Send + Sync {
     ///
     /// # Errors
     /// - [`StorageError::PromoteBandInvalid`] if `band < 1` (not a GDD working
-    ///   band — DL-70 ruling 2) — zero writes.
+    ///   band) — zero writes.
     /// - [`StorageError::SnapshotVersionConflict`] on EITHER (a) band `N+1`'s
-    ///   mapping already recorded (double-commit), OR (b) the FORWARD-GUARD reject
-    ///   (DL-72 ruling 2): `committed(N+1)` is not STRICTLY forward of the
+    ///   mapping already recorded (double-commit), OR (b) the FORWARD-GUARD reject:
+    ///   `committed(N+1)` is not STRICTLY forward of the
     ///   artifact's committed HEAD band (a foreign/earlier ingest or a
     ///   mis-sequenced promote already occupies `committed(N+1)`), which would
     ///   RETROACTIVELY REWRITE existing committed truth. Both carry
     ///   `committed(N+1)` and write ZERO rows. HEAD is read from the SAME
-    ///   authoritative source first-edit derive uses (DL-73 ruling 1), so the
+    ///   authoritative source first-edit derive uses, so the
     ///   session band and the forward definition never diverge.
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the GDD working band inherits a fail-loud
@@ -2889,7 +2918,7 @@ pub trait Storage: Send + Sync {
     /// a first-edit closed into the working band, deletes every working row,
     /// and REPORTS the exact counts (see [`ReconcileReport`] — NO SILENT CAP).
     ///
-    /// **Ingest never calls this (DL-234).** No row records whether its
+    /// **Ingest never calls this.** No row records whether its
     /// session is alive, so a sweep cannot tell a crashed session from an
     /// agent mid-edit; ingest refuses on working rows instead, up front and
     /// again inside [`Self::apply_ingest_candidate`]'s transaction. Discarding
@@ -3512,9 +3541,7 @@ pub trait Storage: Send + Sync {
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
         use futures::TryStreamExt;
         let every_row = Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0)));
-        let reached = |window: hylla_model::SnapshotWindow| {
-            window.version_end.unwrap_or(window.version_start).value()
-        };
+        let reached = |window: hylla_model::SnapshotWindow| window.last_stamp().value();
         let mut high = 0_i64;
         let mut nodes = self.nodes(NodeQuery {
             scope: Some(scope.clone()),
@@ -3576,6 +3603,36 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// The thread entries of `scope` open at `at` whose text, as the keyword
+    /// index holds it, has every word of `whole` and a word that begins with
+    /// `prefix`, best match first. The walk passes the first `skip` hits,
+    /// then keeps each hit on a card in `offered` until it holds `want`; it
+    /// says how many hits it read and whether the ranking ended. `offered`
+    /// holds at most the board's cards, and the store only tests whether a
+    /// card is in it. One walk ranks the hits once and goes as deep as its
+    /// hits lie. No board-change line is a hit. An index that holds a row's
+    /// stored metadata as well may find an entry by a word held only there;
+    /// the caller checks the entry's own text.
+    ///
+    /// # Errors
+    /// Storage failure, or a pin the index can no longer answer. The default
+    /// is [`StorageError::WorkEntryHitsUnsupported`]: a wrapper forwards this.
+    #[allow(clippy::too_many_arguments)]
+    async fn work_entry_hits(
+        &self,
+        _scope: &Scope,
+        _whole: &[String],
+        _prefix: Option<&str>,
+        _at: Snapshot,
+        _offered: Arc<HashSet<NodeId>>,
+        _want: u32,
+        _skip: u64,
+    ) -> Result<WorkEntryWalk, StorageError> {
+        Err(StorageError::WorkEntryHitsUnsupported {
+            method: "work_entry_hits",
+        })
+    }
+
     /// Capability probe: `Some` if this adapter backs a dedicated vector
     /// index, `None` if it does not (callers must not assume every adapter
     /// supports vector search — this is how they check before relying on
@@ -3632,7 +3689,7 @@ pub struct EmbeddingApplyReport {
 pub trait VectorIndex: Send + Sync {
     /// The fixed dimensionality this index was CONFIGURED for — the adapter's
     /// vector column width, supplied as a parameter (never a hardcoded
-    /// constant; dim-as-parameter ruling DL-88/89). Callers building a probe
+    /// constant; dim-as-parameter ruling). Callers building a probe
     /// vector read this instead of assuming a width, so an `embedding.len() !=
     /// dim()` mismatch is caught before it corrupts distance semantics. `dim`
     /// is `NonZeroU32`: an index of width 0 is nonsensical, so the type forbids
@@ -3658,7 +3715,7 @@ pub trait VectorIndex: Send + Sync {
     /// projection on every path. An open vector with no open node row is an
     /// error, never a hit with an empty kind.
     ///
-    /// No mode argument = EXACT (DL-345 item 6); the approximate index is
+    /// No mode argument = EXACT; the approximate index is
     /// reachable only through [`VectorIndex::top_k_in`] with a declared mode.
     async fn top_k(
         &self,
@@ -4103,6 +4160,33 @@ mod tests {
         ));
     }
 
+    /// A store or wrapper that does not answer the entry search says which
+    /// method it left unforwarded, never an empty list of hits.
+    #[tokio::test]
+    async fn the_entry_search_default_names_the_unforwarded_method() {
+        let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let found = DefaultOnlyStore
+            .work_entry_hits(
+                &Scope::Artifact(artifact),
+                &["plan".to_owned()],
+                None,
+                Snapshot::committed(1).unwrap(),
+                Arc::default(),
+                50,
+                0,
+            )
+            .await;
+        assert!(
+            matches!(
+                found,
+                Err(StorageError::WorkEntryHitsUnsupported {
+                    method: "work_entry_hits"
+                })
+            ),
+            "{found:?}"
+        );
+    }
+
     /// A partial adapter must never silently opt into only one checkpoint leg:
     /// inspect/epoch/apply/finalize all fail loudly until the complete protocol
     /// is implemented.
@@ -4445,7 +4529,7 @@ mod tests {
         use hylla_model::{ReleaseStamp, Snapshot};
         use pretty_assertions::assert_eq;
 
-        // A scheme-bearing row (DL-25): the paired ReleaseStamp must survive the
+        // A scheme-bearing row: the paired ReleaseStamp must survive the
         // JSON round-trip so scheme never decouples from its value.
         for stamp in [
             ReleaseStamp::semver_bitpack(42),
@@ -4461,5 +4545,204 @@ mod tests {
             let back: SnapshotVersion = serde_json::from_str(&json).unwrap();
             assert_eq!(back, rec);
         }
+    }
+
+    /// A [`Storage`] double whose history reads answer with the rows it holds
+    /// and whose other required methods are never called, so
+    /// [`Storage::high_water`] runs its trait DEFAULT body over known windows.
+    struct HistoryStore {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    }
+
+    #[async_trait]
+    impl Storage for HistoryStore {
+        async fn ensure_schema(&self) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn upsert_artifact(
+            &self,
+            _r: &ArtifactRef,
+            _m: &ArtifactMeta,
+        ) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+            unimplemented!()
+        }
+        async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+            unimplemented!()
+        }
+        async fn record_snapshot_version(
+            &self,
+            _r: &ArtifactRef,
+            _mapping: &SnapshotVersion,
+        ) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn snapshot_versions(
+            &self,
+            _r: &ArtifactRef,
+        ) -> Result<Vec<SnapshotVersion>, StorageError> {
+            unimplemented!()
+        }
+        async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+            unimplemented!()
+        }
+        async fn apply_cas(
+            &self,
+            _cs: ChangeSet,
+            _expect: CasExpectation,
+        ) -> Result<ApplyReport, StorageError> {
+            unimplemented!()
+        }
+        async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+            unimplemented!()
+        }
+        fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+            let rows = self.nodes.clone().into_iter();
+            Box::pin(futures::stream::iter(rows.map(Ok::<Node, StorageError>)))
+        }
+        async fn nodes_page(
+            &self,
+            _q: NodeQuery,
+            _limit: NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Node>, StorageError> {
+            unimplemented!()
+        }
+        fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+            let rows = self.edges.clone().into_iter();
+            Box::pin(futures::stream::iter(rows.map(Ok::<Edge, StorageError>)))
+        }
+        async fn edges_page(
+            &self,
+            _q: EdgeQuery,
+            _limit: NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Edge>, StorageError> {
+            unimplemented!()
+        }
+        async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+            unimplemented!()
+        }
+        async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+            unimplemented!()
+        }
+        async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+            unimplemented!()
+        }
+        fn vector(&self) -> Option<&dyn VectorIndex> {
+            unimplemented!()
+        }
+    }
+
+    /// The window a row holds from `start`, closed at `end` when one is given.
+    /// A struct literal, so an end below its start can be built.
+    fn window(start: i64, end: Option<i64>) -> hylla_model::SnapshotWindow {
+        hylla_model::SnapshotWindow {
+            version_start: Snapshot::new(start),
+            version_end: end.map(Snapshot::new),
+        }
+    }
+
+    fn history_artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/hylla-io/edge-fixture", "main").expect("ref")
+    }
+
+    fn node_with(version: hylla_model::SnapshotWindow) -> Node {
+        Node {
+            core: hylla_model::NodeCore {
+                id: hylla_model::NodeIdBuilder::new(&history_artifact())
+                    .segment("f")
+                    .build(),
+                scope: Scope::Artifact(history_artifact()),
+                kind: "code.Function".into(),
+                name: "f".into(),
+                ..hylla_model::NodeCore::default()
+            },
+            version,
+            enrichment: None,
+        }
+    }
+
+    fn edge_with(version: hylla_model::SnapshotWindow) -> Edge {
+        Edge {
+            version,
+            ..edge_fixture()
+        }
+    }
+
+    async fn default_high_water(nodes: Vec<Node>, edges: Vec<Edge>) -> i64 {
+        let store = HistoryStore { nodes, edges };
+        let high = store.high_water(&Scope::Artifact(history_artifact())).await;
+        high.expect("the default high water reads the held rows")
+            .value()
+    }
+
+    /// The default high water counts a closed row at its END, node or edge,
+    /// above every start.
+    #[tokio::test]
+    async fn the_default_high_water_counts_a_closed_row_at_its_end() {
+        let closed_node = default_high_water(
+            vec![node_with(window(3, Some(7)))],
+            vec![edge_with(window(5, None))],
+        )
+        .await;
+        assert_eq!(closed_node, 7, "a closed node reaches its end");
+
+        let closed_edge = default_high_water(
+            vec![node_with(window(5, None))],
+            vec![edge_with(window(3, Some(7)))],
+        )
+        .await;
+        assert_eq!(closed_edge, 7, "a closed edge reaches its end");
+    }
+
+    /// The default high water counts an open row at its START, node or edge,
+    /// and the greatest row wins across both kinds.
+    #[tokio::test]
+    async fn the_default_high_water_counts_an_open_row_at_its_start() {
+        let open_node = default_high_water(
+            vec![node_with(window(9, None))],
+            vec![edge_with(window(2, Some(4)))],
+        )
+        .await;
+        assert_eq!(open_node, 9, "an open node reaches its start");
+
+        let open_edge = default_high_water(
+            vec![node_with(window(2, Some(4)))],
+            vec![edge_with(window(9, None))],
+        )
+        .await;
+        assert_eq!(open_edge, 9, "an open edge reaches its start");
+    }
+
+    /// A row whose end sits BELOW its start counts at its end, never at the
+    /// larger of the two.
+    #[tokio::test]
+    async fn the_default_high_water_counts_an_end_below_its_start_at_the_end() {
+        let node_row = default_high_water(
+            vec![node_with(window(8, Some(3)))],
+            vec![edge_with(window(1, Some(2)))],
+        )
+        .await;
+        assert_eq!(node_row, 3, "the node's end, not its start of 8");
+
+        let edge_row = default_high_water(
+            vec![node_with(window(1, Some(2)))],
+            vec![edge_with(window(8, Some(3)))],
+        )
+        .await;
+        assert_eq!(edge_row, 3, "the edge's end, not its start of 8");
+    }
+
+    /// A scope with no rows has a default high water of zero.
+    #[tokio::test]
+    async fn the_default_high_water_of_no_rows_is_zero() {
+        assert_eq!(default_high_water(Vec::new(), Vec::new()).await, 0);
     }
 }

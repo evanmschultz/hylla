@@ -642,7 +642,10 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
     expect(kept.to).toEqual([]);
     await shot("drafts-9-comment-for-no-one");
     // No agent reads it.
-    const agentRead = workWrite("hylla_card_get", { card_id: key });
+    const agentRead = workWrite("hylla_card_get", {
+      card_id: key,
+      include_threads: true,
+    });
     expect(JSON.stringify(agentRead)).not.toContain(MINE);
 
     // The phone writes on and picks the orchestrator, through the same
@@ -743,7 +746,10 @@ describe.skipIf(!declared)("drafts on the real desktop app", () => {
       (await commentDraft(card)) === null ? true : null,
     );
     await shot("drafts-12-comment-sent");
-    const sent = workWrite("hylla_card_get", { card_id: key }) as {
+    const sent = workWrite("hylla_card_get", {
+      card_id: key,
+      include_threads: true,
+    }) as {
       comments: { body: string; to?: string[] }[];
     };
     expect(sent.comments.at(-1)?.body).toBe(`${PHONE} And more from the Mac.`);

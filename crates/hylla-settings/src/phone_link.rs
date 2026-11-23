@@ -68,8 +68,7 @@ pub struct RouteClaim {
 /// attached terminal's size stays the desktop's until the phone takes it — so
 /// an empty `commands` is a phone that starts no terminal. The theme is read
 /// only; changing it stays a declared command. The name is read from the first
-/// screen after pairing, so the phone never calls its computer a second way
-/// (DL-686 item 3).
+/// screen after pairing, so the phone never calls its computer a second way.
 pub const VIEW_AND_TYPE: [&str; 10] = [
     "remote_sessions",
     "theme_authority_snapshot",
@@ -117,9 +116,16 @@ pub struct PhoneLinkTuning {
     pub typing_hold_ms: u64,
     pub typing_wait_limit_ms: u64,
     pub typing_queue_max: u64,
-    /// How long a full-screen program is kept a row taller to make it redraw
-    /// for a phone; it must read the taller size within this many milliseconds.
+    /// How long, at least, a full-screen program is kept a row taller to make
+    /// it redraw for a phone, in milliseconds.
     pub repaint_hold_ms: u64,
+    /// How long at most, from the resize, a repaint waits for output to be
+    /// counted before it sets the size back, in milliseconds, so a quiet
+    /// program a busy machine runs late can still find the taller size.
+    /// It bounds the wait, not the time at the taller size, and counted
+    /// output does not show the program read the size. At least
+    /// `repaint_hold_ms`.
+    pub repaint_wait_limit_ms: u64,
     pub outbound_frames: u64,
     pub concurrent_calls: u64,
     /// The largest app frame either end sends or accepts, in bytes. ADMIT
@@ -178,6 +184,12 @@ pub enum InvalidPhoneLink {
         reply_part_bytes: u64,
         max_frame_bytes: u64,
     },
+    /// The wait for a program to answer a repaint runs from the same moment
+    /// as the hold, so a shorter one would cut the hold itself short.
+    RepaintWaitUnderHold {
+        repaint_wait_limit_ms: u64,
+        repaint_hold_ms: u64,
+    },
 }
 
 /// The tag and call id an answer frame carries before its body.
@@ -218,6 +230,13 @@ impl fmt::Display for InvalidPhoneLink {
                 f,
                 "tuning.reply_part_bytes: {reply_part_bytes} does not fit one frame of tuning.max_frame_bytes {max_frame_bytes} beside its {ANSWER_HEAD_BYTES}-byte head; use at most {}",
                 max_frame_bytes.saturating_sub(ANSWER_HEAD_BYTES)
+            ),
+            Self::RepaintWaitUnderHold {
+                repaint_wait_limit_ms,
+                repaint_hold_ms,
+            } => write!(
+                f,
+                "tuning.repaint_wait_limit_ms: {repaint_wait_limit_ms} is shorter than tuning.repaint_hold_ms {repaint_hold_ms}; use at least {repaint_hold_ms}"
             ),
         }
     }
@@ -305,6 +324,12 @@ impl PhoneLink {
             refused.push(InvalidPhoneLink::PartOverFrame {
                 reply_part_bytes: t.reply_part_bytes,
                 max_frame_bytes: t.max_frame_bytes,
+            });
+        }
+        if t.repaint_wait_limit_ms < t.repaint_hold_ms {
+            refused.push(InvalidPhoneLink::RepaintWaitUnderHold {
+                repaint_wait_limit_ms: t.repaint_wait_limit_ms,
+                repaint_hold_ms: t.repaint_hold_ms,
             });
         }
         if refused.is_empty() {
@@ -967,6 +992,74 @@ mod tests {
             }]
         );
         assert!(refused[0].to_string().contains("use at most 995"));
+    }
+
+    /// A repaint wait shorter than its hold is refused by name, never cut to
+    /// the hold; one equal to it is accepted, and the shipped one is longer.
+    #[test]
+    fn a_repaint_wait_limit_under_the_hold_is_refused() {
+        let shipped = shipped_phone_link().expect("seed parses").tuning;
+        let mut link = on("100.64.0.1:4960");
+        link.tuning.repaint_hold_ms = 300;
+        link.tuning.repaint_wait_limit_ms = 300;
+        assert_eq!(link.validate(), Ok(()));
+        link.tuning.repaint_wait_limit_ms = 299;
+        let refused = link.validate().expect_err("refused");
+        assert_eq!(
+            (
+                refused.clone(),
+                shipped.repaint_wait_limit_ms > shipped.repaint_hold_ms
+            ),
+            (
+                vec![InvalidPhoneLink::RepaintWaitUnderHold {
+                    repaint_wait_limit_ms: 299,
+                    repaint_hold_ms: 300
+                }],
+                true
+            )
+        );
+        assert!(refused[0].to_string().contains("use at least 300"));
+    }
+
+    /// A row saved before `repaint_wait_limit_ms` existed, opened by this
+    /// build, gains the shipped wait; one whose own hold is longer than that
+    /// gains its hold instead, so it still reads as a valid row.
+    #[tokio::test]
+    async fn a_pre_step_row_without_the_repaint_wait_limit_gains_one_no_shorter_than_its_hold() {
+        let shipped = shipped_phone_link()
+            .expect("seed parses")
+            .tuning
+            .repaint_wait_limit_ms;
+        for (hold, want) in [(100, shipped), (shipped + 500, shipped + 500)] {
+            let mut saved = on("100.64.0.1:4960");
+            saved.tuning.repaint_hold_ms = hold;
+            let mut old_shape = serde_json::to_value(&saved).expect("json");
+            old_shape["tuning"]
+                .as_object_mut()
+                .expect("an object")
+                .remove("repaint_wait_limit_ms");
+            let (_dir, path) =
+                before_step(&old_shape, crate::migrate::PHONE_LINK_REPAINT_WAIT_STEP).await;
+
+            let db = SettingsDb::open(&path).await.expect("reopen migrates");
+            let read = db.phone_link().await.expect("reads cleanly");
+            assert_eq!(
+                read.as_ref().map(PhoneLink::validate),
+                Some(Ok(())),
+                "hold {hold}"
+            );
+            assert_eq!(
+                read,
+                Some(PhoneLink {
+                    tuning: PhoneLinkTuning {
+                        repaint_wait_limit_ms: want,
+                        ..saved.tuning.clone()
+                    },
+                    ..saved
+                }),
+                "hold {hold}"
+            );
+        }
     }
 
     /// The replay size every release before the raise shipped.

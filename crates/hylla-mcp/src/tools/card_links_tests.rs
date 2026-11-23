@@ -120,6 +120,7 @@ impl World {
         server
             .run_card_get(CardGetParams {
                 card_id: CARD.into(),
+                include_threads: Some(true),
                 ..Default::default()
             })
             .await
@@ -448,6 +449,52 @@ async fn a_card_question_answer_and_follow_up_carry_links() {
         files, 1,
         "one file, linked three times on one card, is attached once"
     );
+}
+
+/// The question a card raised about itself reads as raised by it; one asked under the same
+/// title does not.
+#[tokio::test]
+async fn only_the_cards_own_question_reads_as_raised_by_it() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let id = work
+        .id_for(hylla_work::WorkNodeKind::Card, CARD)
+        .expect("the card's id");
+    let card = work.node(&id).await.expect("the card");
+    let limits =
+        WorkLimits::resolve(&cascade(hylla_config::WORK_LIMITS_DEFAULTS_TOML)).expect("limits");
+    let own = work
+        .ask_about_card(
+            &card,
+            Author::new("orchestrator").expect("author"),
+            &limits,
+            None,
+        )
+        .await
+        .expect("the card's own question");
+    let asked = orch
+        .run_question_ask(QuestionAskParams {
+            card_id: CARD.into(),
+            author: "orchestrator".into(),
+            title: card.title.clone().expect("a title"),
+            body: "Asked on purpose".into(),
+            to: vec!["builder".into()],
+            ..QuestionAskParams::default()
+        })
+        .await
+        .expect("an asked question");
+    let read = w.card(&orch).await;
+    let raised = |node_id: &str| {
+        read.questions
+            .iter()
+            .find(|q| q.node_id == node_id)
+            .map(|q| q.raised_by_card)
+    };
+    assert_eq!(raised(own.id.as_str()), Some(true));
+    assert_eq!(raised(asked.node_id.as_str()), Some(false));
 }
 
 /// An edit's links replace the card's; an edit that leaves them out keeps them.
@@ -1043,6 +1090,7 @@ async fn board_batch_items_carry_links() {
                 parent_card_key: None,
                 to: Vec::new(),
                 links: lines(1, 1),
+                ask: None,
             },
             BoardBatchItem::Comment {
                 card_key: "made".into(),
@@ -1075,6 +1123,7 @@ async fn board_batch_items_carry_links() {
     let made = orch
         .run_card_get(CardGetParams {
             card_id: "made".into(),
+            include_threads: Some(true),
             ..Default::default()
         })
         .await
@@ -1304,6 +1353,7 @@ async fn a_batch_stopped_midway_leaves_no_copy_for_the_items_never_attempted() {
             parent_card_key: None,
             to: Vec::new(),
             links: Vec::new(),
+            ask: None,
         },
         batch_comment(third),
     ];

@@ -40,7 +40,7 @@ If you cannot name the commit, stop. Do not guess.
 
 **If Hylla is already installed and has data, never put a new `hylla` over it by hand.**
 A new program upgrades the databases it opens, with no backup.
-Use the install script. It waits for you to quit the app, backs up every database and checks each copy, then swaps the app and the program together:
+Use the install script. It asks the running app to quit for the update, and the app says "Updating Hylla…" and quits by itself. If the app does not, the script waits for you to quit it. It then backs up every database and checks each copy, swaps the app and the program together, and opens the new app:
 
 ```sh
 scripts/stable-install.sh <new Hylla.app> <new hylla program> <log file>
@@ -183,8 +183,10 @@ claude --dangerously-load-development-channels server:hylla_board
 - After a restart, anything Claude never acknowledged is sent again, marked
   `(sent again: not yet acknowledged)`.
 - To catch up on the rest, tell Claude to read the board (`hylla_board_get`).
-  - A short read: `include_threads: false`, or `columns`, `card_ids`, `changed_since`.
-  - One card: `hylla_card_get`. Without its thread: `include_threads: false`.
+  - Both reads leave out comments, questions and outcomes unless asked:
+    `include_threads: true`.
+  - A short read: `columns`, `card_ids`, `changed_since`.
+  - One card: `hylla_card_get`. With its thread: `include_threads: true`.
   - One comment, question, answer or outcome: `hylla_board_entry_get` with its id.
   - A card's child cards, by key and title: `hylla_card_children`.
   - Put a card under another card, or take it out: `hylla_card_reparent`.

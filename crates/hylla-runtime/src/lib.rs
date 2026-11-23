@@ -18,11 +18,27 @@
 //!
 //! Every module below RESOLVES and ENFORCES a user declaration; none may embed one. No workflow,
 //! route, fusion, judge, hook, isolation policy, or failure taxonomy may be compiled in. `judge`
-//! and `fusion` are shipped DEFINITIONS composed from the seven `hylla_workflow::def::Node`
+//! and `fusion` are shipped DEFINITIONS composed from the six `hylla_workflow::def::Node`
 //! variants — never primitives, never a match arm here. A missing or malformed declaration is a
 //! typed [`RuntimeError`] surfacing the real cause upward; never a default, never a fallback.
 
 pub mod admission;
+
+/// Agent end: an ended agent's record is ended, then its unfinished duties are marked.
+pub mod agent_end;
+
+/// Agent start: one agent program started headless for one prompt, recorded, and ended.
+mod agent_start;
+pub mod command_run;
+
+/// Core host: the functions the core calls at its start and on each tick, and a host for tests.
+pub mod core_host;
+
+/// End decision: whether Hylla may end an agent by itself, from facts the caller passes in.
+pub mod end_decision;
+
+/// Start folder: the folder an agent starts in, made or given, holding only its chosen files.
+pub mod start_folder;
 
 /// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
 /// Re-exported so a host names its program and answers the gate argv without a harness edge.
@@ -62,7 +78,7 @@ pub mod serve_binding;
 pub mod step;
 
 /// One-node dispatch: Hylla reads the ready feed and each node's context, and hands each agent
-/// ONE node with its grounding in its prompt and a write pinned to that node (DL-387 item 1).
+/// ONE node with its grounding in its prompt and a write pinned to that node.
 mod node_dispatch;
 
 /// Run audit: a finished run's agents → the deterministic audit report, recorded in `audit.db`.
@@ -114,7 +130,7 @@ pub mod run {
     /// Injects the DECLARED api-key variable's value into a LOCAL CLONE, at spawn time.
     ///
     /// WHY A CLONE: the value must reach `profile.env` for the adapter's api-key gate and reach
-    /// nothing else. A settings-sourced row carries an EMPTY `env` because DL-164 refuses a
+    /// nothing else. A settings-sourced row carries an EMPTY `env` because settings refuses a
     /// declared VALUE at persist; resolving onto a caller-owned clone keeps that refusal intact —
     /// the resolved map is spawn-scoped and no write path can see it.
     ///
@@ -212,8 +228,8 @@ pub mod run {
         }
     }
 
-    /// The proof `hylla-workflow` mints a [`RunSpec`] from. This impl is the seam DL-283 asks
-    /// for: `hylla-workflow` cannot depend on this crate, so the unforgeable half stays here and
+    /// The proof `hylla-workflow` mints a [`RunSpec`] from. This impl is the seam:
+    /// `hylla-workflow` cannot depend on this crate, so the unforgeable half stays here and
     /// only the accessor obligation crosses.
     ///
     /// Every value is read off the admission record, so a run cannot execute at a scope its
@@ -365,10 +381,12 @@ pub mod run {
     /// Separate from [`run_admitted`] so the audit handle stops at the spawner.
     ///
     /// # Errors
-    /// [`RuntimeError::StepPrompt`] naming the step and key, [`RuntimeError::UnroutedStep`] naming
-    /// the step and kind, [`RuntimeError::MissingSpawnInputs`] naming the route,
-    /// [`RuntimeError::Config`] naming an unset credential variable, [`RuntimeError::Settings`],
-    /// and whatever lowering a route refuses.
+    /// [`RuntimeError::AgentOfTypeNotStartable`] naming an `agent_of_type` step, which nothing
+    /// starts yet, [`RuntimeError::StepPrompt`] naming the step and key,
+    /// [`RuntimeError::UnroutedStep`] naming the step and kind,
+    /// [`RuntimeError::MissingSpawnInputs`] naming the route, [`RuntimeError::Config`] naming an
+    /// unset credential variable, [`RuntimeError::Settings`], and whatever lowering a route
+    /// refuses.
     pub async fn resolve_spawner(
         admitted: &AdmittedRun,
         composition: SpawnerComposition,
@@ -617,7 +635,16 @@ pub mod run {
         }
     }
 
+    /// Whether a drive may have logged events of its own, so its projection drains the log at
+    /// the end. A start whose append failed may have stored the row, so it counts as started.
+    pub(crate) fn started_run(start: &RunStart) -> bool {
+        !matches!(start, RunStart::NotStarted)
+    }
+
     /// [`run_admitted_projected`], handing back both legs rather than one result.
+    ///
+    /// A drive refused before it started the run projects nothing: the log then holds only
+    /// what earlier drives wrote, and their own projection already placed it.
     pub async fn drive_projected(
         admitted: &AdmittedRun,
         composition: RunComposition,
@@ -638,7 +665,7 @@ pub mod run {
         let drive = async {
             let driven = run_admitted_started(admitted, composition, cancel).await;
             // A closed receiver means the projection already failed; that error is returned below.
-            let _ = done_tx.send(());
+            let _ = done_tx.send(started_run(&driven.0));
             driven
         };
         let ((start, report), projected) =
@@ -787,7 +814,7 @@ pub mod run {
             let spec = RunSpec::admitted(admitted, composition.hook_seed);
             let driven = engine.drive_resume(spec, gate, answer, cancel).await;
             // A closed receiver means the projection already failed; that error is returned below.
-            let _ = done_tx.send(());
+            let _ = done_tx.send(started_run(&driven.start));
             driven
         };
         let (driven, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
@@ -1070,7 +1097,9 @@ pub mod run {
     /// [`DeclaredRunError::Unaudited`], which carries the report, and one the board could not
     /// follow is [`DeclaredRunError::Unprojected`], which carries it too. A drive that ends on an
     /// error after starting the run is audited too, and that error is returned; when its audit
-    /// also fails, [`DeclaredRunError::FailedUnaudited`] carries both.
+    /// also fails, [`DeclaredRunError::FailedUnaudited`] carries both. A run whose log holds a
+    /// step whose agent's end is unknown is [`DeclaredRunError::Runtime`] carrying `EndUnknown`
+    /// (or `EventLog` when the log cannot be read to tell), refused before anything is composed.
     pub async fn run_declared(
         host: &DeclaredRunHost,
         token: &str,
@@ -1100,6 +1129,11 @@ pub mod run {
             snapshot,
         )
         .await?;
+        // After authority and ancestry, before compose: a run whose agent's end is unknown
+        // starts no route probe, builds no spawner and opens no board.
+        hylla_workflow::refuse_unknown_end(&host.settings, admitted.run_id())
+            .await
+            .map_err(RuntimeError::from)?;
         let (composition, projection) = compose(host, &admitted, hook_seed).await?;
         let drive = drive_projected(&admitted, composition, projection, CancelToken::new()).await;
         audit_drive(host, &admitted, drive).await
@@ -1224,9 +1258,11 @@ pub mod run {
     /// # Errors
     /// [`DeclaredRunError::Admission`] for a token that does not bind this run or a gate naming a
     /// workflow the grant never admitted; [`DeclaredRunError::UnknownDefinition`];
-    /// [`DeclaredRunError::Runtime`] carrying `GateNotWaiting` (absent, answered, expired),
-    /// `GateExpired`, [`RuntimeError::ReplayUnbound`], [`RuntimeError::DefinitionChanged`] or
-    /// [`RuntimeError::SeedMismatch`]; [`DeclaredRunError::Unaudited`], carrying the report, for a
+    /// [`DeclaredRunError::Runtime`] carrying `EndUnknown` for a run with a step whose agent's
+    /// end is unknown (or `EventLog` when the log cannot be read to tell), `GateNotWaiting`
+    /// (absent, answered, expired), `GateExpired`, [`RuntimeError::ReplayUnbound`],
+    /// [`RuntimeError::DefinitionChanged`] or [`RuntimeError::SeedMismatch`];
+    /// [`DeclaredRunError::Unaudited`], carrying the report, for a
     /// run that finished but could not be audited; [`DeclaredRunError::Unprojected`], carrying the
     /// report, for one the board could not follow; [`DeclaredRunError::FailedUnaudited`] as
     /// [`run_declared`]; otherwise the refusal named.
@@ -1280,8 +1316,9 @@ pub mod run {
     /// Every pre-admission check of [`resume_run`] past the grant. Read-only, so a refusal costs
     /// no durable state. Returns the gate's definition and the seed to drive with.
     ///
-    /// The gate's state and deadline are checked here although the engine re-checks both at the
-    /// answer: a developer resume mints an admission, and a refusal must come before the mint.
+    /// The gate's state and deadline, and the run's unknown agent end, are checked here although
+    /// the engine re-checks them at the answer: a developer resume mints an admission, and a
+    /// refusal must come before the mint.
     async fn resumable(
         settings: &SettingsDb,
         grant: &AdmissionRecord,
@@ -1302,6 +1339,12 @@ pub mod run {
             .ok_or_else(|| not_waiting("absent"))?;
         let definition = load_definition(settings, &row.open.workflow_id).await?;
         check_ancestry(grant, &definition.id)?;
+        // After the grant's reach is proven, so a grant outside this gate's ancestry reads its own
+        // refusal and nothing of the run; before every effect, as a run whose agent's end is
+        // unknown is never resumed.
+        hylla_workflow::refuse_unknown_end(settings, run_id)
+            .await
+            .map_err(RuntimeError::from)?;
         match row.status {
             GateStatus::Waiting => {}
             GateStatus::Answered => return Err(not_waiting("answered").into()),
@@ -1373,7 +1416,7 @@ pub mod run {
                 .await
                 .expect("re-read omp row")
                 .expect("omp row persists");
-            assert!(stored.env.is_empty(), "DL-164: settings.db stores no value");
+            assert!(stored.env.is_empty(), "settings.db stores no value");
             crate::routes::to_harness_profile(&stored).expect("row lowers")
         }
 
@@ -1691,8 +1734,8 @@ pub mod run {
 /// Typed failure of resolving a declaration into a run.
 ///
 /// Transparent-only: each variant carries the ORIGINATING crate's error unchanged so callers
-/// branch on the real cause (§8) instead of a re-worded string. Adding a variant that describes
-/// a *policy* outcome rather than a *mechanism* failure would breach §1.
+/// branch on the real cause instead of a re-worded string. Adding a variant that describes a
+/// *policy* outcome rather than a *mechanism* failure would compile policy in, which is forbidden.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// Reading the persisted declaration (workflow def, harness tuple, prompt) failed.
@@ -1708,7 +1751,7 @@ pub enum RuntimeError {
     /// `Result` the crate returns.
     #[error(transparent)]
     Projection(Box<crate::work_projection::ProjectionError>),
-    /// Recording the run's tool-call lifecycle to `audit.db` failed (§14.5).
+    /// Recording the run's tool-call lifecycle to `audit.db` failed.
     #[error(transparent)]
     Audit(#[from] hylla_audit::AuditError),
     /// A declared harness tuple failed the harness's own structural `validate()`.
@@ -1733,8 +1776,8 @@ pub enum RuntimeError {
         name: String,
     },
     /// A route persists no `deny_set_ref`, so which builtin tools its agent loses was never
-    /// declared. Refused, never defaulted: substituting a compiled list is the hardcode-nothing
-    /// violation DL-304 item 1 removed, and substituting an EMPTY one hands the agent a full
+    /// declared. Refused, never defaulted: substituting a compiled list breaks the hardcode-nothing
+    /// rule, and substituting an EMPTY one hands the agent a full
     /// shell.
     #[error("route {agent_type:?}: no deny_set_ref declared; name a deny set")]
     MissingDenySetRef {
@@ -1869,9 +1912,9 @@ pub enum RuntimeError {
     },
     /// A persisted route has no caller-supplied [`crate::routes::SpawnInputs`]. The six spawn-scoped
     /// fields are deliberately absent from the row, so a route resolved without them could only be
-    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy §1
-    /// forbids, and a silently half-populated route would spawn an agent under a declaration nobody
-    /// wrote. Carries the route key, which is a row key and not caller content.
+    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy,
+    /// which is forbidden — and a silently half-populated route would spawn an agent under a
+    /// declaration nobody wrote. Carries the route key, which is a row key and not caller content.
     #[error("route {agent_type:?}: no spawn inputs supplied for the declared route")]
     MissingSpawnInputs {
         /// `agent_routes` primary key the caller supplied nothing for.
@@ -1913,6 +1956,20 @@ pub enum RuntimeError {
         /// The agent kind nothing routes.
         agent_type: String,
     },
+    /// A step of kind `agent_of_type`: it names an agent type to start for one task, and
+    /// nothing starts one yet. Refused before the run, so no route is looked up under its agent
+    /// type and nothing is spawned. Carries the step id and the agent type — declaration
+    /// coordinates, not caller content.
+    #[error(
+        "step {step:?}: a step of kind agent_of_type (agent type {agent_type:?}) cannot be \
+         started yet"
+    )]
+    AgentOfTypeNotStartable {
+        /// Id of the first such step, in declaration order.
+        step: String,
+        /// The agent type the step names.
+        agent_type: String,
+    },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.
     #[error("harness profile {name:?}: declared argv is empty")]
     EmptyArgv {
@@ -1921,7 +1978,7 @@ pub enum RuntimeError {
     },
     /// Declared `api_base_url` is not a URL. The REJECTED VALUE IS NEVER CARRIED: a base URL may
     /// legally embed credentials (`https://user:pass@host`), so echoing it through `Display`/
-    /// `Debug` leaks a secret — the DL-169 class D2-α closed by naming VARIABLES, never values.
+    /// `Debug` leaks a secret. Errors name VARIABLES, never values.
     /// `url::ParseError` describes the structural fault only, so it is safe as `#[source]`.
     #[error("harness profile {name:?}: api_base_url is not a valid URL")]
     InvalidBaseUrl {
@@ -1966,12 +2023,12 @@ pub enum RuntimeError {
         gate: String,
     },
     /// Probing a declared upstream for its live tool definitions failed. Carries the declared
-    /// PROGRAM only — never `env`, whose values are secrets (DL-164) — plus the typed stage that
+    /// PROGRAM only — never `env`, whose values are secrets — plus the typed stage that
     /// broke, so an operator sees whether the server was missing, silent, or malformed.
     #[error("upstream probe {command:?} failed{}", host_hint(.command, .fault))]
     UpstreamProbe {
         /// The declared executable that was probed. `argv` is stored as declared and never
-        /// content-screened (DL-289), so the program name is safe to render.
+        /// content-screened, so the program name is safe to render.
         command: String,
         /// The mechanism stage that failed; callers branch on it, never on a message.
         #[source]
@@ -2026,6 +2083,18 @@ impl RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a drive refused before `run_started` skips the final drain; a start whose append
+    /// failed may have stored the row, so its events are drained like a started one's.
+    #[test]
+    fn only_a_drive_that_did_not_start_skips_the_drain() {
+        use hylla_workflow::{EventId, RunStart};
+        assert!(!run::started_run(&RunStart::NotStarted));
+        assert!(run::started_run(&RunStart::Unknown));
+        assert!(run::started_run(&RunStart::Started(EventId(
+            "started".to_owned()
+        ))));
+    }
 
     /// Error must cross task/thread boundaries (engine runs on tokio) and be usable as a source.
     #[test]

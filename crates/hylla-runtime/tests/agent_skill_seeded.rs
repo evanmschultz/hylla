@@ -1,4 +1,4 @@
-//! THE AGENT-PROTOCOL SKILL REACHES A REAL SPAWNED AGENT (DL-41).
+//! THE AGENT-PROTOCOL SKILL REACHES A REAL SPAWNED AGENT.
 //!
 //! The renderer has been tested since it was written and has never been CALLED by production;
 //! that is the defect this file exists to close, so a renderer assertion would re-prove the one
@@ -16,7 +16,7 @@
 //! copy finds no file, so the capture is absent.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -34,6 +34,7 @@ use hylla_settings::{
     AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
 };
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_workflow::{
     CancelToken, DEFINITION_SCHEMA_VERSION, EventEmitter, Graph, Inputs, Node, PromptKey,
     RetryPolicy, RunStatus, WorkflowDefinition,
@@ -116,20 +117,15 @@ fn pin_tools() -> Vec<ToolDef> {
 /// file assertion, where the diagnosis is "no skill in cwd" rather than a spawn-shape error.
 fn write_capture_script(dir: &str, capture: &str, argv_capture: &str) -> String {
     let path = format!("{dir}/capture.sh");
-    std::fs::write(
-        &path,
-        format!(
+    // Started once here, so the spawn's own limit does not pay the OS's check of a new file; that
+    // start ends before the script copies or records anything.
+    write_admitted_script(
+        Path::new(&path),
+        &format!(
             "#!/bin/sh\ncp {SEEDED_AT} '{capture}'\nprintf '%s\\n' \"$@\" > '{argv_capture}'\n\
              echo agent-ran\n"
         ),
-    )
-    .expect("write the capture script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("make the capture script executable");
-    }
+    );
     path
 }
 
@@ -172,7 +168,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
         kind: HARNESS.to_string(),
-        profile_name: PROFILE.to_string(),
+        profile_name: Some(PROFILE.to_string()),
         model: MODEL.to_string(),
         base_policy_ref: "enrichment".to_string(),
         upstream_command: "hylla".to_string(),
@@ -181,6 +177,7 @@ fn declared_route(deny_set_ref: String) -> AgentRouteRow {
         updated_at: OffsetDateTime::UNIX_EPOCH,
         deny_set_ref: Some(deny_set_ref),
         effort: None,
+        max_turns: None,
     }
 }
 

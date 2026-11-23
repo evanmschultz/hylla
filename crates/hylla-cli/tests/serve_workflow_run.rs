@@ -8,7 +8,6 @@
 mod common;
 mod settings_rows;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
@@ -17,6 +16,7 @@ use hylla_audit::AuditDb;
 use hylla_config::{Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_settings::{AgentRouteRow, ApiAuthMode, OutputMode, ProfileName, SettingsDb};
+use hylla_test_support::warm_up::write_admitted_script;
 use hylla_work::{WorkGraph, WorkNodeKind};
 use hylla_workflow::{
     DEFINITION_SCHEMA_VERSION, Edge, EventEmitter, Gate, GateExpiry, Graph, Inputs, Node,
@@ -37,11 +37,6 @@ const ACTION: &str = "generate";
 const GATED: &str = "draft";
 const AFTER: &str = "publish";
 const ANSWER: &str = "approved by the orchestrator";
-
-fn write_script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write stub");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod stub");
-}
 
 fn cascade(data_dir: &Path) -> Cascade {
     let mut cascade = Cascade::new();
@@ -120,10 +115,10 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
 
     let spawns = dir.join("spawns.log");
     let harness = dir.join("harness.sh");
-    write_script(
+    write_admitted_script(
         &harness,
         &format!(
-            "printf 'spawn\\n' >> {:?}\nprintf 'stub harness done\\n'\n",
+            "#!/bin/sh\nprintf 'spawn\\n' >> {:?}\nprintf 'stub harness done\\n'\n",
             spawns.to_str().expect("utf8")
         ),
     );
@@ -185,7 +180,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
         .routes_set(&AgentRouteRow {
             agent_type: AGENT.to_owned(),
             kind: "claude".to_owned(),
-            profile_name: profile.name.clone(),
+            profile_name: Some(profile.name.clone()),
             model: "declared-serve-run-model".to_owned(),
             base_policy_ref: "enrichment".to_owned(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.to_owned(),
@@ -194,6 +189,7 @@ async fn declare(dir: &Path, dirs: &DataDirs) -> PathBuf {
             updated_at: profile.updated_at,
             deny_set_ref: Some("claude-default-stub".to_owned()),
             effort: None,
+            max_turns: None,
         })
         .await
         .expect("declare the route");

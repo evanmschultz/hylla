@@ -1176,6 +1176,80 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  it("a read that fails after the board matched marks it stale, until a read matches again", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().stale).toBe(false);
+
+    b.write("k", "Changed");
+    b.failOnce("hylla_kanban_board_since", "busy");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([
+      w.last().stale,
+      titles(w.last()),
+      w.last().error,
+      w.last().misses,
+    ]).toEqual([true, ["First"], "busy", 1]);
+
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([w.last().stale, titles(w.last()), w.last().error]).toEqual([
+      false,
+      ["Changed"],
+      null,
+    ]);
+    w.stop();
+  });
+
+  it("a failed mark read marks the board stale, and the next unmoved mark still reads it to match", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.failOnce("hylla_kanban_board_mark", "work.db is locked");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([w.last().stale, titles(w.last()), w.last().misses]).toEqual([
+      true,
+      ["First"],
+      1,
+    ]);
+
+    // The mark has not moved, yet a stale board is never taken as matched.
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([w.last().stale, w.last().error]).toEqual([false, null]);
+    expect(b.asks()).toEqual([0, 1]);
+    w.stop();
+  });
+
+  it("a read that fails on the link marks the board stale and counts no miss", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+
+    b.write("k", "Changed");
+    b.failOnce(
+      "hylla_kanban_board_since",
+      new RemoteNotConnected("hylla_kanban_board_since"),
+    );
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([w.last().stale, titles(w.last()), w.last().misses]).toEqual([
+      true,
+      ["First"],
+      0,
+    ]);
+    expect(w.last().error).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect([w.last().stale, titles(w.last())]).toEqual([false, ["Changed"]]);
+    w.stop();
+  });
+
   it("a store that refuses says why on the board, until a save lands", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const b = backend();

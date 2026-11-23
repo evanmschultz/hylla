@@ -194,6 +194,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-control-client.spec.ts": "not-readiness",
   "board-draft-asides.spec.ts": "not-readiness",
   "board-draft-refused.spec.ts": "not-readiness",
+  "board-drafts-store-late.spec.ts": "not-readiness",
   "board-drafts.spec.ts": "not-readiness",
   "board-drafts.ts": "not-readiness",
   "board-edit-stale-base.spec.ts": "not-readiness",
@@ -203,6 +204,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-full-card.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
+  "board-long-thread.spec.ts": "not-readiness",
   // Its `Ready` is the markup sheet's own words, never the graph renderer.
   "board-markup.spec.ts": "not-readiness",
   // Its `ready` is the board's Ready column, never the graph renderer.
@@ -222,6 +224,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-search-dock.spec.ts": "not-readiness",
   // Its `unready` names a board-search screenshot, never the graph renderer.
   "board-search-timing.spec.ts": "not-readiness",
+  "board-second-question.spec.ts": "not-readiness",
   "board-send.spec.ts": "not-readiness",
   "board-send-once.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
@@ -249,6 +252,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
   "cors.spec.ts": "not-readiness",
+  "editor-cut-languages.spec.ts": "not-readiness",
   "entry-head.ts": "not-readiness",
   "explorer-bridge-error.spec.ts": "not-readiness",
   "fake-keyboard.ts": "not-readiness",

@@ -180,12 +180,13 @@ async fn project_unprojected_runs(
     settings: &SettingsDb,
     emitter: &EventEmitter,
 ) -> Result<Vec<String>, BoxError> {
-    let projected: BTreeSet<String> = hylla_fe_api::work_board::kanban_board(work, settings, None)
-        .await?
-        .runs
-        .into_iter()
-        .map(|run| run.run_id)
-        .collect();
+    let projected: BTreeSet<String> =
+        hylla_fe_api::work_board::kanban_board(work, settings, None, None)
+            .await?
+            .runs
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
     let logged = emitter.events_after(None, None, None).await?;
     if logged.truncated {
         return Err("the event log read came back truncated with no limit asked; refusing to project a partial log".into());
@@ -441,8 +442,8 @@ async fn open_corpus_storage(
 /// seed only ever runs out its deadline. `fixtures/e2e-seed` carries its own
 /// `[workspace]` and no dependency, so the copy resolves standing on its own.
 ///
-/// Not `fixtures/foundation`: that tree is ruled a deliberately-moving target
-/// (DL-348 item 10), and a browser tier pinned to it would go red on work that
+/// Not `fixtures/foundation`: that tree is ruled a deliberately-moving target,
+/// and a browser tier pinned to it would go red on work that
 /// is supposed to move it.
 fn seed_fixture_repo() -> Result<Utf8PathBuf, BoxError> {
     let root = hylla_config::source_root::active_workspace_root()?;
@@ -635,8 +636,10 @@ fn own_gate() -> Result<hylla_fe_api::GateProgram, BoxError> {
 async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     hylla_workflow::seed_shipped_defaults(settings).await?;
     let routes = settings.seed_default_agent_routes().await?;
+    let agent_types = settings.seed_default_agent_types().await?;
     let ingest = settings.seed_default_ingest_declarations().await?;
-    for row in routes.edited_kept.iter().chain(&ingest.edited_kept) {
+    let kept = routes.edited_kept.iter().chain(&agent_types.edited_kept);
+    for row in kept.chain(&ingest.edited_kept) {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
     // Insert-if-absent: an attachment read refuses without a declared limit.
@@ -665,6 +668,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     }
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: whether an agent whose work is done ends or is kept.
+    settings.seed_default_board_fresh_or_kept().await?;
     // Insert-if-absent: without it a person's move hands no agent its work.
     settings.seed_default_board_queue().await?;
     Ok(())
@@ -851,6 +856,8 @@ async fn main() -> Result<(), BoxError> {
                 .with_card_answer(runner)
                 .with_workflow_start(starter)
                 .with_board_sessions(sessions)
+                // E2e specs hold many offered names with no serve each.
+                .with_test_name_holds()
                 .with_recovery(recovery)
                 .with_recovery_sessions(recovery_sessions)
         }
@@ -936,8 +943,8 @@ mod tests {
         assert_eq!(settings.board_queue().await.expect("read"), Some(queue));
     }
 
-    /// A restart over a kept language-server edit and a kept route edit names both at WARN,
-    /// with the command that takes the default.
+    /// A restart over a kept language-server edit, a kept route edit and a kept agent-type edit
+    /// names each at WARN, with the command that takes the default.
     #[tokio::test]
     async fn the_startup_seed_warns_on_every_kept_edit() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
@@ -959,6 +966,18 @@ mod tests {
             .expect("the enrichment route ships");
         route.model = "my-own-model".into();
         settings.routes_set(&route).await.expect("edit route");
+        let orch = settings
+            .agent_type_get_by_name("orch")
+            .await
+            .expect("read")
+            .expect("the orch agent type ships");
+        let mut edited = orch.declaration.clone();
+        edited.skills = vec!["my-own-skill".into()];
+        settings
+            .agent_type_upsert(Some(&orch.id), &edited.stated())
+            .await
+            .expect("edit agent type");
+        let orch_kept = hylla_settings::shipped_row_id("agent_types", &orch.id);
 
         let capture = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
@@ -971,7 +990,11 @@ mod tests {
         seed_shipped(&settings).await.expect("restart");
 
         let text = String::from_utf8(capture.0.lock().expect("capture").clone()).expect("utf8");
-        for id in ["lsp_servers/rust", "agent_routes/enrichment"] {
+        for id in [
+            "lsp_servers/rust",
+            "agent_routes/enrichment",
+            orch_kept.as_str(),
+        ] {
             let line = hylla_settings::kept_edit_warning(id);
             assert!(
                 text.lines()
@@ -1080,7 +1103,7 @@ mod tests {
         ];
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
                     .await
                     .expect("board")
             ),
@@ -1093,7 +1116,7 @@ mod tests {
         assert!(again.is_empty(), "already projected: {again:?}");
         assert_eq!(
             placed(
-                hylla_fe_api::work_board::kanban_board(&work, &settings, None)
+                hylla_fe_api::work_board::kanban_board(&work, &settings, None, None)
                     .await
                     .expect("board")
             ),

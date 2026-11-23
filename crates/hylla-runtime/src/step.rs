@@ -57,8 +57,10 @@ impl RenderedPrompts {
     /// in declaration order — so a mismatched pair is refused before the run, not at the step.
     ///
     /// # Errors
-    /// [`RuntimeError::StepPrompt`] with [`StepPromptFault::NotRendered`].
+    /// [`RuntimeError::AgentOfTypeNotStartable`] for a definition holding an `agent_of_type`
+    /// step; [`RuntimeError::StepPrompt`] with [`StepPromptFault::NotRendered`].
     pub(crate) fn cover(&self, definition: &WorkflowDefinition) -> Result<(), RuntimeError> {
+        refuse_agent_of_type(definition)?;
         match agent_steps(&definition.graph)
             .into_iter()
             .find(|(_, _, key)| !self.0.contains_key(*key))
@@ -73,7 +75,38 @@ impl RenderedPrompts {
     }
 }
 
-/// Every agent step anywhere in `graph`, in declaration order: `(id, agent_type, prompt)`.
+/// Refuses a definition holding a step of kind `agent_of_type`, naming the first in declaration
+/// order. Nothing starts an agent of a type yet, so the run is refused before it starts: before any
+/// prompt renders, any route is looked up or any process is spawned. Such a step names an agent
+/// type, never a route, so [`agent_steps`] leaves it out and no route is looked up under it.
+///
+/// # Errors
+/// [`RuntimeError::AgentOfTypeNotStartable`] naming the step and its agent type.
+pub(crate) fn refuse_agent_of_type(definition: &WorkflowDefinition) -> Result<(), RuntimeError> {
+    match first_agent_of_type(&definition.graph) {
+        Some((step, agent_type)) => Err(RuntimeError::AgentOfTypeNotStartable {
+            step: step.to_owned(),
+            agent_type: agent_type.to_owned(),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn first_agent_of_type(graph: &Graph) -> Option<(&str, &str)> {
+    graph.nodes.iter().find_map(|node| match node {
+        Node::AgentOfType { id, agent_type, .. } => Some((id.as_str(), agent_type.as_str())),
+        Node::Agent { .. } => None,
+        Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+            first_agent_of_type(body)
+        }
+        Node::Conditional { arms, .. } => {
+            arms.iter().find_map(|arm| first_agent_of_type(&arm.body))
+        }
+    })
+}
+
+/// Every agent step anywhere in `graph`, in declaration order: `(id, agent_type, prompt)`. An
+/// `agent_of_type` step is not one: its `agent_type` names an agent type, never a route.
 pub fn agent_steps(graph: &Graph) -> Vec<(&str, &str, &PromptKey)> {
     let mut out = Vec::new();
     collect(graph, &mut out);
@@ -89,6 +122,7 @@ fn collect<'a>(graph: &'a Graph, out: &mut Vec<(&'a str, &'a str, &'a PromptKey)
                 prompt,
                 ..
             } => out.push((id, agent_type, prompt)),
+            Node::AgentOfType { .. } => {}
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 collect(body, out)
             }
@@ -113,12 +147,14 @@ pub struct RenderedPrompts(HashMap<PromptKey, String>);
 /// BEFORE [`probe_route_inputs`], which starts a process per route.
 ///
 /// # Errors
+/// [`RuntimeError::AgentOfTypeNotStartable`] for a definition holding an `agent_of_type` step;
 /// [`RuntimeError::StepPrompt`] naming the FIRST step, in declaration order, whose key does not
 /// render, with every half of the key.
 pub async fn render_step_prompts(
     db: &SettingsDb,
     definition: &WorkflowDefinition,
 ) -> Result<RenderedPrompts, RuntimeError> {
+    refuse_agent_of_type(definition)?;
     let mut texts = HashMap::new();
     for (step, _, key) in agent_steps(&definition.graph) {
         if texts.contains_key(key) {
@@ -190,12 +226,14 @@ const PROFILE_DECLARED_BY: &str = "harness_profile";
 /// when the run reached it, after earlier steps had spent their tokens.
 ///
 /// # Errors
-/// [`RuntimeError::UnroutedStep`] naming the FIRST step, in declaration order, whose kind no
-/// route declares; [`RuntimeError::Settings`] on the read.
+/// [`RuntimeError::AgentOfTypeNotStartable`] for a definition holding an `agent_of_type` step,
+/// before any route is read; [`RuntimeError::UnroutedStep`] naming the FIRST step, in
+/// declaration order, whose kind no route declares; [`RuntimeError::Settings`] on the read.
 pub async fn declared_routes(
     db: &SettingsDb,
     definition: &WorkflowDefinition,
 ) -> Result<BTreeMap<String, AgentRouteRow>, RuntimeError> {
+    refuse_agent_of_type(definition)?;
     let mut rows = BTreeMap::new();
     for (step, kind, _) in agent_steps(&definition.graph) {
         if rows.contains_key(kind) {
@@ -271,6 +309,7 @@ fn declared_upstream(
 /// identity, loudly, rather than served one nobody declared.
 ///
 /// # Errors
+/// [`RuntimeError::AgentOfTypeNotStartable`] for a definition holding an `agent_of_type` step,
 /// [`RuntimeError::UnroutedStep`], [`RuntimeError::Config`] naming an unset upstream variable,
 /// [`RuntimeError::Settings`] on the route read, [`RuntimeError::UpstreamRunDir`] when the probes'
 /// RunDir cannot be made, [`RuntimeError::UpstreamProbe`] naming the declared program whose probe
@@ -325,13 +364,13 @@ pub async fn probe_route_inputs(
     Ok(inputs)
 }
 
-/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (DL-41: the skill is
+/// The agent-protocol skill THIS spawn gets, as a RunDir-relative seed file (the skill is
 /// seeded into every spawned RunDir).
 ///
 /// Rendered from `pin_tools` — the same live `tools/list` inventory the authority compiler pins —
 /// rather than from any list written here, so the skill names exactly the tools the spawn can
-/// call and no name in it can rot when the registry changes (§1.1.26). That is also why this
-/// crate needs no `hylla-mcp` edge to render it (DL-286): the inventory arrives as an argument,
+/// call and no name in it can rot when the registry changes. That is also why this
+/// crate needs no `hylla-mcp` edge to render it: the inventory arrives as an argument,
 /// and the body lives in `hylla-agent-skill`, below both.
 ///
 /// A tool advertising no description contributes an empty summary rather than a synthesized one:
@@ -513,7 +552,7 @@ mod tests {
         let row = AgentRouteRow {
             agent_type: "enrichment".into(),
             kind: "claude".into(),
-            profile_name: "claude".into(),
+            profile_name: Some("claude".into()),
             model: "m".into(),
             base_policy_ref: "summary".into(),
             upstream_command: hylla_settings::HYLLA_PLACEHOLDER.into(),
@@ -522,6 +561,7 @@ mod tests {
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
             deny_set_ref: None,
             effort: None,
+            max_turns: None,
         };
         let serve = RunServe::new(
             "/scratch/root",
@@ -538,6 +578,90 @@ mod tests {
             )]
         );
         assert_eq!(upstream.args, ["serve", "--prompt-profile", "math-books"]);
+    }
+
+    /// A pipeline holding one route step, then, when `with_agent_of_type`, an `agent_of_type`
+    /// step naming an agent type no route declares.
+    fn pipeline(with_agent_of_type: bool) -> WorkflowDefinition {
+        let mut nodes = vec![Node::Agent {
+            id: "summarize".into(),
+            agent_type: "enrichment".into(),
+            prompt: PromptKey::new("g", "enrichment", "act"),
+            inputs: hylla_workflow::Inputs::new(),
+            gate: None,
+            for_each: None,
+        }];
+        if with_agent_of_type {
+            nodes.push(Node::AgentOfType {
+                id: "build".into(),
+                agent_type: "builder".into(),
+                task: PromptKey::new("g", "builder", "build"),
+                inputs: hylla_workflow::Inputs::new(),
+            });
+        }
+        WorkflowDefinition {
+            id: "wf".into(),
+            name: "n".into(),
+            schema_version: hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            graph: Graph {
+                nodes: vec![Node::Pipeline {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes,
+                        edges: Vec::new(),
+                    },
+                }],
+                edges: Vec::new(),
+            },
+            subscriptions: Vec::new(),
+            hook_kinds: Vec::new(),
+            board: None,
+        }
+    }
+
+    /// A definition holding an `agent_of_type` step is refused before the run by every door a
+    /// run passes first: the prompt render, the prompt cover and the route read. Each names the
+    /// step and its agent type. No route exists for `builder`, so a lookup under it would have
+    /// refused as an unrouted step instead; no spawner is built, so nothing spawns. The route
+    /// collector leaves the step out, so no later door can look `builder` up as a route.
+    /// Control: the same definition without that step reads its one route.
+    #[tokio::test]
+    async fn an_agent_of_type_step_is_refused_before_any_route_is_read() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_agent_routes().await.expect("seed routes");
+
+        let rows = declared_routes(&db, &pipeline(false))
+            .await
+            .expect("control: the route step reads its route");
+        assert_eq!(rows.keys().collect::<Vec<_>>(), ["enrichment"]);
+
+        let held = pipeline(true);
+        let route_steps: Vec<&str> = agent_steps(&held.graph)
+            .into_iter()
+            .map(|(_, route, _)| route)
+            .collect();
+        assert_eq!(
+            route_steps,
+            ["enrichment"],
+            "an agent_of_type step is no route step"
+        );
+        let refusals = [
+            render_step_prompts(&db, &held).await.err(),
+            RenderedPrompts(HashMap::new()).cover(&held).err(),
+            declared_routes(&db, &held).await.err(),
+        ];
+        for refused in refusals {
+            assert!(
+                matches!(
+                    &refused,
+                    Some(RuntimeError::AgentOfTypeNotStartable { step, agent_type })
+                        if step == "build" && agent_type == "builder"
+                ),
+                "{refused:?}"
+            );
+            let text = refused.expect("refused").to_string();
+            assert!(text.contains("cannot be started yet"), "{text}");
+        }
     }
 
     #[test]

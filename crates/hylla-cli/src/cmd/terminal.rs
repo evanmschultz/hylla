@@ -1,5 +1,5 @@
 //! `hylla terminal {list,close}`: the desktop's terminals from a shell, through
-//! the same terminal service the desktop app, its phone and MCP use (DL-429).
+//! the same terminal service the desktop app, its phone and MCP use.
 //! The service is the one on this data root; another root's terminals are
 //! never reached.
 

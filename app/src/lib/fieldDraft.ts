@@ -10,7 +10,7 @@ import {
 } from "./deviceDrafts";
 import { sayPairingEndLeft } from "./pairingEndLeft";
 import { onPairingEnd } from "./remote/linkStatus";
-import { asideOwner, setAsideKept } from "./setAside";
+import { asideOwner, keptDraft, setAsideKept } from "./setAside";
 
 /**
  * Text typed into a field is kept until it is sent or the user deletes it
@@ -31,23 +31,37 @@ let installed: DeviceDrafts | null = null;
 /** The page's recovery store, installed once as the page starts. */
 export function installDeviceDrafts(drafts: DeviceDrafts | null): void {
   dropAllHeld();
+  if (installed !== drafts) installed?.stopTrying();
   installed = drafts;
 }
+
+/** How long after a failed first open the page tries once more by itself. */
+export const LOAD_AGAIN_MS = 2_000;
 
 /**
  * Installs the page's recovery store over `store` and starts its one load.
  * The page renders at once: each box waits for the load on its own. Every
  * draft an older build kept in the web view's storage is moved in with that
- * load; one left behind is said, since its words are still there.
+ * load; one left behind is said, since its words are still there. A first
+ * open that fails is tried once more `againAfterMs` later (`null`: not), and
+ * only the last failure is said.
  */
 export function startDeviceDrafts(
   store: RecoveryStore,
   older: () => Storage | null = webStorage,
+  againAfterMs: number | null = LOAD_AGAIN_MS,
 ): DeviceDrafts {
-  const drafts = new DeviceDrafts(store, () => olderDrafts(older()));
+  const drafts = new DeviceDrafts(
+    store,
+    () => olderDrafts(older()),
+    againAfterMs,
+  );
   installDeviceDrafts(drafts);
   void drafts.load().then(() => {
-    if (drafts.loadFailure() !== null) sayNotOpened(drafts);
+    // A store the page let go of says nothing more.
+    if (installed === drafts && drafts.loadFailure() !== null) {
+      sayNotOpened(drafts);
+    }
   });
   void drafts.moved().then(sayNotMoved);
   return drafts;
@@ -59,10 +73,8 @@ export const NOT_OPENED_TITLE = "Your saved drafts could not be opened";
 
 /**
  * Says the store did not open, and offers to try again: until it opens every
- * box is paused and shows nothing kept. A phone asks before its store has
- * opened (`mobile/src-tauri/src/recovery.rs`), so a second try often opens it.
- * A try that opens it shows every box's kept words; one that fails says so
- * again, with why.
+ * box is paused and shows nothing kept. A try that opens it shows every box's
+ * kept words; one that fails says so again, with why.
  */
 function sayNotOpened(drafts: DeviceDrafts): void {
   const why = drafts.loadFailure();
@@ -94,7 +106,7 @@ export const OLDER_PLACE_PREFIX = "hylla:board-draft:";
 /** Where an older build kept the phone editor's unsaved edits, per file path. */
 export const OLDER_EDITOR_PREFIX = "hylla:editor-draft:";
 /**
- * The box of the phone editor's unsaved edits to one file is this, then the
+ * The box of the editor's unsaved edits to one file is this, then the
  * file's path. Its one part, `draft`, holds the edits as the older build kept
  * them (`modules/editor/lib/drafts.ts`), so a moved copy reads as a new one.
  */
@@ -479,6 +491,8 @@ interface Held {
   asiding: boolean;
   /** The kept words on disk as an aside, which the typed words may go over. */
   keptAside: string | null;
+  /** The parts kept beside them (recipients, links), set aside with them. */
+  asideParts: [string, string][];
   /** Whether it was said that these words are not kept. */
   warned: boolean;
   stop: () => void;
@@ -491,12 +505,22 @@ function shownText(key: string): string {
   return held.get(key)?.words ?? readFieldDraft(key);
 }
 
+/**
+ * The words a field of `key` holds for the person: those typed and held, or
+ * what its box keeps; `null` while its box is shut and none are held, which is
+ * not "none", as the box may keep words from before.
+ */
+export function heldOrKept(key: string): string | null {
+  return held.has(key) || !fieldPaused(key) ? shownText(key) : null;
+}
+
 /** Holds `words` for `key`, kept on its box's next change. */
 function hold(key: string, words: string): Held {
   const h: Held = {
     words,
     asiding: false,
     keptAside: null,
+    asideParts: [],
     warned: false,
     stop: () => {},
   };
@@ -512,10 +536,42 @@ function hold(key: string, words: string): Held {
   return h;
 }
 
-function drop(key: string, h: Held): void {
+/** Stops holding `h`; `tell: false` leaves telling to the caller. */
+function drop(key: string, h: Held, tell = true): void {
   if (held.get(key) !== h) return;
   held.delete(key);
   h.stop();
+  if (tell) tellDropped(key);
+}
+
+function tellDropped(key: string): void {
+  const box = fieldPlace(key).box;
+  for (const l of [...heldDropped]) l(box);
+}
+
+const heldDropped = new Set<(box: string) => void>();
+
+/**
+ * Calls `onDrop` with a box each time words typed into one of its fields stop
+ * waiting for it (`boxWaits`). Returns the way to stop.
+ */
+export function onHeldDropped(onDrop: (box: string) => void): () => void {
+  heldDropped.add(onDrop);
+  return () => {
+    heldDropped.delete(onDrop);
+  };
+}
+
+/**
+ * Whether words typed into a field of the box of `key` wait for it: its store
+ * is shut, or the words it keeps are being set aside. A pick for the box
+ * waits with them, so it goes beside the typed words, never the ones set
+ * aside.
+ */
+export function boxWaits(key: string): boolean {
+  const box = fieldPlace(key).box;
+  for (const k of held.keys()) if (fieldPlace(k).box === box) return true;
+  return false;
 }
 
 function dropAllHeld(): void {
@@ -537,28 +593,51 @@ function keepHeld(key: string, h: Held): void {
     return;
   }
   if (fieldPaused(key)) return;
+  const place = fieldPlace(key);
   const kept = readFieldDraft(key);
   if (kept === typed || kept.trim() === "" || kept === h.keptAside) {
-    drop(key, h);
+    // Told once the typed words are in the box, so a pick waiting with them
+    // goes beside them.
+    drop(key, h, false);
+    // What went aside beside the kept words goes from the box with them,
+    // unless it was picked again since.
+    const body = installed.read(place.box);
+    const gone: [string, string][] =
+      kept === h.keptAside && kept !== typed
+        ? h.asideParts
+            .filter(([part, was]) => partOf(body, part) === was)
+            .map(([part]) => [part, ""])
+        : [];
     try {
-      if (kept !== typed) writeFieldDraft(key, typed);
+      if (kept !== typed) writeParts(place.box, [[place.part, typed], ...gone]);
     } catch (e) {
       const again = hold(key, typed);
       again.warned = h.warned;
       warnHeld(again, e);
     }
+    tellDropped(key);
     return;
   }
+  // A text's recipients and links belong to it, and go aside with it.
+  const body = installed.read(place.box);
+  const parts: [string, string][] =
+    place.part === "text"
+      ? ASIDE_PARTS.flatMap((part): [string, string][] => {
+          const was = partOf(body, part);
+          return was === "" ? [] : [[part, was]];
+        })
+      : [];
   h.asiding = true;
   setAsideKept(
     installed,
-    asideOwner(fieldPlace(key).box),
-    kept,
+    asideOwner(place.box),
+    place.part === "text" ? keptDraft(kept, body) : kept,
     "kept-before-typing",
   ).then(
     () => {
       h.asiding = false;
       h.keptAside = kept;
+      h.asideParts = parts;
       // Kept words that changed meanwhile are set aside in their turn.
       keepHeld(key, h);
     },
@@ -569,6 +648,9 @@ function keepHeld(key: string, h: Held): void {
     },
   );
 }
+
+/** The parts of a box kept beside its text, which belong to that text. */
+const ASIDE_PARTS = ["to", "links"] as const;
 
 /** Says, once for these held words, that they are not kept. */
 function warnHeld(h: Held, e: unknown): void {

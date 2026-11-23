@@ -52,8 +52,8 @@ pub enum AuthorityClass {
     /// [`Self::Wm`], gated as a corpus-scope privilege.
     C,
     /// GDD WORKING-BAND write + fixed SESSION/SHADOW identity: `hylla_graph_edit`,
-    /// its four staged Mode-2 metadata legs, and the shadow-lifecycle tools
-    /// (whose read sides ride the same fixed shadow identity). Pins: artifact+
+    /// its four staged Mode-2 metadata legs, and the `hylla_gdd_*` session legs
+    /// (`hylla_gdd_read` reads on the same fixed identity). Pins: artifact+
     /// branch + working-band snapshot + a FIXED session/shadow id the agent
     /// cannot forge — writes land only in that session's working band.
     WgS,
@@ -97,7 +97,7 @@ pub enum ToolCategory {
     Concept,
     /// Deterministic skill layer.
     Skill,
-    /// GDD graph-edit + shadow lifecycle.
+    /// GDD graph-edit and its session lifecycle.
     Gdd,
     /// Privileged ingest lifecycle.
     Ingest,
@@ -270,7 +270,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::O,
         planned: false,
     },
-    // Orch-only settings-admin family (EM4B/DL-89): per-algo model tiering.
+    // Orch-only settings-admin family (EM4B): per-algo model tiering.
     // Grouped under its OWN `Settings` doc heading (doc-grouping only, no gating
     // semantics — `hylla-mcp/src/view.rs` renders a fixed category set); the
     // runtime gate is `AuthorityClass::Sm` (orch-only), NOT the category. `set`
@@ -380,6 +380,22 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_board_sessions_get",
         summary: "Orch-only: reads how many days a session stays in the board's recipient picker; absent means the picker refuses to list sessions.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_fresh_or_kept_set",
+        summary: "Orch-only: declares the board's switch for an agent whose work is done: agents fresh lets Hylla end it so new work gets a new agent; kept keeps it. An agent type's own value wins over the switch.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_fresh_or_kept_get",
+        summary: "Orch-only: reads the board's switch for an agent whose work is done, fresh or kept; absent means Hylla refuses to tell which.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -677,6 +693,78 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_upsert",
+        summary: "Orch-only: creates one agent type, or replaces the one its id names. \
+                  lagom_limit must name a declared lagom ceiling. \
+                  when_cut_off is bring_back or offer; left out on create means \
+                  bring_back, and an update must give it. \
+                  fresh_or_kept is fresh, kept or follow_board; left out on create \
+                  means follow_board, and an update must give it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_get",
+        summary: "Orch-only: fetches one agent type by its id or by its name.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_list",
+        summary: "Orch-only: lists agent types with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_agent_type_delete",
+        summary: "Orch-only: deletes one agent type by its id.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_upsert",
+        summary: "Orch-only: creates one declared run, or replaces the one its id names. \
+                  argv is the program, then its arguments, never split by a shell; \
+                  it is not empty and the program is not blank. \
+                  folder_rule is stored as written. Nothing runs yet.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_get",
+        summary: "Orch-only: fetches one declared run by its id or by its name.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_list",
+        summary: "Orch-only: lists declared runs with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_declared_run_delete",
+        summary: "Orch-only: deletes one declared run by its id.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The phone link's settings.db row: the same declaration the desktop app's
     // Settings > Pairing writes, through the same validated write.
     ToolSpec {
@@ -720,7 +808,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     // The desktop's terminals, as its Settings and the phone list and close
-    // them (DL-429). `Sm`: a terminal runs anything its user can, so only the
+    // them. `Sm`: a terminal runs anything its user can, so only the
     // orchestrator's unpinned serve sees or ends one.
     ToolSpec {
         wire_name: "hylla_terminal_list",
@@ -749,13 +837,13 @@ pub const REGISTRY: &[ToolSpec] = &[
     // only the orchestrator's unpinned serve reads it.
     ToolSpec {
         wire_name: "hylla_card_get",
-        summary: "Reads one kanban card with its comments, questions (and answers) and outcomes. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_threads false leaves the comments, questions and outcomes out, keeping their counts, the card's own text and parent_card_id, and threads_omitted says so. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says.",
+        summary: "Reads one kanban card: its own text, parent_card_id and the counts of its comments, questions (and answers) and outcomes. The comments, questions and outcomes themselves are left out unless include_threads is true, and threads_omitted says so; read one entry with hylla_board_entry_get. The lines recording a move, pin, style, archive, edit, re-parent or recipients change are its history, not its thread: the orchestrator reads them with hylla_card_history. A card-pinned agent reads only its pinned card: the reply's card_id is your own card's key, the one a link to your card names. The orchestrator reads any card, by its whole key or the start of exactly one key; a start several keys share is refused naming them. include_position true also gives the card's position, its place in its column counted from 0; counting it reads every card in that column. Without it, pinned, saved_order_index and updated_seq still order the column, as saved_order_index says. duties lists the card's duties: who answers for each, who holds it, its state and what it waits on; a blocker you cannot see is only counted, and duties_unreadable counts duty rows that could not be read.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
         planned: false,
     },
-    // The narrow reads (DL-679 item 3): one entry, or a card's children by
+    // The narrow reads: one entry, or a card's children by
     // key, so reading a part never carries the whole card. Both answer an
     // agent for its own card and the orchestrator for any card it reaches.
     ToolSpec {
@@ -827,7 +915,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes; the lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says.",
+        summary: "Orch-only: lists kanban cards with the counts of their comments, questions and outcomes. The comments, questions and outcomes themselves are left out unless include_threads is true, and filtered.threads_omitted says so; read one entry with hylla_board_entry_get. The lines recording each card's moves and other changes are in hylla_card_history. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since). The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read. include_position true also gives each card's position, its place in its column counted from 0; counting it reads every card in those columns. Without it, pinned, saved_order_index and updated_seq still order each column, as saved_order_index says.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -918,7 +1006,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // the author is a free argument rather than a pin.
     ToolSpec {
         wire_name: "hylla_card_create",
-        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer: a question from its title and text, pushed like any question. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns.",
+        summary: "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer once: a question from its title and text, pushed like any question; ask false makes the card there without asking him. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -929,7 +1017,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // for its own card.
     ToolSpec {
         wire_name: "hylla_card_move",
-        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once while that question is open.",
+        summary: "Orch-only: moves a board card to a declared column, or to another place in its own column with position (0 is the top of the column's order). A move with position, by a person or an agent, saves the column's whole order: each card keeps that place until its next activity. To get the places, first read with include_position true. Without position a card entering a column arrives on top. Refuses an undeclared column and a column private to the person. Records who moved it in the card's history (hylla_card_history), never in its thread. Entering a column declared needs_human makes the card ask the developer, once: a card whose own question is open or answered asks nothing again; ask false enters such a column without asking him. Ask a new question with hylla_question_ask.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1033,7 +1121,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_delete",
-        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries. The card's board-change lines are no part of its thread: they go with it, named or not.",
+        summary: "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries. The card's board-change lines are no part of its thread: they go with it, named or not. When the board declares a queue, the card's duties are kept, each ended in the queue's finished state, and named in duties_ended.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1370,8 +1458,8 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
-    // WgS and NON-mutating, like hylla_shadow_diff: a read riding the same fixed
-    // session identity as the write legs, so it stays out of the F2 gated-write
+    // `hylla_gdd_read` is WgS and NON-mutating: a read riding the same fixed
+    // session identity as the write legs, so it stays out of the gated-write
     // inventory while keeping the write family's pins.
     ToolSpec {
         wire_name: "hylla_gdd_read",
@@ -1383,46 +1471,6 @@ pub const REGISTRY: &[ToolSpec] = &[
                   disk.",
         category: ToolCategory::Gdd,
         mutating: false,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_copy",
-        summary: "Creates a shadow workspace (a sibling branch) from a live artifact snapshot.",
-        category: ToolCategory::Gdd,
-        mutating: true,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    // `hylla_shadow_delete` closes a whole branch, so it refuses any name
-    // outside the `shadow/` namespace, any branch an ingest recorded, and
-    // every bound spawn.
-    ToolSpec {
-        wire_name: "hylla_shadow_delete",
-        summary: "Discards a shadow branch (named shadow/…): closes every open node and edge in \
-                  it at one new committed snapshot. Reads pinned before that snapshot still see \
-                  it; the live branch is untouched. Refused for a spawn pinned to an artifact, \
-                  and for a branch an ingest recorded. Refused with nothing closed if another \
-                  write lands on the shadow during the delete; call again.",
-        category: ToolCategory::Gdd,
-        mutating: true,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_diff",
-        summary: "Diffs a shadow branch's nodes against its live parent branch.",
-        category: ToolCategory::Gdd,
-        mutating: false,
-        authority: AuthorityClass::WgS,
-        planned: false,
-    },
-    ToolSpec {
-        wire_name: "hylla_shadow_merge",
-        summary: "Promotes a shadow branch's nodes/edges onto its live parent as one new \
-                  snapshot.",
-        category: ToolCategory::Gdd,
-        mutating: true,
         authority: AuthorityClass::WgS,
         planned: false,
     },
@@ -1614,8 +1662,8 @@ mod tests {
     /// disk/graph mutation. Derived FROM the registry class (not a hand-list of
     /// gated call sites), then pinned against the expected set: a NEW WgS write
     /// tool added without wiring the gate fails this LOUD (name/count mismatch),
-    /// closing the silent-authority-bypass class the shadow legs slipped through.
-    /// `hylla_shadow_diff` is WgS but NON-mutating (a read riding the shadow
+    /// closing the silent-authority-bypass class.
+    /// `hylla_gdd_read` is WgS but NON-mutating (a read riding the session
     /// identity), so it is correctly OUT of the gated write surface.
     #[test]
     fn wgs_mutating_write_surface_is_exactly_the_authority_gated_set() {
@@ -1633,9 +1681,6 @@ mod tests {
             "hylla_gdd_commit",
             "hylla_gdd_abandon",
             "hylla_gdd_resume",
-            "hylla_shadow_copy",
-            "hylla_shadow_delete",
-            "hylla_shadow_merge",
         ]
         .into_iter()
         .collect();
@@ -1673,6 +1718,8 @@ mod tests {
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+            "hylla_settings_board_fresh_or_kept_set",
+            "hylla_settings_board_fresh_or_kept_get",
             "hylla_settings_board_queue_set",
             "hylla_settings_board_queue_get",
             "hylla_settings_concept_analogy_policy_get",
@@ -1706,6 +1753,14 @@ mod tests {
             "hylla_admin_harness_delete",
             "hylla_admin_routes_set",
             "hylla_admin_routes_list",
+            "hylla_admin_agent_type_upsert",
+            "hylla_admin_agent_type_get",
+            "hylla_admin_agent_type_list",
+            "hylla_admin_agent_type_delete",
+            "hylla_admin_declared_run_upsert",
+            "hylla_admin_declared_run_get",
+            "hylla_admin_declared_run_list",
+            "hylla_admin_declared_run_delete",
             "hylla_admin_phone_link_get",
             "hylla_admin_phone_link_set",
             "hylla_admin_phone_link_network_check_get",
@@ -1859,6 +1914,8 @@ mod tests {
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
             ("hylla_settings_board_sessions_get", Sm),
+            ("hylla_settings_board_fresh_or_kept_set", Sm),
+            ("hylla_settings_board_fresh_or_kept_get", Sm),
             ("hylla_settings_board_queue_set", Sm),
             ("hylla_settings_board_queue_get", Sm),
             ("hylla_settings_concept_analogy_policy_get", Sm),
@@ -1892,6 +1949,14 @@ mod tests {
             ("hylla_admin_harness_delete", Sm),
             ("hylla_admin_routes_set", Sm),
             ("hylla_admin_routes_list", Sm),
+            ("hylla_admin_agent_type_upsert", Sm),
+            ("hylla_admin_agent_type_get", Sm),
+            ("hylla_admin_agent_type_list", Sm),
+            ("hylla_admin_agent_type_delete", Sm),
+            ("hylla_admin_declared_run_upsert", Sm),
+            ("hylla_admin_declared_run_get", Sm),
+            ("hylla_admin_declared_run_list", Sm),
+            ("hylla_admin_declared_run_delete", Sm),
             ("hylla_admin_phone_link_get", Sm),
             ("hylla_admin_phone_link_set", Sm),
             ("hylla_admin_phone_link_network_check_get", Sm),
@@ -1967,10 +2032,6 @@ mod tests {
             ("hylla_gdd_abandon", WgS),
             ("hylla_gdd_resume", WgS),
             ("hylla_gdd_read", WgS),
-            ("hylla_shadow_copy", WgS),
-            ("hylla_shadow_delete", WgS),
-            ("hylla_shadow_diff", WgS),
-            ("hylla_shadow_merge", WgS),
             ("hylla_ingest", P),
         ];
         assert_eq!(
@@ -2286,7 +2347,7 @@ mod tests {
         assert_eq!(over, BTreeMap::new(), "past what an older client keeps");
     }
 
-    /// Card text is Markdown (DL-464), and agents write it so. An agent knows
+    /// Card text is Markdown, and agents write it so. An agent knows
     /// only what a tool's description and its catalogue summary say, so every
     /// routed board write that takes text says it is Markdown in both. Ranges
     /// over the router: a new board write that takes a body is checked the
@@ -2402,7 +2463,7 @@ mod tests {
         assert!(spec.summary.contains(CARD_GET_DOC), "{}", spec.summary);
     }
 
-    /// The tool descriptions explain linking (DL-644 item 8). Ranges over the router: a board
+    /// The tool descriptions explain linking. Ranges over the router: a board
     /// write that comes to take links is checked the moment it is routed, in its description and
     /// in its catalogue summary.
     #[test]

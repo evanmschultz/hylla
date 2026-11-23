@@ -1,4 +1,4 @@
-//! Gitignore-aware repo walk (SPEC §6.6.5).
+//! Gitignore-aware repo walk.
 //!
 //! The `ignore` crate (ripgrep's walker) supplies `.gitignore`/`.ignore`/
 //! global-git-excludes awareness and deterministic order; what the user's own
@@ -198,7 +198,7 @@ pub fn walk_source_declared(
 
 /// [`walk_source_declared`] under this ingest's plain-text declaration: with
 /// `plain_text`, a file Hylla has no parser for is routed to the plain-text
-/// split instead of collected as unsupported (DL-386).
+/// split instead of collected as unsupported.
 ///
 /// # Errors
 /// As [`walk_source_declared`].
@@ -555,7 +555,7 @@ mod tests {
         assert!(!names.contains(&"Cargo.lock"));
         assert!(!names.contains(&"index.js"));
 
-        // Manifests are explicitly NOT skipped (§6.6.5) despite living
+        // Manifests are explicitly NOT skipped despite living
         // alongside a lockfile the skip-list does exclude.
         assert!(names.contains(&"Cargo.toml"));
         assert!(names.contains(&"package.json"));

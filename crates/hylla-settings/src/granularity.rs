@@ -1,5 +1,5 @@
 //! The `summary_granularity` repo: the granularity at which each node type is
-//! summarized, keyed on the user-named prompt GROUP (DL-297 obligation 3).
+//! summarized, keyed on the user-named prompt GROUP.
 //!
 //! HARD invariant: the granularity is a value the USER declares
 //! and Hylla ENFORCES. So it is an opaque string with no compiled vocabulary,
@@ -140,7 +140,7 @@ impl SettingsDb {
     /// Lists every declared granularity ordered by `(prompt_group, node_type)`.
     ///
     /// Drained by default; an explicit `limit` is truncation and is REPORTED on
-    /// [`Listing::truncated`] (SPEC §1.1.22, no silent caps).
+    /// [`Listing::truncated`] (no silent caps).
     ///
     /// # Errors
     /// [`SettingsError::LockRetryExhausted`] when contention outlasts the

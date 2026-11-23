@@ -158,7 +158,7 @@ impl From<EnrichToolError> for rmcp::ErrorData {
             // client exactly as `McpError` defines them, not flattened to a
             // generic internal error.
             EnrichToolError::Authority(inner) => inner.into(),
-            // DL-124: an ineligible TARGET is caller fault (wrong node asked
+            // An ineligible TARGET is caller fault (wrong node asked
             // about), not a server defect — `invalid_params` carrying the
             // stable machine tag, so an agent branches on the reason instead
             // of parsing an opaque internal error.
@@ -310,11 +310,7 @@ const CLAIMED_BY_OTHER_REFUSAL: &str = "submission refused: another caller holds
 /// Wall-clock Unix epoch milliseconds: leases must outlive a restart, which a
 /// monotonic clock cannot.
 pub(crate) fn now_ms() -> Result<i64, EnrichToolError> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok())
-        .ok_or(EnrichToolError::ClaimClock)
+    hylla_enrich::handlers::summary_submit::now_ms().ok_or(EnrichToolError::ClaimClock)
 }
 
 /// Maps an [`hylla_enrich::IneligibleReason`] to its stable wire tag.
@@ -323,7 +319,7 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         hylla_enrich::IneligibleReason::GraphOnly => "graph_only",
         hylla_enrich::IneligibleReason::ExternalStub => "external_stub",
         hylla_enrich::IneligibleReason::NoContent => "no_content",
-        // DL-124 bookkeeping (`registry.SlotAnchor`). Exhaustive by design —
+        // Bookkeeping (`registry.SlotAnchor`). Exhaustive by design —
         // NO wildcard arm: a new reason must be given its own wire tag here,
         // never silently collapse into a neighbouring one.
         hylla_enrich::IneligibleReason::Bookkeeping => "bookkeeping",
@@ -429,7 +425,7 @@ pub struct EnrichmentContextOutput {
     /// module docs, an `impl` header), in source order. `None` when the node
     /// has no text of its own.
     pub content: Option<String>,
-    /// Whether the TARGET itself is a valid enrichment target (DL-124) — an
+    /// Whether the TARGET itself is a valid enrichment target — an
     /// agent must know "may I summarize THIS node", not only its children's
     /// state. A bookkeeping target never reaches this output at all (typed
     /// `target-ineligible` refusal); other ineligible kinds surface here.
@@ -496,7 +492,7 @@ pub struct SubmitSummaryParams {
     pub branch: String,
     /// The ONE node this call may write. Present, every item naming another
     /// node is refused `node-out-of-scope`. A one-node agent's mint pins it, so
-    /// the agent can neither see nor change it (DL-387 item 1).
+    /// the agent can neither see nor change it.
     #[serde(default)]
     pub node_id: Option<String>,
     /// The batch of submissions — each is independently gated, so one
@@ -526,7 +522,7 @@ pub struct SubmitOutcomeDto {
     /// an agent branches on presence, not parsed prose.
     pub hylla_error: Option<String>,
     /// The tag's typed sub-reason, when the tag has one — e.g. `bookkeeping`
-    /// for a `registry.SlotAnchor` target (DL-124). `None` otherwise.
+    /// for a `registry.SlotAnchor` target. `None` otherwise.
     pub reason: Option<String>,
 }
 
@@ -805,7 +801,7 @@ impl HyllaServer {
         let adapter = StorageAdapter(self.storage());
         let policy = self.eligibility()?;
 
-        // The scope gate precedes DL-124: the scope-visibility verdict is taken on
+        // The scope gate precedes the target verdict: the scope-visibility verdict is taken on
         // the SAME pinned row `enrichment_context` would read, BEFORE that call.
         // A hidden node must look like "not visible" whatever it is — running
         // the handler first let a hidden `registry.SlotAnchor` leak its
@@ -889,7 +885,7 @@ impl HyllaServer {
 
         // PER NODE KIND, at the moment the node is in hand — the only point
         // that knows which kind this is. A run-wide selection would hand every
-        // node one kind's body and make editing the rest pointless (DL-253).
+        // node one kind's body and make editing the rest pointless.
         let node_kind = ctx.node.core.kind.to_string();
         let node_id = ctx.node.core.id.to_string();
         let content = ctx.own_content.clone();
@@ -1012,8 +1008,9 @@ impl HyllaServer {
         // BEFORE any read/write, while an UNBOUND orch call (binding None) is used
         // as-is. `hylla_submit_summary` has no `version_pin` param (summaries mint
         // in place on committed nodes), so `@LATEST` supplies the authority ceiling
-        // only. The per-item `check_write(kind)` below stays the symmetric kind
-        // half, independent of this identity gate.
+        // only. The per-item `check_write(kind)` in the core submit
+        // (`submit_summary_batch`) stays the symmetric kind half, independent of
+        // this identity gate.
         //
         // Before both: a summary always carries a vector, so a server that
         // cannot embed refuses every item before it reads one.
@@ -1021,15 +1018,10 @@ impl HyllaServer {
         let bounded = self
             .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;
-        // DL-92: capture the resolved authority ceiling (Copy) BEFORE the
-        // artifact_ref move, so the per-item write-band gate below can hold every
+        // Capture the resolved authority ceiling (Copy) BEFORE the
+        // artifact_ref move, so the per-item write-band gate can hold every
         // summary's target band at/under it.
         let ceiling = bounded.at;
-        let claim_key = (
-            bounded.artifact_ref.artifact_id.to_string(),
-            bounded.artifact_ref.branch.to_string(),
-        );
-        let scope = Scope::Artifact(bounded.artifact_ref);
         let adapter = StorageAdapter(self.storage());
         let policy = self.eligibility()?;
         // The summary facet rides the SAME declared model as content: one
@@ -1046,210 +1038,117 @@ impl HyllaServer {
             .map(hylla_settings::ClaimCaller::new)
             .transpose()?;
 
-        // Each request item is a complete pinned read → authorization →
-        // context → CAS write cycle. Do not preflight a whole batch and write
-        // later: a parent following its child in one request must see the
-        // child's completed write, and a repeated target must advance its
-        // review pass once per position. `outcomes[i]` always belongs to
-        // `items[i]`, including every refusal.
+        // The caller-supplied id is kept aside, in order, so each outcome
+        // names the node exactly as the request did.
         let bound_node = params.node_id.map(super::search::parse_node_id);
-        let mut outcomes = Vec::with_capacity(params.items.len());
-        for item in params.items {
-            let supplied_node_id = item.node_id.clone();
-            let node_id = super::search::parse_node_id(supplied_node_id.clone());
-            // Before any read: an item for another node is refused without the
-            // server learning or revealing anything about it.
-            if bound_node.as_ref().is_some_and(|bound| *bound != node_id) {
-                outcomes.push(SubmitOutcomeDto::rejected_tag_only(
-                    supplied_node_id,
-                    NODE_OUT_OF_SCOPE_REFUSAL.to_string(),
-                    NODE_OUT_OF_SCOPE_TAG,
-                ));
-                continue;
-            }
-
-            // `get_node` is a HEAD read and would bypass the resolved authority
-            // ceiling. Pin the target before inspecting visibility, kind, or
-            // eligibility so every later decision describes this exact row.
-            let target = match hylla_enrich::handlers::context::read_node_at(
-                &adapter, &scope, &node_id, ceiling,
-            )
-            .await
-            {
-                Ok(target) => target,
-                Err(err) => {
-                    let _ = err;
-                    outcomes.push(SubmitOutcomeDto::rejected(
-                        supplied_node_id,
-                        CONTEXT_UNAVAILABLE_REFUSAL.to_string(),
-                    ));
-                    continue;
-                }
-            };
-            // DL-92 (lagom bounds gate WRITES too): a summary stamps at
-            // the target node's OWN committed band, so
-            // route the SHARED write-band ceiling gate here too. Keeps the whole
-            // `Wm` write-band class closed at one funnel: a band past the pin is a
-            // per-item authority refusal (observable alongside the kind gate below),
-            // so a future per-item version arg cannot silently reopen it.
-            if let Err(err) = crate::authority_gate::enforce_write_band_ceiling(
-                target.version.version_start,
+        let (supplied_ids, items): (Vec<String>, Vec<hylla_enrich::SummaryItem>) = params
+            .items
+            .into_iter()
+            .map(|item| {
+                let node_id = super::search::parse_node_id(item.node_id.clone());
+                (
+                    item.node_id,
+                    hylla_enrich::SummaryItem {
+                        node_id,
+                        summary: item.summary,
+                        algo_provenance: item.algo_provenance,
+                        algo_version: item.algo_version,
+                    },
+                )
+            })
+            .unzip();
+        let claims = self.settings.as_ref().map(SettingsSummaryClaims);
+        let outcomes = hylla_enrich::submit_summary_batch(
+            &adapter,
+            policy,
+            &embedder,
+            &ServerSubmitBinding(self),
+            claims.as_ref(),
+            hylla_enrich::SummaryBatch {
+                artifact: bounded.artifact_ref,
                 ceiling,
-                self.scope().authority.as_ref(),
-            ) {
-                outcomes.push(SubmitOutcomeDto::rejected(
-                    supplied_node_id,
-                    err.to_string(),
-                ));
-                continue;
-            }
-            if let Err(err) = self.scope().check_write(target.core.kind.as_str()) {
-                outcomes.push(SubmitOutcomeDto::rejected(
-                    supplied_node_id,
-                    err.to_string(),
-                ));
-                continue;
-            }
-            if !super::search::visible(self.scope(), target.core.kind.as_str(), None) {
-                outcomes.push(SubmitOutcomeDto::rejected(
-                    supplied_node_id,
-                    EnrichToolError::NodeNotVisible {
-                        id: node_id.to_string(),
-                    }
-                    .to_string(),
-                ));
-                continue;
-            }
-
-            // Classify the exact visible target before any containment scan.
-            // Unlike the advisory context path, summary submission rejects
-            // EVERY ineligible target reason with the stable wire tag.
-            let eligibility = match policy.classify(&target.core) {
-                Ok(eligibility) => eligibility,
-                Err(err) => {
-                    outcomes.push(SubmitOutcomeDto::rejected(
-                        supplied_node_id,
-                        self.undeclared(err).to_string(),
-                    ));
-                    continue;
-                }
-            };
-            if let hylla_enrich::Eligibility::Ineligible(reason) = eligibility {
-                outcomes.push(SubmitOutcomeDto::rejected_tagged(
-                    supplied_node_id,
-                    TARGET_INELIGIBLE_REFUSAL.to_string(),
-                    "target-ineligible",
-                    ineligible_reason_str(reason),
-                ));
-                continue;
-            }
-
-            // Build children from the SAME pinned target after its visibility,
-            // eligibility, and write authority all passed. A dangling/context
-            // failure is fixed and content-free; a hidden child is fail-closed
-            // before the handler's gate can disclose it.
-            let ctx = match hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
-                &adapter, policy, &scope, target, ceiling,
-            )
-            .await
-            {
-                Ok(ctx) => ctx,
-                Err(hylla_enrich::HandlerError::Eligibility(err)) => {
-                    outcomes.push(SubmitOutcomeDto::rejected(
-                        supplied_node_id,
-                        self.undeclared(err).to_string(),
-                    ));
-                    continue;
-                }
-                Err(_) => {
-                    outcomes.push(SubmitOutcomeDto::rejected(
-                        supplied_node_id,
-                        CONTEXT_UNAVAILABLE_REFUSAL.to_string(),
-                    ));
-                    continue;
-                }
-            };
-            if ctx
-                .children
-                .iter()
-                .any(|child| !super::search::visible(self.scope(), child.kind.as_str(), None))
-            {
-                outcomes.push(SubmitOutcomeDto::rejected(
-                    supplied_node_id,
-                    HIDDEN_CHILD_REFUSAL.to_string(),
-                ));
-                continue;
-            }
-
-            let claim_node = node_id.to_string();
-            match self
-                .held_by_another(&claim_key, &claim_node, caller.as_ref())
-                .await
-            {
-                Ok(false) => {}
-                Ok(true) => {
-                    outcomes.push(SubmitOutcomeDto::rejected_tag_only(
-                        supplied_node_id,
-                        CLAIMED_BY_OTHER_REFUSAL.to_string(),
-                        "claimed-by-other",
-                    ));
-                    continue;
-                }
-                Err(err @ EnrichToolError::ClaimPolicyUndeclared) => {
-                    outcomes.push(SubmitOutcomeDto::rejected_tag_only(
-                        supplied_node_id,
-                        err.to_string(),
-                        "claim-policy-undeclared",
-                    ));
-                    continue;
-                }
-                Err(err) => {
-                    outcomes.push(SubmitOutcomeDto::rejected(
-                        supplied_node_id,
-                        err.to_string(),
-                    ));
-                    continue;
-                }
-            }
-
-            let submission = hylla_enrich::SummarySubmission {
-                node_id,
-                enrichment: hylla_model::Enrichment {
-                    algo_provenance: item.algo_provenance.into(),
-                    algo_version: item.algo_version.into(),
-                    review_due: false,
-                    last_reviewed_at: None,
-                    review_pass: 0,
-                    status: hylla_model::EnrichmentStatus::Enriched,
-                    summary: item.summary,
-                },
-            };
-            match hylla_enrich::handlers::submit::submit_summary(
-                &adapter, &embedder, &scope, ctx, submission,
-            )
-            .await
-            {
-                Ok(()) => {
-                    // The summary is durable whatever happens here, so a failed
-                    // release must not read as a refused write; it rides the
-                    // accepted outcome instead of vanishing.
-                    let mut accepted = SubmitOutcomeDto::accepted(supplied_node_id);
-                    if let Some(db) = self.settings.as_ref()
-                        && let Err(err) = db
-                            .enrichment_claim_release(&claim_key.0, &claim_key.1, &claim_node, None)
-                            .await
-                    {
-                        accepted.error = Some(format!(
-                            "summary written; its claim was not released and holds until the lease lapses: {err}"
-                        ));
-                    }
-                    outcomes.push(accepted);
-                }
-                Err(error) => outcomes.push(submit_handler_rejection(supplied_node_id, error)),
-            }
-        }
+                bound_node,
+                caller: caller.as_ref().map(hylla_settings::ClaimCaller::as_str),
+                items,
+            },
+        )
+        .await;
+        let outcomes = supplied_ids
+            .into_iter()
+            .zip(outcomes)
+            .map(|(node_id, outcome)| self.submit_outcome(node_id, outcome))
+            .collect();
 
         Ok(SubmitSummaryOutput { outcomes })
+    }
+
+    /// Maps one core submit outcome onto its wire form. `node_id` is the
+    /// caller-supplied target id.
+    fn submit_outcome(
+        &self,
+        node_id: String,
+        outcome: hylla_enrich::SummaryItemOutcome<
+            hylla_storage::StorageError,
+            crate::McpError,
+            hylla_settings::SettingsError,
+        >,
+    ) -> SubmitOutcomeDto {
+        use hylla_enrich::SummaryItemOutcome as Outcome;
+        match outcome {
+            Outcome::Accepted { release_error } => {
+                let mut accepted = SubmitOutcomeDto::accepted(node_id);
+                accepted.error = release_error.map(|err| {
+                    format!(
+                        "summary written; its claim was not released and holds until the lease lapses: {err}"
+                    )
+                });
+                accepted
+            }
+            Outcome::NodeOutOfScope => SubmitOutcomeDto::rejected_tag_only(
+                node_id,
+                NODE_OUT_OF_SCOPE_REFUSAL.to_string(),
+                NODE_OUT_OF_SCOPE_TAG,
+            ),
+            Outcome::ContextUnavailable => {
+                SubmitOutcomeDto::rejected(node_id, CONTEXT_UNAVAILABLE_REFUSAL.to_string())
+            }
+            Outcome::WriteBandRefused(err) | Outcome::WriteRefused(err) => {
+                SubmitOutcomeDto::rejected(node_id, err.to_string())
+            }
+            Outcome::NotVisible { id } => SubmitOutcomeDto::rejected(
+                node_id,
+                EnrichToolError::NodeNotVisible { id: id.to_string() }.to_string(),
+            ),
+            Outcome::Undeclared(err) => {
+                SubmitOutcomeDto::rejected(node_id, self.undeclared(err).to_string())
+            }
+            Outcome::TargetIneligible(reason) => SubmitOutcomeDto::rejected_tagged(
+                node_id,
+                TARGET_INELIGIBLE_REFUSAL.to_string(),
+                "target-ineligible",
+                ineligible_reason_str(reason),
+            ),
+            Outcome::HiddenChild => {
+                SubmitOutcomeDto::rejected(node_id, HIDDEN_CHILD_REFUSAL.to_string())
+            }
+            Outcome::ClaimedByOther => SubmitOutcomeDto::rejected_tag_only(
+                node_id,
+                CLAIMED_BY_OTHER_REFUSAL.to_string(),
+                "claimed-by-other",
+            ),
+            Outcome::ClaimPolicyUndeclared => SubmitOutcomeDto::rejected_tag_only(
+                node_id,
+                EnrichToolError::ClaimPolicyUndeclared.to_string(),
+                "claim-policy-undeclared",
+            ),
+            Outcome::ClaimClock => {
+                SubmitOutcomeDto::rejected(node_id, EnrichToolError::ClaimClock.to_string())
+            }
+            Outcome::ClaimStore(err) => {
+                SubmitOutcomeDto::rejected(node_id, EnrichToolError::ClaimStore(err).to_string())
+            }
+            Outcome::Rejected(error) => submit_handler_rejection(node_id, error),
+        }
     }
 
     async fn run_enrichment_ready(
@@ -1385,33 +1284,73 @@ impl HyllaServer {
             totals,
         })
     }
+}
 
-    /// Whether a live claim by someone other than `caller` forbids this submit.
-    /// No store wired means no claim can exist; the policy is read only when a
-    /// foreign claim is found, so an unclaimed submit never needs one.
-    async fn held_by_another(
+/// This server's scope binding as the core submit's write and visibility gates.
+struct ServerSubmitBinding<'a>(&'a HyllaServer);
+
+impl hylla_enrich::SubmitBinding for ServerSubmitBinding<'_> {
+    type Refusal = crate::McpError;
+
+    fn check_write_band(
         &self,
-        (artifact_id, branch): &(String, String),
+        band: hylla_model::Snapshot,
+        ceiling: hylla_model::SnapshotPredicate,
+    ) -> Result<(), Self::Refusal> {
+        crate::authority_gate::enforce_write_band_ceiling(
+            band,
+            ceiling,
+            self.0.scope().authority.as_ref(),
+        )
+    }
+
+    fn check_write(&self, kind: &str) -> Result<(), Self::Refusal> {
+        self.0.scope().check_write(kind)
+    }
+
+    fn visible(&self, kind: &str) -> bool {
+        super::search::visible(self.0.scope(), kind, None)
+    }
+}
+
+/// The settings store as the core submit's claim port.
+struct SettingsSummaryClaims<'a>(&'a hylla_settings::SettingsDb);
+
+#[async_trait]
+impl hylla_enrich::SummaryClaims for SettingsSummaryClaims<'_> {
+    type Error = hylla_settings::SettingsError;
+
+    async fn holder(
+        &self,
+        artifact_id: &str,
+        branch: &str,
         node_id: &str,
-        caller: Option<&hylla_settings::ClaimCaller>,
-    ) -> Result<bool, EnrichToolError> {
-        let Some(db) = self.settings.as_ref() else {
-            return Ok(false);
-        };
-        let Some(holder) = db
-            .enrichment_claim_holder(artifact_id, branch, node_id, now_ms()?)
+        now_ms: i64,
+    ) -> Result<Option<String>, Self::Error> {
+        Ok(self
+            .0
+            .enrichment_claim_holder(artifact_id, branch, node_id, now_ms)
             .await?
-        else {
-            return Ok(false);
-        };
-        if caller.is_some_and(|c| c.as_str() == holder.caller) {
-            return Ok(false);
-        }
-        let policy = db
+            .map(|holder| holder.caller))
+    }
+
+    async fn foreign_submit(&self) -> Result<Option<bool>, Self::Error> {
+        Ok(self
+            .0
             .enrichment_claim_policy()
             .await?
-            .ok_or(EnrichToolError::ClaimPolicyUndeclared)?;
-        Ok(!policy.foreign_submit)
+            .map(|policy| policy.foreign_submit))
+    }
+
+    async fn release(
+        &self,
+        artifact_id: &str,
+        branch: &str,
+        node_id: &str,
+    ) -> Result<bool, Self::Error> {
+        self.0
+            .enrichment_claim_release(artifact_id, branch, node_id, None)
+            .await
     }
 }
 
@@ -2610,7 +2549,7 @@ mod tests {
 
     /// The frontier holds a node back until its DEPENDENCIES carry summaries,
     /// so the grounding it waited on must reach the agent. Withholding it
-    /// spends the wait and delivers nothing (DL-351 rule: a summary uses its
+    /// spends the wait and delivers nothing (the rule: a summary uses its
     /// immediate children AND deps).
     #[tokio::test]
     async fn hylla_enrichment_context_serves_the_dependency_summary_it_waited_on() {
@@ -3006,7 +2945,7 @@ mod tests {
     #[tokio::test]
     async fn submit_summary_bound_spawn_at_ceiling_band_is_accepted() {
         use crate::authority::{AuthorityBinding, VersionPin};
-        // DL-92: the shared write-band ceiling gate is wired into
+        // The shared write-band ceiling gate is wired into
         // submit_summary too (Wm-class uniformity), so a future per-item version arg
         // cannot reopen the write-band class. A spawn bound at Snapshot(1) stamping a
         // summary on a committed band-1 leaf (== its ceiling) is ACCEPTED — the bound
@@ -3109,7 +3048,7 @@ mod tests {
         assert_eq!(ctx.children[0].summary.as_deref(), Some(prose));
     }
 
-    /// DL-124 at the wire: a `registry.SlotAnchor` target is a CALLER-fault
+    /// At the wire: a `registry.SlotAnchor` target is a CALLER-fault
     /// `invalid_params` carrying the stable `target-ineligible` tag + reason
     /// (never `internal_error`), its submit sibling gets the same stable typed
     /// per-item text, and a contentless `doc.Doc` root stays `eligible`.
@@ -3183,7 +3122,7 @@ mod tests {
         assert_eq!(ok.ineligible_reason, None);
     }
 
-    /// Visibility PRECEDES the DL-124 target verdict: a `registry.SlotAnchor`
+    /// Visibility PRECEDES the target verdict: a `registry.SlotAnchor`
     /// whose kind the binding denies is `NodeNotVisible` (it looks like not
     /// found), never the kind-revealing `target-ineligible` refusal —
     /// a hidden row must leak neither its existence-shape nor its reason.
@@ -4263,7 +4202,7 @@ mod tests {
         assert_eq!(ids_unpinned, ids_head, "no pin is the latest (DL-257)");
     }
 
-    /// DL-257 (context): no pin reads the node as of HEAD; a band-2 node a
+    /// Context: no pin reads the node as of HEAD; a band-2 node a
     /// band-1 pin cannot resolve is found.
     #[tokio::test]
     async fn context_without_a_pin_reads_the_latest() {
@@ -4551,7 +4490,7 @@ mod tests {
             out.units.iter().flat_map(|u| u.node_ids.clone()).collect()
         }
 
-        /// DL-387 item 1: a call bound to one node writes that node and is refused
+        /// A call bound to one node writes that node and is refused
         /// for any other, before anything about the other node is read.
         #[tokio::test]
         async fn a_node_bound_submit_writes_only_its_own_node() {

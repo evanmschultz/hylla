@@ -1,6 +1,6 @@
 //! The `prompt_templates` repo: per GROUP × node-TYPE × ACTION templates.
 //!
-//! HARD invariant (INV-101): there is NO generic fallback
+//! HARD invariant: there is NO generic fallback
 //! template. A `(prompt_group, node_type, action)` miss is
 //! [`SettingsError::PromptNotFound`] — never a silently-substituted default —
 //! so a misconfigured enrichment action fails loudly instead of running the
@@ -9,8 +9,7 @@
 //! group's body would make the user's declared specialisation invisible.
 //!
 //! Every entry point keys on [`ProfileName`] rather than a raw string, so one
-//! user-visible group name is one stored key whichever surface minted it
-//! (DL-297 obligation 2).
+//! user-visible group name is one stored key whichever surface minted it.
 
 use time::OffsetDateTime;
 
@@ -25,7 +24,7 @@ use crate::{ComponentSeed, ProfileName, SealDriverError, SettingsDb, SettingsErr
 /// `(prompt_group, node_type, action)` triple.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptTemplate {
-    /// User-named group half of the composite PK (DL-253/DL-297).
+    /// User-named group half of the composite PK.
     pub prompt_group: ProfileName,
     /// Node type half of the composite PK.
     pub node_type: String,
@@ -250,8 +249,8 @@ impl SettingsDb {
 
     /// Lists templates ordered by `(prompt_group, node_type, action)`, scoped to
     /// ONE group or — with `group = None` — spanning every group, which is what
-    /// an editing surface enumerating the whole registry needs (drain /
-    /// reported-truncation per SPEC §1.1.22).
+    /// an editing surface enumerating the whole registry needs. Drains by
+    /// default; an explicit limit truncates and reports it (no silent caps).
     ///
     /// The group is a BOUND param, so the read goes through the shared list
     /// helper's parameterised form: same executor, same no-silent-cap

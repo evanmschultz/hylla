@@ -19,11 +19,11 @@ hylla-workflow = { path = "../hylla-workflow" }
 # the production AgentSpawner impl (WorkflowAgentSpawner) + RunDir/profile spawn surface.
 hylla-harness = { path = "../hylla-harness" }
 # the agent-protocol skill body, rendered over THIS spawn's probed tools/list. A leaf that
-# depends on nothing, so seeding the skill costs this crate no hylla-mcp edge (DL-286).
+# depends on nothing, so seeding the skill costs this crate no hylla-mcp edge.
 hylla-agent-skill = { path = "../hylla-agent-skill" }
 # sole reader of the persisted DECLARATIONS (workflow defs, harness tuples, prompts).
 hylla-settings = { path = "../hylla-settings" }
-# audit.db run/tool-call lifecycle — a composed run must be durably recorded (§14.5).
+# audit.db run/tool-call lifecycle — a composed run must be durably recorded.
 hylla-audit = { path = "../hylla-audit" }
 # SOLE reader of the process environment (xtask env-guard allowlists nothing else), so the
 # spawn-time api-key resolution this crate owns MUST route through its EnvVarName +
@@ -31,7 +31,7 @@ hylla-audit = { path = "../hylla-audit" }
 # hylla edge.
 hylla-config = { path = "../hylla-config" }
 # `base_url` crosses the settings→harness seam as String→Url; parsing it here is FALLIBLE, so the
-# parser's own typed error must be nameable rather than flattened to a string (§8).
+# parser's own typed error must be nameable rather than flattened to a string.
 url = { workspace = true }
 # capability hash. SHA-256 is the ONE definition both mint and admit read; xxHash64 is a
 # non-cryptographic digest and is forbidden on this path.
@@ -39,6 +39,7 @@ sha2 = { workspace = true }
 # the admission record's ancestry crosses the store boundary as JSON; hand-built JSON loses a
 # workflow id containing a quote.
 serde_json = { workspace = true }
+serde = { workspace = true }
 # capability token. v4 draws 122 bits from a CSPRNG; the token is never the run id.
 uuid = { workspace = true }
 # the work graph a run projects into; its versioned rows are written through the storage port.

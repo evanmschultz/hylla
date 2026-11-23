@@ -197,11 +197,15 @@ passes a thread or job count, and the recipe sets none.
   holds the gate's build folder, and removes it when the job ends, on pass or fail. A job reused
   from an earlier pass writes nothing. While the file exists, other sessions start no heavy run. A
   file left by a killed gate is stale: remove it once no gate runs.
-- **Every `ci-job` run bounds cargo's incremental state first** (`xtask/src/incremental_cap.rs`).
-  Cargo never trims `<build folder>/<profile>/incremental`. First it removes each crate variant
-  folder in there that no build touched for 48 hours (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off).
-  Then, if what is left still passes 60 GiB (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it deletes the
-  whole `incremental` folders. Never anything else, never `cargo clean`. It checks the checkout's
+- **Every `ci-job` run bounds cargo's incremental state at its start and at its end**, on a pass
+  and on a failure (`xtask/src/incremental_cap.rs`). A failed trim prints a warning and never
+  changes the run's result. Cargo never trims `<build folder>/<profile>/incremental`. First it
+  removes each crate variant folder in there that no build touched for 48 hours
+  (`XTASK_INCREMENTAL_MAX_AGE_HOURS`, `0` off). Then, if what is left still passes 60 GiB
+  (`XTASK_INCREMENTAL_CAP_GIB`, `0` off), it removes the least recently used variant folders
+  first and stops as soon as the rest is at or under the limit. A variant whose last use cannot
+  be read is reported and kept. Never anything else, never
+  `cargo clean`. It checks the checkout's
   build folder and, with a declared `CARGO_TARGET_DIR`, its `-tauri` and `-mobile` siblings.
 - **Old object files are pruned by hand for now** (`xtask/src/object_prune.rs`). Cargo never
   removes a unit's old outputs in `deps/`, `.fingerprint/` and `build/`.
@@ -631,12 +635,12 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
 # quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
 # the same way, once per mode (`quit-flush.ts` names each): a localStorage key and a comment draft's
-# board copy written just before an answered quit, each with a control quitting 3 s later; a
+# board copy written just before a quit, each with a control quitting 3 s later; a
 # comment draft whose recovery-store writes are held, quit in the same script as its last words,
 # that must be on this device and in the relaunched box; a burst of localStorage writes; and a
 # draft the board cannot take (unreachable, its answer lost, another device's newer draft, the data
-# folder moved away), where "Quit Hylla?" must say what it did not save before "Quit anyway" ends
-# the app; the board specs' orchestrator writes through `hylla serve` on
+# folder moved away), where the quit asks nothing and still ends the app within its save bound;
+# the board specs' orchestrator writes through `hylla serve` on
 # that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
 # Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
 # entry points remain available for diagnosis and stay in nextest's painting-window group.
@@ -659,12 +663,12 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # executables new files, relaunches it, and needs the same shell running in the new daemon; its
 # twin kills the daemon in between and needs that check to fail.
 # `real_app_every_quit_asks` sends Cmd-Q, the menu's Quit, the Dock's quit event and the window's
-# close through AppKit, needs "Quit Hylla?" for each with the app still running, and needs its
-# Quit to end the app with the terminal service and its shell still running; Cmd-Q with the main
-# window minimised behind Settings must bring it back in front to ask, the app never made active.
+# close through AppKit, and needs each to end the app with no question, its layout saved, and the
+# terminal service and its shell still running. It also sends the quit event the Mac sends at a
+# shutdown, restart or logout, and needs the app to end without waiting for its page.
 # `real_app_exit_failure_visual` holds layout writes at a page-local IPC fault, then rejects them:
-# quit and update must show an inline alert and keep keyboard Cancel or Not now usable; a quit whose
-# layout write never answers says so after its bound, and keyboard "Quit anyway" ends the app. It writes
+# an update must show an inline alert and keep keyboard Not now usable; a quit asks nothing and
+# ends the app, after its save bound when the layout write never answers. It writes
 # screenshots and axe results under HYLLA_REALAPP_SHOT_DIR for review.
 # `real_app_settings_request` asks for a settings change through `hylla serve`, quits the app
 # through its own exit, relaunches it and approves in the UI: the change applies exactly once.
@@ -824,7 +828,7 @@ complete. Local checks remain required as selected by the map and the two-checkp
 Local properties that need care:
 - `lint` runs cargo-shear and cargo-deny bans over all three Cargo graphs: an unused or a
   duplicated dependency fails it (DL-401 item 2). `cargo xtask ci` runs the same pair as
-  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.0` (DL-418) and installed with
+  `unused-deps` and `duplicate-deps`. cargo-shear is pinned `=1.14.1` and installed with
   `cargo install --locked`.
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end

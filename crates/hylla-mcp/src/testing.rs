@@ -284,8 +284,6 @@ pub(crate) enum RowFault {
 pub(crate) struct Faulty {
     pub(crate) inner: Arc<dyn Storage>,
     pub(crate) nodes: Option<RowFault>,
-    /// A rival's batch, landed on `inner` at the first `high_water` read: a real race.
-    pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
     /// Holds an addressed work write after every read of its caller and before the adapter admits
     /// it, the one gap a second writer's change cannot be timed into from outside the process.
     pub(crate) addressed_gate: Option<Arc<AddressedGate>>,
@@ -345,7 +343,6 @@ impl Faulty {
         Self {
             inner,
             nodes: None,
-            rival_at_high_water: std::sync::Mutex::new(None),
             addressed_gate: None,
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
@@ -1152,14 +1149,6 @@ impl Storage for Faulty {
     }
 
     async fn high_water(&self, scope: &Scope) -> Result<Snapshot, StorageError> {
-        let rival = self
-            .rival_at_high_water
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(rival) = rival {
-            self.inner.apply(rival).await.expect("the rival lands");
-        }
         run_one_shot(&self.at_high_water).await;
         let pin = self.inner.high_water(scope).await;
         run_one_shot(&self.after_high_water).await;
@@ -1187,6 +1176,21 @@ impl Storage for Faulty {
         at: Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         self.inner.keyword_terms_at(scope, words, prefix, at).await
+    }
+
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offered: std::sync::Arc<std::collections::HashSet<hylla_model::NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        self.inner
+            .work_entry_hits(scope, whole, prefix, at, offered, want, skip)
+            .await
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {

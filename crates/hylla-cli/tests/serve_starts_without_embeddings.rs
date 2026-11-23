@@ -53,7 +53,7 @@ fn drive_the_board(data_dir: &Path) -> Vec<String> {
         json!({"question_id": question, "author": "reviewer", "body": "Is the east pond in?",
             "follow_up": {"title": "East pond too?"}}),
     );
-    let board = call("hylla_board_get", json!({}));
+    let board = call("hylla_board_get", json!({"include_threads": true}));
     let heron = board["cards"]
         .as_array()
         .expect("cards")

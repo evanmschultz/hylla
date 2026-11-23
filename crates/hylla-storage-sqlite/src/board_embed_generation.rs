@@ -16,6 +16,7 @@ use crate::board_embed_state::{
     ScopeKey,
 };
 use crate::board_text::BOARD_TEXT_KINDS;
+use crate::window::window_open;
 use crate::{SqliteError, SqliteStorage};
 
 /// Whether `board_embed_begin_generation` changed the model.
@@ -88,17 +89,21 @@ fn kinds() -> String {
 /// history and stays.
 fn delete_vectors_sql() -> String {
     format!(
-        "DELETE FROM node_embeddings WHERE rowid IN (
+        concat!(
+            "DELETE FROM node_embeddings WHERE rowid IN (
             SELECT e.rowid FROM node_embeddings e
             WHERE e.scope_kind = ?1 AND e.artifact_id = ?2 AND e.branch = ?3
-              AND e.facet = '{facet}' AND e.version_end IS NULL
+              AND e.facet = '{facet}' AND ",
+            window_open!("e."),
+            "
               AND (EXISTS (SELECT 1 FROM nodes n
                   WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id
                     AND n.branch = e.branch AND n.node_id = e.node_id AND n.kind IN ({kinds}))
                 OR NOT EXISTS (SELECT 1 FROM nodes n
                   WHERE n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id
                     AND n.branch = e.branch AND n.node_id = e.node_id))
-            LIMIT ?4)",
+            LIMIT ?4)"
+        ),
         facet = EmbeddingFacet::Content.as_str(),
         kinds = kinds()
     )
@@ -108,11 +113,15 @@ fn delete_vectors_sql() -> String {
 /// vectors: up to `?4` open board rows of the scope.
 fn clear_rejects_sql() -> String {
     format!(
-        "UPDATE nodes SET embedding_rejected = 0 WHERE rowid IN (
+        concat!(
+            "UPDATE nodes SET embedding_rejected = 0 WHERE rowid IN (
             SELECT rowid FROM nodes
             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-              AND version_end IS NULL AND embedding_rejected <> 0 AND kind IN ({kinds})
-            LIMIT ?4)",
+              AND ",
+            window_open!(),
+            " AND embedding_rejected <> 0 AND kind IN ({kinds})
+            LIMIT ?4)"
+        ),
         kinds = kinds()
     )
 }
@@ -174,11 +183,15 @@ const PAGE_END_SQL: &str = "SELECT node_id, version_start FROM nodes
 fn fill_sql(vectors: bool, bounded: bool) -> String {
     let no_vector = if vectors {
         format!(
-            " AND NOT EXISTS (SELECT 1 FROM node_embeddings e
+            concat!(
+                " AND NOT EXISTS (SELECT 1 FROM node_embeddings e
                 WHERE e.scope_kind = n.scope_kind AND e.artifact_id = n.artifact_id
                   AND e.branch = n.branch AND e.node_id = n.node_id
                   AND e.facet = '{}' AND e.version_start = n.version_start
-                  AND e.version_end IS NULL)",
+                  AND ",
+                window_open!("e."),
+                ")"
+            ),
             EmbeddingFacet::Content.as_str()
         )
     } else {

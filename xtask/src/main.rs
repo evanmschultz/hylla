@@ -83,6 +83,12 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!   heavy-run  --holder <name> [--wait] -- <program> [args...] | --status: run one heavy command
+//!              under the first free of the builders' two turn locks in the folder
+//!              `.hylla/heavy-run.toml` declares; refuses when that file or its `lock_root` is
+//!              missing or wrong; among holders that never remove a lock they do not hold,
+//!              releases only the lock it took
+//!              (heavy_run.rs)
 //! ```
 
 mod advisory_ignores;
@@ -216,6 +222,11 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        // The run's own exit code is the program's, so it leaves through `exit`, not `Result`.
+        Some("heavy-run") => std::process::exit(xtask::heavy_run::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
@@ -233,7 +244,8 @@ fn main() -> Result<()> {
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
-                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
+                 |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

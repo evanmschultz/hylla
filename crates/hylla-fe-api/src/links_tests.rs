@@ -32,7 +32,7 @@ pub(super) async fn world(files: &[(&str, &[u8])]) -> World {
 
 /// [`world`], its graph on its own `work.db` in `file`'s format when one is
 /// given, so the rows and steps a read costs can be counted.
-async fn world_on(files: &[(&str, &[u8])], file: Option<BoardFormat>) -> World {
+pub(super) async fn world_on(files: &[(&str, &[u8])], file: Option<BoardFormat>) -> World {
     let dir = tempfile::tempdir().expect("tempdir");
     let base = std::fs::canonicalize(dir.path()).expect("canonical");
     let root = base.join("project");
@@ -218,7 +218,7 @@ async fn the_picker_says_how_many_match_and_pages_them_all() {
     let first = w.page(Some(&card), "SRC/F", None, 50).await.expect("page");
     assert_eq!(
         (first.items.len(), first.start, first.total, first.next),
-        (50, 0, 812, Some(50)),
+        (50, 0, Some(812), Some(50)),
         "showing 50 of 812"
     );
     let mut seen = Vec::new();
@@ -303,9 +303,13 @@ async fn a_page_of_long_paths_fits_one_frame_and_says_what_it_left_out() {
         let size = serde_json::to_vec(&page).expect("json").len();
         assert!(size <= room, "{size} bytes against a frame room of {room}");
         assert_eq!(page.start, cursor.unwrap_or(0));
-        assert_eq!(page.total, 40, "the total is all that match, not the page");
+        assert_eq!(
+            page.total,
+            Some(40),
+            "the total is all that match, not the page"
+        );
         let end = page.start + page.items.len() as u64;
-        assert_eq!(page.next, (end < page.total).then_some(end));
+        assert_eq!(page.next, (end < 40).then_some(end));
         if let Some(next) = page.next {
             let fuller = w
                 .page(Some(&card), "xxxxxxxx", Some(next), 1)
@@ -355,7 +359,7 @@ async fn a_page_of_long_paths_fits_one_frame_and_says_what_it_left_out() {
 
 /// A card in a private column is offered only while writing on a private
 /// card, a new one included. Comment mode offers the entries of the card it
-/// is asked about, each naming that card (DL-687 item 3), and refuses a
+/// is asked about, each naming that card, and refuses a
 /// private card's entries to a card that is not private, as a card that is
 /// not there. Comment mode with no card named is refused.
 #[tokio::test]
@@ -457,7 +461,7 @@ async fn the_picker_offers_cards_and_comments_by_the_rules() {
     );
     assert_eq!(
         on_secret.total,
-        on_secret.items.len() as u64,
+        Some(on_secret.items.len() as u64),
         "the total leaves it out too"
     );
     let new_private = link_candidates(
@@ -752,7 +756,7 @@ async fn a_file_in_an_attachments_folder_is_offered_like_any_other_hidden_or_not
 }
 
 /// A realistic world: thousands of files, several cards, comments and
-/// people. Each mode offers its one kind and nothing else (DL-687 items 1-2):
+/// people. Each mode offers its one kind and nothing else:
 /// never a person, never two kinds in one list. A name match ranks before a
 /// path match; draining each mode's cursor yields every candidate once, the
 /// total said; and a page fits the phone's frame.
@@ -808,7 +812,11 @@ async fn each_mode_offers_one_kind_and_never_a_person() {
                 .await
                 .expect("page");
             assert_eq!(page.mode, mode);
-            assert_eq!(page.total, total, "{mode:?}: the total is all that match");
+            assert_eq!(
+                page.total,
+                Some(total),
+                "{mode:?}: the total is all that match"
+            );
             for item in page.items {
                 assert_eq!(kind_of(&item), mode_kind(mode), "one kind: {item:?}");
                 count += 1;
@@ -1254,7 +1262,11 @@ async fn the_picker_reads_the_same_rows_on_a_board_of_any_size() {
             .page_in(LinkMode::Card, None, Some(&here), "", None, 500)
             .await
             .expect("cards");
-        assert_eq!(cards.total, 2 * CARDS as u64, "every other card is offered");
+        assert_eq!(
+            cards.total,
+            Some(2 * CARDS as u64),
+            "every other card is offered"
+        );
 
         let measured = [bare, few, many, twice];
         println!("{format:?} picker cost (bare, few, many, twice): {measured:?}");
@@ -1307,7 +1319,11 @@ async fn drained(
         match page.next {
             Some(next) => cursor = Some(next),
             None => {
-                assert_eq!(page.total, items.len() as u64, "the total is every item");
+                assert_eq!(
+                    page.total,
+                    Some(items.len() as u64),
+                    "the total is every item"
+                );
                 return Ok(items);
             }
         }

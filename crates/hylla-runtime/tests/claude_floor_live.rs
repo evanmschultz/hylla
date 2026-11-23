@@ -281,7 +281,7 @@ async fn spawn(
 /// plant loads. Without it the floor run's absences could pass because the plants were never found.
 ///
 /// The VOUCH SET is still the shipped one, because an empty one refuses the program itself and the
-/// control would never reach a process (DL-375 item 4). It gates what the declaration may carry,
+/// control would never reach a process. It gates what the declaration may carry,
 /// never what the spawned agent may load, so it cannot suppress a plant.
 ///
 /// ITS PROTOCOL IS INERT, AND THAT IS ASSERTED — the NEGATIVE half of the floor run's presence
@@ -397,7 +397,7 @@ fn plant_plugin(dir: &Path, log: &Path) {
     );
 }
 
-/// THE MEASUREMENT THAT FORCED DL-375, in both directions against the real binary.
+/// THE MEASUREMENT BEHIND THE VOUCH GATE, in both directions against the real binary.
 ///
 /// A plugin hook is shell the HARNESS runs. `--tools ""` denies the MODEL its Bash tool and never
 /// touches it, so no deny list could have caught this — which is why the gate is inverted.
@@ -406,7 +406,7 @@ fn plant_plugin(dir: &Path, log: &Path) {
 /// it the refusal below could pass because the plugin never loaded. THEN the shipped floor, whose
 /// vouch list does not name the flag, refuses before any process starts.
 ///
-/// THIS IS NOT THE CAPABILITY BOUNDARY (DL-375 item 3) — it is what a DECLARATION may carry.
+/// THIS IS NOT THE CAPABILITY BOUNDARY — it is what a DECLARATION may carry.
 #[tokio::test]
 #[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
 async fn a_declared_plugin_dir_runs_shell_under_the_floor_and_the_vouch_gate_refuses_it() {

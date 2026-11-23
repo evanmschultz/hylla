@@ -2,8 +2,8 @@
 //! `ChatModel` against `/v1/embeddings` and `/v1/chat/completions`.
 //!
 //! The openai-compat wire adapter — a SUPPORTED backend, NOT an implicit
-//! default (DL-41 / SPEC §7.7: no bundled default, fail-loud when the endpoint
-//! is unconfigured; the operator picks OpenAI/vLLM/Ollama). One wire shape
+//! default (no bundled default, fail-loud when the endpoint is unconfigured;
+//! the operator picks OpenAI/vLLM/Ollama). One wire shape
 //! covers OpenAI/vLLM (bearer-authed) AND Ollama's `http://localhost:11434/v1`
 //! (no auth) without provider-specific branches; auth is per-instance
 //! ([`OpenAiCompat::new`]'s `api_key`) so an authless local endpoint and an
@@ -21,6 +21,10 @@ use crate::embedding_report::{
 use serde::{Deserialize, Serialize};
 
 use crate::bounded::BoundedEmbedder;
+use crate::call_record::{
+    KeyScrub, ModelCallEnd, ModelCallOutcome, ModelCallRecorder, ModelCallStart, RecordStage,
+    recorded_endpoint,
+};
 use crate::conversation::{
     ConversationCompletion, ConversationMessage, ConversationRequest, WireMessage, WireTool,
 };
@@ -54,8 +58,8 @@ pub struct OpenAiCompat {
     model: String,
     /// Bearer token sent as `Authorization: Bearer <token>` on every request,
     /// or `None` for an authless endpoint (e.g. a local Ollama). Held as the
-    /// resolved SECRET VALUE, never serialized (INV-205: values are
-    /// spawn-time-only); the caller resolves it from its key env var.
+    /// resolved SECRET VALUE, never serialized (values are spawn-time-only);
+    /// the caller resolves it from its key env var.
     api_key: Option<String>,
     /// `None` = no width declared to this client; downstream storage still
     /// refuses a vector that does not fit its index.
@@ -107,7 +111,7 @@ pub struct Completion {
 impl OpenAiCompat {
     /// The SOLE ctor. Both timeouts are REQUIRED positionally because reqwest's
     /// async client defaults to NO timeout, and a hung provider is a silent
-    /// failure (HYLLA §1, §8): no build can reach an untimed client.
+    /// failure: no build can reach an untimed client.
     ///
     /// `api_key` covers BOTH auth arms (`None` = authless local endpoint) and is
     /// the resolved secret VALUE, supplied at call time and never persisted.
@@ -172,7 +176,7 @@ impl OpenAiCompat {
     /// tokens a model accepts varies BY MODEL).
     ///
     /// Infallible and unvalidated BY DESIGN: the domain belongs to the endpoint,
-    /// not to Hylla (§1 hardcodes-nothing), so a token this adapter does not
+    /// not to Hylla (Hylla hardcodes nothing), so a token this adapter does not
     /// recognise must reach the provider and surface the provider's own refusal
     /// rather than a guess made here. The caller supplies a token its own
     /// declaration layer already resolved.
@@ -216,8 +220,14 @@ impl OpenAiCompat {
     /// them. A key the adapter sets itself is refused, whether or not this
     /// client currently sets it, so binding order cannot decide who wins.
     ///
+    /// The API key's value is refused anywhere in the declaration, so a key
+    /// can never ride a request body, where a recorder would store it. A key
+    /// too short to be a secret ([`crate::call_record::MIN_SEARCHED_KEY_LEN`])
+    /// is not searched for.
+    ///
     /// Errors: [`LlmError::UnparseableRequestExtra`], [`LlmError::NonObjectRequestExtra`],
-    /// or [`LlmError::RequestExtraCollision`] naming the first colliding key.
+    /// [`LlmError::RequestExtraCollision`] naming the first colliding key, or
+    /// [`LlmError::RequestExtraHoldsApiKey`].
     pub fn with_request_extra(mut self, declared: &str) -> Result<Self, LlmError> {
         let value: serde_json::Value =
             serde_json::from_str(declared).map_err(|e| LlmError::UnparseableRequestExtra {
@@ -233,6 +243,13 @@ impl OpenAiCompat {
             owned.contains(key) || matches!(key.as_str(), "tool_choice" | "parallel_tool_calls")
         }) {
             return Err(LlmError::RequestExtraCollision { key: key.clone() });
+        }
+        if let Some(key) = crate::call_record::searched_key(self.api_key.as_deref())
+            && extra
+                .iter()
+                .any(|(name, value)| name.contains(key) || mentions(value, key))
+        {
+            return Err(LlmError::RequestExtraHoldsApiKey);
         }
         self.request_extra = extra;
         Ok(self)
@@ -279,6 +296,20 @@ fn json_kind(value: &serde_json::Value) -> &'static str {
     }
 }
 
+/// Whether `needle` appears in any key, string or number inside `value`. The
+/// parsed text is searched, so an escape in the declaration cannot hide it.
+fn mentions(value: &serde_json::Value, needle: &str) -> bool {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => false,
+        serde_json::Value::Number(number) => number.to_string().contains(needle),
+        serde_json::Value::String(text) => text.contains(needle),
+        serde_json::Value::Array(items) => items.iter().any(|item| mentions(item, needle)),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .any(|(name, item)| name.contains(needle) || mentions(item, needle)),
+    }
+}
+
 /// Every top-level key the adapter can put in a chat body, read off the
 /// request type itself with every optional field populated, so a field added
 /// to [`ChatCompletionsRequest`] is protected without a second list to update.
@@ -301,7 +332,7 @@ fn chat_keys_hylla_sets() -> Result<Vec<String>, LlmError> {
         extra: &empty,
     };
     // A body that does not serialize here would not serialize on send either,
-    // where reqwest reports it as a transport-side builder failure.
+    // where it is reported as a transport-side failure.
     match serde_json::to_value(&probe) {
         Ok(serde_json::Value::Object(body)) => Ok(body.keys().cloned().collect()),
         Ok(other) => Err(LlmError::Transport(format!(
@@ -583,10 +614,13 @@ impl OpenAiCompat {
     pub async fn complete(&self, prompt: &str) -> Result<Completion, LlmError> {
         let messages = [ConversationMessage::user(prompt)];
         let done = self
-            .send_chat(ConversationRequest {
-                messages: &messages,
-                tools: &[],
-            })
+            .send_chat(
+                ConversationRequest {
+                    messages: &messages,
+                    tools: &[],
+                },
+                None,
+            )
             .await?;
         let content = match done.message.content {
             Some(text) if !text.is_empty() => text,
@@ -608,12 +642,33 @@ impl OpenAiCompat {
         &self,
         request: ConversationRequest<'_>,
     ) -> Result<ConversationCompletion, LlmError> {
-        self.send_chat(request).await
+        self.send_chat(request, None).await
     }
 
+    /// [`OpenAiCompat::complete_conversation`] with the call recorded through
+    /// `recorder`: `begin` before the send, `finish` on every path that ends
+    /// after it. Both bodies reach the recorder with this client's API key
+    /// replaced by [`crate::REDACTED_API_KEY`], unless it is too short to be a
+    /// secret; no header is handed over. The
+    /// returned error is not scrubbed: see [`ModelCallRecorder`].
+    ///
+    /// Errors: as `complete_conversation`, plus [`LlmError::Recorder`]. A
+    /// `begin` failure sends nothing. A `finish` failure is returned after the
+    /// response, in place of the call's own result.
+    pub async fn complete_conversation_recorded(
+        &self,
+        request: ConversationRequest<'_>,
+        recorder: &dyn ModelCallRecorder,
+    ) -> Result<ConversationCompletion, LlmError> {
+        self.send_chat(request, Some(recorder)).await
+    }
+
+    /// The one chat send. The body is serialized once, and those exact bytes
+    /// are both posted and, scrubbed, handed to the recorder.
     async fn send_chat(
         &self,
         request: ConversationRequest<'_>,
+        recorder: Option<&dyn ModelCallRecorder>,
     ) -> Result<ConversationCompletion, LlmError> {
         validate_history(request.messages)?;
         let body = ChatCompletionsRequest {
@@ -625,61 +680,184 @@ impl OpenAiCompat {
             tools: request.tools.iter().map(WireTool::from).collect(),
             extra: &self.request_extra,
         };
-        let resp = self
+        let posted = serde_json::to_string(&body)
+            .map_err(|e| LlmError::Transport(format!("chat request does not serialize: {e}")))?;
+        let url = format!("{}/chat/completions", self.base_url);
+        let Some(recorder) = recorder else {
+            return self.exchange_chat(&url, posted, request.tools).await.result;
+        };
+
+        let scrub = KeyScrub::new(self.api_key.as_deref());
+        recorder
+            .begin(&ModelCallStart {
+                model: &self.model,
+                endpoint: &recorded_endpoint(&url, &scrub),
+                request_body: scrub.text(&posted).as_bytes(),
+            })
+            .await
+            .map_err(|error| LlmError::Recorder {
+                stage: RecordStage::Begin,
+                error,
+                source: None,
+            })?;
+
+        let started = Instant::now();
+        let exchange = self.exchange_chat(&url, posted, request.tools).await;
+        let elapsed = started.elapsed();
+        let response = exchange.text.as_deref().map(|text| scrub.text(text));
+        let finished = recorder
+            .finish(&ModelCallEnd {
+                status: exchange.status,
+                response_body: response.as_deref().map(str::as_bytes),
+                usage: exchange.usage.as_ref(),
+                outcome: exchange.outcome,
+                elapsed,
+            })
+            .await;
+        match finished {
+            Ok(()) => exchange.result,
+            Err(error) => Err(LlmError::Recorder {
+                stage: RecordStage::Finish,
+                error,
+                source: exchange.result.err().map(Box::new),
+            }),
+        }
+    }
+
+    /// Posts `body` and reads the reply, keeping what a recorder needs on
+    /// every path: the status and text when they arrived, and the usage when
+    /// the body decoded.
+    async fn exchange_chat(
+        &self,
+        url: &str,
+        body: String,
+        tools: &[crate::ToolDefinition],
+    ) -> ChatExchange {
+        let sent = self
             .authed(
                 self.client
-                    .post(format!("{}/chat/completions", self.base_url))
-                    .json(&body),
+                    .post(url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body.into_bytes()),
             )
             .send()
-            .await
-            .map_err(map_transport)?;
+            .await;
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(e) => return ChatExchange::cut_short(None, map_transport(e)),
+        };
         let status = resp.status();
-        let text = resp.text().await.map_err(map_transport)?;
+        let text = match resp.text().await {
+            Ok(text) => text,
+            Err(e) => return ChatExchange::cut_short(Some(status.as_u16()), map_transport(e)),
+        };
         if !status.is_success() {
-            return Err(LlmError::Status {
-                status: status.as_u16(),
-                body: text,
+            return ChatExchange {
+                status: Some(status.as_u16()),
+                result: Err(LlmError::Status {
+                    status: status.as_u16(),
+                    body: text.clone(),
+                }),
+                text: Some(text),
+                usage: None,
+                outcome: ModelCallOutcome::Status,
+            };
+        }
+        let mut parsed = match serde_json::from_str::<ChatCompletionsResponse>(&text) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                return ChatExchange {
+                    status: Some(status.as_u16()),
+                    text: Some(text),
+                    usage: None,
+                    outcome: ModelCallOutcome::Decode,
+                    result: Err(LlmError::Decode(e.to_string())),
+                };
+            }
+        };
+        let usage = parsed.usage.take().map(Usage::from);
+        let result = accept_completion(parsed, usage.clone(), tools);
+        ChatExchange {
+            status: Some(status.as_u16()),
+            text: Some(text),
+            usage,
+            outcome: if result.is_ok() {
+                ModelCallOutcome::Completed
+            } else {
+                ModelCallOutcome::Rejected
+            },
+            result,
+        }
+    }
+}
+
+/// One chat exchange with what a recorder needs beside the call's result.
+struct ChatExchange {
+    status: Option<u16>,
+    text: Option<String>,
+    usage: Option<Usage>,
+    outcome: ModelCallOutcome,
+    result: Result<ConversationCompletion, LlmError>,
+}
+
+impl ChatExchange {
+    /// The send or the body read failed, so no complete response arrived.
+    fn cut_short(status: Option<u16>, error: LlmError) -> Self {
+        Self {
+            status,
+            text: None,
+            usage: None,
+            outcome: if matches!(error, LlmError::Timeout { .. }) {
+                ModelCallOutcome::Timeout
+            } else {
+                ModelCallOutcome::Transport
+            },
+            result: Err(error),
+        }
+    }
+}
+
+/// Takes the first choice of a decoded response, refusing one with no choice,
+/// a repeated tool call id, or a call to a tool the request did not declare.
+fn accept_completion(
+    mut parsed: ChatCompletionsResponse,
+    usage: Option<Usage>,
+    tools: &[crate::ToolDefinition],
+) -> Result<ConversationCompletion, LlmError> {
+    if parsed.choices.is_empty() {
+        return Err(LlmError::EmptyResult(
+            "chat/completions response had zero choices".to_string(),
+        ));
+    }
+    let first = parsed.choices.remove(0);
+    let message = crate::AssistantMessage {
+        content: first.message.content,
+        tool_calls: first.message.tool_calls,
+        reasoning: first.message.reasoning,
+        reasoning_details: first.message.reasoning_details,
+        extra: first.message.extra,
+    };
+    let mut ids = HashSet::new();
+    for (index, call) in message.tool_calls.iter().enumerate() {
+        if !ids.insert(call.id.clone()) {
+            return Err(LlmError::DuplicateToolCallId {
+                id: call.id.clone(),
+                index,
             });
         }
-        let mut parsed: ChatCompletionsResponse =
-            serde_json::from_str(&text).map_err(|e| LlmError::Decode(e.to_string()))?;
-        if parsed.choices.is_empty() {
-            return Err(LlmError::EmptyResult(
-                "chat/completions response had zero choices".to_string(),
-            ));
+        if !tools.is_empty() && !tools.iter().any(|tool| tool.name == call.name) {
+            return Err(LlmError::UnknownToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+            });
         }
-        let first = parsed.choices.remove(0);
-        let message = crate::AssistantMessage {
-            content: first.message.content,
-            tool_calls: first.message.tool_calls,
-            reasoning: first.message.reasoning,
-            reasoning_details: first.message.reasoning_details,
-            extra: first.message.extra,
-        };
-        let mut ids = HashSet::new();
-        for (index, call) in message.tool_calls.iter().enumerate() {
-            if !ids.insert(call.id.clone()) {
-                return Err(LlmError::DuplicateToolCallId {
-                    id: call.id.clone(),
-                    index,
-                });
-            }
-            if !request.tools.is_empty() && !request.tools.iter().any(|tool| tool.name == call.name)
-            {
-                return Err(LlmError::UnknownToolCall {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                });
-            }
-        }
-        Ok(ConversationCompletion {
-            message,
-            finish_reason: first.finish_reason,
-            usage: parsed.usage.map(Usage::from),
-            extra: parsed.extra,
-        })
     }
+    Ok(ConversationCompletion {
+        message,
+        finish_reason: first.finish_reason,
+        usage,
+        extra: parsed.extra,
+    })
 }
 
 fn validate_history(messages: &[ConversationMessage]) -> Result<(), LlmError> {
@@ -747,6 +925,10 @@ fn ensure_resolved(pending: &HashSet<String>, index: usize) -> Result<(), LlmErr
 #[cfg(test)]
 #[path = "embedding_report_tests.rs"]
 mod embedding_report_tests;
+
+#[cfg(test)]
+#[path = "call_record_tests.rs"]
+mod call_record_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1244,7 +1426,7 @@ mod tests {
     /// A token outside Hylla's own tier vocabulary still reaches the endpoint —
     /// the effort domain is the PROVIDER's, and "varies by model" is the
     /// documented rule, so an adapter-side filter would refuse a value the
-    /// endpoint accepts (§1 hardcodes-nothing).
+    /// endpoint accepts (Hylla hardcodes nothing).
     ///
     /// No production surface can hand over `minimal` today: the one caller
     /// passes `ReasoningEffort::as_str()`, whose domain is the compiled set. The
@@ -1556,7 +1738,7 @@ mod tests {
     }
 
     /// `model_id()` returns exactly the model this instance was constructed
-    /// with — this is the field per-model thresholds key off (SPEC 1.1.25).
+    /// with — this is the field per-model thresholds key off.
     #[test]
     fn model_id_returns_constructed_model() {
         let adapter = timed("http://localhost:11434/v1", "qwen3-embedding:8b");

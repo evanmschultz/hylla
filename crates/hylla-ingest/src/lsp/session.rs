@@ -148,7 +148,7 @@ pub(crate) enum Followed {
 
 /// Whether file `name` matches `pattern`, where each `*` stands for any run
 /// of characters and everything else is literal.
-fn name_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn name_matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(first) = parts.next() else {
         return pattern == name;
@@ -277,7 +277,7 @@ pub(crate) struct SessionOutput<T> {
 /// given.
 ///
 /// One server per project, each with its own ready signal, so a project that
-/// loads slowly never holds back the answers about another (DL-603 item 2).
+/// loads slowly never holds back the answers about another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
     language: String,
@@ -665,8 +665,8 @@ impl LspSessions {
         self.sessions.iter().map(|s| &s.scope)
     }
 
-    /// Brings running servers to `source`'s head without restarting them
-    /// (DL-603 item 1): the copy is synced, then every server is sent the new
+    /// Brings running servers to `source`'s head without restarting them:
+    /// the copy is synced, then every server is sent the new
     /// text of each changed file of its language it answers for, so no answer
     /// reads a file's old bytes. A change a server cannot be told of — a
     /// removed file, a file its declaration says reshapes the project, or any
@@ -863,7 +863,7 @@ impl LspSessions {
     /// [`Self::run_each`] with every session first waiting, all at once, on
     /// `wait` — its readiness — and only then taking one of `parallelism`
     /// slots to run `work`. A server that loads slowly holds no slot, so it
-    /// never keeps a loaded one from being asked (DL-603 item 2). Each output
+    /// never keeps a loaded one from being asked. Each output
     /// carries how long its session waited; a failed wait skips `work`.
     pub(crate) async fn run_each_ready<T, E, W, F>(
         &mut self,
@@ -1987,7 +1987,7 @@ mod tests {
 
     /// A server still loading holds no query slot: with one slot, the server
     /// that is ready is asked while the other is still waiting, so one
-    /// project's load never blocks another's answers (DL-603 item 2). The
+    /// project's load never blocks another's answers. The
     /// slow one's wait is first in order, so a slot-first schedule fails this.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_loading_server_never_holds_the_slot_a_ready_one_needs() {

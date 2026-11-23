@@ -38,13 +38,13 @@
 >
 > **PRECEDENCE — INTENT vs EXECUTION.** This file SUMMARIZES ratified rulings, and a summary can
 > lose a clause. **The ratification record governs INTENT; this file governs EXECUTION.** Records,
-> in order: `docs/MVP_DECISIONS_LOG.md` (dated rulings, most recent wins) then
+> in order: the developer's answers on the board (his latest answer wins) then
 > `docs/PLATFORM_VISION.md`. **If this file is NARROWER than the record it summarizes, the record
 > wins and THIS file is what must be corrected. A clause present in a record and absent here is a
 > DEFECT HERE, never a repeal — reversal requires a new dated ruling naming what it supersedes.**
 > Any §1 edit summarizing a ruling cites the record by DL number or heading and is diffed
 > clause-by-clause against it. `docs/PLATFORM_VISION.md` is NOT protected: it is a summary, and the
-> decisions log wins (DL-449). **A document points at another by HEADING or a searchable phrase,
+> developer's latest answer on the board wins (DL-449). **A document points at another by HEADING or a searchable phrase,
 > never by line range**: line identities drift, so locate a ruling by its text before citing it.
 >
 > `AGENTS.md` is deleted (developer decision); do not recreate it. `main/CLAUDE.md` points here.
@@ -63,8 +63,8 @@
 > Whether that catalog exists yet is state: read the file. Do not create a prose pin
 > ledger (DL-305): a pin in prose is state in prose and drifts from the manifest — a catalog is a
 > MANIFEST, not prose. Deviation rationale — observed
-> failure, rejected alternatives, advisory/yank status, re-evaluation trigger — lives in
-> `docs/MVP_DECISIONS_LOG.md`, beside a `WHY` comment at the pin itself. Never re-create a successor.
+> failure, rejected alternatives, advisory/yank status, re-evaluation trigger — lives on
+> a card with the evidence, linked from a `WHY` comment at the pin itself. Never re-create a successor.
 > **NOTHING STALE IS KEPT (DL-540, superseding DL-203's archive folder).** No finished plan,
 > point-in-time snapshot, old evidence or archive folder stays in the tree or in an untracked
 > folder "in case"; git history is where to find it again. Evidence lives only while a live card,

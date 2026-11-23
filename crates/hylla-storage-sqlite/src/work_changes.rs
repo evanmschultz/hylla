@@ -18,6 +18,7 @@ use rusqlite::{Connection, Row, Statement};
 use crate::conn::ReadSteps;
 use crate::reads::{count_payload, parse_node_id, row_to_work_receipt, scope_high_water};
 use crate::text::blob_text;
+use crate::window::window_closed;
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// The kinds a board item can be. Only their opened versions carry routing.
@@ -89,16 +90,20 @@ fn nodes_opened_sql(addressed: &str) -> String {
     )
 }
 
-const NODES_CLOSED_SQL: &str = "SELECT node_id, CAST(kind AS BLOB), version_end, 0 \
+const NODES_CLOSED_SQL: &str = concat!(
+    "SELECT node_id, CAST(kind AS BLOB), version_end, 0 \
     FROM nodes INDEXED BY idx_nodes_closed \
     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
-    AND version_end IS NOT NULL AND version_end > ?4 \
+    AND ",
+    window_closed!(),
+    " AND version_end > ?4 \
     AND kind != 'work.receipt' \
-    ORDER BY version_end, node_id LIMIT ?6";
+    ORDER BY version_end, node_id LIMIT ?6"
+);
 
 fn edges_sql(index: &str, column: &str) -> String {
     let open_guard = if column == "version_end" {
-        "AND version_end IS NOT NULL "
+        concat!("AND ", window_closed!(), " ")
     } else {
         ""
     };

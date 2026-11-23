@@ -101,16 +101,14 @@ Thumbs.db
 .claude/hooks/*.pyc
 .claude/agent-runs/
 # `cargo xtask constitution install` writes these from constitutions/hylla.json; it refuses any
-# target git does not ignore, so a skill added there needs its line here. (.claude/constitution/
-# is already ignored by `.claude/*`.)
+# target git does not ignore but AGENTS.md, so a skill added there needs its line here.
+# (.claude/constitution/ is already ignored by `.claude/*`.)
 .claude/skills/plan/
 .claude/skills/build/
 .claude/skills/review/
 .claude/skills/test/
 .claude/skills/fe/
 .claude/skills/research-and-debate/
-# The commit hook's suites import its Python checks.
-.githooks/__pycache__/
 
 # graphify machine-local state (regenerated per host, never tracked — dev ruling 2026-07-10)
 graphify-out/

@@ -219,6 +219,16 @@ pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
         ],
     ),
     (
+        crate::BOARD_FRESH_OR_KEPT_KEY,
+        "Fresh or kept agents",
+        &[FieldLabel {
+            id: "boardFreshOrKept",
+            field: "value.agents",
+            name: "Agents once their work is done",
+            value: ValueWords::Plain,
+        }],
+    ),
+    (
         crate::BOARD_QUEUE_KEY,
         "Work queue",
         &[

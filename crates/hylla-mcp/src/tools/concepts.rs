@@ -12,7 +12,7 @@
 //! a [`hylla_config::ThresholdTable`]. The caller names which declared
 //! `models.<algo>` and `providers.<id>` rows to use, by id; the models, the
 //! providers and the per-model thresholds themselves are read from the
-//! user's `settings.db` rows on every call (DL-631 item 5), so what the user
+//! user's `settings.db` rows on every call, so what the user
 //! set in Settings is what runs and an agent cannot substitute its own. A row
 //! the call needs and the user never set is refused by name, never defaulted.
 use std::num::NonZeroUsize;
@@ -86,8 +86,8 @@ pub(crate) enum ConceptToolError {
         algo_id: String,
     },
     /// A declared prompt body was asked for on a server with no `settings.db`
-    /// wired. Fail loud: Hylla ships no compiled body to fall back to (DL-157,
-    /// Hylla hardcodes nothing), so there is nothing to render.
+    /// wired. Fail loud: Hylla ships no compiled body to fall back to
+    /// (Hylla hardcodes nothing), so there is nothing to render.
     #[error(
         "no settings.db is wired, so the declared prompt \
          ({group:?}, {node_type:?}, {action:?}) cannot be resolved"
@@ -197,7 +197,7 @@ pub(crate) enum ConceptToolError {
     /// A declared aggregate batch bound resolved to a value this platform cannot
     /// use as a request-shape bound. Names the KEYPATH, because the operator must
     /// edit the declaration in force — Hylla compiles no batch number to fall back
-    /// to (DL-227, DL-157 HARDCODES-NOTHING).
+    /// to (HARDCODES-NOTHING).
     #[error("`{key}` value {value} is not a usable per-request batch bound on this platform")]
     UnusableBatchBound {
         /// Keypath that supplied the unusable value.
@@ -381,7 +381,8 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::NonObjectResponseFormat { .. }
                 | hylla_llm::LlmError::UnparseableRequestExtra { .. }
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
-                | hylla_llm::LlmError::RequestExtraCollision { .. },
+                | hylla_llm::LlmError::RequestExtraCollision { .. }
+                | hylla_llm::LlmError::RequestExtraHoldsApiKey,
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
             // Conversation state belongs to the server, not the MCP request.
             // Free-form reasons can quote argument content, so expose correlation
@@ -524,7 +525,8 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::EmptyResult(_)
                 | hylla_llm::LlmError::NoContent { .. }
                 | hylla_llm::LlmError::WidthMismatch { .. }
-                | hylla_llm::LlmError::Prompt(_),
+                | hylla_llm::LlmError::Prompt(_)
+                | hylla_llm::LlmError::Recorder { .. },
             )
             | ConceptToolError::ExtractReady(_)
             | ConceptToolError::EligibilityNotConfigured(_)
@@ -835,24 +837,6 @@ fn parse_sense_selection(
     }
 }
 
-/// Checks the artifact boundary as `<artifact-ref>/...`, including the slash.
-///
-/// Comparing either the exact artifact root or its delimiter-qualified prefix
-/// prevents `main` from accepting `mainline` and rejects corpus ids while
-/// preserving the model's valid artifact-root node identity. The domain still
-/// performs the authoritative live-source read.
-fn source_id_is_within_artifact(
-    node_id: &hylla_model::NodeId,
-    artifact: &hylla_model::ArtifactRef,
-) -> bool {
-    let root = artifact.to_string();
-    node_id.as_str() == root
-        || node_id
-            .as_str()
-            .strip_prefix(&format!("{root}/"))
-            .is_some_and(|relative| !relative.is_empty())
-}
-
 /// One caller-submitted concept candidate, wire-shaped.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -993,7 +977,7 @@ fn parse_link_sense(
 
 /// The full `prompt_templates` primary key, as declared on the wire.
 ///
-/// All three halves, because the registry is keyed on all three (DL-253): a
+/// All three halves, because the registry is keyed on all three: a
 /// group alone selects a SET of bodies, and picking one out of that set would be
 /// Hylla choosing a prompt the caller did not name.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1035,8 +1019,8 @@ pub struct LinkCorpusParams {
     pub judge_algo_id: String,
     /// The DECLARED `prompt_templates` key whose body the pairwise judge
     /// renders. Required, with no compiled default: the body is the user's to
-    /// own, and a key this tool chose for them would be exactly the compiled
-    /// policy DL-157 forbids (Hylla hardcodes nothing).
+    /// own, and a key this tool chose for them would be exactly the forbidden
+    /// compiled policy (Hylla hardcodes nothing).
     ///
     /// The version travels WITH the resolved row, so it cannot diverge from the
     /// body actually rendered — which is why there is no `judge_prompt_version`
@@ -1291,12 +1275,12 @@ impl HyllaServer {
         // BC1: `edge_version` is a committed ingest-count BAND `N`, encoded as
         // `N*SCALE` — NOT a raw snapshot value. A raw band-0 `Snapshot::new`
         // would sit at a working-looking sub-`SCALE` value a later GDD edit /
-        // reconcile sweep would destroy as residue (DL-18/DL-25). Fail-loud on
+        // reconcile sweep would destroy as residue. Fail-loud on
         // a negative or overflowing band, never a coerced snapshot.
         let edge_snapshot = hylla_model::Snapshot::committed(params.edge_version)
             .map_err(ConceptToolError::SnapshotDerive)?;
 
-        // DL-92 (lagom bounds gate WRITES too): `edge_version` is a
+        // Lagom bounds gate WRITES too: `edge_version` is a
         // CALLER-CHOSEN band independent of the authority pin, so a spawn bound at
         // `Snapshot(N)` could otherwise mint `expresses` edges at `M > N` —
         // committed graph state PAST its ceiling. Route the SHARED write-band
@@ -1313,104 +1297,39 @@ impl HyllaServer {
         .map_err(|e| ConceptToolError::Authority(e.into()))?;
 
         let pinned = params.node_id.map(super::search::parse_node_id);
-        if let Some(pinned) = &pinned
-            && !source_id_is_within_artifact(pinned, &artifact)
-        {
-            return Err(ConceptToolError::SourceOutsideArtifact {
-                node_id: pinned.clone(),
-                artifact: artifact.clone(),
-            });
-        }
-        // Only a live container is an extract item, so anything else is
-        // refused before a concept is written on it.
-        let grounding = match &pinned {
-            Some(container) => Some(
-                hylla_concept::handlers::container_grounding(
-                    self.storage(),
-                    self.eligibility()?,
-                    &artifact,
-                    container,
-                    bounded.at,
-                )
-                .await?,
-            ),
-            None => None,
-        };
-        let requests: Vec<hylla_concept::handlers::SelectedSubmitConceptRequest> = params
+        let concepts = params
             .concepts
             .into_iter()
-            .map(|c| {
-                let selection = parse_sense_selection(c.selection)?;
-                let mut node_ids = c
+            .map(|c| hylla_concept::handlers::ConceptSubmission {
+                selection: parse_sense_selection(c.selection),
+                node_ids: c
                     .node_ids
                     .into_iter()
                     .map(super::search::parse_node_id)
-                    .collect::<Vec<_>>();
-                if let Some(node_id) = node_ids
-                    .iter()
-                    .find(|node_id| !source_id_is_within_artifact(node_id, &artifact))
-                {
-                    return Err(ConceptToolError::SourceOutsideArtifact {
-                        node_id: node_id.clone(),
-                        artifact: artifact.clone(),
-                    });
-                }
-                if let Some(pinned) = &pinned {
-                    if let Some(other) = node_ids.iter().find(|id| *id != pinned) {
-                        return Err(ConceptToolError::NodeOutOfPin {
-                            concept: c.name,
-                            node_id: other.clone(),
-                            pinned: pinned.clone(),
-                        });
-                    }
-                    node_ids = vec![pinned.clone()];
-                }
-                Ok(hylla_concept::handlers::SelectedSubmitConceptRequest {
-                    name: c.name.into(),
-                    summary: c.summary.into(),
-                    domain: c.domain.into(),
-                    node_ids,
-                    selection,
-                })
+                    .collect(),
+                name: c.name,
+                summary: c.summary,
+                domain: c.domain,
             })
-            .collect::<Result<_, _>>()?;
-
-        let outcomes = hylla_concept::handlers::submit_selected_concepts(
+            .collect();
+        let prefilter_run_id = format!("hylla_submit_concepts:{artifact}");
+        let batch = hylla_concept::handlers::submit_concept_batch(
             self.storage(),
-            &artifact,
-            edge_snapshot,
-            requests,
+            &ServerConceptHost(self),
+            hylla_concept::handlers::ConceptBatch {
+                artifact,
+                ceiling: bounded.at,
+                edge_snapshot,
+                pinned,
+                prefilter_run_id,
+                concepts,
+            },
         )
         .await?;
 
-        // The prefilter runs over what just landed, so a sense first minted by
-        // this call is compared too. A failure here leaves the senses written
-        // and the container unmarked: the drive offers it again, a retry
-        // converges on the same senses, and pairs already queued are skipped.
-        let focus: Vec<hylla_concept::ConceptSenseId> =
-            outcomes.iter().map(|o| o.sense_id.clone()).collect();
-        let prefilter = self
-            .queue_analogy_candidates(format!("hylla_submit_concepts:{artifact}"), &focus)
-            .await?;
-
-        // Last, so a container is marked only once its concepts and their
-        // candidate pairs are durable.
-        // The cut is recorded on the marker, so the feed's totals — what a
-        // drive reports — carry it after this response is gone.
-        let container_marked = match &grounding {
-            Some(grounding) => Some(
-                hylla_concept::handlers::mark_container_extracted(
-                    self.storage(),
-                    grounding,
-                    prefilter.considered - prefilter.queued,
-                )
-                .await?,
-            ),
-            None => None,
-        };
-
         Ok(SubmitConceptsOutput {
-            outcomes: outcomes
+            outcomes: batch
+                .outcomes
                 .into_iter()
                 .map(|o| SubmitConceptOutcomeDto {
                     slug: o.slug.to_string(),
@@ -1419,100 +1338,32 @@ impl HyllaServer {
                     expresses_written: o.expresses_written,
                 })
                 .collect(),
-            prefilter,
-            container_marked,
+            prefilter: prefilter_report_dto(&batch.prefilter),
+            container_marked: batch.container_marked,
         })
     }
 
     /// Runs the embeddings prefilter for `focus` and queues every kept pair.
-    ///
-    /// The graph is read first: when no cross-artifact pair exists, nothing is
-    /// embedded and no policy is needed. Otherwise the declared policy and the
-    /// server's declared embedder are required — the same embedder every
-    /// summary here is embedded with, so one corpus has one embedding model.
     pub(crate) async fn queue_analogy_candidates(
         &self,
         run_id: String,
         focus: &[hylla_concept::ConceptSenseId],
     ) -> Result<PrefilterReportDto, ConceptToolError> {
-        let plan = hylla_concept::handlers::plan_candidates(self.storage(), focus).await?;
-        if plan.is_empty() {
-            return Ok(PrefilterReportDto {
-                already_queued: plan.already_queued() as u64,
-                unexpressed: plan.unexpressed().iter().map(ToString::to_string).collect(),
-                ..PrefilterReportDto::default()
-            });
-        }
-        let policy = self.concept_analogy_policy().await?;
-        let runtime = self.content_embedding()?;
-        let embed_threshold =
-            hylla_concept::analogy::thresholds_for(&policy.thresholds, runtime.model())
-                .map_err(hylla_concept::handlers::AnalogyQueueError::from)?
-                .embed;
-        let fallback_policy = match runtime.fallback() {
-            hylla_ingest::embedding::ContentFallback::Split => hylla_llm::FallbackPolicy::Split,
-            hylla_ingest::embedding::ContentFallback::Reject => hylla_llm::FallbackPolicy::Reject,
-        };
-        let guard = hylla_concept::analogy::EmbedGuard {
-            config: *runtime.guard(),
-            counter: *runtime.token_counter(),
-            fallback_policy: fallback_policy.as_str().into(),
-            run_id: run_id.into(),
-            resummarize_attempt: 1,
-        };
-        let outcome = plan
-            .queue(
-                self.storage(),
-                &hylla_concept::handlers::PrefilterRun {
-                    embedder: runtime.embedder().as_ref(),
-                    embed_threshold,
-                    budget: usize::try_from(policy.budget.get()).unwrap_or(usize::MAX),
-                    guard: &guard,
-                },
-            )
-            .await?;
-        Ok(PrefilterReportDto {
-            queued: outcome.queued.len() as u64,
-            considered: outcome.considered as u64,
-            truncated: outcome.truncated,
-            below_threshold: outcome.below_threshold as u64,
-            unscored: outcome.unscored as u64,
-            already_queued: outcome.already_queued as u64,
-            unexpressed: outcome
-                .unexpressed
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            fallback_events: outcome
-                .fallback_events
-                .iter()
-                .map(fallback_event_dto)
-                .collect(),
-        })
+        let outcome = hylla_concept::handlers::queue_analogy_candidates(
+            self.storage(),
+            &ServerConceptHost(self),
+            run_id,
+            focus,
+        )
+        .await?;
+        Ok(prefilter_report_dto(&outcome))
     }
 
     /// The declared analogy policy; absent or unreadable is a loud refusal.
     pub(crate) async fn concept_analogy_policy(
         &self,
     ) -> Result<hylla_config::ConceptAnalogyPolicy, ConceptToolError> {
-        use hylla_config::{CONCEPT_ANALOGY_POLICY_KEY, ConceptAnalogyPolicy};
-        let db = self
-            .settings
-            .as_ref()
-            .ok_or(ConceptToolError::SettingsNotConfigured {
-                purpose: "the concept analogy policy",
-            })?;
-        let row = db.setting_get(CONCEPT_ANALOGY_POLICY_KEY).await?.ok_or(
-            ConceptToolError::AnalogyPolicyUndeclared {
-                key: CONCEPT_ANALOGY_POLICY_KEY,
-            },
-        )?;
-        ConceptAnalogyPolicy::from_json(row.value).map_err(|source| {
-            ConceptToolError::AnalogyPolicyCorrupt {
-                key: CONCEPT_ANALOGY_POLICY_KEY,
-                source,
-            }
-        })
+        Ok(hylla_concept::policy::analogy_policy(&ServerConceptHost(self)).await?)
     }
 
     /// The declarations a link run resolves through: the shipped definitions,
@@ -1851,7 +1702,7 @@ fn batch_bound(value: u64, key: &str) -> Result<NonZeroUsize, ConceptToolError> 
 /// input with another algo's request shape. Absent from both the model leaf and
 /// an `embeddings.batch` layer, resolution is a loud keyed
 /// [`hylla_config::ConfigError`] — an unlimited batch is never the answer, and
-/// there is no compiled number to substitute (DL-227).
+/// there is no compiled number to substitute.
 fn build_embed_guard(
     cascade: &hylla_config::Cascade,
     embed_algo_id: &str,
@@ -1968,13 +1819,119 @@ fn fallback_event_dto(ev: &hylla_llm::FallbackEvent) -> FallbackEventDto {
     }
 }
 
+/// Projects one prefilter run into its wire DTO.
+fn prefilter_report_dto(outcome: &hylla_concept::handlers::QueueOutcome) -> PrefilterReportDto {
+    PrefilterReportDto {
+        queued: outcome.queued.len() as u64,
+        considered: outcome.considered as u64,
+        truncated: outcome.truncated,
+        below_threshold: outcome.below_threshold as u64,
+        unscored: outcome.unscored as u64,
+        already_queued: outcome.already_queued as u64,
+        unexpressed: outcome
+            .unexpressed
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        fallback_events: outcome
+            .fallback_events
+            .iter()
+            .map(fallback_event_dto)
+            .collect(),
+    }
+}
+
+/// What the concept submit sequences read from this server: its settings
+/// rows, its eligibility declaration and its declared embedder.
+pub(super) struct ServerConceptHost<'a>(pub(super) &'a HyllaServer);
+
+#[async_trait::async_trait]
+impl hylla_concept::policy::SettingRows for ServerConceptHost<'_> {
+    type Error = ConceptToolError;
+
+    async fn setting_value(
+        &self,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>, ConceptToolError> {
+        let db = self
+            .0
+            .settings
+            .as_ref()
+            .ok_or(ConceptToolError::SettingsNotConfigured {
+                purpose: "the concept analogy policy",
+            })?;
+        Ok(db.setting_get(key).await?.map(|row| row.value))
+    }
+}
+
+impl hylla_concept::handlers::ConceptHost for ServerConceptHost<'_> {
+    fn eligibility(&self) -> Result<&dyn hylla_enrich::EligibilityPolicy, ConceptToolError> {
+        Ok(self.0.eligibility()?)
+    }
+
+    fn prefilter_embedding(
+        &self,
+    ) -> Result<hylla_concept::handlers::PrefilterEmbedding<'_>, ConceptToolError> {
+        let runtime = self.0.content_embedding()?;
+        let fallback = match runtime.fallback() {
+            hylla_ingest::embedding::ContentFallback::Split => hylla_llm::FallbackPolicy::Split,
+            hylla_ingest::embedding::ContentFallback::Reject => hylla_llm::FallbackPolicy::Reject,
+        };
+        Ok(hylla_concept::handlers::PrefilterEmbedding {
+            embedder: runtime.embedder().as_ref(),
+            model: runtime.model(),
+            guard: *runtime.guard(),
+            counter: *runtime.token_counter(),
+            fallback,
+        })
+    }
+}
+
+impl From<hylla_concept::policy::AnalogyPolicyError<ConceptToolError>> for ConceptToolError {
+    fn from(err: hylla_concept::policy::AnalogyPolicyError<ConceptToolError>) -> Self {
+        use hylla_concept::policy::AnalogyPolicyError;
+        match err {
+            AnalogyPolicyError::Rows(err) => err,
+            AnalogyPolicyError::Undeclared { key } => Self::AnalogyPolicyUndeclared { key },
+            AnalogyPolicyError::Corrupt { key, source } => {
+                Self::AnalogyPolicyCorrupt { key, source }
+            }
+        }
+    }
+}
+
+impl From<hylla_concept::handlers::ConceptSubmitError<ConceptToolError>> for ConceptToolError {
+    fn from(err: hylla_concept::handlers::ConceptSubmitError<ConceptToolError>) -> Self {
+        use hylla_concept::handlers::ConceptSubmitError;
+        match err {
+            ConceptSubmitError::Host(err) | ConceptSubmitError::Selection(err) => err,
+            ConceptSubmitError::SourceOutsideArtifact { node_id, artifact } => {
+                Self::SourceOutsideArtifact { node_id, artifact }
+            }
+            ConceptSubmitError::NodeOutOfPin {
+                concept,
+                node_id,
+                pinned,
+            } => Self::NodeOutOfPin {
+                concept,
+                node_id,
+                pinned,
+            },
+            ConceptSubmitError::ExtractReady(err) => Self::ExtractReady(err),
+            ConceptSubmitError::Submit(err) => Self::Submit(err),
+            ConceptSubmitError::Queue(err) => Self::Queue(err),
+            ConceptSubmitError::Policy(err) => err.into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use futures::StreamExt;
     use hylla_concept::analogy::AnalogyError;
-    use hylla_concept::handlers::LinkCorpusError;
+    use hylla_concept::handlers::{LinkCorpusError, source_id_is_within_artifact};
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Enrichment,
         EnrichmentStatus, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot,
@@ -3560,7 +3517,7 @@ mod tests {
         // BC1 acceptance: `edge_version = 1` derives `committed(1)` (= SCALE),
         // so every stored `expresses` edge sits on a committed band boundary
         // (`value() % SCALE == 0`), NOT a raw band-0 value a GDD edit /
-        // reconcile sweep would destroy as working residue (DL-18/DL-25).
+        // reconcile sweep would destroy as working residue.
         use futures::StreamExt;
         use hylla_model::{EdgeQuery, Scope, Snapshot};
 
@@ -3657,7 +3614,7 @@ mod tests {
     #[tokio::test]
     async fn submit_concepts_bound_spawn_gates_the_edge_version_against_its_ceiling() {
         use crate::authority::{AuthorityBinding, VersionPin};
-        // DL-92 (lagom bounds gate WRITES too): `edge_version` is a
+        // Lagom bounds gate WRITES too: `edge_version` is a
         // caller-chosen band independent of the pin. A spawn bound at `Snapshot(N)`
         // may mint at band N but NOT N+1 — the shared write-band ceiling gate refuses
         // a band past the pin, so it cannot stamp committed graph state above its
@@ -3751,7 +3708,7 @@ mod tests {
 
     #[tokio::test]
     async fn submit_concepts_unbound_serve_allows_any_edge_version_band() {
-        // DL-92 unbound = unchanged: with no binding, an orch call chooses its own
+        // Unbound = unchanged: with no binding, an orch call chooses its own
         // band — a high `edge_version` far above HEAD still mints (the write-band
         // ceiling gate only bites a lagom-bound spawn).
         let artifact = artifact();
@@ -5076,7 +5033,7 @@ mod tests {
         serde_json::from_value::<LinkCorpusParams>(accepted.clone())
             .expect("the declared field set still decodes");
 
-        // DL-631 item 5: the caller can no longer hand in its own models,
+        // The caller can no longer hand in its own models,
         // providers or thresholds. Either retired argument is refused, even
         // empty, so an agent still sending one learns it is ignored.
         // The prefilter budget lives in the thresholds row too, so a caller's

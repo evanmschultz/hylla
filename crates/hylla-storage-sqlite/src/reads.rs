@@ -18,11 +18,10 @@
 //!   and the four inequality comparators select COMMITTED history by
 //!   `version_start`. Working-band GDD rows (the in-flight edit overlay) are
 //!   excluded from every COMMITTED read: the four inequalities (F2) AND an
-//!   `At(committed)` point-in-time read (DL-69 ruling 3 — the RETRO ghost).
+//!   `At(committed)` point-in-time read (the RETRO ghost).
 //!   Only HEAD and a working-pinned `At(working)` read keep the overlay; see
-//!   [`push_snapshot_predicate`].
+//!   [`crate::window::push_snapshot_predicate`].
 
-pub(crate) mod change_lines;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +41,10 @@ use crate::conn::Conn;
 use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
+use crate::window::{
+    EDGE_IDENTITY, NODE_IDENTITY, push_snapshot_predicate, window_closed, window_open,
+    without_start_seek,
+};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// `kind`, `name` and `content` are cast to BLOB because each is raw text that
@@ -56,20 +59,27 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
 
 fn node_pairs_sql() -> String {
     format!(
-        "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
+        concat!(
+            "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
          CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
          AND node_id = json_extract(requested.value, '$[0]') \
          AND version_start <= json_extract(requested.value, '$[1]') \
          AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
            (version_start < ?5 OR version_start % ?5 = 0) AND \
-           (version_end IS NULL OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
+           (",
+            window_open!(),
+            " OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
             OR (version_end >= ?5 AND version_end % ?5 <> 0 AND NOT EXISTS \
               (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
                AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch \
                AND succ.node_id = nodes.node_id AND succ.version_start % ?5 = 0 \
                AND succ.version_start > nodes.version_start \
                AND succ.version_start <= json_extract(requested.value, '$[1]')))) \
-         ELSE version_end IS NULL OR version_end > json_extract(requested.value, '$[1]') END"
+         ELSE ",
+            window_open!(),
+            " OR version_end > json_extract(requested.value, '$[1]') END"
+        ),
+        NODE_COLUMNS = NODE_COLUMNS
     )
 }
 
@@ -150,7 +160,8 @@ pub(crate) fn get_node_sql() -> String {
     format!(
         "SELECT {NODE_COLUMNS} FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND node_id = ?4 AND version_end IS NULL"
+               AND node_id = ?4 AND {open}",
+        open = window_open!()
     )
 }
 
@@ -315,17 +326,21 @@ impl SqliteStorage {
         // edge-remove-only crashed session as FRESH (`row_count = 0` while
         // `max_working` is populated), silently continuing a dead session's band.
         // The `OR` dedupes per row (a row opened AND closed in-session counts once).
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(concat!(
             "SELECT
                      (SELECT COUNT(*) FROM nodes
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((version_start >= ?1 AND version_start % ?1 != 0)
-                              OR (version_end IS NOT NULL
+                              OR (",
+            window_closed!(),
+            "
                                    AND version_end >= ?1 AND version_end % ?1 != 0)))
                    + (SELECT COUNT(*) FROM edges
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((version_start >= ?1 AND version_start % ?1 != 0)
-                              OR (version_end IS NOT NULL
+                              OR (",
+            window_closed!(),
+            "
                                    AND version_end >= ?1 AND version_end % ?1 != 0))) AS row_count,
                      (SELECT MAX(v) FROM (
                           SELECT version_start AS v FROM nodes
@@ -334,7 +349,9 @@ impl SqliteStorage {
                           UNION ALL
                           SELECT version_end AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND version_end IS NOT NULL
+                             AND ",
+            window_closed!(),
+            "
                              AND version_end >= ?1 AND version_end % ?1 != 0
                           UNION ALL
                           SELECT version_start AS v FROM edges
@@ -343,10 +360,12 @@ impl SqliteStorage {
                           UNION ALL
                           SELECT version_end AS v FROM edges
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                             AND version_end IS NOT NULL
+                             AND ",
+            window_closed!(),
+            "
                              AND version_end >= ?1 AND version_end % ?1 != 0
-                     )) AS max_working",
-        )?;
+                     )) AS max_working"
+        ))?;
         let mut rows = stmt.query((scale, scope_kind, artifact_id, branch))?;
 
         // The aggregate always yields exactly one row; a missing row is a
@@ -464,7 +483,7 @@ fn head_count_max(
     table: &str,
     scope: Option<&Scope>,
 ) -> Result<(u64, i64), SqliteError> {
-    let mut clauses = vec!["version_end IS NULL".to_string()];
+    let mut clauses = vec![window_open!().to_string()];
     let mut params: Vec<Value> = Vec::new();
     if let Some(scope) = scope {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -898,13 +917,7 @@ impl SqliteStorage {
         // to a range over every edge rather than the seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
             .iter()
-            .map(|clause| {
-                if clause == "version_start <= ?" {
-                    "+version_start <= ?".to_owned()
-                } else {
-                    clause.clone()
-                }
-            })
+            .map(|clause| without_start_seek(clause.clone()))
             .collect();
         let content = if metadata {
             COMPACT_CARD_CONTENT
@@ -970,13 +983,7 @@ impl SqliteStorage {
         // edge to the primary key's seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
             .iter()
-            .map(|clause| {
-                if clause == "version_start <= ?" {
-                    "+version_start <= ?".to_owned()
-                } else {
-                    clause.clone()
-                }
-            })
+            .map(|clause| without_start_seek(clause.clone()))
             .collect();
         let live = Value::Integer(at.value());
         let mut params = Vec::new();
@@ -1170,13 +1177,7 @@ impl SqliteStorage {
         // range over every edge rather than the seek on `from_id`.
         let step_clauses: Vec<String> = edge_clauses
             .iter()
-            .map(|clause| {
-                if clause == "version_start <= ?" {
-                    "+version_start <= ?".to_owned()
-                } else {
-                    clause.clone()
-                }
-            })
+            .map(|clause| without_start_seek(clause.clone()))
             .collect();
         let live = Value::Integer(at.value());
         let (kind, artifact, branch) = scope_columns(scope);
@@ -2221,7 +2222,7 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `edges`/`edges_page` query, from `q`'s filters.
-fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+pub(crate) fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -2261,252 +2262,6 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
 
     (clauses, params)
-}
-
-/// Outer table + temporal-identity columns a D6 committed-successor subquery
-/// correlates on. `table` = the UNALIASED outer table these predicates filter
-/// (`node_predicates`/`edge_predicates` always emit `FROM nodes`/`FROM edges`
-/// with no alias), so a correlated `succ.<col> = <table>.<col>` reference
-/// resolves to the outer row. `identity_cols` = the columns forming a row's
-/// temporal identity — the SAME set as `idx_{nodes,edges}_identity` (which the
-/// planner rides to locate the outer row). The correlated `succ` successor probe
-/// is index-covered by the PK autoindex over identity + `version_start`
-/// (`EXPLAIN QUERY PLAN`: `SEARCH succ USING COVERING INDEX
-/// sqlite_autoindex_{table}_1` on `node_id=? AND version_start` range) — no
-/// full-scope scan either way.
-#[derive(Clone, Copy)]
-struct SnapshotIdentity {
-    table: &'static str,
-    identity_cols: &'static [&'static str],
-}
-
-/// Node temporal identity (scope triple + `node_id`): the leading columns of
-/// the `nodes` primary key.
-const NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
-    table: "nodes",
-    identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
-};
-
-/// Edge temporal identity (scope triple + edge quad): the leading columns of
-/// the `edges` primary key.
-const EDGE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
-    table: "edges",
-    identity_cols: &[
-        "scope_kind",
-        "artifact_id",
-        "branch",
-        "from_id",
-        "to_id",
-        "edge_family",
-        "relation_kind",
-    ],
-};
-
-/// D6 committed-successor `EXISTS` probe for the working-end-stamp honor
-/// disjunct of a COMMITTED `At(v)` read. A committed original closed at a
-/// not-yet-promoted WORKING end-stamp is honored ONLY while NO COMMITTED
-/// successor of the SAME identity has already superseded it at-or-before `v`:
-///
-/// - P1 (open working successor, `version_start % SCALE != 0`) is NOT committed
-///   → probe is empty → guard passes → the committed original stays resolvable
-///   mid-session (the locked P1-no-vanish contract).
-/// - P8 (stranded band-(N-k) first-edit-close residue sitting below a LATER
-///   committed truth: a committed row with `version_start % SCALE = 0` AND
-///   `> this.version_start` AND `<= v`) → probe non-empty → guard fails → the
-///   stale residue stops double-resolving, leaving EXACTLY the later truth.
-///
-/// The discriminator compares `succ.version_start > this.version_START` (NOT
-/// `> this.version_end`): the residue's `version_end` is itself a WORKING close
-/// stamp that can sit ABOVE the later committed truth's `version_start` (a
-/// same-band boundary — residue `[committed(1), working(N,1))` vs truth
-/// `[committed(N), ∞)`, where `working(N,1) = N*SCALE+1 > N*SCALE`), so an
-/// end-anchored probe would miss that successor and double-resolve. The
-/// committed successor is defined by starting strictly ABOVE the residue's own
-/// start, not above its working close — the truth's committed `version_start` is
-/// the correct lower bound. A same-identity open working successor (P1,
-/// `% SCALE != 0`) is excluded by the committed `% SCALE = 0` filter, so P1's
-/// mid-session no-vanish is preserved.
-///
-/// Correlates on the full temporal identity via the unaliased outer table (the
-/// outer row rides `idx_{table}_identity`; the correlated `succ` probe rides the
-/// PK autoindex over identity + `version_start`). Emits two `?` placeholders — `SCALE` then
-/// `v` — the caller must bind in that order; zero string interpolation of any
-/// runtime value (`table`/`identity_cols` are compile-time literals).
-fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
-    let correlate = id
-        .identity_cols
-        .iter()
-        .map(|c| format!("succ.{c} = {}.{c}", id.table))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    format!(
-        "EXISTS (SELECT 1 FROM {table} succ WHERE {correlate} \
-           AND succ.version_start % ? = 0 \
-           AND succ.version_start > {table}.version_start \
-           AND succ.version_start <= ?)",
-        table = id.table
-    )
-}
-
-/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter (typed temporal
-/// predicates). `None` selects the open (HEAD) window (`version_end
-/// IS NULL`); a `Some(pred)` maps each comparator to bound-parameterized SQL:
-///
-/// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME: the row whose half-open
-///   window `[version_start, version_end)` contains `v` (`version_start <= v`
-///   AND (`version_end IS NULL` OR `version_end > v`)), including a closed
-///   history row. This is the `as_of` read. When `v` is itself a COMMITTED
-///   snapshot (`v % SCALE == 0`) it is a release-history question and gains TWO
-///   coherence guards (DL-69 ruling 3 + DL-70 item d):
-///   1. the `version_end` guard honors ONLY committed end-stamps — a WORKING
-///      `version_end` (`>= SCALE`, off a boundary) is a not-yet-promoted
-///      first-edit close, so the committed original stays resolvable at a
-///      committed `as_of` (the P1 vanish: a first-edited identity must still
-///      return its committed truth mid-session; post-promote the close becomes a
-///      committed `(N+1)*SCALE` stamp and hides normally). D6: that
-///      working-end-stamp honor is itself narrowed by a correlated
-///      [`committed_successor_exists_sql`] `NOT EXISTS` — honored ONLY while no
-///      COMMITTED successor of the same identity already supersedes the row
-///      at-or-before `v`, so a STRANDED band-(N-k) first-edit-close residue
-///      below a LATER committed truth (P8) stops double-resolving while P1's
-///      open (non-committed) working successor keeps it resolvable;
-///   2. the working-band overlay is EXCLUDED by `version_start` (see
-///      [`push_exclude_working_band`]) — a fresh `working(1,1)` row's
-///      `[SCALE+1, ∞)` window must NOT surface as a RETRO ghost at a later
-///      committed point.
-///
-///   A WORKING query point (`v % SCALE != 0`) skips BOTH — a working-pinned read
-///   resolves its own in-flight overlay row through the plain half-open window.
-/// - the four INEQUALITIES compare the row's `version_start` (the snapshot it
-///   became current at), so a single identity can yield MULTIPLE historical
-///   rows — `<` → `version_start < v`, `<=` → `version_start <= v`, `>` →
-///   `version_start > v`, `>=` → `version_start >= v`. Each is ADDITIONALLY
-///   restricted to COMMITTED-band rows (`version_start % SCALE = 0`, see
-///   [`push_committed_only`]): a range/history read is a release-lineage
-///   question, and an in-flight GDD working-band row (F2) must NOT leak into
-///   it — nor across a lagom snapshot-bound authority pin.
-///
-/// Every bound is a `Value::Integer` param (never string-interpolated) —
-/// injection-safe, matching the rest of this module. An exhaustive `match` so
-/// a new comparator forces this builder to be revisited (no silent HEAD
-/// fallthrough).
-fn push_snapshot_predicate(
-    clauses: &mut Vec<String>,
-    params: &mut Vec<Value>,
-    pred: Option<SnapshotPredicate>,
-    id: SnapshotIdentity,
-) {
-    match pred {
-        None => clauses.push("version_end IS NULL".to_string()),
-        Some(SnapshotPredicate::At(v)) => {
-            clauses.push("version_start <= ?".to_string());
-            params.push(Value::Integer(v.value()));
-            if v.is_committed() {
-                // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6). The version_end
-                // guard honors ONLY committed end-stamps: a WORKING `version_end`
-                // (`>= SCALE`, off a `SCALE` boundary) is a not-yet-promoted
-                // first-edit close, so it must NOT hide the committed original
-                // from committed time-travel (the P1 vanish — a first-edited
-                // identity closed at `working(N,1)` must still resolve its
-                // committed truth at `At(committed(*))` mid-session; post-promote
-                // that close is re-stamped to `(N+1)*SCALE` and hides normally,
-                // coordinated with W11-1's promote re-stamp). D6 narrows that
-                // honor: a working end-stamp is honored ONLY while no COMMITTED
-                // successor of the SAME identity already supersedes it at-or-before
-                // `v` (correlated `NOT EXISTS`) — P1's open working successor is
-                // NOT committed so the original stays resolvable, but a STRANDED
-                // band-(N-k) first-edit-close residue sitting below a LATER
-                // committed truth (P8) stops double-resolving. Then the RETRO-ghost
-                // guard excludes the in-flight overlay by `version_start`.
-                // The ordinary `version_end > v` arm honors ONLY COMMITTED
-                // end-stamps (`% SCALE = 0`); ALL working end-stamps route through
-                // the successor-guarded disjunct below. Without the `% SCALE = 0`
-                // restriction a working close stamp `version_end = N*SCALE+1 > v`
-                // would resolve here unconditionally (short-circuiting the guard),
-                // double-resolving a stranded residue alongside its committed
-                // successor at a same-band boundary `At(committed(N))`.
-                let successor_exists = committed_successor_exists_sql(id);
-                clauses.push(format!(
-                    "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0) \
-                       OR (version_end >= ? AND version_end % ? <> 0 \
-                            AND NOT {successor_exists}))"
-                ));
-                params.push(Value::Integer(v.value())); // version_end > ?
-                params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? = 0
-                params.push(Value::Integer(Snapshot::SCALE)); // version_end >= ?
-                params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? <> 0
-                params.push(Value::Integer(Snapshot::SCALE)); // succ.version_start % ?
-                params.push(Value::Integer(v.value())); // succ.version_start <= ?
-                push_exclude_working_band(clauses, params);
-            } else {
-                // WORKING query point — a working-pinned read that DOES resolve
-                // its own in-flight overlay row: plain half-open window.
-                clauses.push("(version_end IS NULL OR version_end > ?)".to_string());
-                params.push(Value::Integer(v.value()));
-            }
-        }
-        Some(SnapshotPredicate::Before(v)) => {
-            clauses.push("version_start < ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::AtOrBefore(v)) => {
-            clauses.push("version_start <= ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::After(v)) => {
-            clauses.push("version_start > ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::AtOrAfter(v)) => {
-            clauses.push("version_start >= ?".to_string());
-            params.push(Value::Integer(v.value()));
-            push_committed_only(clauses, params);
-        }
-        Some(SnapshotPredicate::ClosedAfter(v)) => {
-            // Only a COMMITTED close counts: a working end-stamp is an
-            // in-flight GDD edit that may yet be abandoned.
-            clauses.push(
-                "version_end IS NOT NULL AND version_end > ? AND version_end % ? = 0".to_string(),
-            );
-            params.push(Value::Integer(v.value()));
-            params.push(Value::Integer(Snapshot::SCALE));
-            push_committed_only(clauses, params);
-        }
-    }
-}
-
-/// Restricts an inequality (release-range / history) read to COMMITTED-band
-/// rows only — `version_start % SCALE = 0` (F2 falsification fix). Working-band
-/// rows (`version_start % SCALE != 0`) are in-flight GDD edit state; they MUST
-/// stay invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter` so uncommitted
-/// keystrokes never surface in a release range, a history walk, or a
-/// lagom-pinned snapshot-bound authority read. `Snapshot::SCALE` is a
-/// compile-time constant but passed as a bound `Value::Integer` param to keep
-/// this module's zero-string-interpolation posture uniform.
-fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
-    clauses.push("version_start % ? = 0".to_string());
-    params.push(Value::Integer(Snapshot::SCALE));
-}
-
-/// Excludes GDD working-band rows from a COMMITTED `At` point-in-time read
-/// (DL-69 ruling 3). A working-band row is `version_start >= SCALE AND
-/// version_start % SCALE != 0` (the ratified band-≥1 overlay); the complement
-/// `version_start < SCALE OR version_start % SCALE = 0` KEEPS both committed
-/// rows AND legacy band-0 raw committed content (`version_start ∈ 1..SCALE`),
-/// dropping ONLY the in-flight overlay. Distinct from [`push_committed_only`]
-/// (used by the inequality range comparators), which is stricter: a range read
-/// asks a release-lineage question and also excludes legacy raw rows, whereas a
-/// committed point-in-time read is answerable from committed OR legacy-raw
-/// history and must not silently hide the latter. Both `SCALE` bounds are
-/// `Value::Integer` params, matching this module's zero-string-interpolation
-/// posture.
-fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
-    clauses.push("(version_start < ? OR version_start % ? = 0)".to_string());
-    params.push(Value::Integer(Snapshot::SCALE));
-    params.push(Value::Integer(Snapshot::SCALE));
 }
 
 /// Renders `clauses` as a `WHERE ...` fragment, or the empty string when
@@ -2684,9 +2439,7 @@ fn bulk_edge_keyset_read(
         // edge opened before the pin, a bloom filter and a sort, rather than
         // the primary key's seek on each `from_id`.
         for clause in &mut read.clauses {
-            if clause == "version_start <= ?" {
-                *clause = "+version_start <= ?".to_owned();
-            }
+            *clause = without_start_seek(std::mem::take(clause));
         }
     }
     read.restrict_to_identities(ids);
@@ -3287,7 +3040,7 @@ fn row_to_edge(row: &Row<'_>) -> Result<Edge, SqliteError> {
     let version_start: i64 = row.get(10)?;
     let version_end: Option<i64> = row.get(11)?;
     // NULL veracity → `None`; production never writes `Some` on edges yet
-    // (DL-33 OQ2, EG1-gated), but the column round-trips faithfully regardless.
+    // (EG1-gated), but the column round-trips faithfully regardless.
     let veracity: Option<f64> = row.get(12)?;
     let span = span_from_columns(row.get(13)?, row.get(14)?, row.get(15)?)?;
 
@@ -3341,7 +3094,7 @@ mod tests {
 
     use super::*;
 
-    pub(super) async fn store() -> SqliteStorage {
+    async fn store() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
@@ -5461,7 +5214,7 @@ mod tests {
     /// A range over every row of a table, a scan of one by any alias, or a temp object
     /// that SQLite spills past its own small cache (sqlite.org/tempfiles.html). Each
     /// makes a read cost what the board holds, or write the disk.
-    pub(super) fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
+    fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
         for refused in [
             "idx_nodes_opened",
             "idx_edges_opened",
@@ -5481,7 +5234,7 @@ mod tests {
         );
     }
 
-    pub(super) fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
+    fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
         assert!(
             plan.iter()
                 .any(|step| needed.iter().all(|part| step.contains(part))),
@@ -5491,7 +5244,7 @@ mod tests {
 
     /// A file of what a planner weighs: cards, closed versions, threads and receipts. Only
     /// `ANALYZE` gives a planner stats, so a plan's test runs on this file with and without.
-    pub(super) async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
+    async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
         let storage = store().await;
         storage
             .ensure_work_receipt_schema()
@@ -7940,7 +7693,7 @@ mod tests {
         }
     }
 
-    /// A node's split label (DL-386 item 2) round-trips through apply and
+    /// A node's split label round-trips through apply and
     /// both read paths, and a node with none reads back with none; the
     /// artifact row carries its own label through upsert, get and list.
     #[tokio::test]
@@ -8000,7 +7753,7 @@ mod tests {
         assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
     }
 
-    /// The structural-only label (DL-320 item 4) round-trips on a node through
+    /// The structural-only label round-trips on a node through
     /// apply and both read paths, and on the artifact through upsert, get and
     /// list; an unlabelled node beside it reads back unlabelled.
     #[tokio::test]
@@ -9162,7 +8915,7 @@ mod tests {
         );
     }
 
-    /// DL-69 ruling-3 RETRO discriminator (nodes AND edges): a FRESH identity
+    /// RETRO discriminator (nodes AND edges): a FRESH identity
     /// that only ever opened a working-band row (`working(1,1)`, no committed
     /// history) is a GHOST at a later COMMITTED `as_of` — a committed
     /// point-in-time read must NOT surface the in-flight overlay, yet HEAD and
@@ -9305,7 +9058,7 @@ mod tests {
         );
     }
 
-    /// DL-70 item-d P1-vanish discriminator: a committed original FIRST-EDITED
+    /// P1-vanish discriminator: a committed original FIRST-EDITED
     /// this session (its committed row closed at a WORKING end-stamp
     /// `working(1,1)`, an open working successor above it) must STILL resolve its
     /// committed truth at `At(committed(*))` mid-session — a working end-stamp is
@@ -9696,8 +9449,8 @@ mod tests {
     }
 
     /// Wt1 AC5: `Edge.veracity` exists, serializes, and hydrates through real
-    /// SQLite. Production edge paths always write `None` (EG1-gated, DL-33
-    /// OQ2) — proven by the sibling `imports` edge from the production-shaped
+    /// SQLite. Production edge paths always write `None` (EG1-gated) —
+    /// proven by the sibling `imports` edge from the production-shaped
     /// `edge_between` builder reading back `None` — while a test-only
     /// `Some(0.7)` proves the column round-trips a real value faithfully when
     /// EG1 later starts writing it.

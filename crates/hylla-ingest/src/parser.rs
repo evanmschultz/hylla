@@ -104,7 +104,7 @@ pub struct ParsedBlock {
     pub locator: Locator,
     /// The EXACT source slice this block's locator byte range covers
     /// (`text[start_byte..end_byte]`) — grounds `NodeCore.content` for the
-    /// decl node per SPEC §6.2 content-duplication (DL-45 FULL conformance).
+    /// decl node.
     /// Byte-for-byte the file source, never normalized/lossy. `None` iff the
     /// file is not valid UTF-8 (bage still hashes/parses raw bytes, but no
     /// lossless `String` slice exists — absence, NOT a lossy substitution).
@@ -115,8 +115,8 @@ pub struct ParsedBlock {
     pub name_start: Option<u64>,
 }
 
-/// One tier-2 analysis-substrate site (bage `tier2_sites`, DL-45 / SPEC
-/// §6.7.8): a resource/control-flow signal — allocation, resource
+/// One tier-2 analysis-substrate site (bage `tier2_sites`): a
+/// resource/control-flow signal — allocation, resource
 /// acquire/release, early return, panic, defer, spawn, lock acquire/release —
 /// selected over the SAME parse tree as [`ParsedBlock`] but from a SEPARATE
 /// surface so the tier-1 declaration outline stays byte-identical.
@@ -147,7 +147,7 @@ pub struct ParsedSite {
     /// EXACT source slice of the site's byte range. bage emits `content`
     /// byte-for-byte the source and SKIPS any OOB/non-UTF-8 site wholesale, so
     /// this is always a lossless, in-bounds substring of the enclosing decl's
-    /// own content (SPEC §6.2 content-duplication).
+    /// own content.
     pub content: String,
 }
 
@@ -193,7 +193,7 @@ pub struct ParsedFile {
     pub content: Option<String>,
     /// The file's own `[0, len)` region. The holder node is a LOCATED region
     /// like any piece, which is what lets a reader address its bytes without
-    /// a second copy of them (DL-348 item 7) and what lets a data file whose
+    /// a second copy of them and what lets a data file whose
     /// unit IS the file resolve its embedding input from the range.
     /// `None` iff the file is not valid UTF-8: there is then no text region
     /// to address, and the holder keeps the locator-less shape that marks it
@@ -558,7 +558,7 @@ impl FileParser {
         src: &[u8],
         opened: &OpenedFile,
     ) -> Result<ParsedFile, ParseFileError> {
-        // Content grounding (SPEC §6.2) needs a lossless `str` view of the
+        // Content grounding needs a lossless `str` view of the
         // exact bytes. bage still parses/hashes raw bytes, so a non-UTF-8
         // file is NOT a parse failure (would regress ingest of odd-encoding
         // files + the GDD anchor hash-parity fixtures); instead `content`
@@ -1052,7 +1052,7 @@ mod tests {
         assert!(parsed.blocks.is_empty() && parsed.gaps.is_empty());
     }
 
-    /// SPEC §6.2 / DL-45 FULL conformance: every block's `content` is the
+    /// Full content conformance: every block's `content` is the
     /// EXACT source slice of its locator byte range, and the file `content`
     /// is the whole file byte-for-byte — asserted against a re-read of the
     /// raw bytes (no re-derivation from the parser's own view).

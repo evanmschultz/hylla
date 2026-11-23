@@ -1,6 +1,6 @@
-//! Fast integration tier (SPEC "fast" = in-process SQLite, real bage parse,
+//! Fast integration tier ("fast" = in-process SQLite, real bage parse,
 //! real markdown/PDF fixtures, no Docker) for U2.5's doc builders:
-//! [`hylla_ingest::builder::doc::DocBuilder`] (markdown §6.9 section
+//! [`hylla_ingest::builder::doc::DocBuilder`] (markdown section
 //! slug-chain, rename alias) against a REAL [`SqliteStorage`]-backed slot
 //! registry, and [`hylla_ingest::builder::docload::DocLoadBuilder`]
 //! (`doc.Doc`->`doc.Page` spine) against a REAL `PdfiumDocLoader` +

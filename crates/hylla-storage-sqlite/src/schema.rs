@@ -4,7 +4,7 @@
 //! identity-triple foundation key), `nodes`, `edges`, and `snapshot_versions`
 //! (the write-once snapshot↔release-identity mapping, F4 ruling — keyed by
 //! `(artifact_id, branch, snapshot)`, nullable
-//! `version`/`scheme`/`label`/`git_hash` (`scheme` = the DL-25 release-encoding
+//! `version`/`scheme`/`label`/`git_hash` (`scheme` = the release-encoding
 //! discriminator, NULL-paired with `version`); served by [`crate::mapping`]).
 //! Both graph
 //! tables are keyed by `(scope_kind, artifact_id,
@@ -50,6 +50,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use hylla_storage::{BoardFormat, WORK_FORMAT_COMPACT};
 
+use crate::window::{window_closed, window_open};
 use crate::{SqliteError, SqliteStorage, StoreRole};
 
 /// Column names of `table` in declaration order.
@@ -117,7 +118,7 @@ macro_rules! edges_columns {
 /// The `nodes` column list and key, shared by the fresh CREATE and the legacy
 /// rebuild so the two can never describe different tables.
 ///
-/// `uuid` names one version row (DL-217): a new window is a new row and so a
+/// `uuid` names one version row: a new window is a new row and so a
 /// new uuid, while an in-place rewrite of the same window keeps its own.
 macro_rules! nodes_columns {
     () => {
@@ -378,7 +379,7 @@ macro_rules! ingest_checkpoints_columns {
 ///
 /// 1: every node and edge version row carries a uuid, every snapshot a
 /// creation time, and every stored time the one form in [`hylla_sqlite::utc`].
-/// 2: every row of every other table carries a uuid too (DL-321); the
+/// 2: every row of every other table carries a uuid too; the
 /// keyword index, an index over `nodes` rather than rows of its own, is the
 /// one table without. A file stamped higher was written by a newer build and
 /// is refused at open, because this build would read it through column
@@ -512,7 +513,9 @@ DROP INDEX IF EXISTS idx_nodes_identity;
 
 CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
-    WHERE version_end IS NULL;
+    WHERE "#,
+    window_open!(),
+    r#";
 
 CREATE TABLE IF NOT EXISTS edges "#,
     edges_columns!(),
@@ -528,7 +531,9 @@ DROP INDEX IF EXISTS idx_edges_identity;
 -- partial index (open rows only) serves the indexed per-node `to_id` lookup.
 CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
     ON edges (scope_kind, artifact_id, branch, to_id)
-    WHERE version_end IS NULL;
+    WHERE "#,
+    window_open!(),
+    r#";
 
 CREATE TABLE IF NOT EXISTS snapshot_versions "#,
     snapshot_versions_columns!(),
@@ -663,7 +668,8 @@ CREATE INDEX IF NOT EXISTS idx_nodes_review_due
 
 /// The expression matches the high-water aggregates so retained history needs
 /// one endpoint seek per table, not a scan of every window in the scope.
-const HIGH_WATER_INDEX_SQL: &str = r#"
+const HIGH_WATER_INDEX_SQL: &str = concat!(
+    r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_high_water
     ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
 CREATE INDEX IF NOT EXISTS idx_edges_high_water
@@ -675,10 +681,15 @@ CREATE INDEX IF NOT EXISTS idx_edges_opened
 CREATE INDEX IF NOT EXISTS idx_edges_into
     ON edges (scope_kind, artifact_id, branch, to_id, version_start);
 CREATE INDEX IF NOT EXISTS idx_nodes_closed
-    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE "#,
+    window_closed!(),
+    r#";
 CREATE INDEX IF NOT EXISTS idx_edges_closed
-    ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
-"#;
+    ON edges (scope_kind, artifact_id, branch, version_end) WHERE "#,
+    window_closed!(),
+    r#";
+"#
+);
 
 /// One entry per open node window, so a read of an identity's open row seeks
 /// that row alone. The primary key's index holds every version of the
@@ -686,10 +697,14 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
 /// history; a board column that has taken thousands of cards holds thousands.
 /// A read is allowed this index only when its own WHERE holds the term
 /// `version_end IS NULL` as written here.
-const OPEN_NODE_INDEX_SQL: &str = r#"
+const OPEN_NODE_INDEX_SQL: &str = concat!(
+    r#"
 CREATE INDEX IF NOT EXISTS idx_nodes_open
-    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL;
-"#;
+    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE "#,
+    window_open!(),
+    r#";
+"#
+);
 
 impl SqliteStorage {
     /// Idempotently creates every table/index/trigger this adapter needs —
@@ -1107,11 +1122,10 @@ fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteErr
 }
 
 /// The board objects a Compact file holds beside the graph tables. The board read indexes serve
-/// both shapes; the board-change lines' index, the bell's notices table and, once they land, the
-/// routes filled by trigger are a Compact file's alone, and no Legacy projection is made here.
+/// both shapes; the bell's notices table and, once they land, the routes filled by trigger are a
+/// Compact file's alone, and no Legacy projection is made here.
 fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> {
     ensure_work_board_read_indexes(conn)?;
-    crate::reads::change_lines::ensure_index(conn)?;
     conn.execute_batch(&compact_receipt_schema_sql())?;
     crate::work_notices::ensure_schema(conn)
 }
@@ -1129,7 +1143,7 @@ fn ensure_compact_work_schema(conn: &mut Connection) -> Result<(), SqliteError> 
 /// mark, each in one seek. The (recipient, seq) index serves a reader's
 /// changes since its cursor, one seek per name it goes by, so another
 /// recipient's rows cost it nothing. A Compact file is one board, so there is no scope
-/// column. `uuid` follows DL-321, with no UNIQUE index, as on
+/// column. Each row carries a `uuid`, with no UNIQUE index, as on
 /// `work_receipt_routes`.
 ///
 /// `work_receipts_first_wins` keeps a recorded stage time, the key and a
@@ -1317,7 +1331,7 @@ fn backfill_snapshot_times(tx: &Connection, upgraded_at: &str) -> Result<(), Sql
 }
 
 /// The time given a snapshot made before times were recorded: one second
-/// before the upgrade that found it (DL-601 item 2), so it sorts before every
+/// before the upgrade that found it, so it sorts before every
 /// snapshot the upgraded file goes on to make, never level with one.
 ///
 /// # Errors
@@ -1469,7 +1483,7 @@ pub(crate) fn rebuild_table(
 }
 
 /// Additively grows a pre-existing `snapshot_versions` table with the
-/// `scheme` discriminator column (DL-25). Fresh databases already carry it
+/// `scheme` discriminator column. Fresh databases already carry it
 /// from `CREATE TABLE snapshot_versions`; this only fires for a database
 /// shaped before the column existed (the `CREATE TABLE IF NOT EXISTS` in
 /// `SCHEMA_SQL` cannot add a column to an already-present table).
@@ -1521,7 +1535,7 @@ fn ensure_ingest_checkpoint_publication_columns(conn: &Connection) -> Result<(),
 }
 
 /// Additively grows a pre-existing `nodes` AND `edges` table with the
-/// nullable `veracity REAL` column (weighted-graph ruling; DL-33 OQ1/OQ2).
+/// nullable `veracity REAL` column (weighted-graph ruling).
 /// Fresh databases already carry it from `CREATE TABLE`; this only fires on
 /// a database shaped before the column existed.
 ///
@@ -1699,7 +1713,7 @@ fn ensure_external_calls_column(conn: &Connection) -> Result<(), SqliteError> {
 }
 
 /// Additively grows pre-existing `nodes` and `artifacts` tables with the
-/// nullable `split_label_json` column (DL-386 item 2). Touches no row:
+/// nullable `split_label_json` column. Touches no row:
 /// NULL reads back as no label, which is what every row written before
 /// the column recorded, since no route cut by size before it existed.
 ///
@@ -1719,7 +1733,7 @@ fn ensure_split_label_columns(conn: &Connection) -> Result<(), SqliteError> {
 }
 
 /// Additively grows pre-existing `nodes` and `artifacts` tables with the
-/// `structural_only` flag (DL-320 item 4). Every row written before the
+/// `structural_only` flag. Every row written before the
 /// column came from an ingest that embedded eligible content or refused, so
 /// `0` is the truth for all of them.
 ///
@@ -1798,6 +1812,8 @@ fn ensure_enrichment_columns(conn: &Connection) -> Result<(), SqliteError> {
 
 #[cfg(test)]
 mod tests {
+    use hylla_test_support::rows::{NodeRow, ScopeKey, Window};
+
     use super::*;
 
     /// Each full index's columns in order. Unnamed expression keys stay `None`,
@@ -1916,11 +1932,23 @@ mod tests {
             .conn
             .execute_batch(
                 "DROP INDEX idx_nodes_high_water;
-                 DROP INDEX idx_edges_high_water;
-                 INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'code.Function', 'n', 1, 7);",
+                 DROP INDEX idx_edges_high_water;",
             )
+            .await
+            .expect("database without high-water indexes");
+        storage
+            .conn
+            .with_conn_once(|conn| {
+                NodeRow::new(
+                    ScopeKey::artifact("history", "main"),
+                    "n",
+                    Window::closed(1, 7),
+                )
+                .kind("code.Function")
+                .name("n")
+                .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("database without high-water indexes");
         drop(storage);
@@ -2002,24 +2030,27 @@ mod tests {
         let path = dir.path().join("hylla.db");
         let storage = SqliteStorage::open_local(&path).await.expect("open");
         storage.ensure_schema().await.expect("schema");
-        let mut seed = String::from("DROP INDEX idx_nodes_open;\n");
-        for start in 1..=CLOSED {
-            seed.push_str(&format!(
-                "INSERT INTO nodes
-                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {start}, {});\n",
-                start + 1
-            ));
-        }
-        seed.push_str(&format!(
-            "INSERT INTO nodes
-                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
-             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {}, NULL);",
-            CLOSED + 1
-        ));
         storage
             .conn
-            .execute_batch(&seed)
+            .execute_batch("DROP INDEX idx_nodes_open;")
+            .await
+            .expect("a database without the open-window index");
+        storage
+            .conn
+            .with_conn_once(|conn| {
+                let history = ScopeKey::artifact("history", "main");
+                for start in 1..=CLOSED {
+                    NodeRow::new(history, "n", Window::closed(start, start + 1))
+                        .kind("work.column")
+                        .name("n")
+                        .insert(conn)?;
+                }
+                NodeRow::new(history, "n", Window::open(CLOSED + 1))
+                    .kind("work.column")
+                    .name("n")
+                    .insert(conn)?;
+                Ok(())
+            })
             .await
             .expect("a database without the open-window index");
         drop(storage);
@@ -2432,7 +2463,7 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         storage.conn.with_read(|conn| {
             let present: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests','idx_work_change_lines'))",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests'))",
                 [], |row| row.get(0),
             )?;
             assert!(!present, "corpus schema must not acquire Work projection objects");
@@ -3110,7 +3141,7 @@ mod tests {
         );
     }
 
-    /// A database from before the structural-only label (DL-320 item 4): both
+    /// A database from before the structural-only label: both
     /// tables gain the column, every legacy row reads unlabelled (each came
     /// from an ingest that embedded or refused), and the added column refuses
     /// a value no writer makes exactly as a fresh table's does.

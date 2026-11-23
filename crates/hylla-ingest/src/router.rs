@@ -1,11 +1,11 @@
-//! Routes a walked file to its ingest pipeline by byte-addressability
-//! (SPEC §6.6), or to NO pipeline when Hylla cannot parse it (SPEC INV-218).
+//! Routes a walked file to its ingest pipeline by byte-addressability,
+//! or to NO pipeline when Hylla cannot parse it.
 //!
 //! Byte-addressable Tier-1 text/code formats share Båge's `ParserPort` (one
 //! parser, round-trip editable — see [`crate::parser::FileParser`]).
 //! Non-byte-addressable formats (PDF today) can't be round-tripped by bage at
 //! all and stay on Hylla's own `DocLoader` framework, landing read-only with
-//! `Position == nil` per §6.7.6.3. This module is the single fork point
+//! `Position == nil`. This module is the single fork point
 //! between the pipelines AND the single place a format is declared
 //! unparseable, so no caller re-derives either rule.
 
@@ -29,12 +29,11 @@ pub enum Route {
     /// images / Layer2 extracted text), landing with `Position == nil`.
     Doc,
     /// A file Hylla has no parser for, split as plain text because THIS
-    /// ingest declared the opt-in (DL-386). Never reached without it.
+    /// ingest declared the opt-in. Never reached without it.
     PlainText,
     /// A `.jsonl` file: one JSON value per line, one record node per line.
     Jsonl,
-    /// An env template, `.env.example`: one entry node per variable
-    /// (DL-386 item 4).
+    /// An env template, `.env.example`: one entry node per variable.
     EnvTemplate,
 }
 

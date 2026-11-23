@@ -98,7 +98,7 @@ fn cards(data_dir: &Path) -> Vec<Value> {
     ok(
         data_dir,
         "hylla_board_get",
-        json!({"include_archived": true}),
+        json!({"include_archived": true, "include_threads": true}),
     )["cards"]
         .as_array()
         .expect("cards")

@@ -8,19 +8,19 @@
 # 45s×2 = 90s only ever fires on a genuine deadlock, never a legitimately slow
 # test. `terminate-after` sends SIGTERM→SIGKILL to the test's PROCESS GROUP —
 # note a descendant that calls setsid/setpgid escapes that group, so this names
-# and kills the test, not necessarily every grandchild (DL-37).
+# and kills the test, not necessarily every grandchild.
 #
 # global-timeout: suite-wide ceiling. Per-test guards don't cover teardown
 # waits outside the test group or an accumulation of many slow tests; the
 # whole suite runs ~12s locally / single-digit minutes warm on CI, so 20m only
 # fires on a systemic wedge — and fails the RUN PHASE instead of eating the
-# job's 90min cap (DL-37).
+# job's 90min cap.
 # hylla-foundation is red by design until its behaviours land; its verdict is
 # the known-red ratchet in `cargo xtask foundation`, which passes
 # `--ignore-default-filter`. A plain workspace run cannot read that list, so it
 # would report the designed reds as failures.
 #
-# test-threads: a run outside the gate leaves the gate the rest of the machine (DL-771), so
+# test-threads: a run outside the gate leaves the gate the rest of the machine, so
 # `default` runs 6 tests at once: half of this project's 12-core reference machine. nextest takes
 # only a fixed count, "num-cpus", or "num-cpus minus N" (a negative number), never a share of the
 # cores, so the count is fixed. The gate's own checkout runs `--profile gate` (below), which xtask
@@ -59,7 +59,7 @@ threads-required = 4
 
 # TIMING: tests whose verdict depends on wall-clock time, or that come near the 90 s kill when the
 # machine is busy, run one at a time, so one never competes with another for the cores it measures
-# (developer, 2026-11-13, DL-771). A group bounds its members against each other only; every other
+# (developer, 2026-11-13). A group bounds its members against each other only; every other
 # test still runs beside them. Each filter names exact targets and tests, and
 # `xtask/tests/nextest_groups.rs` fails when one no longer exists in the tree.
 [test-groups]
@@ -91,6 +91,74 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=board_search_narrow) & test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)'
 test-group = 'timing'
 
+# Big-board cost measures: each seeds a board of hundreds or thousands of cards in SQLite and then
+# measures a read. Two seeds beside each other on a full gate run take the seed alone past the 90 s
+# kill (88 s measured, against 13 s alone); card
+# slow-three-board-channel-measure-tests-time-out-at-90-s-when-the-machine-is-at-its-edge-2026-11-22.
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(=board_channel::tests::answered_question_event_batch_cost_is_measured)
+    | test(=board_channel::tests::question_words_measure::interleaved_question_words_refresh_sample)
+    | test(=board_channel::tests::recipient_first_poll_is_bounded_on_large_sqlite_board)
+    | test(=tools::card::queue_tests::the_queue_tools_read_what_they_name_on_a_big_board)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & test(=work_board::scale::phone_check_measure::a_board_check_and_a_card_open_read_only_what_changed)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
+test-group = 'timing'
+
+# Cursor cost at growing history: it seeds several long histories and reached the 90 s kill beside
+# the board-size budgets on a full gate run.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=head::cursor::tests::one_new_item_costs_the_same_however_many_were_sent_before)'
+test-group = 'timing'
+
+# COST AND MEASURE TESTS, by where they live, not one by one: each seeds a large board or a long
+# history and measures a read or a write. On a full gate run beside the sessions' own builds, one
+# after another of them reached the 90 s kill (seven in one day, a different one each round), so the
+# whole family runs one at a time. A new test in one of these modules or files joins by its place.
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(/read_cost_tests::/) | test(/measure/)
+    | test(=board_channel::tests::cursor_poll::one_new_item_costs_the_same_however_many_were_sent_before)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-storage-sqlite) & kind(lib) & test(/write_cost_tests::/)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & (test(/cost_tests::/) | test(/phone_check_measure::/))'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-audit) & kind(lib) & test(/cost_measure::/)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-work) & (
+    binary(=history_cost) | binary(=index_write_cost) | binary(=notice_cost)
+    | binary(=queue_move_cost) | binary(=write_cost_growth)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & (
+    binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)
+)'''
+test-group = 'timing'
+
+# Land-forward retry: it counts rebuilds inside a declared wait, so its verdict is wall-clock time.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared)'
+test-group = 'timing'
+
 # Session daemon timing: the daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s.
@@ -101,6 +169,15 @@ filter = '''package(=hylla-sessions) & (
         | test(=a_first_frame_trickled_a_byte_at_a_time_is_closed_after_the_open_timeout)
     ))
     | (binary(=daemon) & test(=a_dead_daemon_is_a_typed_error_within_the_timeout_never_a_hang))
+)'''
+test-group = 'timing'
+
+# Agent start: a 1.5 s deadline must fall after the agent's first heartbeat, and its end is judged
+# by a heartbeat file that must not grow for 1 s.
+[[profile.default.overrides]]
+filter = '''package(=hylla-runtime) & kind(lib) & (
+    test(=agent_start::tests::a_deadline_ends_the_agent_and_leaves_no_process)
+    | test(=agent_start::tests::a_stop_through_the_handle_ends_the_agent_and_leaves_no_process)
 )'''
 test-group = 'timing'
 

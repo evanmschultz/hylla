@@ -27,9 +27,13 @@ mod conn;
 pub mod contention;
 pub mod cursor;
 mod distance;
+mod edge_rows;
+mod embedding_rows;
+mod entry_search;
 pub mod external_facts;
 pub mod ingest_checkpoint;
 pub mod mapping;
+mod node_rows;
 pub mod page;
 pub mod promote;
 pub mod reads;
@@ -39,6 +43,7 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod window;
 mod work_embedding_jobs;
 pub use board_embed_generation::{BoardEmbedClosePage, BoardEmbedFillPage, BoardEmbedGeneration};
 pub use board_embed_publish::{BoardEmbedPieceFailure, BoardEmbedPublished};
@@ -1625,10 +1630,22 @@ impl SqliteStorage {
     /// never stalls another's write. The mode lives in the file: every later
     /// opener, of any build, shares it.
     ///
+    /// Because the switch writes the file, it first reads the stamp and
+    /// refuses one this build cannot read in this store's role, as the schema
+    /// open does, leaving the file untouched.
+    ///
     /// # Errors
+    /// [`SqliteError::SchemaTooNew`] for a file a newer build wrote, or a
+    /// Compact file outside the board role;
     /// [`SqliteError::WriteAheadLogRefused`] when SQLite keeps another mode;
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
+        let role = self.role;
+        // On the writer, the connection the switch then runs on. The stamp
+        // read loads no schema, so it adds no early schema load.
+        self.conn
+            .with_conn(move |conn| crate::schema::read_board_format(conn, role).map(|_format| ()))
+            .await?;
         self.conn.use_write_ahead_log().await
     }
 
@@ -2539,6 +2556,21 @@ impl Storage for SqliteStorage {
         at: Snapshot,
     ) -> Result<Option<Vec<hylla_storage::KeywordTerm>>, StorageError> {
         SqliteStorage::keyword_terms_at(self, scope, words, prefix, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_entry_hits(
+        &self,
+        scope: &Scope,
+        whole: &[String],
+        prefix: Option<&str>,
+        at: Snapshot,
+        offered: std::sync::Arc<std::collections::HashSet<NodeId>>,
+        want: u32,
+        skip: u64,
+    ) -> Result<hylla_storage::WorkEntryWalk, StorageError> {
+        SqliteStorage::work_entry_hits(self, scope, whole, prefix, at, offered, want, skip)
             .await
             .map_err(StorageError::from)
     }

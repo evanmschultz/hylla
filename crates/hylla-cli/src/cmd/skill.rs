@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::cmd::common;
 
 /// The `skill` subcommand tree: `run` a skill def against the graph, or `install` Hylla's
-/// generated usage skill (DL-88).
+/// generated usage skill.
 #[derive(Debug, Args)]
 pub struct SkillCommand {
     /// Which skill action to run.

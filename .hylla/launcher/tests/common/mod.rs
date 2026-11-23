@@ -2,8 +2,10 @@
 
 #![allow(dead_code)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use hylla_agent_launch::constitution::{
     Budget, Constitution, DOCUMENT, Document, Rule, Skill, content_digest,
@@ -96,12 +98,74 @@ pub fn touch(path: &Path) {
     std::fs::write(path, "x\n").unwrap();
 }
 
+/// How long macOS may take to start a program file it has never started. This bounds the OS's
+/// check of a new file, never the launcher: no wait on the code under test may lean on it.
+const ADMISSION_BOUND: Duration = Duration::from_secs(120);
+
+/// The argument [`admit`] passes to a stand-in; no caller under test passes it.
+const ADMIT_ARG: &str = "--hylla-test-admit";
+
+/// The first line after a stand-in's shebang: it ends the script at once on [`ADMIT_ARG`], before
+/// the body writes anything a test reads.
+const ADMIT_LINE: &str = "[ \"$1\" = --hylla-test-admit ] && exit 0\n";
+
 /// An executable shell script at `path` with `body`; stands in for programs outside this crate.
+///
+/// macOS checks a new program file on its first start, which can take many seconds beside a
+/// build. The file is started once here, so a test's own timed start of it does not pay that
+/// check. A script written again at the same path is a new file and is started again.
+///
+/// This is the launcher's own copy of `hylla_test_support::warm_up::write_admitted_script`: that
+/// crate would bring the storage and SQLite crates into this tool's tests.
 pub fn script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    // `fs::write` has closed the file by the time it returns: a file still open for writing
+    // cannot be started.
+    std::fs::write(path, format!("#!/bin/sh\n{ADMIT_LINE}{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    admit(path);
+}
+
+/// Starts the stand-in at `program` with [`ADMIT_ARG`] and waits for it to exit 0, all within
+/// [`ADMISSION_BOUND`]. The start runs on a thread of its own, since the OS may hold the start
+/// itself.
+fn admit(program: &Path) {
+    let shown = format!("{} {ADMIT_ARG}", program.display());
+    let late = || {
+        format!(
+            "macOS did not start a new program file within {}s: `{shown}`. This bounds the OS's \
+             check of a new file, not the code under test",
+            ADMISSION_BOUND.as_secs()
+        )
+    };
+    let deadline = Instant::now() + ADMISSION_BOUND;
+    let mut command = Command::new(program);
+    command
+        .arg(ADMIT_ARG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let (started, spawned) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // WHY: the receiver is gone only once the test has already failed on the bound.
+        let _ = started.send(command.spawn());
+    });
+    let mut child = spawned
+        .recv_timeout(ADMISSION_BOUND)
+        .unwrap_or_else(|_| panic!("{}", late()))
+        .unwrap_or_else(|e| panic!("admit: cannot start `{shown}`: {e}"));
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill(); // WHY: the panic below is the verdict; a kill error adds nothing.
+            let _ = child.wait();
+            panic!("{}", late());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "`{shown}` exited {status}");
 }
 
 /// A stand-in for the `hylla` binary, which is outside this crate; `tests/gate_live.rs` runs the

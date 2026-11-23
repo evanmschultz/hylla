@@ -1,5 +1,5 @@
 //! `DriftFinding` — a dependency-drift observation surfaced by
-//! `Storage::dep_drift` and the `hylla-deps` drift-checker (SPEC §6.12).
+//! `Storage::dep_drift` and the `hylla-deps` drift-checker.
 //!
 //! This is a pure read-side projection shape, not a `ChangeSet` write item —
 //! it does not implement [`crate::node::Validate`] because it is never

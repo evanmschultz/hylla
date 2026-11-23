@@ -1,16 +1,16 @@
 /**
- * The one box the person writes on the board with (DL-540 item 3): an
+ * The one box the person writes on the board with: an
  * answer to a question, a comment on a card, and a new card's Details. Each
  * has the same text box, the same Write and Preview and Markdown keys on the
- * bar above the phone's keyboard (DL-497), the same "+" for files (DL-532),
- * the same list of files waiting to go, the same "To" row of who it goes to
- * (DL-554), and the same Send. What each one sends, and what it says about
+ * bar above the phone's keyboard, the same "+" for files,
+ * the same list of files waiting to go, the same "To" row of who it goes to,
+ * and the same Send. What each one sends, and what it says about
  * the send, is its caller's.
  *
  * A box starts as one line, grows with its text to `maxLines`, then scrolls
  * inside. Plain Enter keeps its newline; Ctrl+Enter or ⌘+Enter sends.
  *
- * Pinned under a card's thread it folds away from its label line (DL-564),
+ * Pinned under a card's thread it folds away from its label line,
  * leaving that line, so the thread gets the room.
  */
 
@@ -112,6 +112,7 @@ import {
   viewMentions,
 } from "./mentionView";
 import { OutsideOnlyShuts } from "./OutsideOnlyShuts";
+import { namesInWords, PICK_RECIPIENT, toWords } from "./recipientWords";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -283,7 +284,7 @@ export function fitsWithThread(
  * place and the row comes back in the frame focus moves.
  *
  * Never on a phone, known by its tab bar: there the "To" row folds into the
- * label line to leave Send its room (DL-641), and that fold is decided with
+ * label line to leave Send its room, and that fold is decided with
  * Send's row drawn. Taken away from an empty box only, the row unfolded and
  * the box looked one way empty and another written in.
  */
@@ -895,7 +896,7 @@ export function SendRefused({
 }
 
 /**
- * Who a composer's text goes to (DL-554, DL-681): picked in the "To" row, or
+ * Who a composer's text goes to: picked in the "To" row, or
  * with "@" in the box. Nothing is read out of the text.
  */
 export interface ComposerRecipients {
@@ -963,27 +964,7 @@ export function unmention(
   return { text: out, links: kept };
 }
 
-/**
- * Says, beside the "To" row, why Send waits when no one is picked, and the
- * other way to pick (DL-681 item 1).
- */
-export const PICK_RECIPIENT = "Pick who gets this, or type @ to pick a name.";
-
-/** Every name, in words: "a", "a and b", "a, b and c". */
-export function namesInWords(names: readonly string[]): string {
-  if (names.length < 2) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
-/** Who a composer's text goes to, every name, in one sentence. */
-function toWords(picked: readonly string[]): string {
-  return picked.length === 0 ? PICK_RECIPIENT : `To ${namesInWords(picked)}`;
-}
-
-/** What follows the first name where the rest are behind one press. */
-export function andMore(picked: readonly string[]): string {
-  return picked.length < 2 ? "" : ` and ${picked.length - 1} more`;
-}
+export { andMore, namesInWords, PICK_RECIPIENT } from "./recipientWords";
 
 /**
  * Whether a row's items run onto a second line: an item starts below the
@@ -1000,7 +981,7 @@ export function wrapsLines(items: readonly HTMLElement[]): boolean {
 
 /**
  * The list of who gets it, opened from the "To" row or from the box's label
- * line where that row is folded into it (DL-641): one list, so the label
+ * line where that row is folded into it: one list, so the label
  * line keeps every action the row has. `menu` wraps the button that opens
  * it, the list lined up with the button's `edge` that stays put as the names
  * on it change; `said` is what taking a session off the list said, shown
@@ -1042,10 +1023,8 @@ function useToPicker(
     ),
   ];
   const board = useBoardSessions();
-  // Only a session can be taken off the list: the person, the defaults and
-  // the card's writers are no session to forget.
-  const removable =
-    board === null ? [] : offered.filter((n) => board.sessions.includes(n));
+  // An ended session can still be on the board's list without being offered a message.
+  const removable = board?.sessions ?? [];
   const [said, setSaid] = useState<{ error: boolean; text: string } | null>(
     null,
   );
@@ -1465,6 +1444,11 @@ function drawnNoWiderThanLeast(el: HTMLElement): boolean {
  */
 const TO_NAMES_BUTTON = "min-w-0 max-w-full shrink justify-start gap-1 px-2";
 
+/** The box's label: whole, or cut to its line's spare room (`labelCut`). */
+const WHOLE_LABEL = "block min-w-max flex-1 leading-normal";
+const CUT_LABEL =
+  "flex min-w-[4.5rem] flex-[1_1_0%] overflow-hidden leading-normal";
+
 /**
  * What a folded "To" says, on the label line and on the folded row alike:
  * the first name and how many more, "orch +1". `said` puts "To: " before
@@ -1537,7 +1521,7 @@ function ToNames({
 }
 
 /**
- * The "To" row folded into the box's label line (DL-641): one button that
+ * The "To" row folded into the box's label line: one button that
  * opens the same list as the row, so every name can still be added or taken
  * off from here. Its name says every recipient, never a name cut short
  * unsaid.
@@ -1654,11 +1638,13 @@ export interface ComposerProps {
   testId: string;
   /** The box's visible label, on one line. */
   label: ReactNode;
+  /** Keep the label to its line's spare room: a reply's names a long question. */
+  labelCut?: boolean;
   /** Controls on the label's line, after it, such as "Comment instead". */
   labelExtra?: ReactNode;
   /**
    * Heard after `lead` as the box's name, in place of `label`: the words of
-   * the element with this id, as a reply's box is named by its question.
+   * the elements with these ids, as a reply's box is named by its question.
    */
   namedBy?: { lead: string; id: string };
   /**
@@ -1687,7 +1673,7 @@ export interface ComposerProps {
   /** Send's words, which say a send is on its way. */
   sendLabel: string;
   /**
-   * Send's words where the "To" row is folded into the label line (DL-641):
+   * Send's words where the "To" row is folded into the label line:
    * there the Rendered / Raw switch shares Send's row, and beside "Send
    * comment" it runs past the row's end. Send is still named `sendLabel`.
    */
@@ -1761,6 +1747,7 @@ export function Composer({
   client,
   testId,
   label,
+  labelCut = false,
   labelExtra,
   namedBy,
   fold,
@@ -1798,8 +1785,8 @@ export function Composer({
   linking,
 }: ComposerProps): ReactElement {
   const boxId = useId();
-  // Only who is picked is sent to: nothing is read out of the text (DL-681
-  // item 2). Never while a send is on its way: Send stays pressable then
+  // Only who is picked is sent to: nothing is read out of the text.
+  // Never while a send is on its way: Send stays pressable then
   // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
@@ -1917,7 +1904,7 @@ export function Composer({
   // An input method's text is never a typed `[`: held until the input that
   // commits it has passed, which WebKit sends after `compositionend`.
   const composing = useRef(false);
-  // The "@" picker (DL-681): where its "@" is and where the caret was last,
+  // The "@" picker: where its "@" is and where the caret was last,
   // while it is open, and which of its names is chosen.
   const [mention, setMention] = useState<{ at: number; caret: number } | null>(
     null,
@@ -1925,7 +1912,7 @@ export function Composer({
   const [mentionActive, setMentionActive] = useState(0);
   // The names a pick put on "To" that were not on it before: a mention of
   // one edited into plain words takes it off again, while a name on "To" by
-  // default or by hand stays (DL-681).
+  // default or by hand stays.
   const pickAdded = useRef(new Set<string>());
   const mentionChoices = recipients?.choices ?? NO_NAMES;
   // Older names find the one they lead to, as the "To" list's names do.
@@ -1991,7 +1978,7 @@ export function Composer({
       followMention(next, caret);
     }
     // An Undo or Redo that writes a pick's name back brings its link back
-    // with it (DL-681 item 6); typing the same name is typed text.
+    // with it; typing the same name is typed text.
     const step = (e.nativeEvent as Partial<InputEvent>).inputType;
     const { text: nextText, names: back } =
       linking !== undefined &&
@@ -2170,7 +2157,7 @@ export function Composer({
         ],
   );
 
-  // The one "+" (DL-532). Compact, it sits beside Send on a line the form
+  // The one "+". Compact, it sits beside Send on a line the form
   // already has, so the text keeps its room above a raised keyboard. What it
   // refuses is said above the box: under Send, a box pinned over the phone's
   // keyboard puts it out of sight.
@@ -2246,7 +2233,7 @@ export function Composer({
   // both leave it no room, as in a short desktop window, the "To" row alone
   // is held and the label's line scrolls away: who it goes to matters more
   // than the box's name. Where even the row leaves it none, the row folds
-  // into the label line (`line`, DL-641), which is held: who it goes to, the
+  // into the label line (`line`), which is held: who it goes to, the
   // line being typed and Send all stay in sight, the thread giving way while
   // the box is written in (`KanbanCardDetail`). Nothing is held only where
   // there is no "To" row to fold, or the label line already says who and
@@ -2549,7 +2536,7 @@ export function Composer({
         // line over it to scroll away as Send was brought into view, and it
         // scrolled no further than Send needed: cut through, its words, its
         // switch and its fold arrow half out of sight (874x402 sideways, the
-        // keyboard down). The row folds into the label line instead (DL-641),
+        // keyboard down). The row folds into the label line instead,
         // which is held whole. Send away, nothing scrolls, and the row alone
         // is held under the whole line. The phone is known by its own build
         // or the bars it draws.
@@ -2854,7 +2841,7 @@ export function Composer({
   }, [boxMax]);
 
   // The desktop's way to see the text as the card will, on the line naming
-  // the box, as a posted item's is beside its author (DL-464). Icons, no
+  // the box, as a posted item's is beside its author. Icons, no
   // taller than the line and narrow enough to share it with the label at the
   // smallest window: a second line there takes the room the "To" row, a
   // refusal, the text and Send are fitted to (`fitPinned`). The phone's is on
@@ -2884,9 +2871,10 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Whole headings and recipient names take another line when needed.
+  // Whole headings and recipient names take another line when needed. A cut
+  // label keeps one line beside them, as a folded card title does.
   const labelLine = (
-    <Label htmlFor={boxId} className="block min-w-max flex-1 leading-normal">
+    <Label htmlFor={boxId} className={labelCut ? CUT_LABEL : WHOLE_LABEL}>
       {label}
     </Label>
   );
@@ -2925,7 +2913,7 @@ export function Composer({
         {headExtra}
       </div>
     ) : (
-      // The whole label line folds the box (DL-564).
+      // The whole label line folds the box.
       <FoldBar
         data-composer-head=""
         folded={fold.folded}
