@@ -1878,6 +1878,62 @@ fn heavy_operator_cancel_run_by_an_operator_ends_a_queued_run_and_a_holder_is_re
     assert_eq!(h.runner.starts(), 1, "the cancelled run never started");
 }
 
+#[test]
+fn the_heavy_client_takes_the_attested_stops_and_its_usage_names_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let credential = credential_file(tmp.path(), "unchecked");
+    let socket = tmp.path().join("sock");
+    for action in ["stop-run-attest", "stop-job-attest"] {
+        // The action's word is taken: what is missing is the reason.
+        let out = heavy_on(
+            &socket,
+            &credential,
+            &["operator", action, "r1", "--holder", "orch"],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(protocol::exit::USAGE), "{stderr}");
+        assert!(stderr.contains("operator needs --reason"), "{stderr}");
+        // Whole, it goes to the service, and none answers here.
+        let whole = [
+            "operator",
+            action,
+            "r1",
+            "--holder",
+            "orch",
+            "--reason",
+            "a restart left it",
+        ];
+        let out = heavy_on(&socket, &credential, &whole);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(protocol::exit::NO_SERVICE),
+            "{action}: {stderr}"
+        );
+    }
+    let out = heavy_on(
+        &socket,
+        &credential,
+        &[
+            "operator", "kill-run", "r1", "--holder", "orch", "--reason", "x",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(protocol::exit::USAGE), "{stderr}");
+    assert!(
+        stderr.contains(
+            "one of clear-job, clear-job-attest, cancel-run, reconcile, reconcile-attest, \
+             stop-job, stop-run, stop-job-attest, stop-run-attest"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("stop-job-attest, stop-run-attest)"),
+        "{stderr}"
+    );
+    assert!(!socket.exists(), "nothing made a socket");
+}
+
 /// Runs the heavy client on `socket` with `args`, as the holder whose credential is `credential`.
 fn heavy_on(socket: &Path, credential: &Path, args: &[&str]) -> Output {
     run_within(

@@ -573,7 +573,7 @@ impl Slots for LockSlots {
         if taken < LOCK_DIRS.len() {
             return None;
         }
-        Some(Hold::new(format!("all {} slots busy", LOCK_DIRS.len())))
+        Some(all_busy(LOCK_DIRS.len() as u64))
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
@@ -765,6 +765,27 @@ pub(super) const UNREADABLE: &str = "cannot be read";
 /// never a path.
 fn held(what: &str, why: &str) -> String {
     format!("{what} {why}, so nothing is admitted")
+}
+
+/// The words before and after the count in the hold of slots that are all taken.
+const ALL_BUSY: (&str, &str) = ("all ", " slots busy");
+
+/// The hold of slots whose every one of `count` slots is taken. The lock slots and the measured
+/// slots both build it here, so [`is_all_busy`] recognises exactly what they say.
+pub(super) fn all_busy(count: u64) -> Hold {
+    let (head, tail) = ALL_BUSY;
+    Hold::new(format!("{head}{count}{tail}"))
+}
+
+/// Whether `hold` is the slots' own word that every slot is busy, as [`all_busy`] builds it.
+/// The service bounds unread slot claims only while it holds, so it reads the same words the
+/// slots write.
+pub(super) fn is_all_busy(hold: &Hold) -> bool {
+    let (head, tail) = ALL_BUSY;
+    hold.reason
+        .strip_prefix(head)
+        .and_then(|rest| rest.strip_suffix(tail))
+        .is_some_and(|count| !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A hold for a check that failed with `e`: fixed words for every session, the system error for
@@ -1002,6 +1023,25 @@ mod tests {
         assert_eq!(hold_of(&p, &s), None);
         let (again, _) = s.take("cy run=r3").unwrap().unwrap();
         assert_eq!(again, dirs[0], "the freed first slot is taken first");
+    }
+
+    #[test]
+    fn the_hold_of_every_slot_taken_is_the_one_the_service_recognises_as_all_busy() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        let (b, b_line) = s.take("bo run=r2").unwrap().unwrap();
+        let hold = s.hold().expect("every slot is taken");
+        assert!(is_all_busy(&hold), "{hold:?}");
+        assert_eq!(hold, all_busy(LOCK_DIRS.len() as u64));
+
+        s.release(&b, &b_line).unwrap();
+        assert_eq!(s.hold(), None, "one slot is free");
+        assert!(!is_all_busy(&Hold::new(GATE_ON)));
+        assert!(!is_all_busy(&Hold::new("all  slots busy")));
+        assert!(!is_all_busy(&Hold::new("all 2 slots busy; more")));
+        assert!(!is_all_busy(&below_floor(0)));
     }
 
     #[test]

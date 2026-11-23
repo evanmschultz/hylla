@@ -28,7 +28,10 @@
 //! (below), and its slot is freed only on the evidence any cancelled run needs. A run whose
 //! identity those checks do not prove gets no signal and runs on; the audit says so once, and
 //! names the errno of a `killpg` that failed. A cancel accepted before the bound acts keeps its
-//! own end. The bound acts once per run.
+//! own end. The bound acts once per run. A try whose checks could not read the process table or
+//! the `SIGCHLD` setting sends nothing and is tried again every [`GROUP_POLL`], until one is
+//! sent, a check refuses for a cause a later try cannot change, or the run ends; the run limit
+//! does the same. The audit hears the first try, and a later one only when it sends.
 //!
 //! The file can still pass the bound by what the child writes between two reads and after the
 //! signal, and the child may write after the last line.
@@ -107,13 +110,26 @@
 //! copy the runner made close-on-exec before the spawn, so no child inherits it; each live run
 //! holds one, and the service keeps at most one per claim kept for `no-eof`.
 //!
+//! A run that ends `no-eof` also gets one reading of which processes hold its output file, taken
+//! by its owner before it reports the end, with no lock of the service held, through the fixed
+//! program `/usr/sbin/lsof` ([`lsof_holders`]) within [`HOLDERS_BOUND`], and only while the
+//! output path still names the run's own file. The service writes it into the run's `ended`
+//! audit line and shows it in the console's `held` list: each holder's pid and its short program
+//! name, at most [`HOLDERS_SHOWN`] of them, never its arguments or its environment, which can
+//! carry secrets. This process is left out. A process that keeps only the held pipe is not named:
+//! the pipe has no path to look up, so the reading says that the held pipe's holders are not read.
+//! It is diagnostic only: no decision reads it.
+//!
 //! # Cancel
 //!
 //! [`Runner::cancel`] only posts to the run's owner, through the run's decision, as the fixture
 //! runner does: a cancel and the run's own completion race on one lock, and the first wins. A
 //! cancel of a run its owner already decided cancelled, at the output bound or the run limit, is
 //! posted too, so the owner still hears it, and it sets a flag on the run, so an owner that polls
-//! for the exit tells it from its own decision. Only the owner signals. It sends one SIGTERM to the
+//! for the exit tells it from its own decision. A cancel the decision accepted whose post then
+//! failed is still accepted ([`CANCEL_UNWOKEN`]): after the run's one SIGTERM, an owner whose
+//! SIGKILL is not armed looks at that flag every [`OUTPUT_POLL`], so it arms the cancel's SIGKILL
+//! at its next look. Only the owner signals. It sends one SIGTERM to the
 //! run's own process group, and only while every check holds: the leader is not yet reaped and no
 //! exit is pending, its pid is above 1 and not ours, its group is its own pid and not ours, and the
 //! process table still names us its parent, with the recorded start time and group. Once the
@@ -136,9 +152,11 @@
 //! - the run limit, and only when the config sets one;
 //! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`],
 //!   audited in one `job-kill` line; a job it kills ends with
-//!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop").
+//!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop");
+//! - a reading of who holds a run's output, to its own `lsof` child alone, once that child
+//!   outlives [`HOLDERS_BOUND`].
 //!
-//! The runner's two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
+//! The first two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
 //! after it found that SIGTERM already sent. Then the owner thread, which holds the child and alone
 //! reaps it, sends one SIGKILL to the run's own group, and only while every check of the SIGTERM
 //! holds again at that moment: the leader is not yet reaped and no exit is pending, its pid is
@@ -249,9 +267,28 @@ const WATCH_BOUND: Duration = Duration::from_secs(1);
 /// this runner inherits another run's held pipe before close-on-exec is set on it.
 pub(super) static SPAWNING: Mutex<()> = Mutex::new(());
 
-/// The most bytes one reading of a [`KeptPipe`] drains: twice the largest pipe buffer, so a pipe
-/// whose writers are gone always reaches its end of file within one reading.
+/// The most bytes one reading of a [`KeptPipe`] drains before it answers kept, so a writer that
+/// never stops cannot hold the caller. A pipe whose writers are gone shows its end of file at a
+/// reading that finds at most this many bytes left in it; with more left, each reading drains a
+/// little more than this, so a later one shows it.
 const KEPT_PIPE_DRAIN: usize = 128 * 1024;
+
+/// How long one reading of who holds a run's output may take; past it the reading stops its
+/// `lsof` and says it was not read.
+pub const HOLDERS_BOUND: Duration = Duration::from_secs(2);
+/// The most holders one reading names; it counts the rest.
+pub const HOLDERS_SHOWN: usize = 8;
+/// The fixed program a reading of who holds a run's output runs.
+const LSOF: &str = "/usr/sbin/lsof";
+/// The most bytes a reading takes of `lsof`'s output.
+const HOLDERS_OUTPUT_MAX: u64 = 64 * 1024;
+/// The most characters of a holder's program name a reading keeps.
+const PROGRAM_MAX: usize = 32;
+
+/// The start of the error [`Runner::cancel`] gives for a cancel the run's decision accepted whose
+/// post to the run's owner then failed: the cancel stands, and the owner takes it at its next look.
+pub(super) const CANCEL_UNWOKEN: &str =
+    "the cancel is accepted, but its wake of the run's owner failed";
 
 /// A run's output bound: the most bytes its file may hold, and how often its owner reads the
 /// file's size.
@@ -332,8 +369,8 @@ pub struct KillProof {
 /// SIGKILL did.
 pub(crate) trait RunReport: Report {
     /// The run's output passed `bound` at `size` bytes; `signalled` says whether the run's one
-    /// SIGTERM was sent for it, and `errno` names a `killpg` that failed. Heard at most once per
-    /// run.
+    /// SIGTERM was sent for it, and `errno` names a `killpg` that failed. Heard once at the
+    /// bound's first try, and once more when a later try sends the SIGTERM.
     fn output_passed(&self, size: u64, bound: u64, signalled: bool, errno: Option<i32>);
     /// Reports the end of a run the output bound stopped: cancelled with `code`, `killed` when it
     /// got its SIGKILL; `held` as [`Report::finish`] has it.
@@ -345,7 +382,8 @@ pub(crate) trait RunReport: Report {
     );
     /// The run reached its `limit`; `signalled` says whether the run's one SIGTERM was sent for
     /// it, `earlier` that another cause had sent it already, and `errno` names a `killpg` that
-    /// failed. Heard at most once per run.
+    /// failed. Heard once at the limit's first try, and once more when a later try sends the
+    /// SIGTERM.
     fn run_limit_passed(&self, limit: Duration, signalled: bool, earlier: bool, errno: Option<i32>);
     /// The owner's one try at the run's SIGKILL for `cause`: the proof it was sent on, or why its
     /// checks sent nothing. Heard at most once per run.
@@ -361,6 +399,9 @@ pub(crate) trait RunReport: Report {
     /// Keeps `pipe`, the read end of the held pipe of a run that ends `no-eof`, beside the run,
     /// so a later reading can see its end of file. Heard at most once per run, before its end.
     fn keep_held_pipe(&self, pipe: KeptPipe);
+    /// What one reading found holding the output of a run that ends `no-eof`. Heard at most once
+    /// per run, before its end.
+    fn holders_read(&self, reading: HoldersRead);
 }
 
 impl RunReport for Completion {
@@ -395,6 +436,10 @@ impl RunReport for Completion {
         Completion::keep_held_pipe(self, pipe);
     }
 
+    fn holders_read(&self, reading: HoldersRead) {
+        Completion::holders_read(self, reading);
+    }
+
     fn finish_run_limited(
         self: Box<Self>,
         code: Option<i32>,
@@ -421,6 +466,8 @@ pub struct CommandRunner {
     unproven: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
     kills: Arc<AtomicUsize>,
+    /// Reads who holds the output of a run that ends `no-eof`.
+    read_holders: ReadHolders,
     /// Each child starts with SIGTERM ignored, so a test's child ignores it from its first moment.
     #[cfg(test)]
     term_ignored: bool,
@@ -451,6 +498,7 @@ impl CommandRunner {
             unproven: Arc::default(),
             signals: Arc::default(),
             kills: Arc::default(),
+            read_holders: lsof_holders,
             #[cfg(test)]
             term_ignored: false,
             #[cfg(test)]
@@ -469,6 +517,13 @@ impl CommandRunner {
     #[cfg(test)]
     pub(super) fn with_kill_grace(mut self, grace: Duration) -> Self {
         self.kill_grace = grace;
+        self
+    }
+
+    /// Another reading of who holds a run's output, so a test gives a reading that fails.
+    #[cfg(test)]
+    pub(super) fn with_holder_reader(mut self, read: ReadHolders) -> Self {
+        self.read_holders = read;
         self
     }
 
@@ -693,7 +748,9 @@ impl CommandRunner {
                 run: self.run_limit,
                 grace: self.kill_grace,
                 kill: kill_group_now,
+                retry: GROUP_POLL,
             },
+            read_holders: self.read_holders,
             live: Arc::clone(&self.live),
             stop_run,
             detached: Arc::clone(&self.detached),
@@ -740,8 +797,11 @@ impl Runner for CommandRunner {
     }
 
     /// Ok only when the cancel won the run's decision, or found the run already decided
-    /// cancelled and posted to its owner, so the run then ends cancelled; an error when the run
-    /// is not live here, its completion already won, or a post failed. See [`accept_cancel`].
+    /// cancelled and posted to its owner, so the run then ends cancelled. An error that starts
+    /// with [`CANCEL_UNWOKEN`] ([`is_unwoken_cancel`]) is a cancel accepted all the same whose
+    /// post to the owner failed; any other error is a cancel refused: the run is not live here,
+    /// its completion already won, or the post that is the cancel itself failed. See
+    /// [`accept_cancel`].
     fn cancel(&self, id: RunId) -> Result<(), String> {
         let live = self
             .live
@@ -750,34 +810,48 @@ impl Runner for CommandRunner {
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("run {id} is not live here"))?;
-        accept_cancel(&live.decision, &live.stop_run, || live.kq.cancel())
-            .map_err(|e| format!("run {id}: {e}"))
+        match accept_cancel(&live.decision, &live.stop_run, || live.kq.cancel()) {
+            Ok(None) => Ok(()),
+            Ok(Some(e)) => Err(unwoken_cancel(id, &e)),
+            Err(e) => Err(format!("run {id}: {e}")),
+        }
     }
+}
+
+/// The error [`Runner::cancel`] gives for run `id`'s accepted cancel whose post to the owner
+/// failed with `e`.
+pub(super) fn unwoken_cancel(id: RunId, e: &io::Error) -> String {
+    format!("{CANCEL_UNWOKEN}: run {id}: {e}")
+}
+
+/// Whether `why`, an error of [`Runner::cancel`], is a cancel accepted all the same whose post
+/// to the run's owner failed.
+pub(super) fn is_unwoken_cancel(why: &str) -> bool {
+    why.starts_with(CANCEL_UNWOKEN)
 }
 
 /// Puts an operator's cancel to the run's `decision` and, once it is accepted, sets `stop_run`.
 /// A run its owner already decided cancelled, at the output bound or the run limit, gets the
-/// cancel posted too, so an owner on the kqueue still arms the cancel's SIGKILL. An owner that
+/// cancel posted too, so an owner on the kqueue arms the cancel's SIGKILL at once. An owner that
 /// polls cannot read the post, so the flag tells it this cancel from its own decision; the flag is
-/// set before that second post, so a failed post still leaves a polling owner its SIGKILL. That
-/// failure is an error that says the cancel was accepted.
+/// set before that second post, so a failed post still leaves the owner its SIGKILL, at its next
+/// look ([`Due::wait`]). Ok with that post's error when it failed: the cancel is accepted all the
+/// same. An error when the cancel is refused, the post that is the cancel itself among the causes.
 fn accept_cancel(
     decision: &Decision,
     stop_run: &AtomicBool,
     post: impl Fn() -> io::Result<()>,
-) -> Result<(), String> {
+) -> Result<Option<io::Error>, String> {
     let posted = Cell::new(false);
     decision.cancel(|| {
         posted.set(true);
         post()
     })?;
     stop_run.store(true, Ordering::SeqCst);
-    if !posted.get() {
-        post().map_err(|e| {
-            format!("the cancel is accepted, but its post to the run's owner failed: {e}")
-        })?;
+    if posted.get() {
+        return Ok(None);
     }
-    Ok(())
+    Ok(post().err())
 }
 
 /// A child started as this runner starts a run, for a caller that owns the child itself: the
@@ -919,6 +993,193 @@ impl KeptPipe {
     }
 }
 
+/// One process that held a run's output when its owner ended the run `no-eof`: its pid and its
+/// short program name, as `lsof`'s command field gives it, with no control character. Never its
+/// arguments or its environment, which can carry secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Holder {
+    pub(crate) pid: i32,
+    pub(crate) program: String,
+}
+
+/// What one reading found holding a run's output: at most [`HOLDERS_SHOWN`] holders, and how
+/// many more it found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Holders {
+    pub(crate) named: Vec<Holder>,
+    pub(crate) more: usize,
+}
+
+/// One reading of who holds a run's output, or why it was not read.
+pub(crate) type HoldersRead = Result<Holders, String>;
+
+/// Reads who holds the output file at a path, leaving out the process with the given pid: this
+/// one.
+pub(super) type ReadHolders = fn(&Path, i32) -> HoldersRead;
+
+/// What a reading that worked could not see: it looks up the output file by path, and the held
+/// pipe has none.
+const PIPE_UNREAD: &str = "holders of the held pipe are not read";
+
+/// A reading as the console and a person read it, with what it read:
+/// `holders of the output file: pid 4242 (sleep); holders of the held pipe are not read`, the
+/// same with `none`, or `holders: not read (<why>)`.
+pub(crate) fn holders_text(reading: &HoldersRead) -> String {
+    match reading {
+        Ok(holders) if holders.named.is_empty() => {
+            format!("holders of the output file: none; {PIPE_UNREAD}")
+        }
+        Ok(holders) => {
+            let named: Vec<String> = holders
+                .named
+                .iter()
+                .map(|holder| format!("pid {} ({})", holder.pid, holder.program))
+                .collect();
+            let more = if holders.more > 0 {
+                format!(" and {} more", holders.more)
+            } else {
+                String::new()
+            };
+            let named = named.join(", ");
+            format!("holders of the output file: {named}{more}; {PIPE_UNREAD}")
+        }
+        Err(why) => format!("holders: not read ({why})"),
+    }
+}
+
+/// Reads who holds the output file at `path` through `/usr/sbin/lsof -F pc -- <path>`, run with
+/// a cleared environment, stdin null and stderr dropped, leaving out pid `own`. It reads only
+/// the pid and command fields. Within [`HOLDERS_BOUND`]: past it, it kills and reaps its `lsof`
+/// and says the output was not read.
+pub(super) fn lsof_holders(path: &Path, own: i32) -> HoldersRead {
+    lsof_holders_within(path, own, HOLDERS_BOUND)
+}
+
+/// [`lsof_holders`] within `bound`.
+fn lsof_holders_within(path: &Path, own: i32, bound: Duration) -> HoldersRead {
+    let deadline = Instant::now() + bound;
+    let late = || format!("{LSOF} took longer than {}s", bound.as_secs());
+    if fs::symlink_metadata(path).is_err() {
+        return Err("the output path is gone".to_string());
+    }
+    let mut cmd = Command::new(LSOF);
+    cmd.args(["-F", "pc", "--"])
+        .arg(path)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = {
+        // No held pipe of a run being started is inherited.
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        cmd.spawn()
+            .map_err(|e| format!("{LSOF} did not start: {e}"))?
+    };
+    let Some(stdout) = child.stdout.take() else {
+        end_reading(child);
+        return Err(format!("{LSOF} gave no output pipe"));
+    };
+    let (sent, heard) = mpsc::channel();
+    let reader = thread::Builder::new()
+        .name("hq-command-holders".into())
+        .spawn(move || {
+            let mut text = Vec::new();
+            let read = stdout
+                .take(HOLDERS_OUTPUT_MAX)
+                .read_to_end(&mut text)
+                .map(|_| text);
+            let _ = sent.send(read);
+        });
+    if let Err(e) = reader {
+        end_reading(child);
+        return Err(format!("cannot start the reading's thread: {e}"));
+    }
+    let text = match heard.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(text)) => text,
+        Ok(Err(e)) => {
+            end_reading(child);
+            return Err(format!("reading {LSOF}'s output failed: {e}"));
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            end_reading(child);
+            return Err(late());
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            end_reading(child);
+            return Err("the reading's thread ended with no answer".to_string());
+        }
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => {
+                end_reading(child);
+                return Err(late());
+            }
+            Err(e) => {
+                end_reading(child);
+                return Err(format!("cannot wait for {LSOF}: {e}"));
+            }
+        }
+    };
+    // lsof exits 1, and writes nothing, when no process has the file open.
+    match status.code() {
+        Some(0) => {}
+        Some(1) if text.is_empty() => {}
+        _ => return Err(format!("{LSOF} ended with {status}")),
+    }
+    Ok(parse_holders(&String::from_utf8_lossy(&text), own))
+}
+
+/// The holders `lsof -F pc` output names, each process set as its `p` line and the `c` line
+/// after it, leaving out pid `own`; every other line is skipped.
+fn parse_holders(out: &str, own: i32) -> Holders {
+    let mut found: Vec<Holder> = Vec::new();
+    let mut current = false;
+    for line in out.lines() {
+        if let Some(pid) = line.strip_prefix('p') {
+            current = false;
+            if let Ok(pid) = pid.parse::<i32>()
+                && pid != own
+                && !found.iter().any(|holder| holder.pid == pid)
+            {
+                found.push(Holder {
+                    pid,
+                    program: String::new(),
+                });
+                current = true;
+            }
+        } else if let Some(program) = line.strip_prefix('c')
+            && current
+            && let Some(holder) = found.last_mut()
+        {
+            holder.program = program
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(PROGRAM_MAX)
+                .collect();
+        }
+    }
+    let more = found.len().saturating_sub(HOLDERS_SHOWN);
+    found.truncate(HOLDERS_SHOWN);
+    Holders { named: found, more }
+}
+
+/// Ends a reading's `lsof`: one SIGKILL to that child alone, which this process spawned and has
+/// not reaped, so its pid is still its own. A child the kernel holds is reaped by a thread of its
+/// own, so the owner never waits on it.
+fn end_reading(mut child: Child) {
+    let _ = child.kill();
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = thread::Builder::new()
+            .name("hq-command-holders-reap".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+}
+
 /// The output's lock: a shared `flock` on the open description of a run's output file, taken
 /// before the spawn; see the module doc. It names the file it locked, so a probe of another file
 /// at that path says held. It compares the device as well as the inode: it lives in one process,
@@ -934,6 +1195,16 @@ pub(super) struct HeldOutput {
 }
 
 impl HeldOutput {
+    /// Whether the path still names this file, so a reading by path reads this file's holders. A
+    /// symlink there has an inode of its own, so it names another file.
+    fn still_named(&self) -> Result<(), String> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if meta.dev() == self.dev && meta.ino() == self.ino => Ok(()),
+            Ok(_) => Err("the output path names another file".to_string()),
+            Err(_) => Err("the output path is gone".to_string()),
+        }
+    }
+
     /// Takes the shared lock on `out`, the output file opened at `path` that the child gets as
     /// its stdout and stderr.
     fn lock(path: &Path, out: &File) -> io::Result<Self> {
@@ -1278,7 +1549,8 @@ struct Seen {
     /// The owner tried the run's SIGKILL, sent or not, so it never tries again.
     kill_tried: bool,
     /// Set once an operator's `stop-run` was accepted ([`Runner::cancel`]), so an owner that
-    /// polls tells it from a decision the output bound or the run limit made itself.
+    /// polls, or one whose post of that cancel was lost, tells it from a decision the output bound
+    /// or the run limit made itself.
     stop_run: Arc<AtomicBool>,
     /// [`prove_leader`] read a cancel's event while it drained the kqueue, so the owner's wait
     /// loop takes it next, as if it had read the event itself.
@@ -1308,7 +1580,8 @@ struct Ended {
 }
 
 /// How long an owner waits for the group after the reap, its run's output bound, its run limit
-/// (`None` for none), the grace before a SIGKILL, and the call that sends that SIGKILL.
+/// (`None` for none), the grace before a SIGKILL, the call that sends that SIGKILL, and how soon
+/// a SIGTERM of the bound or the limit that a later try may still send is tried again.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     group: Duration,
@@ -1316,6 +1589,7 @@ struct Limits {
     run: Option<Duration>,
     grace: Duration,
     kill: SendKill,
+    retry: Duration,
 }
 
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
@@ -1330,6 +1604,8 @@ struct OwnerTask {
     held_read: Option<OwnedFd>,
     output: HeldOutput,
     limits: Limits,
+    /// Reads who holds the run's output at a `no-eof` end.
+    read_holders: ReadHolders,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
     /// The run's [`Live::stop_run`].
     stop_run: Arc<AtomicBool>,
@@ -1403,6 +1679,14 @@ impl OwnerTask {
         if ended.held.is_some() {
             self.unproven.fetch_add(1, Ordering::SeqCst);
         }
+        // One bounded reading, before the end, with no lock of the service held.
+        if ended.held == Some(NO_EOF) {
+            let reading = self
+                .output
+                .still_named()
+                .and_then(|()| (self.read_holders)(&self.output.path, self.sys.own_pid()));
+            self.report.holders_read(reading);
+        }
         self.signals
             .fetch_add(ended.signals as usize, Ordering::SeqCst);
         self.kills.fetch_add(ended.kills as usize, Ordering::SeqCst);
@@ -1446,13 +1730,50 @@ enum Note {
     Kill(KillCause, Result<KillProof, Signal>),
 }
 
+impl Note {
+    /// Whether this is the bound's or the limit's act and it sent the run's SIGTERM.
+    fn sent(&self) -> bool {
+        matches!(
+            self,
+            Note::OutputPassed(_, Signal::Sent)
+                | Note::RunLimit {
+                    signal: Signal::Sent,
+                    ..
+                }
+        )
+    }
+}
+
+/// `note` as a try of the bound or the limit hears it: all of a first try, and of a later try
+/// (`again`) only a SIGTERM it sent, so the audit says each try's news once.
+fn heard_by(again: bool, note: &mut dyn FnMut(Note)) -> impl FnMut(Note) {
+    move |heard: Note| {
+        if !again || heard.sent() {
+            note(heard);
+        }
+    }
+}
+
+/// What one try of the output bound's act or the run limit's act came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    /// It sent the run's one SIGTERM and decided the run cancelled.
+    Stopped,
+    /// Nothing was sent, by it or before it, and a later try may prove the run: it is tried again.
+    Again,
+    /// It is over: it stopped nothing, and no later try would change that.
+    Over,
+}
+
 /// An owner's timed acts: the next read of the output's size (`None` once the bound has acted),
-/// the run limit (`None` when there is none or once it has acted), and what the bound and the
-/// limit did.
+/// the run limit (`None` when there is none or once it has acted), whether each was tried, and
+/// what the bound and the limit did. A try that may still send its SIGTERM sets its time again.
 #[derive(Debug)]
 struct Due {
     next_read: Option<Instant>,
     term_at: Option<Instant>,
+    bound_tried: bool,
+    limit_tried: bool,
     bounded: bool,
     limited: bool,
 }
@@ -1462,15 +1783,22 @@ impl Due {
         Self {
             next_read: from.checked_add(limits.output.poll),
             term_at: limits.run.and_then(|max| from.checked_add(max)),
+            bound_tried: false,
+            limit_tried: false,
             bounded: false,
             limited: false,
         }
     }
 
-    /// How long the owner may wait for an event before its next timed act; `None` blocks.
+    /// How long the owner may wait for an event before its next timed act; `None` blocks. After
+    /// the run's SIGTERM, with no SIGKILL armed or tried, it looks again every [`OUTPUT_POLL`], so
+    /// an operator's stop whose post to it failed still arms its SIGKILL ([`accept_cancel`]).
     fn wait(&self, seen: &Seen) -> Option<Duration> {
         let kill_at = seen.kill_at.map(|(at, _)| at);
-        let next = [self.next_read, self.term_at, kill_at]
+        let look = Instant::now()
+            .checked_add(OUTPUT_POLL)
+            .filter(|_| seen.signals > 0 && kill_at.is_none() && !seen.kill_tried);
+        let next = [self.next_read, self.term_at, kill_at, look]
             .into_iter()
             .flatten()
             .min()?;
@@ -1609,7 +1937,10 @@ fn poll_exit(
 }
 
 /// Takes each of the owner's timed acts that is due, in order: the output's size read against the
-/// bound, the run limit, and the SIGKILL after the grace. It is called only before the reap.
+/// bound, the run limit, and the SIGKILL after the grace. A try of the bound or the limit that may
+/// still send its SIGTERM is due again `limits.retry` later, until the run ends. After the run's
+/// SIGTERM, an operator's stop accepted since arms its SIGKILL here too, so one whose post to this
+/// owner failed is not lost. It is called only before the reap.
 fn act_when_due(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -1625,13 +1956,22 @@ fn act_when_due(
         if let Some(size) = output.size()
             && size > limits.output.max
         {
-            due.next_read = None;
-            due.bounded |= stop_at_output_bound(sys, w, seen, output, limits, size, note);
+            let mut heard = heard_by(due.bound_tried, note);
+            let act = stop_at_output_bound(sys, w, seen, output, limits, size, &mut heard);
+            due.bound_tried = true;
+            due.bounded |= act == Act::Stopped;
+            due.next_read = now.checked_add(limits.retry).filter(|_| act == Act::Again);
         }
     }
     if !seen.exit && due.term_at.is_some_and(|at| now >= at) {
-        due.term_at = None;
-        due.limited |= stop_at_run_limit(sys, w, seen, limits.grace, note);
+        let mut heard = heard_by(due.limit_tried, note);
+        let act = stop_at_run_limit(sys, w, seen, limits.grace, &mut heard);
+        due.limit_tried = true;
+        due.limited |= act == Act::Stopped;
+        due.term_at = now.checked_add(limits.retry).filter(|_| act == Act::Again);
+    }
+    if seen.signals > 0 && !seen.exit && seen.stop_run.load(Ordering::SeqCst) {
+        arm_kill(seen, KillCause::StopRun, limits.grace);
     }
     if let Some((at, cause)) = seen.kill_at
         && !seen.exit
@@ -1647,12 +1987,13 @@ fn act_when_due(
     }
 }
 
-/// The output bound's one act, once the file's `size` passed `limits.output.max`: the run's one
-/// SIGTERM under the checks a cancel uses, and only for a recorded run; then the run is decided
-/// cancelled and its file gets the last line. A run the checks do not prove gets nothing and runs
-/// on. A cancel accepted first keeps its own end, and the SIGTERM sent here is that cancel's, so
-/// its SIGKILL is armed. `note` hears the act, unless a cancel won or the run had already exited.
-/// True when the bound stopped the run.
+/// One try of the output bound's act, once the file's `size` passed `limits.output.max`: the
+/// run's one SIGTERM under the checks a cancel uses, and only for a recorded run; then the run is
+/// decided cancelled and its file gets the last line. A run the checks do not prove gets nothing
+/// and runs on. A cancel accepted first keeps its own end, and the SIGTERM sent here is that
+/// cancel's, so its SIGKILL is armed. `note` hears the act, unless a cancel won or the run had
+/// already exited. [`Act::Again`] when the checks could not read the run now, so a later try may
+/// send it.
 fn stop_at_output_bound(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -1661,13 +2002,13 @@ fn stop_at_output_bound(
     limits: Limits,
     size: u64,
     note: &mut dyn FnMut(Note),
-) -> bool {
+) -> Act {
     if seen.signals > 0 {
-        return false;
+        return Act::Over;
     }
     if sys.decision().cancelled() {
         signal_for_cancel(sys, w, seen, limits.grace);
-        return false;
+        return Act::Over;
     }
     let signal = if w.recorded {
         signal_group(sys, w, seen)
@@ -1676,47 +2017,57 @@ fn stop_at_output_bound(
     };
     match signal {
         // The run ended by itself: there is nothing to stop.
-        Signal::Exited => return false,
+        Signal::Exited => return Act::Over,
         Signal::Sent => {
             // A cancel accepted since the check above keeps its own end.
             if !sys.decision().cancel_if_open() {
                 arm_kill(seen, KillCause::StopRun, limits.grace);
-                return false;
+                return Act::Over;
             }
             // The run is stopped either way; a line that cannot be written leaves the file.
             let _ = output.append(&bound_line(limits.output.max));
         }
-        Signal::Refused | Signal::KillFailed(_) => {}
+        Signal::Refused | Signal::Unread | Signal::KillFailed(_) => {}
     }
     note(Note::OutputPassed(size, signal));
-    signal == Signal::Sent
+    act_of(signal)
 }
 
-/// The run limit's one act: the run's one SIGTERM under the checks a cancel uses, and only for a
-/// recorded run; then the run is decided cancelled and its SIGKILL armed after `grace`. A run that
-/// already had its SIGTERM, from the output bound or a cancel, gets no second one, but its SIGKILL
-/// is armed now if nothing armed it. A run the checks do not prove gets nothing and runs on. A
+/// What a try of the bound or the limit came to, from the SIGTERM it tried when nothing had
+/// signalled the run before.
+fn act_of(signal: Signal) -> Act {
+    match signal {
+        Signal::Sent => Act::Stopped,
+        Signal::Unread => Act::Again,
+        Signal::Exited | Signal::Refused | Signal::KillFailed(_) => Act::Over,
+    }
+}
+
+/// One try of the run limit's act: the run's one SIGTERM under the checks a cancel uses, and only
+/// for a recorded run; then the run is decided cancelled and its SIGKILL armed after `grace`. A
+/// run that already had its SIGTERM, from the output bound or a cancel, gets no second one, but its
+/// SIGKILL is armed now if nothing armed it. A run the checks do not prove gets nothing and runs on. A
 /// cancel accepted first keeps its own end, and the SIGTERM sent here is that cancel's. `note`
-/// hears the act, unless a cancel won or the run had already exited. True when the limit stopped
-/// the run.
+/// hears the act, unless a cancel won or the run had already exited. [`Act::Again`] when the
+/// checks could not read the run now, so a later try may send it.
 fn stop_at_run_limit(
     sys: &mut dyn Sys,
     w: &Watch,
     seen: &mut Seen,
     grace: Duration,
     note: &mut dyn FnMut(Note),
-) -> bool {
+) -> Act {
     if seen.signals > 0 {
         arm_kill(seen, KillCause::RunLimit, grace);
         note(Note::RunLimit {
             signal: Signal::Refused,
             earlier: true,
         });
-        return false;
+        return Act::Over;
     }
     if sys.decision().cancelled() {
         signal_for_cancel(sys, w, seen, grace);
-        return false;
+        return Act::Over;
     }
     let signal = if w.recorded {
         signal_group(sys, w, seen)
@@ -1724,21 +2075,21 @@ fn stop_at_run_limit(
         Signal::Refused
     };
     match signal {
-        Signal::Exited => return false,
+        Signal::Exited => return Act::Over,
         Signal::Sent => {
             if !sys.decision().cancel_if_open() {
                 arm_kill(seen, KillCause::StopRun, grace);
-                return false;
+                return Act::Over;
             }
             arm_kill(seen, KillCause::RunLimit, grace);
         }
-        Signal::Refused | Signal::KillFailed(_) => {}
+        Signal::Refused | Signal::Unread | Signal::KillFailed(_) => {}
     }
     note(Note::RunLimit {
         signal,
         earlier: false,
     });
-    signal == Signal::Sent
+    act_of(signal)
 }
 
 /// An accepted cancel's act: the run's one SIGTERM under its checks, and its SIGKILL armed after
@@ -1920,6 +2271,9 @@ enum Signal {
     Exited,
     /// A check did not hold, or the run already had that signal: nothing was sent.
     Refused,
+    /// The process table or the `SIGCHLD` setting could not be read now, for a cause other than a
+    /// pid the table no longer has: nothing was sent, and a later try may prove the run.
+    Unread,
     /// `killpg` failed with this errno: nothing was sent.
     KillFailed(i32),
 }
@@ -1929,7 +2283,7 @@ impl Signal {
     fn errno(self) -> Option<i32> {
         match self {
             Signal::KillFailed(e) => Some(e),
-            Signal::Sent | Signal::Exited | Signal::Refused => None,
+            Signal::Sent | Signal::Exited | Signal::Refused | Signal::Unread => None,
         }
     }
 
@@ -1943,6 +2297,9 @@ impl Signal {
                  child, or it already had this signal"
                     .to_string()
             }
+            Signal::Unread => "the process table could not be read now, so the run is not proven \
+                               to be this service's own unreaped child"
+                .to_string(),
             Signal::KillFailed(e) => format!("killpg failed with errno {e}"),
         }
     }
@@ -1992,10 +2349,14 @@ fn prove_leader(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillPro
         Ok(now) if now.ppid == own && now.start == recorded.start && now.pgid == recorded.pgid => {
             now
         }
+        // ESRCH says the table no longer has the leader, which no later read changes.
+        Err(e) if e != libc::ESRCH => return Err(Signal::Unread),
         _ => return Err(Signal::Refused),
     };
-    if !matches!(sys.children_kept(), Ok(true)) {
-        return Err(Signal::Refused);
+    match sys.children_kept() {
+        Ok(true) => {}
+        Ok(false) => return Err(Signal::Refused),
+        Err(_) => return Err(Signal::Unread),
     }
     Ok(KillProof {
         pid: w.pid,
@@ -2183,6 +2544,8 @@ mod tests {
         limited_end: Option<&'static str>,
         /// The end reason of a run the output bound stopped, as the service would record it.
         stopped_end: Option<&'static str>,
+        /// Each reading of who held the output at a `no-eof` end.
+        holders: Vec<HoldersRead>,
     }
 
     /// Stands in for the service's [`Completion`]: it keeps the spawn record and what the output
@@ -2254,6 +2617,10 @@ mod tests {
             let mut kept = self.pipe.lock().unwrap();
             assert!(kept.is_none(), "a run hands its pipe over once");
             *kept = Some(pipe);
+        }
+
+        fn holders_read(&self, reading: HoldersRead) {
+            self.notes.lock().unwrap().holders.push(reading);
         }
     }
 
@@ -2738,24 +3105,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_helper_that_left_the_group_and_keeps_only_the_held_pipe_is_seen_by_the_kept_pipe() {
-        let dir = tempfile::tempdir().unwrap();
-        let ready = dir.path().join("ready");
-        let pid_file = dir.path().join("pid");
-        // The helper leads a session of its own, so it leaves the run's group, and its stdout and
-        // stderr go to /dev/null, so it holds nothing of the output; it keeps the held pipe it
-        // inherited. The child waits until the helper has left, then exits.
-        let script = format!(
+    /// A run's script whose helper leads a session of its own, so it leaves the run's group, and
+    /// notes `ready` once it has; the child waits for that, then exits. With `keeps_output` the
+    /// helper becomes `/bin/sleep 30`, keeping its stdout and stderr, the run's output, and the
+    /// held pipe it inherited; without it, its stdout and stderr go to /dev/null and it keeps only
+    /// the held pipe. Its pid goes to `pid_file`.
+    fn helper_script(ready: &Path, pid_file: &Path, keeps_output: bool) -> String {
+        let (then, stdio) = if keeps_output {
+            ("exec \"/bin/sleep\", \"30\" or die", "")
+        } else {
+            ("sleep 30", " >/dev/null 2>&1")
+        };
+        format!(
             "/usr/bin/perl -MPOSIX -e 'setsid() or die; open(my $f, \">\", $ARGV[0]) or die; \
-             close $f; sleep 30' '{ready}' >/dev/null 2>&1 & echo $! > '{pid}'; i=0; \
+             close $f; {then}' '{ready}'{stdio} & echo $! > '{pid}'; i=0; \
              while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
             ready = ready.display(),
             pid = pid_file.display(),
-        );
-        let bound = Duration::from_millis(500);
-        let runner = CommandRunner::new().with_group_bound(bound);
-        let started = start(&runner, &dir, &script);
+        )
+    }
+
+    /// Starts `helper_script` on `runner` and waits for its end: the run, its end, and its
+    /// helper, ended when dropped.
+    fn run_with_a_helper(
+        runner: &CommandRunner,
+        dir: &TempDir,
+        keeps_output: bool,
+    ) -> (Started, Heard, LeftHelper) {
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        let script = helper_script(&ready, &pid_file, keeps_output);
+        let started = start(runner, dir, &script);
         started.result.as_ref().unwrap();
         let ended = started.end();
         let left: i32 = fs::read_to_string(&pid_file)
@@ -2763,11 +3143,25 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        let helper = LeftHelper(left);
+        (started, ended, LeftHelper(left))
+    }
+
+    #[test]
+    fn a_helper_that_left_the_group_and_keeps_only_the_held_pipe_is_seen_by_the_kept_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let bound = Duration::from_millis(500);
+        let runner = CommandRunner::new().with_group_bound(bound);
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
+        let left = helper.0;
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
         assert_eq!(left_group, left, "the helper leads a group of its own");
         assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            started.notes.lock().unwrap().holders,
+            [Ok::<_, String>(Holders::default())],
+            "no process holds the output: the reading names nobody"
+        );
         assert_eq!(
             output_free_at(&started.output),
             Ok(true),
@@ -2796,6 +3190,105 @@ mod tests {
     }
 
     #[test]
+    fn a_run_kept_for_no_eof_names_the_pid_and_program_of_a_helper_that_holds_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        // The real lsof, with a bound no load on this machine reaches.
+        let runner = CommandRunner::new()
+            .with_group_bound(Duration::from_millis(500))
+            .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, true);
+        let left = helper.0;
+        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        let holders = started.notes.lock().unwrap().holders.clone();
+        let named = vec![Holder {
+            pid: left,
+            program: "sleep".to_string(),
+        }];
+        assert_eq!(
+            holders,
+            [Ok::<_, String>(Holders { named, more: 0 })],
+            "the helper's pid and program name, and not this process"
+        );
+        assert_eq!(
+            holders_text(&holders[0]),
+            format!(
+                "holders of the output file: pid {left} (sleep); holders of the held pipe are not \
+                 read"
+            ),
+            "no argument of it"
+        );
+        drop(helper);
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_holders_reading_that_fails_or_times_out_says_not_read_and_the_end_is_unchanged() {
+        fn timed_out(_: &Path, _: i32) -> HoldersRead {
+            Err(format!("{LSOF} took longer than 2s"))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new()
+            .with_group_bound(Duration::from_millis(500))
+            .with_holder_reader(timed_out);
+        let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
+        let left = helper.0;
+        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert!(
+            started.pipe.lock().unwrap().is_some(),
+            "the held pipe is still handed over"
+        );
+        let holders = started.notes.lock().unwrap().holders.clone();
+        assert_eq!(holders.len(), 1, "one reading: {holders:?}");
+        assert_eq!(
+            holders_text(&holders[0]),
+            "holders: not read (/usr/sbin/lsof took longer than 2s)"
+        );
+        drop(helper);
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_holders_reading_keeps_pid_and_program_leaves_this_process_out_and_counts_past_eight() {
+        let mut out = String::from("p100\ncservice\nf3\n");
+        for pid in 200..210 {
+            out.push_str(&format!("p{pid}\ncsleep\nf1\n"));
+        }
+        // A pid that does not parse takes no command line of its own or of the one before.
+        out.push_str("pnone\ncghost\np300\nc\u{1b}[1mred\n");
+        let holders = parse_holders(&out, 100);
+        assert_eq!(holders.named.len(), HOLDERS_SHOWN);
+        let sleep = |pid| Holder {
+            pid,
+            program: "sleep".to_string(),
+        };
+        assert_eq!(holders.named, (200..208).map(sleep).collect::<Vec<_>>());
+        assert_eq!(holders.more, 3, "two more sleeps and pid 300");
+        let red = parse_holders("p300\nc\u{1b}[1mred\n", 100);
+        assert_eq!(
+            red.named[0].program, "[1mred",
+            "no control character is kept"
+        );
+        assert_eq!(parse_holders("", 100), Holders::default());
+        assert_eq!(
+            holders_text(&Ok(Holders::default())),
+            "holders of the output file: none; holders of the held pipe are not read"
+        );
+        let one_more = Holders {
+            named: vec![sleep(7)],
+            more: 1,
+        };
+        assert_eq!(
+            holders_text(&Ok(one_more)),
+            "holders of the output file: pid 7 (sleep) and 1 more; holders of the held pipe are \
+             not read"
+        );
+    }
+
+    #[test]
     fn a_run_whose_held_pipe_closed_hands_no_pipe_over() {
         let dir = tempfile::tempdir().unwrap();
         let runner = CommandRunner::new();
@@ -2806,6 +3299,10 @@ mod tests {
         assert!(
             started.pipe.lock().unwrap().is_none(),
             "a released run keeps no pipe"
+        );
+        assert!(
+            started.notes.lock().unwrap().holders.is_empty(),
+            "a released run takes no reading"
         );
     }
 
@@ -3302,6 +3799,7 @@ mod tests {
             run: None,
             grace: RUN_KILL_GRACE,
             kill: counted_kills::send,
+            retry: GROUP_POLL,
         };
         let mut heard = Vec::new();
         let mut hear = |note: Note| {
@@ -3542,6 +4040,7 @@ mod tests {
         run: None,
         grace: RUN_KILL_GRACE,
         kill: counted_kills::send,
+        retry: GROUP_POLL,
     };
 
     /// An owner's timed acts with only the armed SIGKILL left.
@@ -3549,6 +4048,8 @@ mod tests {
         Due {
             next_read: None,
             term_at: None,
+            bound_tried: false,
+            limit_tried: false,
             bounded: false,
             limited: false,
         }
@@ -3688,12 +4189,11 @@ mod tests {
             run: None,
             grace: RUN_KILL_GRACE,
             kill: counted_kills::send,
+            retry: GROUP_POLL,
         };
         let mut due = Due {
-            next_read: None,
-            term_at: None,
             bounded: true,
-            limited: false,
+            ..kill_due_only()
         };
         let mut hear = |_: Note| {};
         let waited = poll_exit(
@@ -3784,8 +4284,14 @@ mod tests {
             posts.set(posts.get() + 1);
             failing()
         };
-        let accepted = accept_cancel(&bounded, &flag, counted).unwrap_err();
-        assert!(accepted.contains("the cancel is accepted"), "{accepted}");
+        let woke = accept_cancel(&bounded, &flag, counted).expect("the cancel is accepted");
+        let failed = woke.expect("its post to the owner failed");
+        assert_eq!(failed.raw_os_error(), Some(libc::EBADF));
+        let why = unwoken_cancel(ID, &failed);
+        assert!(
+            is_unwoken_cancel(&why),
+            "an accepted cancel's error says so: {why}"
+        );
         assert_eq!(posts.get(), 1, "one post, after the bound's decision");
         assert!(flag.load(Ordering::SeqCst), "set though the post failed");
         let (seen, heard) = poll_after_the_bound(flag.load(Ordering::SeqCst), Duration::ZERO, 2);
@@ -3793,6 +4299,40 @@ mod tests {
         assert_eq!(heard[0].0, KillCause::StopRun);
         assert!(heard[0].1.is_ok(), "{heard:?}");
         assert_eq!(seen.kills, 1);
+    }
+
+    #[test]
+    fn an_operators_stop_whose_post_failed_after_the_bound_is_armed_at_the_kqueue_owners_next_look()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        let mut sys = Kernel::new(&[]);
+        assert_eq!(
+            kill_due_only().wait(&Seen::default()),
+            None,
+            "before any SIGTERM, with nothing due, the wait blocks"
+        );
+        // After the bound's SIGTERM, with no SIGKILL armed, the owner on the kqueue still looks.
+        let mut seen = Seen {
+            signals: 1,
+            ..Seen::default()
+        };
+        let wait = kill_due_only().wait(&seen).expect("the wait is timed");
+        assert!(wait <= OUTPUT_POLL, "{wait:?}");
+        assert!(look_at_the_kill(&mut sys, &mut seen, &output).is_empty());
+        assert!(seen.kill_at.is_none(), "no stop, nothing armed: {seen:?}");
+        // The stop is accepted and its post to this owner is lost: the next look arms its SIGKILL.
+        seen.stop_run.store(true, Ordering::SeqCst);
+        let asked = Instant::now();
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(
+            heard.is_empty(),
+            "nothing is due before the grace: {heard:?}"
+        );
+        let (at, cause) = seen.kill_at.expect("the operator's SIGKILL is armed");
+        assert_eq!(cause, KillCause::StopRun, "the operator's SIGKILL");
+        assert!(at >= asked + RUN_KILL_GRACE, "it is due after its grace");
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
     }
 
     /// A real child of its own session that a SIGTERM may reach; killed and reaped when dropped,
@@ -3915,6 +4455,164 @@ mod tests {
             assert_eq!(ended.kills, 0);
         }
         assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    /// A real `/bin/sleep` in a session of its own, so a SIGTERM that is sent reaches it, and the
+    /// record a start would make of it.
+    fn sleeper() -> (Sleeper, Watch) {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        own_session(&mut cmd);
+        let child = {
+            // No held pipe of another test's run is inherited.
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            Sleeper(cmd.spawn().unwrap())
+        };
+        let pid = i32::try_from(child.0.id()).unwrap();
+        let w = Watch {
+            pid,
+            identity: Identity::Proven(ProcInfo { pgid: pid, ..INFO }),
+            recorded: true,
+            watch: Ok(()),
+        };
+        (child, w)
+    }
+
+    /// Limits under which a try of the bound or the limit that may still send is due again at
+    /// once.
+    const RETRY_NOW: Limits = Limits {
+        retry: Duration::ZERO,
+        ..KILL_ONLY
+    };
+
+    /// Takes the owner's due acts `times` times for the run `w`, over a stand-in kernel whose
+    /// first table read fails with `first` and whose later reads prove `w`'s record. What that
+    /// left in `seen`, and the signal of each act of the bound or the limit that `note` heard.
+    fn act_after_a_failed_read(
+        w: &Watch,
+        first: i32,
+        limits: Limits,
+        due: &mut Due,
+        output: &HeldOutput,
+        times: usize,
+    ) -> (Seen, Vec<Signal>) {
+        let mut sys = Kernel::new(&[]);
+        sys.first_table = Some(Err(first));
+        if let Identity::Proven(info) = w.identity {
+            sys.table = Ok(info);
+        }
+        let mut seen = Seen::default();
+        let mut heard = Vec::new();
+        {
+            let mut hear = |note: Note| match note {
+                Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => heard.push(signal),
+                Note::Reaped(_) | Note::Kill(..) => {}
+            };
+            for _ in 0..times {
+                act_when_due(&mut sys, w, &mut seen, output, limits, due, &mut hear);
+            }
+        }
+        (seen, heard)
+    }
+
+    #[test]
+    fn a_bounds_sigterm_whose_table_read_failed_is_sent_on_the_retry_once() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (path, output, _) = held_file(&dir, 100);
+        let (mut child, w) = sleeper();
+        let limits = Limits {
+            output: OutputBound {
+                max: 10,
+                poll: Duration::ZERO,
+            },
+            ..RETRY_NOW
+        };
+        let mut due = Due {
+            next_read: Some(Instant::now()),
+            ..kill_due_only()
+        };
+        let (seen, heard) = act_after_a_failed_read(&w, libc::EIO, limits, &mut due, &output, 3);
+        assert_eq!(
+            heard,
+            [Signal::Unread, Signal::Sent],
+            "the first try, then the retry that sent it, and nothing after"
+        );
+        assert_eq!(seen.signals, 1, "one SIGTERM");
+        assert!(due.bounded && due.next_read.is_none(), "{due:?}");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with(&bound_line(10)),
+            "the bound line is the last"
+        );
+        assert_eq!(
+            text.matches(bound_line(10).as_str()).count(),
+            1,
+            "the line once"
+        );
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn a_run_limits_sigterm_whose_table_read_failed_is_sent_on_the_retry_once() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        let (mut child, w) = sleeper();
+        let limits = Limits {
+            run: Some(Duration::ZERO),
+            ..RETRY_NOW
+        };
+        let mut due = Due {
+            term_at: Some(Instant::now()),
+            ..kill_due_only()
+        };
+        let (seen, heard) = act_after_a_failed_read(&w, libc::EIO, limits, &mut due, &output, 3);
+        assert_eq!(
+            heard,
+            [Signal::Unread, Signal::Sent],
+            "the first try, then the retry that sent it, and nothing after"
+        );
+        assert_eq!(seen.signals, 1, "one SIGTERM");
+        assert!(due.limited && due.term_at.is_none(), "{due:?}");
+        let (_, cause) = seen.kill_at.expect("the limit's SIGKILL is armed");
+        assert_eq!(cause, KillCause::RunLimit);
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert!(counted_kills::sent().is_empty(), "no SIGKILL was sent");
+    }
+
+    #[test]
+    fn a_sigterm_refused_because_the_table_no_longer_has_the_leader_is_not_tried_again() {
+        for by_limit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, output, _) = held_file(&dir, 100);
+            let limits = Limits {
+                output: OutputBound {
+                    max: if by_limit { u64::MAX } else { 10 },
+                    poll: Duration::ZERO,
+                },
+                run: by_limit.then_some(Duration::ZERO),
+                ..RETRY_NOW
+            };
+            let now = Instant::now();
+            let mut due = Due {
+                next_read: (!by_limit).then_some(now),
+                term_at: by_limit.then_some(now),
+                ..kill_due_only()
+            };
+            // A retry would reach killpg for a group no process has, and be heard.
+            let (seen, heard) =
+                act_after_a_failed_read(&PROVEN, libc::ESRCH, limits, &mut due, &output, 3);
+            assert_eq!(heard, [Signal::Refused], "by_limit {by_limit}: one try");
+            assert_eq!(seen.signals, 0);
+            assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+            assert!(!due.bounded && !due.limited, "{due:?}");
+        }
     }
 
     #[test]

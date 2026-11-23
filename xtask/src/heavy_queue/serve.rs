@@ -43,6 +43,8 @@ use super::protocol::{self, exit};
 use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
 use super::store::RunId;
 
+use prepared::{Prepared, Raised, prepare};
+
 /// The exit code for a config the service refuses.
 pub const CONFIG_REFUSED: i32 = 64;
 
@@ -278,14 +280,6 @@ pub(super) fn raise_open_files(declared: u64, ops: OpenFilesOps) -> Result<OpenF
     })
 }
 
-/// What the service starts from: the checked config, its admission limits, and the open-files
-/// limit already raised.
-struct Prepared {
-    config: Config,
-    limits: Limits,
-    open_files: OpenFiles,
-}
-
 /// A config or a limit the service refuses. Nothing has started, and `serve` exits with
 /// [`CONFIG_REFUSED`].
 #[derive(Debug)]
@@ -299,19 +293,56 @@ impl ConfigRefusal {
     }
 }
 
-/// Checks the config text read from `path` and raises the open-files limit through `ops`. It
-/// starts nothing: `serve` calls it before anything can spawn, so every run, job and leftover act
-/// the service spawns inherits the limit.
-fn prepare(path: &Path, text: &str, ops: OpenFilesOps) -> Result<Prepared, ConfigRefusal> {
-    let refused = |e: String| ConfigRefusal(format!("{} {e}", path.display()));
-    let config = Config::parse(text).map_err(refused)?;
-    let limits = Limits::new(config.max_runs, f64::from(config.max_load_1m)).map_err(refused)?;
-    let open_files = raise_open_files(config.open_files, ops).map_err(ConfigRefusal)?;
-    Ok(Prepared {
-        config,
-        limits,
-        open_files,
-    })
+/// The checked start and its proof. [`Raised`] has a private field, so only [`prepare`], in this
+/// module, can build one.
+mod prepared {
+    use std::path::Path;
+
+    use super::{Config, ConfigRefusal, Limits, OpenFiles, OpenFilesOps, raise_open_files};
+
+    /// Proof that [`prepare`] ran: this process's open-files limit was raised to the config's
+    /// `open_files`. [`super::start_service`] takes it, so `serve` cannot reach
+    /// [`super::start_service`] before [`prepare`] ran.
+    pub(super) struct Raised(());
+
+    /// What the service starts from: the checked config, its admission limits, and the open-files
+    /// limit already raised, with the proof of it.
+    pub(super) struct Prepared {
+        pub(super) config: Config,
+        pub(super) limits: Limits,
+        pub(super) open_files: OpenFiles,
+        pub(super) raised: Raised,
+    }
+
+    /// Checks the config text read from `path` and raises the open-files limit through `ops`. It
+    /// starts nothing: `serve` calls it before anything can spawn, so every run, job and leftover
+    /// act the service spawns inherits the limit.
+    pub(super) fn prepare(
+        path: &Path,
+        text: &str,
+        ops: OpenFilesOps,
+    ) -> Result<Prepared, ConfigRefusal> {
+        let refused = |e: String| ConfigRefusal(format!("{} {e}", path.display()));
+        let config = Config::parse(text).map_err(refused)?;
+        let limits =
+            Limits::new(config.max_runs, f64::from(config.max_load_1m)).map_err(refused)?;
+        let open_files = raise_open_files(config.open_files, ops).map_err(ConfigRefusal)?;
+        Ok(Prepared {
+            config,
+            limits,
+            open_files,
+            raised: Raised(()),
+        })
+    }
+}
+
+/// Starts the service from `parts`. It takes `_raised`, which only [`prepare`] builds, so
+/// `serve`, which starts the service only through this function, raises the open-files limit
+/// first, and every run, job and leftover act the service spawns inherits it. `service::start`
+/// itself takes no proof, so keep `serve` off it. A test cannot start the real service, so the
+/// type is what keeps the order, not a test.
+fn start_service(parts: Parts, _raised: &Raised) -> anyhow::Result<service::Service> {
+    service::start(parts)
 }
 
 /// The lines the service prints when it starts: what it admits by, and what it does not prove.
@@ -432,6 +463,12 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
                 .into(),
         );
     }
+    // The console's attested stop exists with no operators too.
+    lines.push(format!(
+        "heavy: LIMIT: an attested stop (stop-run-attest, stop-job-attest) sends a run or job a \
+         restart left one SIGTERM while its leader's pid has its recorded start time; {}",
+        crate::heavy_queue::service::ATTESTED_STOP_LIMIT
+    ));
     lines
 }
 
@@ -466,6 +503,7 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         config,
         limits,
         open_files,
+        raised,
     } = match prepare(&path, &text, OpenFilesOps::SYSTEM) {
         Ok(prepared) => prepared,
         Err(refusal) => return refusal.exit(),
@@ -478,20 +516,23 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
         }
     };
     let issuer = Arc::new(Deferred::default());
-    let started = service::start(Parts {
-        config: config.clone(),
-        runner: Arc::new(CargoOnly {
-            cargo: config.cargo.clone(),
-            inner: CommandRunner::new()
-                .with_run_limit(config.max_run_secs.map(Duration::from_secs)),
-        }),
-        slots: Arc::new(slots) as Arc<dyn Slots>,
-        facts: Arc::new(GitFactsReader::new(main)),
-        issuer: Arc::clone(&issuer) as Arc<dyn Issuer>,
-        grant_check: Arc::new(ConfigBinding),
-        peer_uid: None,
-        status_every: protocol::STATUS_EVERY,
-    });
+    let started = start_service(
+        Parts {
+            config: config.clone(),
+            runner: Arc::new(CargoOnly {
+                cargo: config.cargo.clone(),
+                inner: CommandRunner::new()
+                    .with_run_limit(config.max_run_secs.map(Duration::from_secs)),
+            }),
+            slots: Arc::new(slots) as Arc<dyn Slots>,
+            facts: Arc::new(GitFactsReader::new(main)),
+            issuer: Arc::clone(&issuer) as Arc<dyn Issuer>,
+            grant_check: Arc::new(ConfigBinding),
+            peer_uid: None,
+            status_every: protocol::STATUS_EVERY,
+        },
+        &raised,
+    );
     let service = match started {
         Ok(service) => service,
         Err(e) => {

@@ -18,7 +18,9 @@
 //! reconcile; and a replacement lock on the slot is never removed. A run no owner reads whose
 //! output passes the bound is audited once, named at the start and in `held`, and refuses its
 //! holder's runs, at submit and at the queue's head, until its claim is freed by the tick or a
-//! reconcile, across a restart too; one under the bound changes nothing.
+//! reconcile, across a restart too; one under the bound changes nothing. A run held as no-eof
+//! names in its `ended` line and in `held` who the runner's reading found holding its output, or
+//! why that reading failed.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -678,6 +680,61 @@ fn a_run_held_as_no_eof_whose_held_pipe_a_process_outside_its_group_keeps_is_fre
     assert_eq!(freed[0]["evidence"]["pipe_eof"], true, "{freed:?}");
     assert!(kept_pipes(&h).is_empty(), "the free drops the kept pipe");
     h.runner.finish(b);
+}
+
+#[test]
+fn a_run_held_as_no_eof_names_who_held_its_output_in_its_ended_line_and_in_held() {
+    use crate::heavy_queue::command_runner::{Holder, Holders, HoldersRead};
+    let named = vec![Holder {
+        pid: 4343,
+        program: "sleep".to_string(),
+    }];
+    let readings: [(HoldersRead, Value, &str); 2] = [
+        (
+            Ok(Holders { named, more: 1 }),
+            json!([{ "pid": 4343, "program": "sleep" }]),
+            "  output at its end: holders of the output file: pid 4343 (sleep) and 1 more; holders \
+             of the held pipe are not read",
+        ),
+        (
+            Err("/usr/sbin/lsof took longer than 2s".to_string()),
+            json!("not read (/usr/sbin/lsof took longer than 2s)"),
+            "  output at its end: holders: not read (/usr/sbin/lsof took longer than 2s)",
+        ),
+    ];
+    for (reading, audited, shown_line) in readings {
+        let h = ticking();
+        // The runner's reading reaches the service before the end, as its owner hands it over.
+        let (a, _) = ended_held(
+            &h,
+            |h, id| {
+                let shared = &h.service.as_ref().unwrap().shared;
+                shared.lock().end_holders.insert(id, reading);
+                h.runner.finish_held(id, fixture::NO_EOF);
+            },
+            fixture::NO_EOF,
+        );
+        let ended: Vec<Value> = events(&h, "ended")
+            .into_iter()
+            .filter(|line| line["id"] == a.to_string())
+            .collect();
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0]["holders"], audited, "{ended:?}");
+        let (more, scope) = if audited.is_array() {
+            (json!(1), json!("output file"))
+        } else {
+            (Value::Null, Value::Null)
+        };
+        assert_eq!(ended[0]["holders_more"], more, "{ended:?}");
+        assert_eq!(ended[0]["holders_scope"], scope, "{ended:?}");
+        let shown = console(&h, "held\n");
+        assert!(shown.contains(shown_line), "{shown}");
+        assert_eq!(
+            shown.matches("  output at its end: ").count(),
+            1,
+            "only the run that was read: {shown}"
+        );
+    }
 }
 
 #[test]

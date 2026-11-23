@@ -103,7 +103,6 @@
 //!   beside walk asserts the strict hold.
 //! - An end the store could not record lives in memory only; a restart reads the record as it is,
 //!   which is one of the states above.
-//! - A record in [`State::KilledAtStop`]: no code writes that state.
 
 use std::any::Any;
 use std::sync::atomic::AtomicU64;
@@ -696,22 +695,18 @@ fn rows_of(state: State) -> &'static [Left] {
             Left::RunningChildAlive,
             Left::AllSlotsLost,
         ],
-        // No code writes it, so no restart finds it.
-        State::KilledAtStop => &[],
     }
 }
 
+/// Every state a record that parses can hold. A record that does not parse is set aside and has
+/// no state; `lost_slots_tests` walks it.
 #[test]
 fn every_store_state_a_restart_can_find_has_walked_rows() {
     let walked: Vec<Left> =
         std::iter::successors(Some(Left::FIRST), |state| state.next()).collect();
     for state in State::ALL {
         let rows = rows_of(state);
-        assert_eq!(
-            rows.is_empty(),
-            state == State::KilledAtStop,
-            "{state:?}: {rows:?}"
-        );
+        assert!(!rows.is_empty(), "{state:?}: {rows:?}");
         for row in rows {
             assert!(walked.contains(row), "{state:?}: {row:?} is not walked");
         }

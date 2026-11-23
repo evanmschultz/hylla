@@ -101,15 +101,31 @@ pub struct E2eRunning {
 
 impl Drop for E2eRunning {
     fn drop(&mut self) {
-        if let Some(loud) = remove_own_mark(&self.path, &self.owner) {
+        if let Some(loud) = remove_own_mark(&self.path, &self.owner, LOCK_WAIT) {
             eprintln!("{loud}");
         }
     }
 }
 
 /// Removes the mark at `path` only while it still holds `owner`: a mark another job wrote since
-/// is that job's to remove.
-fn remove_own_mark(path: &Path, owner: &str) -> Option<String> {
+/// is that job's to remove. The mark's lock, waited for up to `wait`, is held across the read and
+/// the removal, so no job writes its mark between them.
+fn remove_own_mark(path: &Path, owner: &str, wait: Duration) -> Option<String> {
+    let _lock = match lock_mark(path, wait) {
+        Ok(lock) => lock,
+        Err(e) => {
+            return match std::fs::symlink_metadata(path) {
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => None,
+                _ => Some(unremoved(
+                    path,
+                    &std::io::Error::other(format!(
+                        "its lock {} could not be taken: {e}",
+                        lock_path(path).display()
+                    )),
+                )),
+            };
+        }
+    };
     match std::fs::read_to_string(path) {
         Ok(text) if text == owner => remove_mark(path),
         Ok(_) => None,
@@ -118,26 +134,107 @@ fn remove_own_mark(path: &Path, owner: &str) -> Option<String> {
     }
 }
 
-/// How many marks this process has written, so each owner line is its own.
+/// How many marks and new mark files this process has made, so each owner line and each new
+/// file is its own.
 static MARKS_WRITTEN: AtomicU64 = AtomicU64::new(0);
 
-/// A new mark's content: this process's id, then a token no other mark of this process has. The
-/// clock's nanoseconds keep a later process that reuses the id apart.
-fn owner_line() -> String {
+/// The field of an owner line that holds the owner's start time.
+const START_FIELD: &str = "start=";
+
+/// Who a mark names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Owner {
+    pid: i32,
+    /// The owner's start time in microseconds since the epoch, as the process table gives it.
+    /// `None` for a mark in the older form, a pid and a token only, which a job of an earlier
+    /// build writes: such a mark is judged by its pid alone, so a round that build started still
+    /// holds its mark.
+    start: Option<u64>,
+}
+
+/// A new mark's content: this process's id, its start time, then a token no other mark of this
+/// process has. The start time keeps a later process that reuses the id apart. Where no process
+/// table can be read (only macOS has a reader), the line holds no start time.
+fn owner_line() -> Result<String> {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let n = MARKS_WRITTEN.fetch_add(1, Ordering::Relaxed);
-    format!("{} {nanos}-{n}\n", std::process::id())
+    let pid = std::process::id();
+    Ok(match own_start_time()? {
+        Some(start) => format!("{pid} {START_FIELD}{start} {nanos}-{n}\n"),
+        None => format!("{pid} {nanos}-{n}\n"),
+    })
 }
 
-/// The process id a mark's content names first, if it names a valid one.
-fn owner_pid(text: &str) -> Option<i32> {
-    text.split_whitespace()
-        .next()?
-        .parse::<i32>()
-        .ok()
-        .filter(|pid| *pid > 0)
+/// The owner a mark's content names: its first field, a valid process id, and its start time when
+/// the second field holds one.
+fn parse_owner(text: &str) -> Option<Owner> {
+    let mut fields = text.split_whitespace();
+    let pid = fields.next()?.parse::<i32>().ok().filter(|pid| *pid > 0)?;
+    let start = fields
+        .next()
+        .and_then(|f| f.strip_prefix(START_FIELD))
+        .and_then(|s| s.parse::<u64>().ok());
+    Some(Owner { pid, start })
+}
+
+/// This process's start time, as a mark names its owner.
+#[cfg(target_os = "macos")]
+fn own_start_time() -> Result<Option<u64>> {
+    let pid = i32::try_from(std::process::id()).context("this process's id is out of range")?;
+    match start_time(pid) {
+        Ok(Some(start)) => Ok(Some(start)),
+        Ok(None) => bail!(
+            "the process table has no entry for this process {pid}, so the gate e2e mark cannot \
+             name its owner, so the e2e job does not start"
+        ),
+        Err(errno) => bail!(
+            "could not read the start time of this process {pid} (errno {errno}), so the gate e2e \
+             mark cannot name its owner, so the e2e job does not start"
+        ),
+    }
+}
+
+/// No process table reader here, so a mark names its owner by pid alone.
+#[cfg(not(target_os = "macos"))]
+fn own_start_time() -> Result<Option<u64>> {
+    Ok(None)
+}
+
+/// The start time of process `pid` from the process table the run service reads: `Ok(None)` when
+/// no process has that pid, the errno of a read that failed otherwise.
+#[cfg(target_os = "macos")]
+fn start_time(pid: i32) -> std::result::Result<Option<u64>, i32> {
+    use xtask::heavy_queue::service::{ProcessTable, Processes as _};
+    ProcessTable.start_time(pid)
+}
+
+/// Whether the owner a mark names still runs. A mark with a start time counts only a process with
+/// that pid and that start time, so a reused pid owns nothing; a mark in the older form is judged
+/// by its pid alone.
+fn owner_alive(owner: Owner) -> bool {
+    match owner.start {
+        Some(start) => started_at(owner.pid, start),
+        None => pid_alive(owner.pid),
+    }
+}
+
+/// Whether process `pid` exists and started at `start`. A read that fails counts as alive, so
+/// doubt keeps another job's mark.
+#[cfg(target_os = "macos")]
+fn started_at(pid: i32, start: u64) -> bool {
+    match start_time(pid) {
+        Ok(Some(now)) => now == start,
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// With no process table reader, by pid alone.
+#[cfg(not(target_os = "macos"))]
+fn started_at(pid: i32, _start: u64) -> bool {
+    pid_alive(pid)
 }
 
 /// Whether process `pid` exists. Any answer but "no such process" counts as alive, so doubt
@@ -185,6 +282,96 @@ fn resolved(path: &Path) -> PathBuf {
         }
         _ => path.to_path_buf(),
     }
+}
+
+/// The lock file beside the mark at `path`. Every writer and remover of the mark holds it across
+/// its check and its change, so two e2e jobs never both judge the mark free. The empty file stays:
+/// removed, a job still waiting would lock a file the next job no longer opens.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// The longest a job waits for the mark's lock. A holder keeps it only across one check and one
+/// change, so a longer wait means the holder is stuck.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a job waits between two tries at the mark's lock.
+const LOCK_RETRY: Duration = Duration::from_millis(10);
+
+/// Opens the lock file of the mark at `path` and takes its exclusive advisory lock, which lasts
+/// while the returned file stays open. A lock another holder keeps longer than `wait` is an
+/// error, so a stuck holder never stops this job for good.
+fn lock_mark(path: &Path, wait: Duration) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path(path))?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("another holder kept it longer than {}s", wait.as_secs()),
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// A new file name beside the mark at `path` that no other write of any process uses.
+fn new_mark_path(path: &Path) -> PathBuf {
+    let n = MARKS_WRITTEN.fetch_add(1, Ordering::Relaxed);
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(".{}-{n}.new", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Writes `owner` to a new file beside the mark at `path`, then renames that file over the mark,
+/// so the mark is never absent while it is replaced and never holds part of a line. The new file
+/// is removed again when either step fails.
+fn put_in_place(path: &Path, owner: &str, refuse: &str) -> Result<()> {
+    let new = new_mark_path(path);
+    let placed = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&new)
+        .and_then(|mut f| f.write_all(owner.as_bytes()))
+        .with_context(|| {
+            format!(
+                "could not write the gate e2e mark {} as {}, {refuse}",
+                path.display(),
+                new.display()
+            )
+        })
+        .and_then(|()| {
+            std::fs::rename(&new, path).with_context(|| {
+                format!(
+                    "could not put the gate e2e mark {} in place of any old gate e2e mark there, \
+                     {refuse}",
+                    path.display()
+                )
+            })
+        });
+    if placed.is_err()
+        && let Err(e) = std::fs::remove_file(&new)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "error: could not remove the unused gate e2e mark file {}: {e}; remove it by hand",
+            new.display()
+        );
+    }
+    placed
 }
 
 /// Removes the mark at `path`. A mark already gone holds nothing, so only another failure gives
@@ -235,30 +422,47 @@ fn modified_of(path: &Path) -> std::io::Result<SystemTime> {
 
 /// Writes the gate's e2e mark for the checkout at `root` with build folder `target_dir`, in the
 /// folder that holds that build folder. Only the gate's checkout ([`is_gate`]) writes one;
-/// elsewhere this touches nothing and returns `Ok(None)`. The run service lets an old mark lapse
-/// by its modified time, so the job runs only under a fresh one: an error when the gate names no
-/// build folder, the mark is not `declared` (the service's marker, [`job_marker`]) when that is
-/// named, or the mark cannot be made fresh, and the job must not start.
+/// elsewhere, with no `declared` marker, this touches nothing and returns `Ok(None)`. The run
+/// service lets an old mark lapse by its modified time, so the job runs only under a fresh one: an
+/// error, and the job must not start, when `declared` (the service's marker, [`job_marker`]) is
+/// named but no mark can be written (not the gate's checkout), the gate names no build folder,
+/// the mark is not `declared` when that is named, or the mark cannot be made fresh.
 pub fn e2e_running(
     root: &Path,
     target_dir: Option<&Path>,
     declared: Option<&Path>,
 ) -> Result<Option<E2eRunning>> {
     if !is_gate(root) {
-        return Ok(None);
+        let Some(declared) = declared else {
+            return Ok(None);
+        };
+        bail!(
+            "the run service declared the marker {} ({JOB_MARKER_ENV}) for this e2e job, but {} \
+             is not the gate's checkout (it has no {MARKER}), so the job writes no mark and \
+             admission would stay open while it runs, so the e2e job does not start; run the job \
+             in the gate's checkout, or take `marker` off the job in the service's config",
+            declared.display(),
+            root.display()
+        );
     }
     let Some(path) = target_dir
         .and_then(Path::parent)
         .map(|d| d.join(E2E_RUNNING_FILE))
     else {
+        let declared = declared.map_or_else(String::new, |d| {
+            format!(
+                " while the run service declared the marker {} ({JOB_MARKER_ENV})",
+                d.display()
+            )
+        });
         bail!(
-            "the gate's checkout {} names no build folder, so its e2e mark has no home, so the \
-             e2e job does not start",
+            "the gate's checkout {} names no build folder, so its e2e mark has no home{declared}, \
+             so the e2e job does not start",
             root.display()
         );
     };
     check_declared(&path, declared)?;
-    let owner = owner_line();
+    let owner = owner_line()?;
     write_fresh(&path, &SYSTEM_CLOCK, &owner)?;
     Ok(Some(E2eRunning { path, owner }))
 }
@@ -273,45 +477,50 @@ fn lapsed(path: &Path, clock: &MarkClock) -> bool {
 }
 
 /// Makes the mark at `path` new with content `owner`, so its modified time is now, and reads that
-/// back by `clock`. A mark whose owner is another live process is another e2e job's, so it is
-/// not replaced while it is younger than [`MARK_LAPSED_AFTER`]; any other is. A mark this call made but could not prove fresh is removed
-/// again.
+/// back by `clock`. `owner` names the process the mark is for. A mark whose owner is another
+/// live process ([`owner_alive`]) is another e2e job's, so it is not replaced while it is younger
+/// than [`MARK_LAPSED_AFTER`]; any other is. A mark this call made but could not prove fresh is
+/// removed again. The mark's lock is held from the owner check to the end, so a second job
+/// waits and then judges the mark this one wrote.
 fn write_fresh(path: &Path, clock: &MarkClock, owner: &str) -> Result<()> {
+    write_fresh_with(path, clock, owner, LOCK_WAIT, &|| {})
+}
+
+/// [`write_fresh`] with the lock's `wait`, and `between`, called after the owner check and
+/// before the mark is put in place, where a test sees what the job holds there.
+fn write_fresh_with(
+    path: &Path,
+    clock: &MarkClock,
+    owner: &str,
+    wait: Duration,
+    between: &dyn Fn(),
+) -> Result<()> {
     let refuse = "so the e2e job does not start";
-    let me = i32::try_from(std::process::id()).ok();
-    if let Some(pid) = std::fs::read_to_string(path)
+    let _lock = lock_mark(path, wait).with_context(|| {
+        format!(
+            "could not take the lock {} of the gate e2e mark {}, {refuse}",
+            lock_path(path).display(),
+            path.display()
+        )
+    })?;
+    let me = parse_owner(owner).map(|o| o.pid);
+    if let Some(held) = std::fs::read_to_string(path)
         .ok()
         .as_deref()
-        .and_then(owner_pid)
-        && Some(pid) != me
-        && pid_alive(pid)
+        .and_then(parse_owner)
+        && Some(held.pid) != me
+        && owner_alive(held)
         && !lapsed(path, clock)
     {
         bail!(
-            "the gate e2e mark {} names process {pid}, which is alive: another e2e job holds \
-             it, {refuse}; if no e2e job runs, remove the file by hand",
-            path.display()
+            "the gate e2e mark {} names process {}, which is alive: another e2e job holds it, \
+             {refuse}; if no e2e job runs, remove the file by hand",
+            path.display(),
+            held.pid
         );
     }
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => bail!(
-            "could not remove the old gate e2e mark {}: {e}, {refuse}",
-            path.display()
-        ),
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(owner.as_bytes()))
-        .with_context(|| {
-            format!(
-                "could not write the gate e2e mark {}, {refuse}",
-                path.display()
-            )
-        })?;
+    between();
+    put_in_place(path, owner, refuse)?;
     let checked = (clock.modified)(path)
         .with_context(|| {
             format!(
@@ -410,7 +619,7 @@ pub(crate) mod tests {
             .unwrap()
             .expect("the gate writes its mark");
         assert_eq!(
-            owner_pid(&std::fs::read_to_string(&mark).unwrap()),
+            parse_owner(&std::fs::read_to_string(&mark).unwrap()).map(|o| o.pid),
             Some(own_pid()),
             "the mark names its owner"
         );
@@ -490,7 +699,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|e| e.duration());
         assert!(off <= FRESH_WITHIN, "the mark is fresh: {off:?} from now");
         assert_eq!(
-            owner_pid(&std::fs::read_to_string(&mark).unwrap()),
+            parse_owner(&std::fs::read_to_string(&mark).unwrap()).map(|o| o.pid),
             Some(own_pid()),
             "the mark names its owner"
         );
@@ -525,7 +734,7 @@ pub(crate) mod tests {
         };
         let text = format!(
             "{:#}",
-            write_fresh(&mark, &stale, &owner_line()).unwrap_err()
+            write_fresh(&mark, &stale, &owner_line().unwrap()).unwrap_err()
         );
         assert!(text.contains(&mark.display().to_string()), "{text}");
         assert!(text.contains("not within 5s"), "{text}");
@@ -537,13 +746,13 @@ pub(crate) mod tests {
         };
         let text = format!(
             "{:#}",
-            write_fresh(&mark, &unreadable, &owner_line()).unwrap_err()
+            write_fresh(&mark, &unreadable, &owner_line().unwrap()).unwrap_err()
         );
         assert!(text.contains("could not read back"), "{text}");
         assert!(text.contains("no time"), "{text}");
         assert!(!mark.exists());
 
-        write_fresh(&mark, &SYSTEM_CLOCK, &owner_line()).unwrap();
+        write_fresh(&mark, &SYSTEM_CLOCK, &owner_line().unwrap()).unwrap();
         assert!(
             mark.is_file(),
             "the system clock reads its own fresh mark back"
@@ -576,7 +785,7 @@ pub(crate) mod tests {
             },
         ];
         for clock in &fresh {
-            write_fresh(&mark, clock, &owner_line()).unwrap();
+            write_fresh(&mark, clock, &owner_line().unwrap()).unwrap();
             assert!(mark.is_file());
         }
         let stale = [
@@ -592,7 +801,7 @@ pub(crate) mod tests {
         for clock in &stale {
             let text = format!(
                 "{:#}",
-                write_fresh(&mark, clock, &owner_line()).unwrap_err()
+                write_fresh(&mark, clock, &owner_line().unwrap()).unwrap_err()
             );
             assert!(text.contains("6s from now, not within 5s"), "{text}");
             assert!(!mark.exists(), "an unproved mark is removed");
@@ -667,7 +876,8 @@ pub(crate) mod tests {
 
     /// A young mark another live process names is another e2e job's: it fails this job and stays.
     /// One past [`MARK_LAPSED_AFTER`], one this process names, or a dead process, or none it can
-    /// read, is replaced.
+    /// read, is replaced. These marks are in the older form, with no start time, so each is
+    /// judged by its pid alone, as a job of an earlier build wrote it.
     #[cfg(unix)]
     #[test]
     fn only_a_mark_another_live_process_names_is_kept() {
@@ -677,7 +887,7 @@ pub(crate) mod tests {
         assert!(pid_alive(i32::try_from(parent).unwrap()));
         let live = format!("{parent} other-token\n");
         std::fs::write(&mark, &live).unwrap();
-        let err = write_fresh(&mark, &SYSTEM_CLOCK, &owner_line()).unwrap_err();
+        let err = write_fresh(&mark, &SYSTEM_CLOCK, &owner_line().unwrap()).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains(&format!("process {parent}")), "{text}");
         assert!(text.contains(&mark.display().to_string()), "{text}");
@@ -696,7 +906,7 @@ pub(crate) mod tests {
             .unwrap()
             .set_modified(SystemTime::now() - MARK_LAPSED_AFTER - Duration::from_secs(60))
             .unwrap();
-        let owner = owner_line();
+        let owner = owner_line().unwrap();
         write_fresh(&mark, &SYSTEM_CLOCK, &owner).unwrap();
         assert_eq!(
             std::fs::read_to_string(&mark).unwrap(),
@@ -712,7 +922,7 @@ pub(crate) mod tests {
             String::new(),
         ] {
             std::fs::write(&mark, &left).unwrap();
-            let owner = owner_line();
+            let owner = owner_line().unwrap();
             write_fresh(&mark, &SYSTEM_CLOCK, &owner).unwrap();
             assert_eq!(std::fs::read_to_string(&mark).unwrap(), owner, "{left:?}");
         }
@@ -731,26 +941,228 @@ pub(crate) mod tests {
         std::fs::write(&mark, &other).unwrap();
         drop(guard);
         assert_eq!(std::fs::read_to_string(&mark).unwrap(), other);
-        assert_eq!(remove_own_mark(&mark, "not this\n"), None);
+        assert_eq!(remove_own_mark(&mark, "not this\n", LOCK_WAIT), None);
         assert!(mark.is_file());
-        assert_eq!(remove_own_mark(&mark, &other), None);
+        assert_eq!(remove_own_mark(&mark, &other, LOCK_WAIT), None);
         assert!(!mark.exists());
         assert_eq!(
-            remove_own_mark(&mark, &other),
+            remove_own_mark(&mark, &other, LOCK_WAIT),
             None,
             "a mark already gone holds nothing"
         );
     }
 
-    /// Each mark this process writes has its own owner line, naming this process.
+    /// Each mark this process writes has its own owner line, naming this process and, where the
+    /// process table can be read, its start time. A line in the older form names a pid alone.
     #[test]
     fn each_owner_line_names_this_process_and_is_its_own() {
-        let (one, two) = (owner_line(), owner_line());
+        let (one, two) = (owner_line().unwrap(), owner_line().unwrap());
         assert_ne!(one, two);
-        assert_eq!(owner_pid(&one), Some(own_pid()));
+        assert_eq!(
+            parse_owner(&one),
+            Some(Owner {
+                pid: own_pid(),
+                start: own_start_time().unwrap(),
+            })
+        );
+        #[cfg(target_os = "macos")]
+        assert!(own_start_time().unwrap().is_some(), "{one:?}");
         assert!(one.ends_with('\n'), "{one:?}");
-        assert_eq!(owner_pid("0 x"), None);
-        assert_eq!(owner_pid("-4 x"), None);
+        assert_eq!(
+            parse_owner("12 1700000000-3\n"),
+            Some(Owner {
+                pid: 12,
+                start: None,
+            })
+        );
+        assert_eq!(
+            parse_owner("12 start=34 1700000000-3\n"),
+            Some(Owner {
+                pid: 12,
+                start: Some(34),
+            })
+        );
+        assert_eq!(parse_owner("0 x"), None);
+        assert_eq!(parse_owner("-4 x"), None);
+    }
+
+    /// A live process's id and its start time, as an owner line names another job.
+    #[cfg(target_os = "macos")]
+    fn live_other() -> (i32, u64) {
+        let parent = i32::try_from(std::os::unix::process::parent_id()).unwrap();
+        let start = start_time(parent).unwrap().expect("the parent runs");
+        (parent, start)
+    }
+
+    /// A mark that names a live pid with another start time is a dead owner's whose pid was
+    /// reused: it is replaced. One that names the live pid and its own start time is kept.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_live_pid_with_another_start_time_owns_no_mark() {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        let (pid, start) = live_other();
+        let live = format!("{pid} {START_FIELD}{start} other-token\n");
+        std::fs::write(&mark, &live).unwrap();
+        let text = format!(
+            "{:#}",
+            write_fresh(&mark, &SYSTEM_CLOCK, &owner_line().unwrap()).unwrap_err()
+        );
+        assert!(text.contains(&format!("process {pid}")), "{text}");
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), live, "kept");
+
+        let reused = format!("{pid} {START_FIELD}{} other-token\n", start + 1);
+        std::fs::write(&mark, &reused).unwrap();
+        let owner = owner_line().unwrap();
+        write_fresh(&mark, &SYSTEM_CLOCK, &owner).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&mark).unwrap(),
+            owner,
+            "a reused pid owns nothing"
+        );
+    }
+
+    /// Two e2e jobs that start at the same instant: exactly one holds the mark and the other
+    /// refuses, since the first is alive. Only the mark and its lock file are left beside the
+    /// build folder. Which one wins is up to timing; the next test proves the lock itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_writers_at_once_leave_one_mark_and_one_refusal() {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        let (pid, start) = live_other();
+        let lines = [
+            owner_line().unwrap(),
+            format!("{pid} {START_FIELD}{start} other-token\n"),
+        ];
+        let barrier = std::sync::Barrier::new(lines.len());
+        let (mark_at, barrier) = (&mark, &barrier);
+        let results: Vec<Result<()>> = std::thread::scope(|s| {
+            let writers: Vec<_> = lines
+                .iter()
+                .map(|line| {
+                    s.spawn(move || {
+                        barrier.wait();
+                        write_fresh(mark_at, &SYSTEM_CLOCK, line)
+                    })
+                })
+                .collect();
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        let won: Vec<&String> = results
+            .iter()
+            .zip(&lines)
+            .filter(|(r, _)| r.is_ok())
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(won.len(), 1, "{results:?}");
+        assert_eq!(&std::fs::read_to_string(&mark).unwrap(), won[0]);
+        let lost = results
+            .iter()
+            .find_map(|r| r.as_ref().err())
+            .expect("one writer refuses");
+        let text = format!("{lost:#}");
+        assert!(text.contains("which is alive"), "{text}");
+        let mut left: Vec<_> = std::fs::read_dir(v.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                E2E_RUNNING_FILE.to_string(),
+                format!("{E2E_RUNNING_FILE}.lock"),
+                "hylla-build-gate".to_string(),
+            ]
+        );
+    }
+
+    /// The mark's lock is held from the owner check until the mark is in place, so no second job
+    /// can judge the mark between them.
+    #[test]
+    fn the_lock_is_held_across_the_owner_check_and_the_rename() {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        let checked = std::cell::Cell::new(false);
+        let owner = owner_line().unwrap();
+        write_fresh_with(&mark, &SYSTEM_CLOCK, &owner, LOCK_WAIT, &|| {
+            let other = std::fs::File::open(lock_path(&mark)).unwrap();
+            assert!(
+                matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                "the lock is free between the check and the rename"
+            );
+            checked.set(true);
+        })
+        .unwrap();
+        assert!(checked.get(), "the check ran");
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), owner);
+    }
+
+    /// A lock another holder keeps past the wait fails the job before its work and names the
+    /// lock, and the guard at its end says loudly that it left its mark.
+    #[test]
+    fn a_lock_held_past_the_wait_fails_before_the_work() {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        let held = lock_mark(&mark, LOCK_WAIT).unwrap();
+        let err = write_fresh_with(
+            &mark,
+            &SYSTEM_CLOCK,
+            &owner_line().unwrap(),
+            Duration::ZERO,
+            &|| panic!("no owner check without the lock"),
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(&lock_path(&mark).display().to_string()),
+            "{text}"
+        );
+        assert!(text.contains("longer than 0s"), "{text}");
+        assert!(text.contains("does not start"), "{text}");
+        assert!(!mark.exists(), "no mark is written");
+
+        let owner = owner_line().unwrap();
+        std::fs::write(&mark, &owner).unwrap();
+        let loud = remove_own_mark(&mark, &owner, Duration::ZERO).expect("a kept mark is said");
+        assert!(
+            loud.contains(&lock_path(&mark).display().to_string()),
+            "{loud}"
+        );
+        assert!(mark.is_file(), "the mark stays while the lock is held");
+        drop(held);
+        assert_eq!(remove_own_mark(&mark, &owner, Duration::ZERO), None);
+        assert!(!mark.exists());
+    }
+
+    /// A marker the run service declared, in a checkout that is not the gate's or a gate with no
+    /// build folder, fails the e2e job before its work and names the marker: no mark can be
+    /// written there, so admission would stay open beside the job.
+    #[test]
+    fn a_declared_marker_with_no_mark_to_write_fails_before_the_work() {
+        let lane = checkout(false);
+        let (v, build) = volume();
+        let declared = v.path().join(E2E_RUNNING_FILE);
+        let err = e2e_running(lane.path(), Some(&build), Some(&declared))
+            .err()
+            .expect("a declared marker with no mark, no job");
+        let text = format!("{err:#}");
+        assert!(text.contains(&declared.display().to_string()), "{text}");
+        assert!(text.contains(&lane.path().display().to_string()), "{text}");
+        assert!(text.contains(MARKER), "{text}");
+        assert!(text.contains(JOB_MARKER_ENV), "{text}");
+        assert!(text.contains("does not start"), "{text}");
+        assert!(!declared.exists(), "no mark is written");
+
+        let gate = checkout(true);
+        let err = e2e_running(gate.path(), None, Some(&declared))
+            .err()
+            .expect("no build folder, no job");
+        let text = format!("{err:#}");
+        assert!(text.contains(&declared.display().to_string()), "{text}");
+        assert!(text.contains("no build folder"), "{text}");
+        assert!(!declared.exists(), "no mark is written");
     }
 
     #[test]

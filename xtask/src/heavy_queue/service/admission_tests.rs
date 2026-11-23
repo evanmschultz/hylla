@@ -372,7 +372,8 @@ impl Slots for TwoSlots {
 }
 
 /// A process table that is only a map: every group not listed reads empty, every pid not listed
-/// is gone, and a group in `unreadable` cannot be read whole.
+/// is gone, a pid in `start_errnos` cannot be read, and a group in `unreadable` cannot be read
+/// whole. A SIGTERM is noted in `terms` and reaches a real group only when it is in `own`.
 #[derive(Default)]
 pub(super) struct FakeProcesses {
     pub(super) state: Mutex<ProcState>,
@@ -386,6 +387,12 @@ pub(super) struct ProcState {
     pub(super) starts: HashMap<i32, u64>,
     /// The groups whose listing cannot be read whole.
     pub(super) unreadable: Vec<i32>,
+    /// Each pid whose start time cannot be read, with the errno its reading gives.
+    pub(super) start_errnos: HashMap<i32, i32>,
+    /// Every group a SIGTERM went to, in order.
+    pub(super) terms: Vec<i32>,
+    /// The groups of the test's own children: only these get a real SIGTERM.
+    pub(super) own: Vec<i32>,
     /// How a run's output file reads.
     pub(super) outputs: OutputProbe,
 }
@@ -410,7 +417,11 @@ impl Processes for FakeProcesses {
     }
 
     fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32> {
-        Ok(self.state.lock().unwrap().starts.get(&pid).copied())
+        let state = self.state.lock().unwrap();
+        match state.start_errnos.get(&pid) {
+            Some(&errno) => Err(errno),
+            None => Ok(state.starts.get(&pid).copied()),
+        }
     }
 
     fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
@@ -418,6 +429,16 @@ impl Processes for FakeProcesses {
         match outputs {
             OutputProbe::Free => Ok(true),
             OutputProbe::Real => crate::heavy_queue::command_runner::output_free_at(path),
+        }
+    }
+
+    fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32> {
+        let mut state = self.state.lock().unwrap();
+        state.terms.push(pgid);
+        if state.own.contains(&pgid) {
+            crate::heavy_queue::command_runner::terminate_group(pgid)
+        } else {
+            Ok(())
         }
     }
 }
