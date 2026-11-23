@@ -560,6 +560,16 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     for row in &agent_types.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    let start_rows = settings
+        .seed_default_start_rows()
+        .await
+        .context("seed the shipped start components and start profiles")?;
+    for row in &start_rows.report.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
+    if let Some(held_back) = start_rows.held_back {
+        tracing::warn!("{}", held_back.warning());
+    }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
     settings
