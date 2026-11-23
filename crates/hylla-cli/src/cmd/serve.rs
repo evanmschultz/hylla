@@ -583,6 +583,13 @@ async fn build_parts(
     for row in &routes.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    let agent_types = settings
+        .seed_default_agent_types()
+        .await
+        .context("seed the shipped agent types")?;
+    for row in &agent_types.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
     let start_rows = settings
         .seed_default_start_rows()
         .await
