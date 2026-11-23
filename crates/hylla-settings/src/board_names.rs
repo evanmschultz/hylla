@@ -1572,7 +1572,8 @@ mod tests {
             );
             go.send(()).expect("the check waits for go");
             assert_eq!(
-                seen.recv().expect("dropped by the database closure"),
+                seen.recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("dropped by the database closure"),
                 (true, wanted),
                 "{name}: dropped with the lock free and the row as the transaction ended it"
             );

@@ -1242,7 +1242,10 @@ mod tests {
             "the check sees the caller gone"
         );
         assert!(
-            task_end.recv().is_err(),
+            matches!(
+                task_end.recv_timeout(std::time::Duration::from_secs(60)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
             "the closure has ended and dropped what it held"
         );
         assert!(!held(&sessions, name), "the name is let go");
