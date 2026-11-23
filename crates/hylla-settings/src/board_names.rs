@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -626,6 +627,45 @@ impl SettingsDb {
         self.board_identity_bind_hooked(name, uuid, || Ok(())).await
     }
 
+    /// [`Self::board_identity_bind`] for a caller that can stop waiting for it.
+    /// `still_wanted` runs inside the write transaction, once the row is
+    /// written and just before the commit; when it answers `false` the
+    /// transaction rolls back and the answer is `Ok(None)`. Then nothing is
+    /// written: a fresh name stays unbound, and a name bound before keeps its
+    /// row as it was, its last seen included.
+    ///
+    /// # Errors
+    /// As [`Self::board_identity_bind`].
+    pub async fn board_identity_bind_if<C>(
+        &self,
+        name: &str,
+        uuid: &str,
+        still_wanted: C,
+    ) -> Result<Option<BoardIdentity>, SettingsError>
+    where
+        C: FnOnce() -> bool + Send + 'static,
+    {
+        // Set only by the refusal below, so a failure of the bind itself is never read as it.
+        let unwanted = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&unwanted);
+        let bound = self
+            .board_identity_bind_hooked(name, uuid, move || {
+                if still_wanted() {
+                    return Ok(());
+                }
+                seen.store(true, Ordering::SeqCst);
+                Err(SettingsError::InvalidBoardNames {
+                    reason: "the bind is no longer wanted".to_owned(),
+                })
+            })
+            .await;
+        match bound {
+            Ok(identity) => Ok(Some(identity)),
+            Err(_) if unwanted.load(Ordering::SeqCst) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// [`Self::board_identity_bind`], running `before_commit` inside its write
     /// transaction once the row is written, so a test can fail the transaction
     /// there.
@@ -1234,6 +1274,57 @@ mod tests {
             "u-builder",
             "the writer's id is still the one a bind takes"
         );
+    }
+
+    /// A bind no longer wanted writes nothing: a fresh name stays unbound, and
+    /// a name bound before keeps its row as it was, last seen included. A bind
+    /// still wanted binds as `board_identity_bind` does. Fails when the check
+    /// runs after the commit, or its refusal reads as a failure.
+    #[tokio::test]
+    async fn a_bind_no_longer_wanted_writes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let before = db
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        for name in ["planner", "orch"] {
+            assert_eq!(
+                db.board_identity_bind_if(name, "u-fresh", || false)
+                    .await
+                    .expect("refused, not failed"),
+                None,
+                "{name}"
+            );
+        }
+        assert_eq!(db.board_identity("planner").await.expect("read"), None);
+        assert_eq!(
+            db.board_identity("orch").await.expect("read"),
+            Some(before.clone()),
+            "the row bound before is as it was, last seen included"
+        );
+
+        let fresh = db
+            .board_identity_bind_if("planner", "u-planner", || true)
+            .await
+            .expect("bind")
+            .expect("wanted");
+        assert_eq!(fresh.uuid, "u-planner");
+        assert_eq!(
+            db.board_identity("planner").await.expect("read"),
+            Some(fresh)
+        );
+        let again = db
+            .board_identity_bind_if("orch", "u-other", || true)
+            .await
+            .expect("bind")
+            .expect("wanted");
+        assert_eq!(
+            (again.uuid.as_str(), again.bound_at.as_str()),
+            (before.uuid.as_str(), before.bound_at.as_str()),
+            "a name bound again keeps its first id"
+        );
+        assert!(again.last_seen >= before.last_seen, "{again:?}");
+        assert_eq!(db.board_identity("orch").await.expect("read"), Some(again));
     }
 
     /// A row stored behind the setter's back that would be refused reads as
