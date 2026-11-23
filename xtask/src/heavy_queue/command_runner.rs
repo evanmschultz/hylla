@@ -218,9 +218,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::fixture_runner::{
-    CANCELLED, Decision, Event, Final, GROUP_LIVE, Identity, Kqueue, NO_EOF, NOT_EXITED,
-    NOT_OUR_CHILD, OWNER_FAILED, ProcInfo, RealSys, Report, SPAWN_UNRECORDED, Sys, WATCH_UNCERTAIN,
-    Wait, Watch, cancelled_reason, check_children_kept,
+    Decision, Event, Final, HeldReason, Identity, Kqueue, ProcInfo, RealSys, Report, Sys, Wait,
+    Watch, cancelled_reason, check_children_kept,
 };
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::{self, RunId};
@@ -377,7 +376,7 @@ pub(crate) trait RunReport: Report {
     fn finish_output_stopped(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     );
     /// The run reached its `limit`; `signalled` says whether the run's one SIGTERM was sent for
@@ -393,7 +392,7 @@ pub(crate) trait RunReport: Report {
     fn finish_run_limited(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     );
     /// Keeps `pipe`, the read end of the held pipe of a run that ends `no-eof`, beside the run,
@@ -412,10 +411,10 @@ impl RunReport for Completion {
     fn finish_output_stopped(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     ) {
-        (*self).output_stopped_held(code, killed, cancelled_reason(held));
+        (*self).output_stopped_held(code, killed, cancelled_reason(held.map(HeldReason::text)));
     }
 
     fn run_limit_passed(
@@ -443,10 +442,10 @@ impl RunReport for Completion {
     fn finish_run_limited(
         self: Box<Self>,
         code: Option<i32>,
-        held: Option<&'static str>,
+        held: Option<HeldReason>,
         killed: bool,
     ) {
-        (*self).run_limited_held(code, killed, cancelled_reason(held));
+        (*self).run_limited_held(code, killed, cancelled_reason(held.map(HeldReason::text)));
     }
 }
 
@@ -1563,7 +1562,7 @@ struct Ended {
     end: Final,
     /// Why the run's own evidence keeps the slot, whether or not a cancel won; `None` only for a
     /// run reaped with an empty group and a closed held pipe.
-    held: Option<&'static str>,
+    held: Option<HeldReason>,
     /// The held-pipe watch has stopped, at end of file or on a read error, so it can be joined.
     reader_done: bool,
     /// The held-pipe watch read no error, so the pipe's read end can still show its end of file.
@@ -1651,9 +1650,9 @@ impl OwnerTask {
                 end: if self.sys.decision().settle() {
                     Final::Cancelled(noted.get())
                 } else {
-                    Final::FailedHeld(OWNER_FAILED)
+                    Final::FailedHeld(HeldReason::OwnerFailed)
                 },
-                held: Some(OWNER_FAILED),
+                held: Some(HeldReason::OwnerFailed),
                 reader_done: false,
                 pipe_readable: false,
                 signals: 0,
@@ -1680,7 +1679,7 @@ impl OwnerTask {
             self.unproven.fetch_add(1, Ordering::SeqCst);
         }
         // One bounded reading, before the end, with no lock of the service held.
-        if ended.held == Some(NO_EOF) {
+        if ended.held == Some(HeldReason::NoEof) {
             let reading = self
                 .output
                 .still_named()
@@ -1696,7 +1695,7 @@ impl OwnerTask {
             .remove(&self.id);
         // Before the end, so no reading of the kept claim finds it without its pipe. A read end
         // that cannot be made non-blocking is dropped: only the attested form frees the claim.
-        if ended.held == Some(NO_EOF)
+        if ended.held == Some(HeldReason::NoEof)
             && ended.pipe_readable
             && let Some(read) = self.held_read.take()
             && let Ok(pipe) = KeptPipe::new(read)
@@ -1886,7 +1885,7 @@ fn own(
     };
     Ended {
         end,
-        held: held_reason(&completed),
+        held: completed.held(),
         reader_done: settled.reader_done,
         pipe_readable: settled.readable,
         signals: seen.signals,
@@ -2231,35 +2230,26 @@ fn completion(
     group_empty: bool,
 ) -> Final {
     if !reaped {
-        Final::FailedHeld(NOT_OUR_CHILD)
+        Final::FailedHeld(HeldReason::NotOurChild)
     } else if w.identity == Identity::Mismatch {
         match code {
-            Some(code) => Final::ExitHeld(code, NOT_OUR_CHILD),
-            None => Final::FailedHeld(NOT_OUR_CHILD),
+            Some(code) => Final::ExitHeld(code, HeldReason::NotOurChild),
+            None => Final::FailedHeld(HeldReason::NotOurChild),
         }
     } else if !w.recorded {
-        Final::FailedHeld(SPAWN_UNRECORDED)
+        Final::FailedHeld(HeldReason::SpawnUnrecorded)
     } else if let Some(code) = code {
         if uncertain {
-            Final::ExitHeld(code, WATCH_UNCERTAIN)
+            Final::ExitHeld(code, HeldReason::WatchUncertain)
         } else if !group_empty {
-            Final::ExitHeld(code, GROUP_LIVE)
+            Final::ExitHeld(code, HeldReason::GroupLive)
         } else if !eof {
-            Final::ExitHeld(code, NO_EOF)
+            Final::ExitHeld(code, HeldReason::NoEof)
         } else {
             Final::Released(code)
         }
     } else {
-        Final::FailedHeld(NOT_EXITED)
-    }
-}
-
-/// The reason `end` keeps the slot, or `None` for a release.
-fn held_reason(end: &Final) -> Option<&'static str> {
-    match end {
-        Final::Released(_) => None,
-        Final::ExitHeld(_, reason) | Final::FailedHeld(reason) => Some(*reason),
-        Final::Cancelled(_) => Some(CANCELLED),
+        Final::FailedHeld(HeldReason::NotExited)
     }
 }
 
@@ -2521,7 +2511,7 @@ mod tests {
     const ID: RunId = RunId(1);
     const SH: &str = "/bin/sh";
 
-    type Heard = (Final, Option<&'static str>);
+    type Heard = (Final, Option<HeldReason>);
     type Record = Arc<Mutex<Option<(i32, i32, u64)>>>;
     /// What a run's output bound did: each pass heard, as its size and whether it signalled, and
     /// whether the run ended as stopped by the bound.
@@ -2568,7 +2558,7 @@ mod tests {
             Ok(())
         }
 
-        fn finish(self: Box<Self>, end: Final, held: Option<&'static str>) {
+        fn finish(self: Box<Self>, end: Final, held: Option<HeldReason>) {
             let _ = self.ended.send((end, held));
         }
     }
@@ -2581,7 +2571,7 @@ mod tests {
         fn finish_output_stopped(
             self: Box<Self>,
             code: Option<i32>,
-            held: Option<&'static str>,
+            held: Option<HeldReason>,
             killed: bool,
         ) {
             self.notes.lock().unwrap().stopped_end = Some(output_stopped_reason(killed));
@@ -2606,7 +2596,7 @@ mod tests {
         fn finish_run_limited(
             self: Box<Self>,
             code: Option<i32>,
-            held: Option<&'static str>,
+            held: Option<HeldReason>,
             killed: bool,
         ) {
             self.notes.lock().unwrap().limited_end = Some(run_limited_reason(killed));
@@ -2909,7 +2899,10 @@ mod tests {
         started.result.as_ref().unwrap();
         assert_eq!(
             started.end(),
-            (Final::ExitHeld(5, GROUP_LIVE), Some(GROUP_LIVE))
+            (
+                Final::ExitHeld(5, HeldReason::GroupLive),
+                Some(HeldReason::GroupLive)
+            )
         );
         assert_eq!(
             runner.signals_sent(),
@@ -3049,7 +3042,13 @@ mod tests {
         let left_group = unsafe { libc::getpgid(left) };
         terminate_group(left).unwrap();
         assert_eq!(left_group, left, "the grandchild leads a group of its own");
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         runner.join_owners(PATIENCE).unwrap();
         assert_eq!(runner.unproven_ends(), 1);
         assert_eq!(runner.detached_readers(), 1, "its watch runs on");
@@ -3087,7 +3086,13 @@ mod tests {
         let left_group = unsafe { libc::getpgid(left) };
         terminate_group(left).unwrap();
         assert_eq!(left_group, left, "the grandchild leads a group of its own");
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         runner.join_owners(PATIENCE).unwrap();
         assert_eq!(runner.unproven_ends(), 1);
         assert_eq!(runner.detached_readers(), 0, "the held pipe closed");
@@ -3156,7 +3161,13 @@ mod tests {
         // SAFETY: `getpgid` only reads the process table.
         let left_group = unsafe { libc::getpgid(left) };
         assert_eq!(left_group, left, "the helper leads a group of its own");
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         assert_eq!(
             started.notes.lock().unwrap().holders,
             [Ok::<_, String>(Holders::default())],
@@ -3198,7 +3209,13 @@ mod tests {
             .with_holder_reader(|path, own| lsof_holders_within(path, own, PATIENCE));
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, true);
         let left = helper.0;
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         let holders = started.notes.lock().unwrap().holders.clone();
         let named = vec![Holder {
             pid: left,
@@ -3234,7 +3251,13 @@ mod tests {
             .with_holder_reader(timed_out);
         let (started, ended, helper) = run_with_a_helper(&runner, &dir, false);
         let left = helper.0;
-        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            ended,
+            (
+                Final::ExitHeld(0, HeldReason::NoEof),
+                Some(HeldReason::NoEof)
+            )
+        );
         assert!(
             started.pipe.lock().unwrap().is_some(),
             "the held pipe is still handed over"
@@ -3335,7 +3358,10 @@ mod tests {
         started.result.as_ref().unwrap();
         assert_eq!(
             started.end(),
-            (Final::FailedHeld(SPAWN_UNRECORDED), Some(SPAWN_UNRECORDED))
+            (
+                Final::FailedHeld(HeldReason::SpawnUnrecorded),
+                Some(HeldReason::SpawnUnrecorded)
+            )
         );
         assert!(
             began.elapsed() >= Duration::from_millis(900),
@@ -3829,7 +3855,7 @@ mod tests {
         assert!(!ended.bounded);
         assert_eq!(
             ended.end,
-            Final::FailedHeld(SPAWN_UNRECORDED),
+            Final::FailedHeld(HeldReason::SpawnUnrecorded),
             "it ran to its own end"
         );
         assert_eq!(sys.timed_waits, 1, "once the bound acted, the wait blocks");
@@ -3890,7 +3916,7 @@ mod tests {
     #[test]
     fn a_recorded_run_whose_identity_mismatched_is_not_signalled() {
         let ended = assert_bound_refused(Identity::Mismatch, Ok(INFO));
-        assert_eq!(ended.end, Final::ExitHeld(0, NOT_OUR_CHILD));
+        assert_eq!(ended.end, Final::ExitHeld(0, HeldReason::NotOurChild));
     }
 
     #[test]
@@ -3938,7 +3964,7 @@ mod tests {
             sys.running, 0,
             "the exit came from the reaps that do not wait"
         );
-        assert_eq!(ended.end, Final::ExitHeld(0, WATCH_UNCERTAIN));
+        assert_eq!(ended.end, Final::ExitHeld(0, HeldReason::WatchUncertain));
         assert_eq!(fs::read(&path).unwrap(), [b'x'; 100], "no line was added");
     }
 
