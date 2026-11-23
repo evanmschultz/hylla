@@ -39,6 +39,7 @@ use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 mod shipped;
 
 pub(crate) use shipped::{START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET};
+pub use shipped::{StartRowsHeldBack, StartRowsSeed};
 
 /// One part of a stored word: literal text, or the name of a slot.
 ///

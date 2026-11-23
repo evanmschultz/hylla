@@ -6,6 +6,8 @@ use crate::key_shape::{KeyRule, key_like};
 
 const VALUE_LIMIT: usize = 65_536;
 const TOTAL_LIMIT: usize = 262_144;
+/// The most bytes a type label holds.
+const TYPE_LABEL_LIMIT: usize = 64;
 const WRAPPER: [&str; 4] = [
     "/bin/sh",
     "-c",
@@ -90,6 +92,9 @@ pub enum Failure {
     TotalSize,
     /// A text, or a slot name, looks like a key value. The rule holds no text.
     KeyLike(KeyRule),
+    /// The type value is not a label: 1 to 64 bytes of ASCII letters, digits, spaces, `-`,
+    /// `_` and `.`, with no space at either end. The failure holds no text.
+    TypeLabel,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -105,6 +110,23 @@ impl Location {
             location: self,
             failure,
         }
+    }
+}
+
+/// Refuses a type value that is not a label. The value lands inside a sentence a shipped
+/// start line tells the agent, so a newline, a quote or a long text there would change
+/// what it is told.
+fn check_type_label(label: &str) -> Result<(), ArgumentError> {
+    let fits = (1..=TYPE_LABEL_LIMIT).contains(&label.len())
+        && !label.starts_with(' ')
+        && !label.ends_with(' ')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.'));
+    if fits {
+        Ok(())
+    } else {
+        Err(Location::Value("type").error(Failure::TypeLabel))
     }
 }
 
@@ -308,10 +330,14 @@ impl Template<'_> {
 
     /// Returns the entire argument vector, including the shell's `argv[0]`.
     /// It runs [`Self::validate`] first, so a line that was never saved is
-    /// screened for key-like text too; filled values are free text and are not.
+    /// screened for key-like text too; filled values are free text and are not, except the
+    /// type value, which must be a label.
     pub fn argv(&self, values: &Values<'_>) -> Result<Vec<String>, ArgumentError> {
         self.validate()?;
         values.validate()?;
+        if let Some(label) = values.agent_type {
+            check_type_label(label)?;
+        }
         let mut total = self.fixed_size()?;
         let mut out: Vec<_> = WRAPPER
             .into_iter()

@@ -333,3 +333,44 @@ fn check_words_refuses_an_unknown_slot_and_a_nul_at_its_part() {
     let known: [Argument<'_>; 3] = [&[Text("-v")], &[Slot("prompt")], &[]];
     assert_eq!(check_words(&known), Ok(()));
 }
+
+#[test]
+fn the_type_value_must_be_a_label() {
+    fn label(agent_type: &str) -> Values<'_> {
+        Values {
+            agent_type: Some(agent_type),
+            ..Values::default()
+        }
+    }
+    let parts = [Text("--type="), Slot("type")];
+    let words: [Argument<'_>; 2] = [&[Text("tool")], &parts];
+    let template = Template {
+        before: "",
+        components: &[required(&words)],
+    };
+    assert_eq!(
+        &template.argv(&label("Code builder-2_v.1")).unwrap()[5..],
+        ["tool", "--type=Code builder-2_v.1"]
+    );
+    let long = "b".repeat(64);
+    assert_eq!(template.argv(&label(&long)).unwrap()[6].len(), 7 + 64);
+    let too_long = "b".repeat(65);
+    let refused = [
+        "builder\nverifier",
+        "builder\"",
+        "",
+        " builder",
+        "builder ",
+        too_long.as_str(),
+    ];
+    for refused in refused {
+        assert_eq!(
+            template.argv(&label(refused)),
+            Err(ArgumentError {
+                location: Location::Value("type"),
+                failure: Failure::TypeLabel,
+            }),
+            "{refused:?}"
+        );
+    }
+}

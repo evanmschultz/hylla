@@ -1,1 +1,199 @@
-[]
+[
+  {
+    "name": "claude-program",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "claude"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-name",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--name="
+          },
+          {
+            "slot": "name"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-agent-type",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--append-system-prompt"
+          }
+        ],
+        [
+          {
+            "text": "Your Hylla agent type is "
+          },
+          {
+            "slot": "type"
+          },
+          {
+            "text": "."
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-model",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--model="
+          },
+          {
+            "slot": "model"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-settings",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--settings="
+          },
+          {
+            "slot": "settings_file"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-permission-mode",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--permission-mode=auto"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-board-connection",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--mcp-config="
+          },
+          {
+            "slot": "board_config"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-only-board-connection",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--strict-mcp-config"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-channels",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--dangerously-load-development-channels"
+          }
+        ],
+        [
+          {
+            "text": "server:hylla_board"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "claude-first-prompt",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--"
+          }
+        ],
+        [
+          {
+            "slot": "prompt"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "codex-program",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "codex"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "codex-model",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--model="
+          },
+          {
+            "slot": "model"
+          }
+        ]
+      ]
+    }
+  },
+  {
+    "name": "codex-first-prompt",
+    "declaration": {
+      "words": [
+        [
+          {
+            "text": "--"
+          }
+        ],
+        [
+          {
+            "slot": "prompt"
+          }
+        ]
+      ]
+    }
+  }
+]
