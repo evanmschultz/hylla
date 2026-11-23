@@ -182,6 +182,7 @@ pub struct StoreRow {
     pub generations: Vec<(String, String)>,
     /// Runs inside each renew.
     pub on_renew: Option<Hook>,
+    pub admission_error: Option<PortError>,
 }
 
 impl StoreRow {
@@ -263,6 +264,15 @@ impl FakeStore {
 
 #[async_trait]
 impl Store for FakeStore {
+    async fn admits(&self, fence: &Fence, generation: &str, minimum_ms: u64) -> Result<bool, PortError> {
+        let now = self.timer.now_ms();
+        let row = self.row();
+        if let Some(error) = &row.admission_error {
+            return Err(error.clone());
+        }
+        Ok(row.check(fence, now).is_ok() && row.generation.as_deref() == Some(generation) && row.lease_until_ms.abs_diff(now) >= minimum_ms)
+    }
+
     async fn claim(&self, owner: &str, lease_ms: i64) -> Result<Option<Fence>, PortError> {
         self.call("claim", |row, now| {
             if row.owner.is_some() && row.lease_until_ms > now {
@@ -600,6 +610,7 @@ pub struct PiecesRow {
     pub declared: Result<Declared, String>,
     pub revision: u64,
     pub revision_fails: bool,
+    pub admission: Option<Result<bool, PortError>>,
     /// Fails the next revision read only.
     pub revision_fails_once: bool,
     /// Moves the revision after every read of it.
@@ -641,6 +652,13 @@ impl Pieces for FakePieces {
     async fn declared(&self) -> Result<Declared, PortError> {
         self.log.push("pieces.declared");
         self.row().declared.clone().map_err(PortError::new)
+    }
+
+    async fn still_allowed(&self, revision: u64, _: &str) -> Result<bool, PortError> {
+        if let Some(answer) = self.row().admission.clone() {
+            return answer;
+        }
+        Ok(self.revision().await? == revision)
     }
 
     async fn revision(&self) -> Result<u64, PortError> {
@@ -731,6 +749,7 @@ impl Rig {
                 releases: 0,
                 generations: Vec::new(),
                 on_renew: None,
+                admission_error: None,
             })),
             timer: timer.clone(),
             log: log.clone(),
@@ -742,6 +761,7 @@ impl Rig {
                 }),
                 revision: 1,
                 revision_fails: false,
+                admission: None,
                 revision_fails_once: false,
                 revision_moves: false,
                 pieces: HashMap::new(),

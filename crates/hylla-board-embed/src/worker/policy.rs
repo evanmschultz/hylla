@@ -13,7 +13,7 @@ const REPEATS: u32 = 3;
 
 impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// Keeps the pieces of one request that policy still allows. The
-    /// revision read here is the last await before the model call. A piece
+    /// revision that clears the batch is checked again at dispatch. A piece
     /// read under an older revision is read again: one now held, parked or
     /// gone is set aside, one with other text or that cannot be read
     /// is withdrawn, the rest take the new revision. If the revision still

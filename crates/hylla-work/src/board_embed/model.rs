@@ -13,7 +13,7 @@ use hylla_llm::{
 };
 
 use super::declaration::Declaration;
-use crate::{BoardEmbedder, WorkError};
+use crate::BoardEmbedder;
 
 /// Builds the embedder a declaration names.
 pub trait EmbedderSource: Send + Sync {
@@ -136,7 +136,8 @@ pub fn failure_class(error: &LlmError) -> ModelFailure {
             request("the provider's answer could not be read")
         }
         LlmError::WidthMismatch { .. } => wide("the provider's vectors are not the declared width"),
-        LlmError::EmbeddingAdmission(_) | LlmError::EmbeddingObserver { .. } => {
+        LlmError::EmbeddingAdmission(_) => ModelFailure::NotSent,
+        LlmError::EmbeddingObserver { .. } => {
             wide("the request count could not be kept")
         }
         _ => wide("the embedding route failed"),
@@ -194,6 +195,35 @@ fn outcome(outcome: EmbedOutcome) -> TextResult {
     }
 }
 
+/// Transfers guard outcomes even when the worker drops the adapter mid-request.
+struct GuardSlots<'a> {
+    outcomes: Vec<Option<EmbedOutcome>>,
+    destination: &'a mut [Option<TextResult>],
+}
+
+impl Drop for GuardSlots<'_> {
+    fn drop(&mut self) {
+        for (slot, result) in self.destination.iter_mut().zip(self.outcomes.drain(..)) {
+            *slot = result.map(outcome);
+        }
+    }
+}
+
+struct Permission<'a> {
+    call: &'a dyn hylla_board_embed::Admission,
+    dispatched: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl hylla_llm::traits::RequestAdmission for Permission<'_> {
+    async fn admit(&self) -> Result<(), EmbeddingHookError> {
+        self.dispatched.store(false, Ordering::Release);
+        if !self.call.admit().await { return Err(EmbeddingHookError::AdmissionRefused); }
+        self.dispatched.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl<E: EmbedderSource> Model for BoardModel<E> {
     async fn prepare(&self, generation: &str) -> Result<Prepared, PortError> {
@@ -235,21 +265,41 @@ impl<E: EmbedderSource> Model for BoardModel<E> {
         generation: &str,
         texts: Vec<String>,
         timeout_ms: i64,
+        admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
+        let mut slots = vec![None; texts.len()];
+        match self.embed_into(generation, texts, timeout_ms, admission, &mut slots).await {
+            Ok(()) => Ok(slots.into_iter().map(|slot| slot.expect("guard answered every input")).collect()),
+            Err(cause) if slots.iter().any(Option::is_some) => Err(ModelFailure::Partial {
+                slots,
+                cause: Box::new(cause),
+            }),
+            Err(cause) => Err(cause),
+        }
+    }
+
+    async fn embed_into(
+        &self,
+        generation: &str,
+        texts: Vec<String>,
+        timeout_ms: i64,
+        admission: &dyn hylla_board_embed::Admission,
+        destination: &mut [Option<TextResult>],
+    ) -> Result<(), ModelFailure> {
+        assert_eq!(texts.len(), destination.len());
         let Some(bound) = self.bound_to(generation) else {
             return Err(ModelFailure::OtherModel);
         };
         let limit = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        match tokio::time::timeout(limit, bound.embedder.embed(&refs)).await {
-            Err(_elapsed) => Err(ModelFailure::Request {
+        let permission = Permission { call: admission, dispatched: false.into() };
+        let mut slots = GuardSlots { outcomes: vec![None; refs.len()], destination };
+        match tokio::time::timeout(limit, bound.embedder.embed_admitted(&refs, &permission, &mut slots.outcomes)).await {
+            Err(_) if !permission.dispatched.load(Ordering::Acquire) => Err(ModelFailure::NotSent),
+            Err(_) => Err(ModelFailure::Request {
                 reason: format!("the model did not answer in {timeout_ms} ms"),
             }),
-            Ok(Ok(outcomes)) => Ok(outcomes.into_iter().map(outcome).collect()),
-            Ok(Err(WorkError::Embedding { source, .. })) => Err(failure_class(&source)),
-            Ok(Err(_)) => Err(ModelFailure::ProviderWide {
-                reason: "the embedding route failed".to_owned(),
-            }),
+            Ok(result) => result.map_err(|error| failure_class(&error)),
         }
     }
 }

@@ -126,8 +126,32 @@ pub async fn guard_embed<F>(
 where
     F: Fn(&str) -> usize,
 {
+    let mut out = vec![None; inputs.len()];
+    guard_embed_into(embedder, inputs, config, count_tokens, &mut out).await?;
+    Ok(out.into_iter().map(|slot| slot.expect("every input answered")).collect())
+}
+
+/// Like [`guard_embed`], but leaves completed slots with the caller even on
+/// error or cancellation. The caller supplies one empty slot per input.
+///
+/// # Panics
+/// If the slots do not match the inputs or are not empty.
+///
+/// # Errors
+/// Returns the first batch-fatal error, as [`guard_embed`] does.
+pub async fn guard_embed_into<F>(
+    embedder: &dyn Embedder,
+    inputs: &[&str],
+    config: &GuardConfig,
+    count_tokens: F,
+    out: &mut [Option<EmbedOutcome>],
+) -> Result<(), LlmError>
+where
+    F: Fn(&str) -> usize,
+{
+    assert_eq!(out.len(), inputs.len());
+    assert!(out.iter().all(Option::is_none));
     let cap = config.effective_cap();
-    let mut out: Vec<Option<EmbedOutcome>> = vec![None; inputs.len()];
 
     // Pre-flight partition: over-cap inputs never leave the machine.
     let mut sendable: Vec<(usize, &str)> = Vec::with_capacity(inputs.len());
@@ -144,7 +168,7 @@ where
                 cap,
                 model = embedder.model_id(),
                 basis = "preflight",
-                "embedding input over cap: reported at detection (§6.3.2.4, §1.1.22 NO SILENT CAPS)"
+                "embedding input over cap: reported at detection"
             );
             // Pre-flight basis is a real local estimate → carry it.
             out[i] = Some(EmbedOutcome::TooLong {
@@ -167,15 +191,9 @@ where
     for range in plan {
         // Serial by construction: each sub-batch reborrows `out`, so the next
         // request cannot start until this one has recorded its slots.
-        embed_bisect(embedder, sendable[range].to_vec(), cap, budget, &mut out).await?;
+        embed_bisect(embedder, sendable[range].to_vec(), cap, budget, out).await?;
     }
-
-    // Every index is filled: pre-flight set the over-cap slots, `embed_bisect`
-    // set the rest (embedded or provider-isolated `TooLong`).
-    Ok(out
-        .into_iter()
-        .map(|slot| slot.expect("every index filled by pre-flight or bisect"))
-        .collect())
+    Ok(())
 }
 
 /// Emits the pre-flight partition BEFORE the first sub-batch request leaves the
@@ -213,7 +231,7 @@ fn report_partition(
         byte_totals = ?byte_totals,
         model = embedder.model_id(),
         basis = "preflight_partition",
-        "embedding batch split into sub-requests: reported before the first request (DL-227, §1.1.22 NO SILENT CAPS)"
+        "embedding batch split into sub-requests: reported before the first request"
     );
 }
 
@@ -237,7 +255,7 @@ fn embed_bisect<'a>(
     mut batch: Vec<(usize, &'a str)>,
     cap: usize,
     budget: usize,
-    out: &'a mut Vec<Option<EmbedOutcome>>,
+    out: &'a mut [Option<EmbedOutcome>],
 ) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
     Box::pin(async move {
         if batch.is_empty() {
@@ -269,7 +287,7 @@ fn embed_bisect<'a>(
                     items = batch.len(),
                     model = embedder.model_id(),
                     basis = "aggregate_request_cap",
-                    "provider refused the whole request against its per-request token cap: declared batch budget is wrong or stale (§6.3.2, §1.1.22 NO SILENT CAPS)"
+                    "provider refused the whole request against its per-request token cap: declared batch budget is wrong or stale"
                 );
                 Err(e)
             }
@@ -284,7 +302,7 @@ fn embed_bisect<'a>(
                         cap,
                         model = embedder.model_id(),
                         basis = "provider_isolated",
-                        "embedding input over cap: reported at detection (§6.3.2.4, §1.1.22 NO SILENT CAPS)"
+                        "embedding input over cap: reported at detection"
                     );
                     out[orig] = Some(EmbedOutcome::TooLong { tokens: None, cap });
                     return Ok(());
@@ -1594,7 +1612,7 @@ mod tests {
     async fn live_bisect_isolates_over_length_offender() {
         let Ok(api_key) = std::env::var("OPENAI_API_KEY") else {
             eprintln!(
-                "SKIP live_bisect_isolates_over_length_offender: set OPENAI_API_KEY (DL-41: OUR embeddings tests hit the OpenAI API, never Ollama)"
+                "SKIP live_bisect_isolates_over_length_offender: set OPENAI_API_KEY for the declared embedding route"
             );
             return;
         };
@@ -1626,7 +1644,7 @@ mod tests {
             // A key is not egress; a red here would be a lie.
             Err(e @ (LlmError::Transport(_) | LlmError::Timeout { .. })) => {
                 eprintln!(
-                    "SKIP live_bisect_isolates_over_length_offender: declared endpoint {endpoint} unreachable ({e}); set HYLLA_EMBED_GUARD_LIVE_URL to a reachable authed gateway (DL-41 canonical route = OpenRouter)"
+                    "SKIP live_bisect_isolates_over_length_offender: declared endpoint {endpoint} unreachable ({e}); set HYLLA_EMBED_GUARD_LIVE_URL to a reachable authed gateway (the declared OpenRouter route)"
                 );
                 return;
             }

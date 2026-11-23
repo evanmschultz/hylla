@@ -133,6 +133,10 @@ impl BoardStore {
 
 #[async_trait]
 impl Store for BoardStore {
+    async fn admits(&self, fence: &Fence, generation: &str, minimum_ms: u64) -> Result<bool, PortError> {
+        self.file.board_embed_admits(&self.scope, &to_store(fence), &self.clock, generation, minimum_ms).await.map_err(storage)
+    }
+
     async fn claim(&self, owner: &str, lease_ms: i64) -> Result<Option<Fence>, PortError> {
         let claimed = self
             .file

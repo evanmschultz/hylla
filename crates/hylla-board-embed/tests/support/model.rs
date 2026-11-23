@@ -134,7 +134,9 @@ impl Model for FakeModel {
         generation: &str,
         texts: Vec<String>,
         timeout_ms: i64,
+        admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
+        if !admission.admit().await { return Err(ModelFailure::NotSent); }
         self.log.push("model.embed");
         let at = CallAt {
             at_ms: self.timer.now_ms(),

@@ -61,6 +61,7 @@ pub fn host(url: &str) -> Cascade {
         )
     };
     let declared = [
+        format!("{}max_batch_items = 1\n", model("embed_single", "fx/fixture-single", DIM, 8192)),
         model("embed_a", "fx/fixture-a", DIM, 8192),
         model("embed_b", "fx/fixture-b", DIM, 8192),
         model("embed_wide", "fx/fixture-wide", WIDE, 8192),

@@ -332,6 +332,11 @@ impl Pieces for BoardPieces {
         Ok(seen.revision)
     }
 
+    async fn still_allowed(&self, revision: u64, generation: &str) -> Result<bool, PortError> {
+        let Some(current) = self.declaration.current().await? else { return Ok(false); };
+        Ok(current.generation == generation && self.revision().await? == revision)
+    }
+
     /// The last read before text leaves the machine, so it fails closed.
     /// A gone piece is gone first, never held; a run's step card is gone, as
     /// search embeds none. Then text is held when its card's stored column,

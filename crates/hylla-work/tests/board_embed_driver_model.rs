@@ -8,7 +8,7 @@ mod rig;
 use std::time::Duration;
 
 use hylla_board_embed::{Declared, Model, ModelFailure, Pieces, Prepared};
-use hylla_llm::{EmbeddingHookError, LlmError};
+use hylla_llm::LlmError;
 use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_cancellation_probe};
 use hylla_work::board_embed::failure_class;
 use rig::{DIM, Provider, Rig, START_MS, limits, until_idle};
@@ -54,7 +54,6 @@ fn a_failure_the_text_may_cause_is_a_request_failure() {
                 returned: 8,
                 index: 0,
             },
-            LlmError::EmbeddingAdmission(EmbeddingHookError::AdmissionRefused),
             LlmError::NoContent {
                 finish_reason: None,
             },
@@ -195,6 +194,111 @@ async fn a_text_too_long_for_the_model_is_marked_and_never_sent() {
     assert_eq!(row.state, "too_long");
 }
 
+struct Permit(bool);
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Admission for Permit {
+    async fn admit(&self) -> bool { self.0 }
+}
+
+struct PendingAdmission;
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Admission for PendingAdmission {
+    async fn admit(&self) -> bool { std::future::pending().await }
+}
+
+#[tokio::test]
+async fn timeout_during_admission_is_not_sent() {
+    let rig = Rig::answering("embed_a", false, Box::new(rig::vectors)).await;
+    let ports = rig.ports();
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    ports.model.prepare(&generation).await.unwrap();
+    let answer = ports.model.embed(&generation, vec!["alpha".into()], 10, &PendingAdmission).await;
+    assert_eq!(answer, Err(ModelFailure::NotSent));
+    assert!(rig.sent().is_empty());
+}
+
+#[tokio::test]
+async fn dropping_adapter_at_second_admission_keeps_first_vector() {
+    struct HoldSecond {
+        first: std::sync::atomic::AtomicBool,
+        blocked: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl hylla_board_embed::Admission for HoldSecond {
+        async fn admit(&self) -> bool {
+            if self.first.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                return true;
+            }
+            self.blocked.notify_one();
+            std::future::pending().await
+        }
+    }
+    let rig = Rig::answering("embed_single", false, Box::new(rig::vectors)).await;
+    let ports = rig.ports();
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    ports.model.prepare(&generation).await.unwrap();
+    let permission = HoldSecond { first: true.into(), blocked: tokio::sync::Notify::new() };
+    let mut slots = [None, None];
+    tokio::select! {
+        result = ports.model.embed_into(&generation, vec!["alpha".into(), "beta".into()], 10000, &permission, &mut slots) => panic!("second admission should block: {result:?}"),
+        () = permission.blocked.notified() => (),
+    }
+    assert_eq!(slots, [Some(hylla_board_embed::TextResult::Vector(rig::vector_of("fixture-single", "alpha"))), None]);
+    assert_eq!(rig.sent(), ["alpha"]);
+}
+
+struct FirstOnly(std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Admission for FirstOnly {
+    async fn admit(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
+async fn only_first_request(rig: Rig, expected: &[&str]) {
+    let ports = rig.ports();
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    ports.model.prepare(&generation).await.unwrap();
+    let permission = FirstOnly(true.into());
+    let answer = ports.model.embed(&generation, vec!["alpha".into(), "beta".into()], 10000, &permission).await;
+    if expected == ["alpha"] {
+        assert_eq!(answer, Err(ModelFailure::Partial {
+            slots: vec![Some(hylla_board_embed::TextResult::Vector(rig::vector_of("fixture-single", "alpha"))), None],
+            cause: Box::new(ModelFailure::NotSent),
+        }));
+    } else {
+        assert_eq!(answer, Err(ModelFailure::NotSent));
+    }
+    assert_eq!(rig.sent(), expected);
+}
+
+#[tokio::test]
+async fn planned_chunks_require_fresh_admission() {
+    let rig = Rig::answering("embed_single", false, Box::new(rig::vectors)).await;
+    only_first_request(rig, &["alpha"]).await;
+}
+
+#[tokio::test]
+async fn bisected_requests_require_fresh_admission() {
+    let rig = Rig::answering("embed_a", false, Box::new(|_| EmbeddingsReply::Status(400, r#"{"error":{"code":"context_length_exceeded"}}"#.into()))).await;
+    only_first_request(rig, &["alpha", "beta"]).await;
+}
+
+#[tokio::test]
+async fn refused_admission_is_not_a_provider_failure() {
+    let rig = Rig::answering("embed_a", false, Box::new(rig::vectors)).await;
+    let ports = rig.ports();
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    ports.model.prepare(&generation).await.unwrap();
+    let result = ports.model.embed(&generation, vec!["synthetic".into()], 1000, &Permit(false)).await;
+    assert_eq!(result, Err(ModelFailure::NotSent));
+    assert!(rig.sent().is_empty());
+    assert_eq!(ports.model.requests().attempts(), 0);
+}
+
 #[tokio::test]
 async fn dropping_the_call_ends_its_http_request() {
     let (url, probe) = spawn_cancellation_probe();
@@ -215,7 +319,7 @@ async fn dropping_the_call_ends_its_http_request() {
         Duration::from_secs(10),
         ports
             .model
-            .embed(&generation, vec!["hello".to_owned()], 300),
+            .embed(&generation, vec!["hello".to_owned()], 300, &Permit(true)),
     )
     .await
     .expect("the adapter's timeout ended the call");
@@ -240,7 +344,7 @@ async fn dropping_the_call_ends_its_http_request() {
     assert_eq!(
         ports
             .model
-            .embed("another", vec!["hello".to_owned()], 300)
+            .embed("another", vec!["hello".to_owned()], 300, &Permit(true))
             .await,
         Err(ModelFailure::OtherModel),
         "a generation it is not bound to sends nothing"

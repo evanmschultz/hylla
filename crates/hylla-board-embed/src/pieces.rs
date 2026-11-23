@@ -37,6 +37,11 @@ pub trait Pieces: Send + Sync {
     /// The policy revision. Any change of who may see what moves it.
     async fn revision(&self) -> Result<u64, PortError>;
 
+    /// Checks permission with the same revision counter that cleared the text.
+    async fn still_allowed(&self, revision: u64, _generation: &str) -> Result<bool, PortError> {
+        Ok(self.revision().await? == revision)
+    }
+
     async fn read(&self, node_id: &NodeId, version_start: Snapshot) -> Result<PieceNow, PortError>;
 
     /// Whether the setting that parks pieces now lets them be read again.

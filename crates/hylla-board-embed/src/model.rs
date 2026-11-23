@@ -33,8 +33,10 @@ pub const PROBE_TEXT: &str = "probe";
 /// or the model changes, when an orchestrator asks for it from the failed
 /// list, and by itself with one more try after `failed_retry_wait_ms`.
 /// `Later` pauses the provider at once: no probe, no try.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ModelFailure {
+    /// Some slots were answered before a later transport attempt stopped.
+    Partial { slots: Vec<Option<TextResult>>, cause: Box<ModelFailure> },
     /// The provider looks down for every text: no key, key refused, no
     /// credit, service down, unreachable, an error status.
     ProviderWide { reason: String },
@@ -47,6 +49,16 @@ pub enum ModelFailure {
     /// The request names a generation the model is not bound to. Nothing
     /// was sent.
     OtherModel,
+    /// Local permission was refused or expired before dispatch.
+    NotSent,
+    /// A local permission check could not read its inputs.
+    AdmissionError(PortError),
+}
+
+/// Permission for one model call. Each transport attempt checks it anew.
+#[async_trait]
+pub trait Admission: Send + Sync {
+    async fn admit(&self) -> bool;
 }
 
 /// A generation names one provider, model and width. Results are stored
@@ -73,5 +85,28 @@ pub trait Model: Send + Sync {
         generation: &str,
         texts: Vec<String>,
         timeout_ms: i64,
+        admission: &dyn Admission,
     ) -> Result<Vec<TextResult>, ModelFailure>;
+
+    /// Leaves completed slots in caller-owned storage when the call is dropped.
+    /// Models with more than one transport attempt override this method.
+    async fn embed_into(
+        &self,
+        generation: &str,
+        texts: Vec<String>,
+        timeout_ms: i64,
+        admission: &dyn Admission,
+        slots: &mut [Option<TextResult>],
+    ) -> Result<(), ModelFailure> {
+        let results = self.embed(generation, texts, timeout_ms, admission).await?;
+        if results.len() != slots.len() {
+            return Err(ModelFailure::Request {
+                reason: format!("the model gave {} answers for {} texts", results.len(), slots.len()),
+            });
+        }
+        for (slot, result) in slots.iter_mut().zip(results) {
+            *slot = Some(result);
+        }
+        Ok(())
+    }
 }

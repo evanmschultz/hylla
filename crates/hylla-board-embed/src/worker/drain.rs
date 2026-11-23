@@ -42,19 +42,17 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         aside.gone.append(&mut answers.gone);
         let held = count(aside.held.len() + aside.parked.len());
         let gone = count(aside.gone.len());
-        // A pause or a lease with no room still leaves the fence and the
-        // model bound, so what was answered is stored, checked as always.
-        // A lost fence, a changed model or moving policy ends the turn in
-        // `ask_model` and stores nothing: the store would refuse the write,
-        // or the answers may belong to a model or a permission that no
-        // longer holds.
+        // An interrupted batch may have paid answers. Only the usual policy
+        // recheck and fenced publication can settle them.
         if let Some(stop) = answers.stop.take() {
             let results = std::mem::take(&mut answers.results);
             if !results.is_empty() {
                 let (results, _) = self.recheck(results).await?;
                 self.publish(generation, results).await?;
             }
-            self.set_aside(generation, &sorted.aside).await?;
+            if matches!(stop, Turn::Paused { .. } | Turn::NoRoom) {
+                self.set_aside(generation, &sorted.aside).await?;
+            }
             return Ok(stop);
         }
         if !answers.called {

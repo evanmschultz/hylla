@@ -35,6 +35,21 @@ pub struct BoardEmbedder {
     pub(crate) generation: Option<String>,
 }
 
+/// Keeps the guard's partitions and bisections on the same call's admission.
+struct Admitted<'a> {
+    transport: &'a dyn hylla_llm::Embedder,
+    permission: &'a dyn hylla_llm::traits::RequestAdmission,
+}
+
+#[async_trait::async_trait]
+impl hylla_llm::Embedder for Admitted<'_> {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+        self.transport.embed_admitted(inputs, self.permission).await
+    }
+
+    fn model_id(&self) -> &str { self.transport.model_id() }
+}
+
 impl BoardEmbedder {
     /// Assembles an embedder from parts already resolved: the path tests and
     /// [`resolve`](Self::resolve) share.
@@ -95,10 +110,16 @@ impl BoardEmbedder {
     /// # Errors
     /// [`WorkError::Embedding`] for a transport, timeout or provider failure.
     pub(crate) async fn embed(&self, texts: &[&str]) -> Result<Vec<EmbedOutcome>, WorkError> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        guard_embed(self.embedder.as_arc().as_ref(), texts, &self.guard, |t| {
+        self.embed_using(self.embedder.as_arc().as_ref(), texts).await
+    }
+
+    pub(crate) async fn embed_admitted(&self, texts: &[&str], permission: &dyn hylla_llm::traits::RequestAdmission, slots: &mut [Option<EmbedOutcome>]) -> Result<(), hylla_llm::LlmError> {
+        let transport = Admitted { transport: self.embedder.as_arc().as_ref(), permission };
+        hylla_llm::guard::guard_embed_into(&transport, texts, &self.guard, |t| self.counter.count(t), slots).await
+    }
+
+    async fn embed_using(&self, transport: &dyn hylla_llm::Embedder, texts: &[&str]) -> Result<Vec<EmbedOutcome>, WorkError> {
+        guard_embed(transport, texts, &self.guard, |t| {
             self.counter.count(t)
         })
         .await

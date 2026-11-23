@@ -18,7 +18,7 @@ mod worker;
 
 pub use backoff::Backoff;
 pub use error::{Fenced, PortError, Refused};
-pub use model::{Model, ModelFailure, PROBE_TEXT, Prepared, TextResult};
+pub use model::{Admission, Model, ModelFailure, PROBE_TEXT, Prepared, TextResult};
 pub use pieces::{Declared, PieceNow, Pieces};
 pub use settings::Settings;
 pub use store::{

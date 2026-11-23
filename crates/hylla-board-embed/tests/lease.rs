@@ -7,6 +7,74 @@ use hylla_board_embed::{Declared, PROBE_TEXT, Phase, Prepared, Refused, Settings
 use pretty_assertions::assert_eq;
 use support::{Rig, assert_calls_end_inside_the_lease, settings};
 
+/// Answers only the second slot before the worker's deterministic timer fires.
+struct InterruptedBatch(Option<support::FakeStore>);
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Model for InterruptedBatch {
+    async fn prepare(&self, _: &str) -> Result<Prepared, hylla_board_embed::PortError> {
+        Ok(Prepared::Ready)
+    }
+
+    async fn embed(&self, _: &str, _: Vec<String>, _: i64, _: &dyn hylla_board_embed::Admission) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+        panic!("the worker must retain the output slots")
+    }
+
+    async fn embed_into(&self, _: &str, texts: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission, slots: &mut [Option<hylla_board_embed::TextResult>]) -> Result<(), hylla_board_embed::ModelFailure> {
+        assert!(permission.admit().await);
+        assert_eq!(texts, ["a", "b"]);
+        slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
+        if let Some(store) = &self.0 {
+            let mut row = store.row();
+            row.owner = Some("w2".into());
+            row.epoch += 1;
+        }
+        std::future::pending().await
+    }
+}
+
+async fn interrupted_turn(rig: &Rig, takeover: bool) -> Turn {
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    hylla_board_embed::Worker::new(rig.store.clone(), rig.pieces.clone(), InterruptedBatch(takeover.then(|| rig.store.clone())), rig.timer.clone(), settings(), "w1").turn().await
+}
+
+#[tokio::test]
+async fn failed_admission_reads_and_policy_denial_send_nothing_for_distinct_reasons() {
+    use hylla_board_embed::PortError;
+
+    for (store, policy, expected) in [
+        (Some(PortError::new("lease unreadable")), None, Turn::PortError { message: "lease unreadable".into() }),
+        (None, Some(Err(PortError::new("policy unreadable"))), Turn::PortError { message: "policy unreadable".into() }),
+        (None, Some(Ok(false)), Turn::PolicyMoving),
+    ] {
+        let rig = Rig::new();
+        rig.piece("a", 1);
+        rig.store.row().admission_error = store;
+        rig.pieces.row().admission = policy;
+        assert_eq!(rig.worker("w1").turn().await, expected);
+        assert!(rig.model.texts().is_empty());
+        assert!(rig.published().is_empty());
+        assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+    }
+}
+
+#[tokio::test]
+async fn worker_timeout_publishes_only_the_completed_slot() {
+    let rig = Rig::new();
+    assert!(matches!(interrupted_turn(&rig, false).await, Turn::PortError { .. }));
+    assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
+}
+
+#[tokio::test]
+async fn lease_takeover_before_timeout_rejects_the_completed_slot() {
+    let rig = Rig::new();
+    assert_eq!(interrupted_turn(&rig, true).await, Turn::FenceLost);
+    assert!(rig.published().is_empty());
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0), ("b".to_owned(), 0)]);
+}
+
 fn timeouts(rig: &Rig) -> Vec<i64> {
     rig.model.row().calls.iter().map(|(_, t)| *t).collect()
 }
@@ -585,9 +653,19 @@ async fn answers_of_the_turn_survive_a_later_send_that_ends_with_no_room() {
     rig.piece("a", 1);
     rig.piece("b", 2);
     rig.model.row().bad.insert("b".to_owned());
-    // Reads 4 and 5 are the two policy checks before "b" alone; each
-    // leaves 29000, below the timeout.
-    slow_revision_reads(&rig, 26_000, |read| read == 4 || read == 5);
+    let model = rig.model.clone();
+    let timer = rig.timer.clone();
+    let store = rig.store.clone();
+    let mut delayed_lease_end = None;
+    rig.pieces.row().on_revision = Some(Box::new(move |_| {
+        let lease_end = store.row().lease_until_ms;
+        if delayed_lease_end != Some(lease_end)
+            && model.texts().last().is_some_and(|texts| texts.as_slice() == ["a"])
+        {
+            timer.advance(26_000);
+            delayed_lease_end = Some(lease_end);
+        }
+    }));
 
     let turn = rig.worker("w1").turn().await;
 
@@ -717,10 +795,15 @@ async fn a_single_retry_whose_check_used_the_room_up_is_sent_in_full_after_a_ren
     rig.piece("a", 1);
     rig.piece("b", 2);
     rig.model.row().bad.insert("b".to_owned());
-    // Read 3 is the policy check before the retry of "a" alone; it ends at
-    // 57000, inside the margin of the lease that ends at 61000. Nothing is
-    // sent then; the next round renews and sends.
-    slow_revision_reads(&rig, 56_000, |read| read == 3);
+    let model = rig.model.clone();
+    let timer = rig.timer.clone();
+    let mut delayed = false;
+    rig.pieces.row().on_revision = Some(Box::new(move |_| {
+        if !delayed && model.texts().last().is_some_and(|texts| texts.as_slice() == ["a", "b"]) {
+            timer.advance(56_000);
+            delayed = true;
+        }
+    }));
 
     rig.worker("w1").turn().await;
 
