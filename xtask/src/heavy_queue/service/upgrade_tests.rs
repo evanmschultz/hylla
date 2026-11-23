@@ -9,9 +9,14 @@
 
 use serde_json::{Value, json};
 
-use super::admission_tests::{Harness, result_of, slot_path};
+use super::admission_tests::{Harness, HoldProbe, OutputProbe, result_of, slot_path};
+use super::console::PIPE_GONE;
+use super::leftover_tick_tests::{PGID, PID, START, child_lives, lost_run, output_of, tick};
+use super::operator_job_tests::until;
+use super::reconcile_tests::{console, events, meta, reconcile};
 use super::requester_text::DETAIL;
 use super::*;
+use crate::heavy_queue::fixture_runner::NO_EOF;
 use crate::heavy_queue::identity::GrantRef;
 use crate::heavy_queue::outbox::NOTICES_DIR;
 use crate::heavy_queue::protocol::CAPACITY_HELD;
@@ -568,4 +573,107 @@ fn an_older_run_with_no_grant_is_shown_to_its_ungranted_requester_and_to_no_gran
     h.creds.insert("ada".into(), ungranted);
     assert_runs_shown(&h);
     assert_notices_shown(&h, &older);
+}
+
+/// Writes the identity file an older program wrote beside the output file at `output`, which it
+/// makes empty: the output's device and inode alone, so it records no hold file.
+fn older_identity(output: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    fs::write(output, "").unwrap();
+    let made = fs::metadata(output).unwrap();
+    let id = crate::heavy_queue::store::output_id_path(output);
+    fs::write(id, format!("{} {}\n", made.dev(), made.ino())).unwrap();
+}
+
+/// The harness with the scheduler's own free on and the real output and hold probes.
+fn ticking_real() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo"]);
+    h.leftover_tick = true;
+    h.slots.state.lock().unwrap().whole_lines = true;
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.outputs = OutputProbe::Real;
+        procs.holds = HoldProbe::Real;
+    }
+    h.serve();
+    h
+}
+
+#[test]
+fn a_run_an_older_program_kept_for_no_eof_is_freed_after_a_restart_only_on_the_operators_word() {
+    let mut h = ticking_real();
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    // A member of the run's group stays until the restart, so nothing is freed before it.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    older_identity(&output_of(&h, a));
+    h.runner.finish_held(a, NO_EOF);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    h.restart();
+    h.processes.state.lock().unwrap().groups.clear();
+    for _ in 0..5 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(events(&h, "leftover-freed").is_empty());
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  hold: the run was started with no hold file")
+            && shown.contains("  tick: never; no plain reconcile frees it now"),
+        "{shown}"
+    );
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(PIPE_GONE)
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    let evidence = events(&h, "reconcile-evidence")
+        .into_iter()
+        .rfind(|line| line["id"] == a.to_string())
+        .unwrap_or_else(|| panic!("no reconcile-evidence line of {a}"));
+    assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
+    assert_eq!(evidence["evidence"]["output_free"], true, "{evidence}");
+    assert!(evidence["evidence"]["hold_free"].is_null(), "{evidence}");
+}
+
+#[test]
+fn a_run_an_older_program_left_running_keeps_the_outputs_proof_alone_and_the_tick_frees_it() {
+    let mut h = ticking_real();
+    child_lives(&h);
+    let (a, line) = lost_run(&mut h, |h| {
+        older_identity(&output_of(h, h.runner.starts()[0]))
+    });
+    h.restart();
+    for _ in 0..3 {
+        tick(&h);
+    }
+    assert!(meta(&h, a).lock_released_at.is_none(), "its child lives");
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.clear();
+    }
+    until("the tick's free", || meta(&h, a).lock_released_at.is_some());
+    let freed = events(&h, "leftover-freed");
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["kind"], "restart-group-ended", "{freed:?}");
+    assert_eq!(freed[0]["evidence"]["output_free"], true, "{freed:?}");
+    assert!(freed[0]["evidence"]["hold_free"].is_null(), "{freed:?}");
+    assert_eq!(
+        h.slots.state.lock().unwrap().releases.last(),
+        Some(&line),
+        "by its exact bytes"
+    );
 }

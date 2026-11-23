@@ -15,8 +15,12 @@
 //! which command would free it; for a run kept for `no-eof`, also whether a process holds its
 //! output file now and whether its held pipe reads end of file now, and who the runner's one
 //! reading found holding its output file at its end (pid and program name), or why it was not
-//! read. It names each slot lock that is another holder's (a line with another run service's id,
-//! or one with no id that names a run number this store never gave out): its folder, the run and
+//! read; for a run kept for its group, whether a process holds its output file now. For each of
+//! these it says whether a process keeps the run's hold file locked now, and, for a claim that
+//! waits on such a process, that the scheduler frees it once that process ends, the hold file's
+//! path and the waiting limit. It names each slot lock that is another holder's (a line with
+//! another run service's id, or one with no id that names a run number this store never gave
+//! out): its folder, the run and
 //! holder its line names, its service id when it has one, that it counts as busy only, and its
 //! way out if that holder is a run service that no longer runs: `free-lock` below, or its
 //! removal by hand at a shell with no console.
@@ -36,27 +40,32 @@
 //!
 //! A run a restart found live keeps its slot, since its child may still work. A reconcile frees it,
 //! read at the moment of the command, once the child its record names (pid, process group and start
-//! time) is gone: its group lists empty, no process has that pid with that start time, and no
-//! process holds the run's output file. A pid with another start time is another process. The
-//! service took a shared lock on the output file's open before the spawn, and the child's stdout
-//! carries it into every process that inherits it, so the lock outlives a restart: a process that
-//! left the group but keeps that stdout is seen, and the plain form refuses while it lives. A
-//! process that left the group and closed its stdout is not seen. A run whose spawn was never
-//! recorded, or whose group number the kernel gave to new processes, is freed only by `reconcile
-//! <run id> attest`, on the operator's word, audited as attested. That form takes the readings the
-//! attested form of an ended run takes below and refuses on the same grounds: while a process has
-//! the recorded pid with its recorded start time, while the recorded group lists members whose
-//! leader is not a new process, or while either cannot be read. It does not refuse on a held
-//! output file, since it exists to pass that probe once the operator checked by hand. A run a
-//! restart found admitting started nothing, since only the spawning write comes before a start,
-//! so a reconcile frees it on that proof; when its record names no lock line, the slot locks are
-//! searched for a line in its holder form, and a search that cannot read every lock refuses. A
-//! recorded lock line not in the run's holder form is refused. Nothing is ever signalled.
+//! time) is gone: its group lists empty, no process has that pid with that start time, no process
+//! holds the run's output file, and no open copy of its hold file holds a lock. A run started with
+//! no hold file keeps the output's proof alone. A pid with another start time is another process.
+//! The service took a shared lock on the output file's open before the spawn, and the child's
+//! stdout carries it into every process that inherits it, so the lock outlives a restart: a process
+//! that left the group but keeps that stdout is seen, and the plain form refuses while it lives.
+//! The child also inherits a shared lock on the run's hold file on a descriptor above the ones a
+//! shell redirects, so a process that left the group and closed its stdout is seen while it keeps
+//! that descriptor. A run whose spawn was never recorded, or whose group number the kernel gave to
+//! new processes, is freed only by `reconcile <run id> attest`, on the operator's word, audited as
+//! attested. That form takes the readings the attested form of an ended run takes below and refuses
+//! on the same grounds: while a process has the recorded pid with its recorded start time, while
+//! the recorded group lists members whose leader is not a new process, or while either cannot be
+//! read. It does not refuse on a held output or hold file, since it exists to pass those probes
+//! once the operator checked by hand. A run a restart found admitting started nothing, since only
+//! the spawning write comes before a start, so a reconcile frees it on that proof; when its record
+//! names no lock line, the slot locks are searched for a line in its holder form, and a search that
+//! cannot read every lock refuses. A recorded lock line not in the run's holder form is refused.
+//! Nothing is ever signalled.
 //!
 //! A run that ended with its slot kept because its group still had members (`group-live`),
 //! because a cancel left it so (`cancelled`), or both (`cancelled; group-live`), with its pid,
 //! group and start time recorded, is freed by a reconcile on its group's proof: its group lists
-//! empty and no process has that pid with that start time. Its output file is not probed. When
+//! empty, no process has that pid with that start time, no process holds its output file and no
+//! open copy of its hold file holds a lock. A run started with no hold file is freed only by
+//! `reconcile <run id> attest`, since a process that left its group is not seen then. When
 //! its leader's pid has another start time while the group lists members, the kernel gave the
 //! group's number to a new process: the plain form refuses and names `reconcile <run id> attest`,
 //! which frees it on the operator's word as below. While the leader lives with its start time, or
@@ -64,18 +73,21 @@
 //!
 //! A run that ended with its slot kept because its output stayed open after its child was reaped
 //! (`no-eof`, alone or after `cancelled; `), with its pid, group, start time, slot and lock line
-//! recorded, is freed by a reconcile on the proof that was missing at its end: no process has
-//! that pid with that start time, its group lists empty, no process holds its output file, which
-//! its identity file shows is the child's, and the run's held pipe reads end of file. The output's
+//! recorded, is freed by a reconcile on the proof that was missing at its end: no process has that
+//! pid with that start time, its group lists empty, no process holds its output file, which its
+//! identity file shows is the child's, no open copy of its hold file holds a lock, and, while this
+//! service keeps the read end of the run's held pipe, that pipe reads end of file. The output's
 //! lock outlives the run's end as it outlives a restart, so the probe sees a process outside the
 //! group that keeps the child's stdout or stderr. A process that closed both but keeps the held
 //! pipe is seen by the pipe: the runner hands its read end to this service at the run's end, and
 //! the service keeps it while the claim stands. Each reading that fails refuses with the words a
 //! run a restart found live gets, and `reconcile <run id> attest` frees it on the operator's word.
 //! When this service keeps no read end of that pipe (the run's watch failed at its end, or the
-//! service started again since), nothing here can read its end of file: the plain form always
-//! refuses and names `reconcile <run id> attest`, which frees it on the operator's word once they
-//! checked by hand.
+//! service started again since), the hold file stands in for it: every copy of the child's hold
+//! descriptor keeps its lock, wherever it went, so its probe sees what the pipe would. A free on
+//! the hold file is audited as `held-file-free`. A run started with no hold file then has nothing
+//! to stand in: the plain form always refuses and names `reconcile <run id> attest`, which frees it
+//! on the operator's word once they checked by hand.
 //!
 //! The scheduler frees the runs these plain proofs cover on its own, on each tick, through the
 //! same check and the same free (`super::leftovers`). `held` says, while it does, whether the
@@ -236,19 +248,27 @@ const UNTIED_SPAWN_LINE: &str = "its processes were checked on a spawn line that
                                  run";
 /// The most of an unparsable run id the audit keeps, so one long input line cannot bloat it.
 const INPUT_KEPT: usize = 64;
-/// Why a plain reconcile of a run a restart found live, or of one kept for `no-eof`, refuses when
-/// its group is gone but its output file is still held.
+/// Why a plain reconcile of a run a restart found live, or of one kept for `no-eof` or for its
+/// group, refuses when its group is gone but its output file is still held.
 pub(super) const OUTPUT_HELD: &str = "a process outside the run's group still holds its output \
                                       file, so some of its work may still run";
 /// Why a plain reconcile of a run kept for `no-eof` refuses while its held pipe is still open.
 pub(super) const PIPE_HELD: &str = "a process outside the run's group still keeps the run's held \
                                     pipe open, so some of its work may still run";
 /// Why neither the tick nor a plain reconcile ever frees a run kept for `no-eof` whose held pipe
-/// this service keeps no read end of.
+/// this service keeps no read end of and that was started with no hold file to stand in for it.
 pub(super) const PIPE_GONE: &str = "end of file on the run's held pipe can no longer be read by \
                                     this service (its watch failed at the run's end, or the \
-                                    service started again since), so a process that keeps that \
-                                    pipe is not seen";
+                                    service started again since), and the run was started with \
+                                    no hold file, so a process that keeps that pipe is not seen";
+/// Why neither the tick nor a plain reconcile ever frees a run kept for its group that was started
+/// with no hold file.
+pub(super) const NO_HOLD_FILE: &str = "the run was started with no hold file, so a process that \
+                                       left its group and still runs is not seen";
+/// Why a plain reconcile refuses while a process keeps a lock on the run's hold file.
+pub(super) const HOLD_HELD: &str = "a process outside the run's group still keeps the run's hold \
+                                    file locked, so some of its work may still run; the \
+                                    scheduler frees the slot by itself once that process ends";
 /// What the audit says of a lock freed on the operator's word.
 const ATTESTED: &str =
     "the operator attested that no process of the run remains; this is not evidence";
@@ -825,7 +845,7 @@ impl Shared {
                 Err(why) => format!("  reconcile: refused: {why}"),
             });
             if self.frees_leftovers {
-                let tick = if super::leftovers::proof_of(self, &inner, meta).is_some() {
+                let tick = if super::leftovers::tick_may_free(self, &inner, meta) {
                     "  tick: the scheduler frees it on its own once that proof holds".to_string()
                 } else if plain.is_ok() {
                     format!("  tick: never; reconcile {id} frees it on its proof")
@@ -840,13 +860,23 @@ impl Shared {
                 && plain.is_err()
                 && assess(self, &inner, meta, true).is_ok();
             if (proofless(meta) || attest_frees) && !self.operator_run(&inner, meta) {
-                let output_held = output_proof_applies(meta)
-                    && self.processes.output_free(&inner.store.output_path(id)) != Ok(true);
-                let pipe_gone = output_proof_applies(meta) && !inner.held_pipes.contains_key(&id);
+                let output = inner.store.output_path(id);
+                let probed = output_proof_applies(meta) || group_proof_applies(meta);
+                let output_held = probed && self.processes.output_free(&output) != Ok(true);
+                let hold = Reading::of(self.processes.hold_free(&output));
+                let pipe_gone = output_proof_applies(meta)
+                    && !inner.held_pipes.contains_key(&id)
+                    && hold == Reading::Absent;
+                let hold_held = probed && !matches!(hold, Reading::Free | Reading::Absent);
                 lines.push(match assess(self, &inner, meta, true) {
                     Ok(_) if output_held => format!(
                         "  frees it: reconcile {id} attest, on your word, only after you checked \
                          that no process holds the run's output file (lsof on its output.log)"
+                    ),
+                    Ok(_) if hold_held => format!(
+                        "  frees it: reconcile {id} attest, on your word, only after you checked \
+                         that no process keeps the run's hold file locked (lsof on {})",
+                        crate::heavy_queue::store::hold_path(&output).display()
                     ),
                     Ok(_) if pipe_gone => format!(
                         "  frees it: reconcile {id} attest, on your word, only after you checked \
@@ -863,18 +893,24 @@ impl Shared {
                 });
             }
             if meta.interrupted.is_none()
-                && output_proof_applies(meta)
+                && (output_proof_applies(meta) || group_proof_applies(meta))
                 && !self.operator_run(&inner, meta)
             {
                 let output = inner.store.output_path(meta.id);
                 lines.push(format!("  output: {}", self.output_reading(&output)));
-                lines.push(format!("  pipe: {}", pipe_reading(&inner, meta.id)));
+                if output_proof_applies(meta) {
+                    lines.push(format!("  pipe: {}", pipe_reading(&inner, meta.id)));
+                }
+                lines.push(format!("  hold: {}", self.hold_reading(&output)));
+                lines.extend(self.waits_line(&inner, meta));
             }
             if meta.interrupted.is_some() && !self.operator_run(&inner, meta) {
                 lines.push(format!("  restart: {}", self.child_reading(meta)));
                 if matches!(meta.interrupted, Some(State::Spawning | State::Running)) {
                     let output = inner.store.output_path(meta.id);
                     lines.push(format!("  output: {}", self.output_reading(&output)));
+                    lines.push(format!("  hold: {}", self.hold_reading(&output)));
+                    lines.extend(self.waits_line(&inner, meta));
                 }
                 lines.push(format!("  frees it: {}", self.freed_by(&inner, meta)));
             }
@@ -949,6 +985,40 @@ impl Shared {
         }
     }
 
+    /// What the probe of the hold file beside a run's output file at `output` says now.
+    fn hold_reading(&self, output: &Path) -> String {
+        match Reading::of(self.processes.hold_free(output)) {
+            Reading::Free => "no process keeps the run's hold file locked now".to_string(),
+            Reading::Held => "a process keeps the run's hold file locked now".to_string(),
+            Reading::Absent => "the run was started with no hold file".to_string(),
+            Reading::Unread(e) | Reading::Unproven(e) => e,
+        }
+    }
+
+    /// The `held` line of run `meta`, whose claim waits on a process that keeps its hold file or
+    /// output locked, or its held pipe open: the tick frees it once that process ends. It names
+    /// the hold file and the waiting limit. `None` for a claim that waits on nothing of the kind,
+    /// or while the tick is off.
+    fn waits_line(&self, inner: &Inner, meta: &Meta) -> Option<String> {
+        if !self.frees_leftovers {
+            return None;
+        }
+        let output = inner.store.output_path(meta.id);
+        let kept = kept_of(inner, meta, &output)?;
+        let Err(Short::Waits(_)) = rest_of_proof(self, meta.id, kept) else {
+            return None;
+        };
+        Some(format!(
+            "  waits: a process keeps the run's hold file or output locked, or its held pipe open; \
+             the scheduler frees the slot by itself once that process ends; hold file {}; once \
+             the claim has waited the waiting limit of {}s, counted from the run's end or from \
+             this service's first sight of it if that is later, it counts as lost for admission, \
+             and the tick still frees it once that process ends",
+            crate::heavy_queue::store::hold_path(&output).display(),
+            self.config.waiting_limit_secs
+        ))
+    }
+
     /// The console command that would free run `meta`'s lock now, if one would.
     fn freed_by(&self, inner: &Inner, meta: &Meta) -> String {
         let id = meta.id;
@@ -956,12 +1026,23 @@ impl Shared {
             format!("reconcile {id}")
         } else if assess(self, inner, meta, true).is_ok() {
             // The plain form refused: the attested one is true only once the operator checked.
-            let output_held = matches!(meta.interrupted, Some(State::Spawning | State::Running))
-                && self.processes.output_free(&inner.store.output_path(id)) != Ok(true);
+            let live = matches!(meta.interrupted, Some(State::Spawning | State::Running));
+            let output = inner.store.output_path(id);
+            let output_held = live && self.processes.output_free(&output) != Ok(true);
+            let hold_held = live
+                && !matches!(
+                    Reading::of(self.processes.hold_free(&output)),
+                    Reading::Free | Reading::Absent
+                );
             match (meta.child_pid, meta.pgid, meta.child_start_time) {
                 (Some(_), Some(_), Some(_)) if output_held => format!(
                     "reconcile {id} attest, on your word, only after you checked that no process \
                      holds the run's output file (lsof on its output.log)"
+                ),
+                (Some(_), Some(_), Some(_)) if hold_held => format!(
+                    "reconcile {id} attest, on your word, only after you checked that no process \
+                     keeps the run's hold file locked (lsof on {})",
+                    crate::heavy_queue::store::hold_path(&output).display()
                 ),
                 (Some(_), Some(pgid), Some(_)) => format!(
                     "reconcile {id} attest, on your word, only after you checked group {pgid} \
@@ -2167,7 +2248,8 @@ pub(super) fn record_word(inner: &Inner, id: RunId) -> &'static str {
 
 /// The exact lock a reconcile may free and the proof it rests on, or why the run's claim must stay
 /// held. `attest` asks for the attested form: of a run a restart found live, of an ended run no
-/// recorded proof covers, or of one kept for `no-eof` whose output or held-pipe reading refuses.
+/// recorded proof covers, or of one kept for `no-eof` or for its group whose output, hold-file or
+/// held-pipe reading refuses.
 pub(super) fn assess(
     shared: &Shared,
     inner: &Inner,
@@ -2204,30 +2286,23 @@ pub(super) fn assess_claim(
     if attest {
         return assess_attested(shared, inner, meta);
     }
-    let for_output = output_kept(meta.held.as_deref());
+    let output = inner.store.output_path(meta.id);
     if meta.evidence.is_none()
-        && (for_output || group_kept(meta.held.as_deref()))
+        && let Some(kept) = kept_of(inner, meta, &output)
         && let (Some(pid), Some(pgid), Some(start)) =
             (meta.child_pid, meta.pgid, meta.child_start_time)
         && let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone())
     {
         // First, since no later reading lifts it.
-        let pipe = if for_output {
-            Some(kept_pipe(inner, meta.id)?)
-        } else {
-            None
-        };
+        if let Some(why) = without_hold_file(shared, meta.id, kept) {
+            return Err(why);
+        }
         let start_now = child_start_now(shared, meta)?;
         let child = Child {
             pid,
             pgid,
             start,
             start_now,
-        };
-        let output = inner.store.output_path(meta.id);
-        let kept = match pipe {
-            Some(pipe) => Kept::Output(&output, pipe),
-            None => Kept::Group,
         };
         return group_ended(shared, meta, (slot, line), &child, kept);
     }
@@ -2314,9 +2389,10 @@ pub(super) fn assess_claim(
 /// A run found admitting started nothing, since only the spawning write comes before a start, so
 /// either form frees it on that proof; when its record names no lock line, the slot locks are
 /// searched for a line in its holder form. Otherwise the plain form needs the child its record
-/// names gone: its group lists empty, no process has its pid with its start time, and no process
-/// holds its output file. The attested form takes the readings of an ended run's attested form
-/// and passes only the output probe on the operator's word.
+/// names gone: its group lists empty, no process has its pid with its start time, no process
+/// holds its output file, and no open copy of its hold file holds a lock, unless the run was
+/// started with no hold file. The attested form takes the readings of an ended run's attested
+/// form and passes only the output and hold probes on the operator's word.
 fn assess_restarted(
     shared: &Shared,
     inner: &Inner,
@@ -2367,6 +2443,7 @@ fn assess_restarted(
                 "group_reused": group_reused,
                 "pid_start_now": pid_start_now,
                 "output_free": shared.processes.output_free(&inner.store.output_path(id)).ok(),
+                "hold_free": shared.processes.hold_free(&inner.store.output_path(id)).ok(),
             }),
             attested: true,
         });
@@ -2395,12 +2472,15 @@ fn assess_restarted(
 /// operator's word, with the readings it took, or why not. The word stands in only for the
 /// missing proof, so a reading that contradicts it refuses: the recorded child still has its pid
 /// with its start time, or the recorded group lists members while its leader's pid is gone. A
-/// claim kept for its group is freed here only once its group's number went to a new process,
-/// since then no proof can ever show its group empty. Only a lock that carries the run's
+/// claim kept for its group is freed here once its group's number went to a new process, since
+/// then no proof can ever show its group empty, or once its group lists empty while a probe of
+/// its output or hold file refuses. Only a lock that carries the run's
 /// recorded line is released. When the record names no line, the slot locks are searched for one
-/// in the run's holder form, and none found frees only the record. A claim kept for `no-eof` is
-/// freed here past a held, replaced or unproven output file, since this form exists to pass that
-/// probe once the operator checked by hand.
+/// in the run's holder form, and none found frees only the record. A claim kept for `no-eof` or
+/// for its group is freed here past a held, replaced or unproven output or hold file, and past a
+/// run started with no hold file, since this form exists to pass those probes once the operator
+/// checked by hand; a claim kept for its group whose group lists empty and whose probes read free
+/// is left to the plain form.
 fn assess_attested(
     shared: &Shared,
     inner: &Inner,
@@ -2430,7 +2510,13 @@ fn assess_attested(
     let group_reused =
         meta.child_pid.is_some() && meta.child_pid == meta.pgid && pid_start_now.is_some();
     let group_empty = attested_group_empty(shared, meta.id, meta.pgid, group_reused)?;
-    if group_proof_applies(meta) && group_empty != Some(false) {
+    let output = inner.store.output_path(id);
+    // The plain form frees a claim kept for its group once its whole proof reads, so the word is
+    // taken only where a reading the plain form needs refuses.
+    if group_proof_applies(meta)
+        && group_empty != Some(false)
+        && rest_of_proof(shared, id, Kept::Group(&output)).is_ok()
+    {
         return Err(on_its_proof());
     }
     let (lock, searched) = match (&meta.slot, &meta.lock_line) {
@@ -2440,13 +2526,12 @@ fn assess_attested(
             Err(e) => return Err(unsearched_refusal(id, &e)),
         },
     };
-    let output_free = spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
-        .then(|| {
-            shared
-                .processes
-                .output_free(&inner.store.output_path(id))
-                .ok()
-        })
+    let spawned = spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time);
+    let output_free = spawned
+        .then(|| shared.processes.output_free(&output).ok())
+        .flatten();
+    let hold_free = spawned
+        .then(|| shared.processes.hold_free(&output).ok())
         .flatten();
     Ok(Plan {
         lock,
@@ -2461,6 +2546,7 @@ fn assess_attested(
             "group_empty": group_empty,
             "group_reused": group_reused,
             "output_free": output_free,
+            "hold_free": hold_free,
             "searched": searched,
         }),
         attested: true,
@@ -2720,36 +2806,253 @@ fn child_start_now(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u
     }
 }
 
-/// Why a run's slot was kept, as the group's proof reads it.
+/// Why a run's slot was kept, as the group's proof reads it. Each kind's output file is at its
+/// path, with the run's hold file beside it.
 #[derive(Clone, Copy)]
-enum Kept<'a> {
-    /// The run ended with its slot kept for its group; its output file is not probed.
-    Group,
-    /// The run ended with its slot kept because its output stayed open (`no-eof`); its output
-    /// file is at this path, and this is the read end of its held pipe this service keeps.
-    Output(&'a Path, &'a KeptPipe),
-    /// A restart found the run live in this state; its output file is at this path.
+pub(super) enum Kept<'a> {
+    /// The run ended with its slot kept for its group.
+    Group(&'a Path),
+    /// The run ended with its slot kept because its output stayed open (`no-eof`), with the read
+    /// end of its held pipe when this service keeps one.
+    Output(&'a Path, Option<&'a KeptPipe>),
+    /// A restart found the run live in this state.
     Restart(State, &'a Path),
 }
 
 impl<'a> Kept<'a> {
-    /// The run's output file, which the proof needs no process to hold, or `None` when the proof
-    /// does not probe it.
-    fn output(self) -> Option<&'a Path> {
+    /// The run's output file, with its hold file beside it.
+    fn output(self) -> &'a Path {
         match self {
-            Kept::Group => None,
-            Kept::Output(output, _) | Kept::Restart(_, output) => Some(output),
+            Kept::Group(output) | Kept::Output(output, _) | Kept::Restart(_, output) => output,
+        }
+    }
+
+    /// Why no reading can complete this kind's proof for run `id` when the run was started with
+    /// no hold file, or `None` when an older proof still stands for it: a run a restart found live
+    /// keeps the output's proof alone, and a run kept for `no-eof` whose held pipe this service
+    /// keeps keeps the pipe's.
+    fn without_hold(self, id: RunId) -> Option<String> {
+        match self {
+            Kept::Restart(..) | Kept::Output(_, Some(_)) => None,
+            Kept::Output(_, None) => Some(format!("{PIPE_GONE}; {}", checked_by_hand(id))),
+            Kept::Group(_) => Some(format!("{NO_HOLD_FILE}; {}", checked_by_hand(id))),
         }
     }
 }
 
+/// How run `meta`'s claim is kept, as the proof of its child's end reads it, with its output file
+/// at `output`: a run a restart found spawning or running, or one that ended with its slot kept
+/// for `no-eof` or for its group. `None` for every other claim.
+pub(super) fn kept_of<'a>(inner: &'a Inner, meta: &Meta, output: &'a Path) -> Option<Kept<'a>> {
+    let held = meta.held.as_deref();
+    match meta.interrupted {
+        Some(was @ (State::Spawning | State::Running)) => Some(Kept::Restart(was, output)),
+        Some(_) => None,
+        None if output_kept(held) => Some(Kept::Output(output, inner.held_pipes.get(&meta.id))),
+        None if group_kept(held) => Some(Kept::Group(output)),
+        None => None,
+    }
+}
+
+/// The attested form's way out for run `id` once the operator checked by hand.
+fn checked_by_hand(id: RunId) -> String {
+    format!(
+        "once you checked by hand (lsof on the run's folder, and the process list) that no process \
+         of the run remains, type reconcile {id} attest to free it on your word"
+    )
+}
+
+/// What one probe of a file the run's child inherited, its output or its hold file, reads now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Reading {
+    /// No open copy of it holds a lock.
+    Free,
+    /// A process keeps a lock on it.
+    Held,
+    /// The probe failed for a cause a later read may not have, such as too many open files.
+    Unread(String),
+    /// The file at the path is not shown to be the one the child got: it was replaced, or the
+    /// identity file is missing or does not parse. No later reading changes that.
+    Unproven(String),
+    /// The identity file records no hold file, so the run was started without one.
+    Absent,
+}
+
+impl Reading {
+    /// The reading a probe's answer gives.
+    pub(super) fn of(probe: std::result::Result<bool, String>) -> Self {
+        use crate::heavy_queue::command_runner::{
+            HOLD_ID_ABSENT, HOLD_REPLACED, OUTPUT_ID_MISSING, OUTPUT_ID_UNPARSED, OUTPUT_REPLACED,
+        };
+        match probe {
+            Ok(true) => Self::Free,
+            Ok(false) => Self::Held,
+            Err(e) if e == HOLD_ID_ABSENT => Self::Absent,
+            Err(e)
+                if [
+                    OUTPUT_REPLACED,
+                    OUTPUT_ID_MISSING,
+                    OUTPUT_ID_UNPARSED,
+                    HOLD_REPLACED,
+                ]
+                .contains(&e.as_str()) =>
+            {
+                Self::Unproven(e)
+            }
+            Err(e) => Self::Unread(e),
+        }
+    }
+}
+
+/// Why the rest of a claim's proof, beside its child and its group, does not hold now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Short {
+    /// A process still keeps the run's output or hold file locked, or its held pipe open: the
+    /// tick frees the claim by itself once that process ends.
+    Waits(String),
+    /// A probe failed; the tick reads it again, and a later read may pass.
+    Unread(String),
+    /// No later reading completes the proof, so only the attested reconcile frees the claim.
+    Attest(String),
+}
+
+impl Short {
+    /// What the console says of it.
+    pub(super) fn why(self) -> String {
+        match self {
+            Short::Waits(why) | Short::Unread(why) | Short::Attest(why) => why,
+        }
+    }
+
+    /// How far it is from a free: a wait, then a probe to read again, then the operator's word.
+    fn rank(&self) -> u8 {
+        match self {
+            Short::Waits(_) => 0,
+            Short::Unread(_) => 1,
+            Short::Attest(_) => 2,
+        }
+    }
+}
+
+/// What the rest of a claim's proof read, for its evidence.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Rest {
+    /// The hold probe read free, or `None` for a run started with no hold file whose older proof
+    /// stands ([`Kept::without_hold`]).
+    hold_free: Option<bool>,
+    /// The held pipe read end of file, or `None` when this service keeps no read end of it.
+    pipe_eof: Option<bool>,
+}
+
+/// What the probe of a file the run's child inherited refuses with, beside the rest of the proof:
+/// `what` names the file.
+fn refused_by(reading: Reading, what: &str, held: String, id: RunId) -> Option<Short> {
+    let wait = format!(
+        "wait for it to end, then type reconcile {id} again; if it is none of the run's, check by \
+         hand, then type reconcile {id} attest"
+    );
+    match reading {
+        Reading::Free => None,
+        Reading::Held => Some(Short::Waits(format!("{held}; {wait}"))),
+        Reading::Unread(e) => Some(Short::Unread(format!(
+            "{e}, so a process may still hold {what}; type reconcile {id} again later, or check by \
+             hand, then type reconcile {id} attest"
+        ))),
+        Reading::Unproven(e) => Some(Short::Attest(format!(
+            "{e}, so a process may still hold {what}; check by hand, then type reconcile {id} \
+             attest"
+        ))),
+        Reading::Absent => Some(Short::Attest(format!(
+            "{}; {}",
+            crate::heavy_queue::command_runner::HOLD_ID_ABSENT,
+            checked_by_hand(id)
+        ))),
+    }
+}
+
+/// The rest of run `id`'s proof that its child's work is gone, beside its pid and its group, read
+/// now: no process holds its output file, no open copy of its hold file holds a lock, and, for a
+/// run kept for `no-eof` whose held pipe this service keeps, that pipe reads end of file. So
+/// where this service keeps the pipe's read end, its end of file is needed beside the hold file;
+/// where it keeps none, the hold file stands in for it. A run started with no hold file keeps
+/// the older proof its kind has, or none ([`Kept::without_hold`]). Every probe is read, and the
+/// refusal is the first of the gravest kind, so a reason no wait lifts is never hidden behind
+/// one that does.
+pub(super) fn rest_of_proof(
+    shared: &Shared,
+    id: RunId,
+    kept: Kept<'_>,
+) -> std::result::Result<Rest, Short> {
+    let output = kept.output();
+    let mut shorts = Vec::new();
+    let read = Reading::of(shared.processes.output_free(output));
+    shorts.extend(refused_by(read, "it", OUTPUT_HELD.to_string(), id));
+    let pipe_eof = match kept {
+        Kept::Output(_, Some(pipe)) => match pipe.at_eof() {
+            Ok(eof) => {
+                if !eof {
+                    shorts.push(Short::Waits(format!(
+                        "{PIPE_HELD}; wait for it to end, then type reconcile {id} again; if it \
+                         is none of the run's, check by hand, then type reconcile {id} attest"
+                    )));
+                }
+                Some(eof)
+            }
+            Err(e) => {
+                shorts.push(Short::Unread(format!(
+                    "the run's held pipe cannot be read ({e}), so a process may still keep it; \
+                     type reconcile {id} again later, or check by hand, then type reconcile {id} \
+                     attest"
+                )));
+                None
+            }
+        },
+        Kept::Group(_) | Kept::Output(_, None) | Kept::Restart(..) => None,
+    };
+    let hold_free = match Reading::of(shared.processes.hold_free(output)) {
+        Reading::Absent => {
+            shorts.extend(kept.without_hold(id).map(Short::Attest));
+            None
+        }
+        read => {
+            let free = read == Reading::Free;
+            let path = crate::heavy_queue::store::hold_path(output);
+            let held = format!("{HOLD_HELD}: {}", path.display());
+            shorts.extend(refused_by(read, "its hold file", held, id));
+            Some(free)
+        }
+    };
+    let worst = shorts.into_iter().reduce(|worst, next| {
+        if next.rank() > worst.rank() {
+            next
+        } else {
+            worst
+        }
+    });
+    match worst {
+        Some(short) => Err(short),
+        None => Ok(Rest {
+            hold_free,
+            pipe_eof,
+        }),
+    }
+}
+
+/// Why no reading can complete run `id`'s proof, read before any other since nothing later lifts
+/// it: the run was started with no hold file and its kind `kept` has no older proof
+/// ([`Kept::without_hold`]). `None` otherwise, whatever the hold file reads.
+pub(super) fn without_hold_file(shared: &Shared, id: RunId, kept: Kept<'_>) -> Option<String> {
+    match Reading::of(shared.processes.hold_free(kept.output())) {
+        Reading::Absent => kept.without_hold(id),
+        _ => None,
+    }
+}
+
 /// The plain proof that run `meta`'s recorded `child` is gone, read now: no process has its pid
-/// with its start time (already read into `child`), and its group lists empty. `lock` is the
-/// run's exact slot and lock line. `kept` says why the slot was kept. A group that lists members
-/// names the attested form only once its leader's pid has another start time, since only then are
-/// the members not the run's. A run kept for its output or left live by a restart names it in its
-/// other refusals too, and only its proof also needs no process to hold its output file; a run
-/// kept for its output also needs its held pipe to read end of file.
+/// with its start time (already read into `child`), its group lists empty, and the rest of the
+/// proof holds ([`rest_of_proof`]). `lock` is the run's exact slot and lock line. `kept` says why
+/// the slot was kept. A group that lists members names the attested form only once its leader's
+/// pid has another start time, since only then are the members not the run's.
 fn group_ended(
     shared: &Shared,
     meta: &Meta,
@@ -2770,7 +3073,7 @@ fn group_ended(
                 "the recorded pid {pid} or group {pgid} cannot be a run's child; check by hand, \
                  then type reconcile {id} attest"
             ),
-            Kept::Group => format!(
+            Kept::Group(_) => format!(
                 "the recorded pid {pid} or group {pgid} cannot be a run's child; no command here \
                  frees it; check the slot locks by hand"
             ),
@@ -2799,12 +3102,7 @@ fn group_ended(
             ));
         }
     }
-    if let Some(output) = kept.output() {
-        output_released(shared, id, output)?;
-    }
-    if let Kept::Output(_, pipe) = kept {
-        pipe_closed(id, pipe)?;
-    }
+    let rest = rest_of_proof(shared, id, kept).map_err(Short::why)?;
     let evidence = match kept {
         Kept::Restart(was, _) => json!({
             "kind": "restart-group-ended",
@@ -2815,8 +3113,9 @@ fn group_ended(
             "group_empty": true,
             "pid_start_now": start_now,
             "output_free": true,
+            "hold_free": rest.hold_free,
         }),
-        Kept::Output(..) => json!({
+        Kept::Output(_, Some(_)) => json!({
             "kind": "held-output-free",
             "held": meta.held,
             "child_pid": pid,
@@ -2825,9 +3124,23 @@ fn group_ended(
             "pid_start_now": start_now,
             "group_empty": true,
             "output_free": true,
-            "pipe_eof": true,
+            "pipe_eof": rest.pipe_eof,
+            "hold_free": rest.hold_free,
         }),
-        Kept::Group => json!({
+        // The hold file stood in for the held pipe, whose read end this service does not keep.
+        Kept::Output(_, None) => json!({
+            "kind": "held-file-free",
+            "held": meta.held,
+            "child_pid": pid,
+            "pgid": pgid,
+            "child_start_time": start,
+            "pid_start_now": start_now,
+            "group_empty": true,
+            "output_free": true,
+            "hold_free": rest.hold_free,
+            "pipe_eof": rest.pipe_eof,
+        }),
+        Kept::Group(_) => json!({
             "kind": "held-group-ended",
             "held": meta.held,
             "child_pid": pid,
@@ -2835,6 +3148,8 @@ fn group_ended(
             "child_start_time": start,
             "group_empty": true,
             "pid_start_now": start_now,
+            "output_free": true,
+            "hold_free": rest.hold_free,
         }),
     };
     Ok(Plan {
@@ -2842,53 +3157,6 @@ fn group_ended(
         evidence,
         attested: false,
     })
-}
-
-/// Refuses, with why, unless no process holds `output`, the output file of run `id`, which a
-/// restart found live or which kept its slot because the file stayed open (`no-eof`): a process
-/// that left the run's group keeps the lock the child's stdout carries while it holds that
-/// stdout. A file at the path that its identity file does not show to be the child's, or one with
-/// no identity file beside it, refuses too.
-fn output_released(shared: &Shared, id: RunId, output: &Path) -> std::result::Result<(), String> {
-    match shared.processes.output_free(output) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(format!(
-            "{OUTPUT_HELD}; wait for it to end, then type reconcile {id} again; if it is none of \
-             the run's, check by hand, then type reconcile {id} attest"
-        )),
-        Err(e) => Err(format!(
-            "{e}, so a process may still hold it; check by hand, then type reconcile {id} attest"
-        )),
-    }
-}
-
-/// The read end of the held pipe this service keeps for run `id`, kept for `no-eof`, or why the
-/// plain form never frees the run: none is kept, so nothing here can read that pipe's end of file.
-fn kept_pipe(inner: &Inner, id: RunId) -> std::result::Result<&KeptPipe, String> {
-    inner.held_pipes.get(&id).ok_or_else(|| {
-        format!(
-            "{PIPE_GONE}; once you checked by hand (lsof on the run's folder, and the process \
-             list) that no process of the run remains, type reconcile {id} attest to free it on \
-             your word"
-        )
-    })
-}
-
-/// Refuses, with why, unless `pipe`, the held pipe of run `id` kept for `no-eof`, reads end of
-/// file now: no process keeps a write end of it, though one that left the run's group and closed
-/// its stdout and stderr is not seen by the output's probe.
-fn pipe_closed(id: RunId, pipe: &KeptPipe) -> std::result::Result<(), String> {
-    match pipe.at_eof() {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(format!(
-            "{PIPE_HELD}; wait for it to end, then type reconcile {id} again; if it is none of \
-             the run's, check by hand, then type reconcile {id} attest"
-        )),
-        Err(e) => Err(format!(
-            "the run's held pipe cannot be read ({e}), so a process may still keep it; check by \
-             hand, then type reconcile {id} attest"
-        )),
-    }
 }
 
 /// What a reading of run `id`'s kept held pipe says now.
