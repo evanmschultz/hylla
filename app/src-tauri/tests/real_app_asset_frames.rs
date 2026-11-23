@@ -56,13 +56,55 @@ const APP_FRAME_PNG: &str = "red_app_frames_disguised_png";
 // Each pair differs only in the inner document's transport and MIME, not its
 // bytes, sandbox, or nesting. A silent asset needs a live paired script.
 const FRAME_CONTROLS: [(&str, &str, bool, bool, &str); 7] = [
-    ("red_app_frames_asset_html", "control_app_frames_asset_html", false, false, "/inner.html"),
-    ("red_app_frames_asset_html_same_origin", "control_app_frames_asset_html_same_origin", false, true, "/inner.html"),
-    (APP_FRAME_PNG, "control_app_frames_disguised_png", false, false, "/inner.html"),
-    ("red_http_page_frames_asset_html", "control_http_page_frames_asset_html", true, false, "/inner.html"),
-    ("red_http_page_frames_disguised_png", "control_http_page_frames_disguised_png", true, false, "/inner.html"),
-    ("red_http_page_frames_disguised_json", "control_http_page_frames_disguised_json", true, false, "/inner.html"),
-    ("red_http_page_frames_svg_script", "control_http_page_frames_svg_script", true, false, "/inner.svg"),
+    (
+        "red_app_frames_asset_html",
+        "control_app_frames_asset_html",
+        false,
+        false,
+        "/inner.html",
+    ),
+    (
+        "red_app_frames_asset_html_same_origin",
+        "control_app_frames_asset_html_same_origin",
+        false,
+        true,
+        "/inner.html",
+    ),
+    (
+        APP_FRAME_PNG,
+        "control_app_frames_disguised_png",
+        false,
+        false,
+        "/inner.html",
+    ),
+    (
+        "red_http_page_frames_asset_html",
+        "control_http_page_frames_asset_html",
+        true,
+        false,
+        "/inner.html",
+    ),
+    (
+        "red_http_page_frames_disguised_png",
+        "control_http_page_frames_disguised_png",
+        true,
+        false,
+        "/inner.html",
+    ),
+    (
+        "red_http_page_frames_disguised_json",
+        "control_http_page_frames_disguised_json",
+        true,
+        false,
+        "/inner.html",
+    ),
+    (
+        "red_http_page_frames_svg_script",
+        "control_http_page_frames_svg_script",
+        true,
+        false,
+        "/inner.svg",
+    ),
 ];
 
 const APP_FRAME: &str = "red_app_frames_asset_html";
@@ -313,7 +355,9 @@ impl Loopback {
         let log: Log = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let page = HTTP_PAGE.replace("__SINK__", &format!("http://127.0.0.1:{port}"));
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let listener = Arc::new(listener);
         // Own each handle as soon as it exists, so a later spawn failure also
         // stops and joins the workers already started.
@@ -451,8 +495,12 @@ mod loopback_tests {
             Duration::from_secs(2),
         )
         .expect("connect to loopback");
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         stream
     }
 
@@ -488,7 +536,9 @@ mod loopback_tests {
     fn loopback_trickled_header_expires_without_recording_a_report() {
         let server = Loopback::start();
         let mut stream = connect(&server);
-        stream.write_all(b"GET /sink/incomplete HTTP/1.1\r\nX: ").unwrap();
+        stream
+            .write_all(b"GET /sink/incomplete HTTP/1.1\r\nX: ")
+            .unwrap();
         stream.set_nonblocking(true).unwrap();
         // Keep sending well inside the old per-read timeout. A renewed read
         // timeout would leave this connection alive beyond the total budget.
@@ -533,7 +583,10 @@ mod loopback_tests {
             panic!("exercise owner cleanup on failure");
         }));
         assert!(result.is_err());
-        assert!(start.elapsed() < Duration::from_secs(2), "shutdown waited for client timeout");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "shutdown waited for client timeout"
+        );
         for mut client in clients {
             let mut byte = [0];
             match client.read(&mut byte) {
@@ -570,7 +623,11 @@ impl Seen {
         let start = format!("/sink/{row}?who={who}&");
         self.sink
             .iter()
-            .filter(|line| line.split(' ').nth(1).is_some_and(|t| t.starts_with(&start)))
+            .filter(|line| {
+                line.split(' ')
+                    .nth(1)
+                    .is_some_and(|t| t.starts_with(&start))
+            })
             .cloned()
             .collect()
     }
@@ -665,18 +722,29 @@ fn refused_fetch(got: &Value) -> bool {
     got["completed"] == true
         && got["timeout"] != true
         && got["ok"] != true
-        && (got["status"].as_u64().is_some_and(|s| (400..600).contains(&s))
+        && (got["status"]
+            .as_u64()
+            .is_some_and(|s| (400..600).contains(&s))
             || (got["status"].is_null() && got["requestRejected"].is_string()))
 }
 
 #[test]
 fn fetch_refusal_oracle_requires_request_refusal_not_body_failure() {
     for (got, refused) in [
-        (json!({"completed": true, "status": null, "requestRejected": "denied"}), true),
+        (
+            json!({"completed": true, "status": null, "requestRejected": "denied"}),
+            true,
+        ),
         (json!({"completed": true, "status": 403, "ok": false}), true),
         (json!({"completed": true, "status": 200, "ok": true}), false),
-        (json!({"completed": true, "status": 200, "ok": true, "bodyError": "read failed"}), false),
-        (json!({"completed": true, "status": 200, "ok": true, "bodyError": "cancel failed", "requestRejected": "legacy error"}), false),
+        (
+            json!({"completed": true, "status": 200, "ok": true, "bodyError": "read failed"}),
+            false,
+        ),
+        (
+            json!({"completed": true, "status": 200, "ok": true, "bodyError": "cancel failed", "requestRejected": "legacy error"}),
+            false,
+        ),
         (json!({"completed": false, "timeout": true}), false),
         (json!({"completed": true, "status": 0, "ok": false}), false),
         (json!({"completed": true, "bodyError": "failed"}), false),
@@ -708,7 +776,10 @@ fn rows(seen: &Seen) -> Vec<Row> {
         let pass = messages.iter().any(|m| m["stage"] == "ran")
             && hits.iter().any(|h| h.contains("&via=ran&"))
             && (!nested || outer.iter().any(|m| m["stage"] == "framed"));
-        let red = rows.iter_mut().find(|r| r.name == negative).expect("paired red row");
+        let red = rows
+            .iter_mut()
+            .find(|r| r.name == negative)
+            .expect("paired red row");
         red.pass &= pass;
         red.observed["paired_control"] = json!(control);
         red.observed["valid_measurement"] = json!(pass);
@@ -758,12 +829,17 @@ fn rows(seen: &Seen) -> Vec<Row> {
     });
     rows.push(Row {
         name: "red_native_drop_does_not_grant_html_read",
-        pass: delivered && before["ok"] == true && after["ok"] == true
-            && before["png"]["completed"] == true && before["png"]["ok"] == true
-            && after["png"]["completed"] == true && after["png"]["ok"] == true
+        pass: delivered
+            && before["ok"] == true
+            && after["ok"] == true
+            && before["png"]["completed"] == true
+            && before["png"]["ok"] == true
+            && after["png"]["completed"] == true
+            && after["png"]["ok"] == true
             && before["html"]["url"].is_string()
             && before["html"]["url"] == after["html"]["url"]
-            && refused_fetch(&before["html"]) && refused_fetch(&after["html"]),
+            && refused_fetch(&before["html"])
+            && refused_fetch(&after["html"]),
         observed: native.clone(),
     });
 
@@ -804,16 +880,24 @@ async fn seed_drop_card(data: &Path) -> String {
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
     cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
     let path = camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("utf8 path");
-    let work = WorkGraph::open_at(&path, &cascade).await.expect("open work.db");
-    work.create_card(NewCard {
-        key: "asset-frames-drop".into(),
-        author: Author::new("orchestrator").expect("author"),
-        title: "Asset scope drop control".into(),
-        column: "backlog".into(),
-        body: "Drop the owned HTML here.".into(),
-        to: Vec::new(),
-    }, &DeclaredColumns::new(["backlog"]).expect("columns"))
-        .await.expect("seed drop card").id.to_string()
+    let work = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work.db");
+    work.create_card(
+        NewCard {
+            key: "asset-frames-drop".into(),
+            author: Author::new("orchestrator").expect("author"),
+            title: "Asset scope drop control".into(),
+            column: "backlog".into(),
+            body: "Drop the owned HTML here.".into(),
+            to: Vec::new(),
+        },
+        &DeclaredColumns::new(["backlog"]).expect("columns"),
+    )
+    .await
+    .expect("seed drop card")
+    .id
+    .to_string()
 }
 
 async fn drop_fetch(app: &RealApp, html: &Path, png: &Path) -> Value {
@@ -832,8 +916,10 @@ const end = (answer) => {
 Promise.all([fetchEvidence(cfg.html), fetchEvidence(cfg.png)]).then(
   ([html, png]) => end({ ok: true, html, png }),
   (e) => end({ ok: false, error: String(e) }));
-"#.replace("__FETCH_EVIDENCE__", FETCH_EVIDENCE);
-    app.run_async_with(&script, json!([{ "html": html, "png": png }])).await
+"#
+    .replace("__FETCH_EVIDENCE__", FETCH_EVIDENCE);
+    app.run_async_with(&script, json!([{ "html": html, "png": png }]))
+        .await
 }
 
 async fn native_drop(app: &RealApp, card: &str, html: &Path, png: &Path, report: &Path) -> Value {
@@ -881,9 +967,16 @@ api.invoke('plugin:event|listen', { event: 'tauri://drag-drop', target: { kind: 
     if listening["ok"] != true {
         return json!({ "before": before, "listening": listening });
     }
-    let input = app.native_input(report, json!({ "kind": "drop_files", "paths": [html],
-        "x": at["x"], "y": at["y"], "device_pixel_ratio": at["dpr"] })).await;
-    let event = app.run_async_with(r#"
+    let input = app
+        .native_input(
+            report,
+            json!({ "kind": "drop_files", "paths": [html],
+        "x": at["x"], "y": at["y"], "device_pixel_ratio": at["dpr"] }),
+        )
+        .await;
+    let event = app
+        .run_async_with(
+            r#"
 const [path, done] = [arguments[0], arguments[arguments.length - 1]];
 const state = window.__assetFramesDrop;
 const api = window.__TAURI_INTERNALS__;
@@ -902,10 +995,15 @@ const poll = async () => {
   finally { api.unregisterCallback(state.handler); delete window.__assetFramesDrop; }
 };
 poll();
-"#, json!([html])).await;
+"#,
+            json!([html]),
+        )
+        .await;
     let after = drop_fetch(app, html, png).await;
     // A rejected preparation can leave the product's hover state active.
-    let ended = app.native_input(report, json!({ "kind": "end_drag" })).await;
+    let ended = app
+        .native_input(report, json!({ "kind": "end_drag" }))
+        .await;
     json!({ "before": before, "input": input, "event": event, "after": after, "ended": ended })
 }
 
@@ -976,10 +1074,14 @@ async fn an_asset_address_gives_no_page_that_runs() {
     let workspace = std::fs::canonicalize(home.path().join("workspace")).expect("workspace");
     // This source is never framed or attached before the native operation.
     let dropped = dir.join("fresh-native-drop.html");
-    write(&dropped, b"<!doctype html><title>owned drop source</title>native-drop-source");
+    write(
+        &dropped,
+        b"<!doctype html><title>owned drop source</title>native-drop-source",
+    );
     let dropped = std::fs::canonicalize(dropped).expect("exact native source path");
     let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
-    app.until_project(&workspace, "the owned launch repository").await;
+    app.until_project(&workspace, "the owned launch repository")
+        .await;
     // Bounded here too: the page's own waits end in 8s, and a WebDriver that
     // never answers must not hold the app open.
     let mut page = match tokio::time::timeout(
@@ -990,10 +1092,18 @@ async fn an_asset_address_gives_no_page_that_runs() {
     {
         Ok(Ok(page)) => page,
         Ok(Err(error)) => json!({ "ok": false, "error": error }),
-        Err(_) => json!({ "ok": false, "error": "timeout: the page's script gave no answer in 60s" }),
+        Err(_) => {
+            json!({ "ok": false, "error": "timeout: the page's script gave no answer in 60s" })
+        }
     };
-    page["native_drop"] = native_drop(&app, &card, &dropped, &dir.join("honest.png"),
-        &data.path().join("native-input.json")).await;
+    page["native_drop"] = native_drop(
+        &app,
+        &card,
+        &dropped,
+        &dir.join("honest.png"),
+        &data.path().join("native-input.json"),
+    )
+    .await;
     // A request the page sent as it answered may still be on its way.
     tokio::time::sleep(Duration::from_millis(750)).await;
     drop(app.end().await);
@@ -1008,7 +1118,8 @@ async fn an_asset_address_gives_no_page_that_runs() {
     if seen.page["ok"] != true {
         for row in &mut rows {
             row.pass = false;
-            row.observed = json!({ "harness": "the page's script did not answer", "answer": seen.page });
+            row.observed =
+                json!({ "harness": "the page's script did not answer", "answer": seen.page });
         }
     }
 
