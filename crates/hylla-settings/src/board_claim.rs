@@ -142,10 +142,9 @@ pub enum BoardNameClaimError {
         now: String,
     },
     /// The name means the person: the person's own board name, or the current name the
-    /// person goes by. The person is never a session.
+    /// person goes by. No agent holds it.
     #[error(
-        "--board-channel {name} is the person's board name, not a session's. Start this one \
-         under another name"
+        "the board name {name} is the person's: no agent may hold it. Give the agent another name"
     )]
     Person {
         /// The name as given.
@@ -762,9 +761,7 @@ where
 /// [`BoardNameClaimError::NamesChanging`] when the admission lock stays
 /// held; [`BoardNameClaimError::Taken`] naming a live serve;
 /// [`BoardNameClaimError::IdentityChanged`] when `given` no longer means
-/// `resolved`; [`BoardNameClaimError::Person`] when `resolved` is the
-/// person's name, as the names read under the locks say;
-/// [`BoardNameClaimError::HeldByRecord`] naming the record that
+/// `resolved`; [`BoardNameClaimError::HeldByRecord`] naming the record that
 /// holds a name of the session; [`BoardNameClaimError::Store`] when the
 /// names or records cannot be read; [`BoardNameClaimError::Io`] when the
 /// folder or a file cannot be used, or when `dir` no longer names the
@@ -778,6 +775,41 @@ pub async fn claim_living_board_name(
     claim_living_with(settings, dir, given, resolved, || async {}, || async {}).await
 }
 
+/// [`claim_living_board_name`] for a name an agent Hylla starts will hold: it
+/// also refuses the person's name, read under the same locks. A serve keeps
+/// [`claim_living_board_name`], which holds any name it is given.
+///
+/// # Errors
+/// As [`claim_living_board_name`], and [`BoardNameClaimError::Person`] when
+/// `resolved` is the person's own name or the name the person goes by.
+pub async fn claim_living_agent_name(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+    resolved: &str,
+) -> Result<BoardNameClaim, BoardNameClaimError> {
+    let person = PersonName::Refused;
+    claim_living_ruled(
+        settings,
+        dir,
+        given,
+        resolved,
+        person,
+        || async {},
+        || async {},
+    )
+    .await
+}
+
+/// Whether a living claim may hold the person's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PersonName {
+    /// The claim holds any name: a serve's claim.
+    Held,
+    /// The claim refuses the person's name: an agent's claim.
+    Refused,
+}
+
 /// [`claim_living_board_name`], running `between` each time it found the
 /// name held and let the admission lock go, and `inside` once both locks
 /// are held and before anything is read, so a test can hold a bind there.
@@ -786,6 +818,34 @@ pub(crate) async fn claim_living_with<B, BFut, F, Fut>(
     dir: &Path,
     given: &str,
     resolved: &str,
+    between: B,
+    inside: F,
+) -> Result<BoardNameClaim, BoardNameClaimError>
+where
+    B: FnMut() -> BFut,
+    BFut: Future<Output = ()>,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    claim_living_ruled(
+        settings,
+        dir,
+        given,
+        resolved,
+        PersonName::Held,
+        between,
+        inside,
+    )
+    .await
+}
+
+/// [`claim_living_with`] under `person`, the rule for the person's name.
+pub(crate) async fn claim_living_ruled<B, BFut, F, Fut>(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+    resolved: &str,
+    person: PersonName,
     mut between: B,
     inside: F,
 ) -> Result<BoardNameClaim, BoardNameClaimError>
@@ -819,8 +879,10 @@ where
     }
     // Read under the locks: a caller's own check reads the names before them, and a rename
     // between the two can make `resolved` the name the person goes by.
-    let person = hylla_config::BOARD_PERSON;
-    if resolved == person || resolved == names.current(person) {
+    let the_person = hylla_config::BOARD_PERSON;
+    if person == PersonName::Refused
+        && (resolved == the_person || resolved == names.current(the_person))
+    {
         return Err(BoardNameClaimError::Person {
             name: given.to_owned(),
         });
@@ -1310,19 +1372,24 @@ mod tests {
         both_let_go(dir.path(), "a");
     }
 
-    /// The person's name is refused to a claim, by the name itself and by the name a renamed
-    /// person goes by, and the claim holds no lock afterwards. The rename lands inside the
-    /// claim's hold, after the caller read the names and found no person. Fails when the claim
-    /// reads the person rule only before it holds the locks, as its caller does.
+    /// The person's name is refused to an agent's claim, by the name itself and by the name a
+    /// renamed person goes by, and the claim holds no lock afterwards. The rename lands inside
+    /// the claim's hold, after the caller read the names and found no person. A serve's claim
+    /// still holds the person's name. Fails when the agent's claim reads the person rule only
+    /// before it holds the locks, as its caller does, or when a serve's claim refuses the person.
     #[tokio::test]
     async fn a_name_that_became_the_persons_inside_the_claim_is_refused() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let dir = tempfile::tempdir().expect("tempdir");
-        match claim_living_board_name(&db, dir.path(), "developer", "developer").await {
+        match claim_living_agent_name(&db, dir.path(), "developer", "developer").await {
             Err(BoardNameClaimError::Person { name }) => assert_eq!(name, "developer"),
             other => panic!("expected Person, got {other:?}"),
         }
         both_let_go(dir.path(), "developer");
+        let serve = claim_living_board_name(&db, dir.path(), "developer", "developer")
+            .await
+            .expect("a serve holds the person's name");
+        drop(serve);
 
         let names = db.board_names().await.expect("names");
         let resolved = names.current("evan").to_owned();
@@ -1342,7 +1409,18 @@ mod tests {
                 .expect("the person renamed");
             }
         };
-        match claim_living_with(&db, dir.path(), "evan", &resolved, || async {}, rename).await {
+        let refused = PersonName::Refused;
+        match claim_living_ruled(
+            &db,
+            dir.path(),
+            "evan",
+            &resolved,
+            refused,
+            || async {},
+            rename,
+        )
+        .await
+        {
             Err(BoardNameClaimError::Person { name }) => assert_eq!(name, "evan"),
             other => panic!("expected Person, got {other:?}"),
         }

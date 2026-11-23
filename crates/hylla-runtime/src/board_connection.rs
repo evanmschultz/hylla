@@ -202,7 +202,7 @@ pub async fn mint_board_connection(
 
     // Held until this returns: a live serve, or an agent record holding any name of this
     // session, refuses the mint before anything is made.
-    let _claim = hylla_settings::claim_living_board_name(
+    let _claim = hylla_settings::claim_living_agent_name(
         settings,
         request.dirs.board_sessions().path.as_std_path(),
         &name.given,
