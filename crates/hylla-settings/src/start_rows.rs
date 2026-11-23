@@ -471,6 +471,23 @@ fn corrupt(table: &str, row: &str, what: &str) -> SettingsError {
     SettingsError::CorruptRow(format!("{table} row {row:?}: {what}"))
 }
 
+/// No row of this name. The name is the caller's text, so a name that looks
+/// like a key value is not shown back.
+fn component_not_found(name: &ProfileName) -> StartRowsError {
+    match key_like(name.as_str()) {
+        Some(rule) => StartRowsError::KeyLikeName { rule },
+        None => StartRowsError::ComponentNotFound { name: name.clone() },
+    }
+}
+
+/// As [`component_not_found`], for a profile.
+fn profile_not_found(name: &ProfileName) -> StartRowsError {
+    match key_like(name.as_str()) {
+        Some(rule) => StartRowsError::KeyLikeName { rule },
+        None => StartRowsError::ProfileNotFound { name: name.clone() },
+    }
+}
+
 /// Refuses to build a refusal out of stored names when one of them looks like
 /// a key value: a row saved before names were screened, or written by hand,
 /// can hold one, and a refusal shows the names it carries.
@@ -577,7 +594,7 @@ fn component_row(tx: &Transaction, name: &ProfileName) -> Result<StartComponent,
         .seal()?;
     match rows.next() {
         Some(row) => Ok(row_to_component(&row)?),
-        None => Err(StartRowsError::ComponentNotFound { name: name.clone() }),
+        None => Err(component_not_found(name)),
     }
 }
 
@@ -591,7 +608,7 @@ fn profile_row(tx: &Transaction, name: &ProfileName) -> Result<StartProfile, Sta
         .seal()?;
     match rows.next() {
         Some(row) => Ok(row_to_profile(&row)?),
-        None => Err(StartRowsError::ProfileNotFound { name: name.clone() }),
+        None => Err(profile_not_found(name)),
     }
 }
 
@@ -948,7 +965,7 @@ impl SettingsDb {
             .seal()?;
         match rows.next() {
             Some(row) => Ok(row_to_component(&row)?),
-            None => Err(StartRowsError::ComponentNotFound { name: name.clone() }),
+            None => Err(component_not_found(name)),
         }
     }
 
@@ -991,7 +1008,7 @@ impl SettingsDb {
                 let name = &updated;
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
                 if !component_present(&tx, name)? {
-                    return Err(StartRowsError::ComponentNotFound { name: name.clone() });
+                    return Err(component_not_found(name));
                 }
                 check_component(name, &words)?;
                 for (profile, before, entries) in profiles_naming(&tx, name)? {
@@ -1041,7 +1058,8 @@ impl SettingsDb {
                     .map(|(profile, _, _)| profile)
                     .collect();
                 if !profiles.is_empty() {
-                    screen_stored(profiles.iter().map(ProfileName::as_str))?;
+                    let shown = std::iter::once(&name).chain(&profiles);
+                    screen_stored(shown.map(ProfileName::as_str))?;
                     return Err(StartRowsError::NamedByProfiles {
                         component: name,
                         profiles,
@@ -1118,7 +1136,7 @@ impl SettingsDb {
             .seal()?;
         match rows.next() {
             Some(row) => Ok(row_to_profile(&row)?),
-            None => Err(StartRowsError::ProfileNotFound { name: name.clone() }),
+            None => Err(profile_not_found(name)),
         }
     }
 
@@ -1161,7 +1179,7 @@ impl SettingsDb {
                 let name = &updated;
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
                 if !profile_present(&tx, name)? {
-                    return Err(StartRowsError::ProfileNotFound { name: name.clone() });
+                    return Err(profile_not_found(name));
                 }
                 check_profile(&tx, name, &before, &components)?;
                 tx.execute(
@@ -2360,6 +2378,75 @@ mod tests {
             "{e:?}"
         );
         shows_nothing_of(&e, &key);
+    }
+
+    /// A read by a name that looks like a key does not show the name back
+    /// when no row has it. A row that does have such a name, saved before
+    /// names were screened, still reads, and still deletes once no profile
+    /// names it; a refused delete shows neither name.
+    #[tokio::test]
+    async fn a_read_or_delete_by_a_key_like_name_does_not_show_the_name() {
+        let (_dir, _path, db) = store().await;
+        let key = format!("sk_live_{}", fake(20));
+        let asked = name(&key);
+        for e in [
+            db.start_component_get(&asked).await.map(|_| ()),
+            db.start_profile_get(&asked).await.map(|_| ()),
+        ] {
+            let e = e.expect_err("no row has the name");
+            assert!(
+                matches!(
+                    &e,
+                    StartRowsError::KeyLikeName {
+                        rule: KeyRule::KnownPrefix,
+                    }
+                ),
+                "{e:?}"
+            );
+            shows_nothing_of(&e, &key);
+        }
+        assert!(matches!(
+            db.start_component_get(&name("gone")).await,
+            Err(StartRowsError::ComponentNotFound { name: asked }) if asked == name("gone")
+        ));
+
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        raw(
+            &db,
+            &format!("UPDATE start_components SET name = '{key}' WHERE name = 'tool'"),
+        )
+        .await;
+        raw(
+            &db,
+            &format!(
+                r#"UPDATE start_profiles
+                      SET components = replace(components, '"tool"', '"{key}"')
+                    WHERE name = 'p'"#
+            ),
+        )
+        .await;
+        let stored = db.start_component_get(&asked).await.expect("it reads");
+        assert_eq!(stored.name, asked);
+        let e = db
+            .start_component_delete(&asked)
+            .await
+            .expect_err("a profile names it");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::StoredKeyLikeName {
+                    rule: KeyRule::KnownPrefix,
+                }
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        assert!(db.start_profile_delete(&name("p")).await.expect("p goes"));
+        assert!(db.start_component_delete(&asked).await.expect("it goes"));
+        no_components(&db).await;
     }
 
     /// A stored row that does not read is reported without its name when the
