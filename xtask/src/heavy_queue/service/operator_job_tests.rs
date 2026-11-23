@@ -46,6 +46,10 @@
 //! behind a live run whose record does not parse waits on it as on any live run that drains and
 //! names it, past the waiting limit, until its `max_drain_secs`; once that run ends cleanly its
 //! slot is freed, so the job waits on it only within the waiting limit.
+//! A strict job behind a slot lock that names a run with no record names it and waits a second
+//! short of its `max_wait_secs`, and gives up at it with the lock left as it was. A lock that
+//! names a run number this store never gave out is another holder's, and a strict job does not
+//! wait on it.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -2963,4 +2967,78 @@ fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_drains_until_its_m
     assert_eq!(starts(&root(&h)), 0);
     h.runner.finish(a);
     h.runner.finish(second);
+}
+
+/// The whole holder line a take writes for run `id` of `holder`.
+fn holder_line(id: RunId, holder: &str) -> String {
+    format!("{} pid=1 token=0000000000000001\n", id.lock_holder(holder))
+}
+
+/// Ada's run, ended with its slot freed; then its record is removed by hand and slot 0's lock
+/// names it again, so a lock names a run with no record.
+fn recordless_lock(h: &Harness) -> RunId {
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let path = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.run_dir(a).join("meta.json")
+    };
+    fs::remove_file(path).unwrap();
+    h.slots.state.lock().unwrap().held[0] = Some(holder_line(a, "ada"));
+    a
+}
+
+#[test]
+fn a_strict_job_behind_a_lock_that_names_a_run_with_no_record_gives_up_at_its_max_wait() {
+    let h = harness(exits_3, false);
+    let a = recordless_lock(&h);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    look_after(&h, DEFAULT_MAX_WAIT_SECS - 1);
+    assert!(
+        job_waits(&h),
+        "a second short of its max_wait_secs, the job still waits"
+    );
+    let detail = active(&h).unwrap().detail();
+    assert!(
+        detail.contains(&format!("slot locks name runs {a} that have no record")),
+        "{detail}"
+    );
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+
+    look_after(&h, DEFAULT_MAX_WAIT_SECS);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(&format!("{JOB_WAITED_TOO_LONG}: ")),
+        "{reason}"
+    );
+    assert_eq!(audit_lines(&h, "operator-job-wait-expired").len(), 1);
+    assert_eq!(starts(&root(&h)), 0);
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0],
+        Some(holder_line(a, "ada")),
+        "nothing frees the lock"
+    );
+}
+
+#[test]
+fn a_strict_job_does_not_wait_on_a_lock_that_names_a_run_number_this_store_never_gave_out() {
+    let h = harness(exits_3, false);
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    let other = holder_line(RunId(issued_below + 100), "ada");
+    h.slots.state.lock().unwrap().held[0] = Some(other.clone());
+    let job = accepted(&h, "k1");
+    assert!(
+        matches!(h.wait(ORCH, job), Reply::End { code: Some(3), .. }),
+        "the job starts and runs to its own exit"
+    );
+    assert_eq!(starts(&root(&h)), 1);
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    assert_eq!(h.slots.state.lock().unwrap().held[0], Some(other));
 }

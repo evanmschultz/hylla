@@ -9,7 +9,12 @@
 //! set aside, and that this service neither runs nor keeps a claim of in memory, is this service's
 //! own claim whose record a person removed by hand while its lock stood. Nothing frees it by
 //! itself, so it counts as lost while that line stands ([`recordless`]), and
-//! `reconcile <run id> attest` frees it on the operator's word (`super::console`).
+//! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line that
+//! names a run number this store never gave out is another holder's, such as another run
+//! service's on the same disk: it counts as busy only, and frees by itself. That guard covers only
+//! numbers above this store's counter. Another service's line that names a number this store gave
+//! out, once this store's own record of it is swept, reads as this store's lost claim, and its
+//! attested reconcile frees it: the line carries no service id to tell the two apart.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
@@ -400,13 +405,17 @@ pub(super) fn slot_naming(slots: &dyn Slots, id: RunId) -> Option<(PathBuf, Stri
         .flatten()
 }
 
-/// The runs a lock of `names` names that have no record in `runs`, read or set aside.
-pub(super) fn recordless(runs: &Runs, names: &LockNames) -> Vec<RunId> {
+/// The runs a lock of `names` names that have no record in `runs`, read or set aside, among
+/// the numbers the store gave out, all below `issued_below`. A line that names a higher number
+/// was never this store's: it is another holder's, such as another run service's on the same
+/// disk, so it frees by itself as the old locks' holders do. A line of another service that names a
+/// lower number cannot be told from this store's own, so it is kept here.
+pub(super) fn recordless(runs: &Runs, names: &LockNames, issued_below: u64) -> Vec<RunId> {
     names
         .named
         .keys()
         .copied()
-        .filter(|&id| !runs.ids().any(|known| known == id))
+        .filter(|&id| id.0 < issued_below && !runs.ids().any(|known| known == id))
         .collect()
 }
 
@@ -551,7 +560,7 @@ impl Shared {
         runs: &Runs,
         names: &LockNames,
     ) -> Vec<RunId> {
-        recordless(runs, names)
+        recordless(runs, names, inner.store.issued_below())
             .into_iter()
             .filter(|id| !inner.live.contains(id) && !inner.unparsed_kept.contains_key(id))
             .collect()
