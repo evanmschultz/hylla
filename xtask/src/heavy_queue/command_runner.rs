@@ -226,6 +226,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::durable;
 use super::fixture_runner::{
     Decision, Event, Final, HeldReason, Identity, Kqueue, ProcInfo, RealSys, Report, Sys, Wait,
     Watch, cancelled_reason, check_children_kept,
@@ -1594,7 +1595,7 @@ fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
     file.write_all(format!("{} {}\n", meta.dev(), meta.ino()).as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     match output.parent() {
         Some(dir) => store::sync_dir(dir).map_err(|e| format!("{e:#}")),

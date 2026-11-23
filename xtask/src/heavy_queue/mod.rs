@@ -67,6 +67,9 @@ pub mod config;
 // requester and two runs of the fixture runner's fixed job, beside the macOS-only service.
 #[cfg(target_os = "macos")]
 pub mod demo;
+// Every fsync the service makes, counted and skipped in this crate's own tests.
+#[cfg(unix)]
+mod durable;
 // The production facts reader implements the macOS-only service's trait.
 #[cfg(target_os = "macos")]
 pub mod facts;

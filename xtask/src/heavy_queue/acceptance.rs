@@ -111,6 +111,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::heavy_queue::config::{personal_tool_state_in, valid_sha256};
+use crate::heavy_queue::durable;
 use crate::heavy_queue::fixture_runner::{check_digest, process_start_time, sha256_file};
 use crate::heavy_queue::lock_slots::{FLOOR_GIB, GIB, volume_free_bytes};
 use crate::heavy_run::{HOLDER_FILE, LOCK_DIRS};
@@ -261,9 +262,7 @@ impl Scratch {
         let parent = dir
             .parent()
             .ok_or_else(|| format!("{} has no parent folder", dir.display()))?;
-        File::open(parent)
-            .and_then(|p| p.sync_all())
-            .map_err(|e| format!("cannot sync {}: {e}", parent.display()))
+        durable::sync_dir(parent).map_err(|e| format!("cannot sync {}: {e}", parent.display()))
     }
 
     /// Makes the new file `path`, owner-only; one already there is an error.
@@ -292,7 +291,7 @@ impl Scratch {
         }
         let mut file = self.create_new(&temp)?;
         file.write_all(bytes)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| durable::sync_file(&file))
             .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
         drop(file);
         let linked = fs::hard_link(&temp, &path).map_err(|e| match e.kind() {
@@ -302,9 +301,7 @@ impl Scratch {
         let unlinked = self.remove_file(&temp);
         linked?;
         unlinked?;
-        File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
+        durable::sync_dir(dir).map_err(|e| format!("cannot sync {}: {e}", dir.display()))
     }
 
     /// Makes the link `link` to `target`.
