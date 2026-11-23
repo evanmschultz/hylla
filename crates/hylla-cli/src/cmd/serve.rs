@@ -296,7 +296,7 @@ pub struct ServeArgs {
 /// [`ShadowSessionIdentity::is_hollow`]. The fact that an identity flag was
 /// supplied is preserved by returning `Some` even when BOTH values normalize
 /// to `None`: `AuthorityBinding::from_optional_parts` can then enforce that the
-/// full artifact tuple accompanies it, and [`build_server`] rejects the hollow
+/// full artifact tuple accompanies it, and [`build_parts`] rejects the hollow
 /// result before touching storage.
 fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
     if args.session_id.is_none() && args.shadow_id.is_none() {
