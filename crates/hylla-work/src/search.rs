@@ -1257,7 +1257,12 @@ impl WorkGraph {
         let query = vectors.embed_query(text).await?;
         let (scan_matches, hits) = if let Some(file) = &vectors.graph().file {
             let hits = file
-                .board_vector_snapshot(&self.scope, &query, k, vectors.embedder().generation.as_deref())
+                .board_vector_snapshot(
+                    &self.scope,
+                    &query,
+                    k,
+                    vectors.embedder().generation.as_deref(),
+                )
                 .await?;
             (hits.is_some(), hits.unwrap_or_default())
         } else {

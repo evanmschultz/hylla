@@ -114,7 +114,10 @@ impl<M: Model> Model for EditsAfterAnswer<M> {
         timeout_ms: i64,
         admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
-        let answer = self.inner.embed(generation, texts, timeout_ms, admission).await;
+        let answer = self
+            .inner
+            .embed(generation, texts, timeout_ms, admission)
+            .await;
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             let now = self.rig.work.node(&self.card).await.expect("card");
             self.rig
@@ -272,7 +275,10 @@ impl<M: Model> Model for SwitchesModelAfterAnswer<M> {
         timeout_ms: i64,
         admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
-        let answer = self.inner.embed(generation, texts, timeout_ms, admission).await;
+        let answer = self
+            .inner
+            .embed(generation, texts, timeout_ms, admission)
+            .await;
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             self.settings
                 .board_search_set(&search_row("embed_b", true))

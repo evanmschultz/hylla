@@ -56,8 +56,13 @@ impl WorkGraph {
         let scanned = match meaning {
             Meaning::Ready(vectors) => {
                 let k = NonZeroU32::MAX;
-                self.scan_meaning(vectors, text, k, usize::try_from(k.get()).unwrap_or(usize::MAX))
-                    .await?
+                self.scan_meaning(
+                    vectors,
+                    text,
+                    k,
+                    usize::try_from(k.get()).unwrap_or(usize::MAX),
+                )
+                .await?
             }
             Meaning::Pending { comments } => Meaning::Pending { comments },
         };

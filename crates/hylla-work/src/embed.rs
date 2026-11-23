@@ -47,7 +47,9 @@ impl hylla_llm::Embedder for Admitted<'_> {
         self.transport.embed_admitted(inputs, self.permission).await
     }
 
-    fn model_id(&self) -> &str { self.transport.model_id() }
+    fn model_id(&self) -> &str {
+        self.transport.model_id()
+    }
 }
 
 impl BoardEmbedder {
@@ -110,23 +112,41 @@ impl BoardEmbedder {
     /// # Errors
     /// [`WorkError::Embedding`] for a transport, timeout or provider failure.
     pub(crate) async fn embed(&self, texts: &[&str]) -> Result<Vec<EmbedOutcome>, WorkError> {
-        self.embed_using(self.embedder.as_arc().as_ref(), texts).await
+        self.embed_using(self.embedder.as_arc().as_ref(), texts)
+            .await
     }
 
-    pub(crate) async fn embed_admitted(&self, texts: &[&str], permission: &dyn hylla_llm::traits::RequestAdmission, slots: &mut [Option<EmbedOutcome>]) -> Result<(), hylla_llm::LlmError> {
-        let transport = Admitted { transport: self.embedder.as_arc().as_ref(), permission };
-        hylla_llm::guard::guard_embed_into(&transport, texts, &self.guard, |t| self.counter.count(t), slots).await
-    }
-
-    async fn embed_using(&self, transport: &dyn hylla_llm::Embedder, texts: &[&str]) -> Result<Vec<EmbedOutcome>, WorkError> {
-        guard_embed(transport, texts, &self.guard, |t| {
-            self.counter.count(t)
-        })
+    pub(crate) async fn embed_admitted(
+        &self,
+        texts: &[&str],
+        permission: &dyn hylla_llm::traits::RequestAdmission,
+        slots: &mut [Option<EmbedOutcome>],
+    ) -> Result<(), hylla_llm::LlmError> {
+        let transport = Admitted {
+            transport: self.embedder.as_arc().as_ref(),
+            permission,
+        };
+        hylla_llm::guard::guard_embed_into(
+            &transport,
+            texts,
+            &self.guard,
+            |t| self.counter.count(t),
+            slots,
+        )
         .await
-        .map_err(|source| WorkError::Embedding {
-            model: self.model_id().to_owned(),
-            source,
-        })
+    }
+
+    async fn embed_using(
+        &self,
+        transport: &dyn hylla_llm::Embedder,
+        texts: &[&str],
+    ) -> Result<Vec<EmbedOutcome>, WorkError> {
+        guard_embed(transport, texts, &self.guard, |t| self.counter.count(t))
+            .await
+            .map_err(|source| WorkError::Embedding {
+                model: self.model_id().to_owned(),
+                source,
+            })
     }
 }
 

@@ -325,29 +325,52 @@ async fn mixed_search_does_not_use_a_published_vector_after_only_the_provider_ro
     host.push(Layer::defaults(
         "[models.embed_board]\nmodel = 'fx/plover'\nembedding_dim = 3\nmax_input_tokens = 8192\ntokenizer = 'cl100k_base'\nmax_batch_tokens = 8192\n",
     ).expect("fixed model declaration"));
-    let route = |url: &str| serde_json::json!({
-        "base_url": format!("{url}/v1"), "auth_mode": "none",
-        "timeout_ms": 2000, "connect_timeout_ms": 2000
-    });
-    db.setting_set("providers.fx", &route(a.base_url())).await.expect("declare A");
-    let declared = db.current_cascade(&host).await.expect("current declarations");
+    let route = |url: &str| {
+        serde_json::json!({
+            "base_url": format!("{url}/v1"), "auth_mode": "none",
+            "timeout_ms": 2000, "connect_timeout_ms": 2000
+        })
+    };
+    db.setting_set("providers.fx", &route(a.base_url()))
+        .await
+        .expect("declare A");
+    let declared = db
+        .current_cascade(&host)
+        .await
+        .expect("current declarations");
     let generation = hylla_config::resolve_board_embedding_identity(&declared, "embed_board")
-        .expect("route A identity").declaration_digest();
+        .expect("route A identity")
+        .declaration_digest();
     let store = SqliteStorage::open_local_as(&dir.path().join("work.db"), StoreRole::Work)
-        .await.expect("board storage");
-    store.configure_embedding_dim(NonZeroU32::new(3).unwrap()).expect("vector width");
+        .await
+        .expect("board storage");
+    store
+        .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+        .expect("vector width");
     store.ensure_schema().await.expect("vector schema");
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
     let clock: BoardEmbedClock = Arc::new(|| 1000);
-    let fence = store.board_embed_claim(&scope, "fixture", &clock, 1000)
-        .await.unwrap().expect("owned lease");
-    store.board_embed_begin_generation(&scope, &fence, &clock, &generation)
-        .await.unwrap().expect("begin A");
-    let closed = store.board_embed_close_page(&scope, &fence, &clock, &generation, 16)
-        .await.unwrap().expect("close preceding vectors");
+    let fence = store
+        .board_embed_claim(&scope, "fixture", &clock, 1000)
+        .await
+        .unwrap()
+        .expect("owned lease");
+    store
+        .board_embed_begin_generation(&scope, &fence, &clock, &generation)
+        .await
+        .unwrap()
+        .expect("begin A");
+    let closed = store
+        .board_embed_close_page(&scope, &fence, &clock, &generation, 16)
+        .await
+        .unwrap()
+        .expect("close preceding vectors");
     assert!(!closed.more);
-    let filled = store.board_embed_fill_page(&scope, &fence, &clock, &generation, 16)
-        .await.unwrap().expect("mark A valid");
+    let filled = store
+        .board_embed_fill_page(&scope, &fence, &clock, &generation, 16)
+        .await
+        .unwrap()
+        .expect("mark A valid");
     assert!(!filled.more);
     let id = work.id_for(WorkNodeKind::Card, "c00").expect("card id");
     let row = store.get_node(&scope, &id).await.expect("current card");
@@ -358,32 +381,50 @@ async fn mixed_search_does_not_use_a_published_vector_after_only_the_provider_ro
         expected_content_fingerprint: row.core.content_fingerprint(),
         outcome: EmbeddingOutcome::Embedded(vec![1.0, 0.0, 0.0]),
     };
-    let published = store.board_embed_publish(&scope, &fence, &clock, &generation, vec![write])
-        .await.unwrap().expect("publish A");
+    let published = store
+        .board_embed_publish(&scope, &fence, &clock, &generation, vec![write])
+        .await
+        .unwrap()
+        .expect("publish A");
     assert_eq!(published.embedded, 1);
-    store.board_embed_release(&scope, &fence).await.expect("release lease");
+    store
+        .board_embed_release(&scope, &fence)
+        .await
+        .expect("release lease");
 
     let responder = tokio::task::spawn_blocking(move || {
         let call = a.next_call(Duration::from_secs(5)).expect("route A query");
         assert_eq!(call.call().inputs, ["plover"]);
-        call.respond(EmbeddingsReply::Vectors(vec![vec![1.0, 0.0, 0.0]])).expect("query vector");
+        call.respond(EmbeddingsReply::Vectors(vec![vec![1.0, 0.0, 0.0]]))
+            .expect("query vector");
         a
     });
-    let search = || search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed));
+    let search =
+        || search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed));
     let control = search().await.expect("matching route");
     let a = responder.await.expect("owned responder");
-    let [card] = control.cards.as_slice() else { panic!("expected c00 alone") };
+    let [card] = control.cards.as_slice() else {
+        panic!("expected c00 alone")
+    };
     assert_eq!(card.key, "c00");
     assert!(card.reasons.iter().any(|r| r.via == MatchVia::Keyword));
     assert!(card.reasons.iter().any(|r| r.via == MatchVia::Vector));
     assert_eq!(control.filtered.not_embedded_yet, 0);
     assert_eq!((a.requests().len(), b.requests().len()), (1, 0));
 
-    db.setting_set("providers.fx", &route(b.base_url())).await.expect("change only the address");
+    db.setting_set("providers.fx", &route(b.base_url()))
+        .await
+        .expect("change only the address");
     let result = search().await;
-    assert_eq!((a.requests().len(), b.requests().len()), (1, 0), "neither route receives a new query");
+    assert_eq!(
+        (a.requests().len(), b.requests().len()),
+        (1, 0),
+        "neither route receives a new query"
+    );
     let changed = result.expect("keyword remains available");
-    let [card] = changed.cards.as_slice() else { panic!("expected c00 alone") };
+    let [card] = changed.cards.as_slice() else {
+        panic!("expected c00 alone")
+    };
     assert_eq!(card.key, "c00");
     assert!(!card.reasons.is_empty());
     assert!(card.reasons.iter().all(|r| r.via == MatchVia::Keyword));
@@ -403,10 +444,13 @@ async fn invalid_generation_keeps_mixed_keyword_hits_when_the_provider_route_is_
     let dir = tempfile::tempdir().expect("isolated board");
     let work = board(&dir, 1).await;
     let db = settings(true).await;
-    db.setting_set("models.embed_board", &serde_json::json!({
-        "model": "undeclared/plover", "embedding_dim": 3,
-        "max_input_tokens": 8192, "max_batch_tokens": 8192, "tokenizer": "cl100k_base"
-    }))
+    db.setting_set(
+        "models.embed_board",
+        &serde_json::json!({
+            "model": "undeclared/plover", "embedding_dim": 3,
+            "max_input_tokens": 8192, "max_batch_tokens": 8192, "tokenizer": "cl100k_base"
+        }),
+    )
     .await
     .expect("well-formed model row without its provider");
     let mut host = cascade();
@@ -414,46 +458,89 @@ async fn invalid_generation_keeps_mixed_keyword_hits_when_the_provider_route_is_
     let store = SqliteStorage::open_local_as(&dir.path().join("work.db"), StoreRole::Work)
         .await
         .expect("board storage");
-    store.configure_embedding_dim(NonZeroU32::new(3).unwrap()).expect("vector width");
+    store
+        .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+        .expect("vector width");
     store.ensure_schema().await.expect("vector schema");
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
     let clock: BoardEmbedClock = Arc::new(|| 1000);
-    let fence = store.board_embed_claim(&scope, "fixture", &clock, 1000)
-        .await.unwrap().expect("owned lease");
+    let fence = store
+        .board_embed_claim(&scope, "fixture", &clock, 1000)
+        .await
+        .unwrap()
+        .expect("owned lease");
     let generation = "fixture-generation";
-    store.board_embed_begin_generation(&scope, &fence, &clock, generation)
-        .await.unwrap().expect("begin generation");
-    let search = || search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed));
+    store
+        .board_embed_begin_generation(&scope, &fence, &clock, generation)
+        .await
+        .unwrap()
+        .expect("begin generation");
+    let search =
+        || search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed));
     let pending = search().await;
 
     // Finish the same generation without repairing the missing provider.
-    assert!(!store.board_embed_close_page(&scope, &fence, &clock, generation, 16)
-        .await.unwrap().expect("finish close").more);
-    assert!(!store.board_embed_fill_page(&scope, &fence, &clock, generation, 16)
-        .await.unwrap().expect("mark generation valid").more);
-    store.board_embed_release(&scope, &fence).await.expect("release lease");
-    let error = search().await.expect_err("valid vectors require a resolvable route");
-    assert!(matches!(&error, BoardSearchRefusal::Model(inner)
+    assert!(
+        !store
+            .board_embed_close_page(&scope, &fence, &clock, generation, 16)
+            .await
+            .unwrap()
+            .expect("finish close")
+            .more
+    );
+    assert!(
+        !store
+            .board_embed_fill_page(&scope, &fence, &clock, generation, 16)
+            .await
+            .unwrap()
+            .expect("mark generation valid")
+            .more
+    );
+    store
+        .board_embed_release(&scope, &fence)
+        .await
+        .expect("release lease");
+    let error = search()
+        .await
+        .expect_err("valid vectors require a resolvable route");
+    assert!(
+        matches!(&error, BoardSearchRefusal::Model(inner)
         if matches!(inner.as_ref(), ContentRuntimeError::ProviderRouteUnresolved { algo, .. } if algo == "embed_board")),
-        "{error:?}");
+        "{error:?}"
+    );
 
     // A valid generation does not turn a missing width into a missing route.
     host.push(Layer::defaults("[providers.fx]\nbase_url = 'http://127.0.0.1:1/v1'\nauth_mode = 'none'\ntimeout_ms = 2000\nconnect_timeout_ms = 2000").unwrap());
-    db.setting_set("models.embed_board", &serde_json::json!({
-        "model": "fx/plover", "max_input_tokens": 8192,
-        "max_batch_tokens": 8192, "tokenizer": "cl100k_base"
-    })).await.unwrap();
-    let missing = search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed))
-        .await.expect_err("query model needs a declared width");
-    assert!(matches!(&missing, BoardSearchRefusal::Model(inner)
+    db.setting_set(
+        "models.embed_board",
+        &serde_json::json!({
+            "model": "fx/plover", "max_input_tokens": 8192,
+            "max_batch_tokens": 8192, "tokenizer": "cl100k_base"
+        }),
+    )
+    .await
+    .unwrap();
+    let missing =
+        search_board_as_declared(&work, Some(&db), Some(&host), asking(SearchMode::Mixed))
+            .await
+            .expect_err("query model needs a declared width");
+    assert!(
+        matches!(&missing, BoardSearchRefusal::Model(inner)
         if matches!(inner.as_ref(), ContentRuntimeError::MissingEmbeddingDim { algo } if algo == "embed_board")),
-        "{missing:?}");
+        "{missing:?}"
+    );
 
     let answer = pending.expect("invalid vectors must not prevent keyword matches");
-    let [card] = answer.cards.as_slice() else { panic!("expected c00 alone") };
+    let [card] = answer.cards.as_slice() else {
+        panic!("expected c00 alone")
+    };
     assert_eq!(card.key, "c00");
     assert!(!card.reasons.is_empty());
-    assert!(card.reasons.iter().all(|reason| reason.via == MatchVia::Keyword));
+    assert!(
+        card.reasons
+            .iter()
+            .all(|reason| reason.via == MatchVia::Keyword)
+    );
     assert_eq!(answer.filtered.not_embedded_yet, 1);
     assert!(answer.filtered.not_embedded.is_empty());
 }

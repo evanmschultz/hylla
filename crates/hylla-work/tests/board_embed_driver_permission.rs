@@ -117,7 +117,10 @@ impl<M: Model> Model for AfterTheBatch<M> {
         timeout_ms: i64,
         admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
-        let answer = self.inner.embed(generation, texts, timeout_ms, admission).await;
+        let answer = self
+            .inner
+            .embed(generation, texts, timeout_ms, admission)
+            .await;
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             apply(&self.rig, &self.change).await;
         }
@@ -329,7 +332,13 @@ impl<M: Model> Model for RefuseSecondSingle<M> {
         self.0.prepare(generation).await
     }
 
-    async fn embed(&self, generation: &str, texts: Vec<String>, timeout_ms: i64, admission: &dyn hylla_board_embed::Admission) -> Result<Vec<TextResult>, ModelFailure> {
+    async fn embed(
+        &self,
+        generation: &str,
+        texts: Vec<String>,
+        timeout_ms: i64,
+        admission: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<TextResult>, ModelFailure> {
         if texts.len() == 1 && texts[0] == "b\n\ntwo" {
             return Err(ModelFailure::NotSent);
         }
@@ -343,9 +352,18 @@ async fn refusal_after_one_singleton_keeps_its_answer_and_leaves_the_other_untri
     let a = rig.card("a", "todo", "a", "one").await;
     let b = rig.card("b", "todo", "b", "two").await;
     let ports = rig.ports();
-    let mut worker = Worker::new(ports.store, ports.pieces, RefuseSecondSingle(ports.model), ports.timer, worker_config(), "owner-a");
+    let mut worker = Worker::new(
+        ports.store,
+        ports.pieces,
+        RefuseSecondSingle(ports.model),
+        ports.timer,
+        worker_config(),
+        "owner-a",
+    );
     for _ in 0..10 {
-        if worker.turn().await == Turn::PolicyMoving { break; }
+        if worker.turn().await == Turn::PolicyMoving {
+            break;
+        }
     }
     assert_eq!(rig.sent(), ["a\n\none", "b\n\ntwo", "a\n\none"]);
     assert_eq!(rig.open_vectors(&a.id), 1);
@@ -358,22 +376,43 @@ async fn refusal_after_one_singleton_keeps_its_answer_and_leaves_the_other_untri
 #[tokio::test]
 async fn partial_partition_publishes_only_still_allowed_answers() {
     for change in [Change::Nothing, Change::Off] {
-        let rig = Arc::new(Rig::answering("embed_single", false, Box::new(|call| {
-            if call.inputs.iter().any(|text| text == "b\n\ntwo") {
-                EmbeddingsReply::Status(429, "rate limited".into())
-            } else {
-                rig::vectors(call)
-            }
-        })).await);
+        let rig = Arc::new(
+            Rig::answering(
+                "embed_single",
+                false,
+                Box::new(|call| {
+                    if call.inputs.iter().any(|text| text == "b\n\ntwo") {
+                        EmbeddingsReply::Status(429, "rate limited".into())
+                    } else {
+                        rig::vectors(call)
+                    }
+                }),
+            )
+            .await,
+        );
         let a = rig.card("a", "todo", "a", "one").await;
         let b = rig.card("b", "todo", "b", "two").await;
         let allowed = matches!(change, Change::Nothing);
         let ports = rig.ports();
-        let model = AfterTheBatch { inner: ports.model, rig: Arc::clone(&rig), change, calls: AtomicUsize::new(0) };
-        let mut worker = Worker::new(ports.store, ports.pieces, model, ports.timer, worker_config(), "owner-a");
+        let model = AfterTheBatch {
+            inner: ports.model,
+            rig: Arc::clone(&rig),
+            change,
+            calls: AtomicUsize::new(0),
+        };
+        let mut worker = Worker::new(
+            ports.store,
+            ports.pieces,
+            model,
+            ports.timer,
+            worker_config(),
+            "owner-a",
+        );
         for _ in 0..10 {
             let turn = worker.turn().await;
-            if matches!(turn, Turn::Paused { .. }) { break; }
+            if matches!(turn, Turn::Paused { .. }) {
+                break;
+            }
         }
         assert_eq!(rig.sent(), ["a\n\none", "b\n\ntwo"]);
         untried(&rig, &b.id);

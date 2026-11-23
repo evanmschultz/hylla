@@ -63,7 +63,11 @@ struct CallPermission<'a> {
 
 impl CallPermission<'_> {
     async fn check(&self) -> Result<bool, crate::PortError> {
-        if !self.store.admits(self.fence, self.generation, self.minimum_ms).await? {
+        if !self
+            .store
+            .admits(self.fence, self.generation, self.minimum_ms)
+            .await?
+        {
             return Ok(false);
         }
         if let Some(revision) = self.revision
@@ -72,7 +76,11 @@ impl CallPermission<'_> {
             return Ok(false);
         }
         Ok(self.timer.elapsed_ms() < self.deadline_ms
-            && self.fence.lease_until_ms.saturating_sub(self.timer.now_ms()) >= self.minimum_ms as i64)
+            && self
+                .fence
+                .lease_until_ms
+                .saturating_sub(self.timer.now_ms())
+                >= self.minimum_ms as i64)
     }
 }
 
@@ -86,7 +94,9 @@ impl crate::Admission for CallPermission<'_> {
         }
         match self.check().await {
             Ok(allowed) => {
-                if !allowed { return false; }
+                if !allowed {
+                    return false;
+                }
                 if self.remaining.load(Ordering::Acquire) == 0 {
                     self.exhausted.store(true, Ordering::Release);
                     return false;
@@ -102,9 +112,14 @@ impl crate::Admission for CallPermission<'_> {
 
     fn dispatch(&self) -> bool {
         use std::sync::atomic::Ordering;
-        let allowed = self.remaining.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok();
+        let allowed = self
+            .remaining
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok();
         self.dispatched.store(allowed, Ordering::Release);
-        if !allowed { self.exhausted.store(true, Ordering::Release); }
+        if !allowed {
+            self.exhausted.store(true, Ordering::Release);
+        }
         allowed
     }
 }
@@ -159,7 +174,12 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         let mut answers = Answers {
             // A singleton is its own recovery attempt and may need one probe.
             // Otherwise: the batch, each piece alone, and both fixed probes.
-            remaining: (if batch.len() == 1 { 2 } else { batch.len().saturating_add(3) }).into(),
+            remaining: (if batch.len() == 1 {
+                2
+            } else {
+                batch.len().saturating_add(3)
+            })
+            .into(),
             ..Answers::default()
         };
         match self
@@ -167,8 +187,14 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             .await
         {
             Ok(()) => {}
-            Err(stop @ (Turn::Paused { .. } | Turn::NoRoom | Turn::RequestLimit)) => answers.stop = Some(stop),
-            Err(stop @ (Turn::PolicyMoving | Turn::PortError { .. })) if !answers.results.is_empty() => answers.stop = Some(stop),
+            Err(stop @ (Turn::Paused { .. } | Turn::NoRoom | Turn::RequestLimit)) => {
+                answers.stop = Some(stop)
+            }
+            Err(stop @ (Turn::PolicyMoving | Turn::PortError { .. }))
+                if !answers.results.is_empty() =>
+            {
+                answers.stop = Some(stop)
+            }
             Err(turn) => return Err(turn),
         }
         Ok(answers)
@@ -191,17 +217,28 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             }
             Err(ModelFailure::Partial { slots, cause }) => {
                 if slots.len() != batch.len() {
-                    return Err(Turn::PortError { message: "partial model answer has the wrong length".into() });
+                    return Err(Turn::PortError {
+                        message: "partial model answer has the wrong length".into(),
+                    });
                 }
-                answers.results.extend(batch.into_iter().zip(slots).filter_map(|(piece, slot)| Some((piece, slot?))));
+                answers.results.extend(
+                    batch
+                        .into_iter()
+                        .zip(slots)
+                        .filter_map(|(piece, slot)| Some((piece, slot?))),
+                );
                 return Err(match *cause {
                     ModelFailure::AdmissionError(error) => super::port(error),
                     ModelFailure::RequestLimit => Turn::RequestLimit,
                     ModelFailure::NotSent => Turn::PolicyMoving,
                     ModelFailure::OtherModel => self.model_changed(),
-                    ModelFailure::Later { reason } | ModelFailure::ProviderWide { reason } => self.provider_down(generation, reason, probes_failed).await,
+                    ModelFailure::Later { reason } | ModelFailure::ProviderWide { reason } => {
+                        self.provider_down(generation, reason, probes_failed).await
+                    }
                     ModelFailure::Request { reason } => Turn::PortError { message: reason },
-                    ModelFailure::Partial { .. } => Turn::PortError { message: "nested partial model answer".into() },
+                    ModelFailure::Partial { .. } => Turn::PortError {
+                        message: "nested partial model answer".into(),
+                    },
                 });
             }
             Err(ModelFailure::AdmissionError(error)) => return Err(super::port(error)),
@@ -317,7 +354,11 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                     }
                     answers.results.push((piece, result));
                 }
-                Err(ModelFailure::Partial { .. }) => return Err(Turn::PortError { message: "partial answer for a single text".into() }),
+                Err(ModelFailure::Partial { .. }) => {
+                    return Err(Turn::PortError {
+                        message: "partial answer for a single text".into(),
+                    });
+                }
                 Err(ModelFailure::AdmissionError(error)) => return Err(super::port(error)),
                 Err(ModelFailure::RequestLimit) => return Err(Turn::RequestLimit),
                 Err(ModelFailure::NotSent) => return Err(Turn::PolicyMoving),
@@ -387,11 +428,21 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 continue;
             };
             let probe = vec![PROBE_TEXT.to_owned()];
-            let answer = self.embed_within(generation, probe, timeout_ms, None, &answers.remaining).await;
-            answers.called |= !matches!(answer, Err(ModelFailure::NotSent | ModelFailure::RequestLimit | ModelFailure::OtherModel | ModelFailure::AdmissionError(_)));
+            let answer = self
+                .embed_within(generation, probe, timeout_ms, None, &answers.remaining)
+                .await;
+            answers.called |= !matches!(
+                answer,
+                Err(ModelFailure::NotSent
+                    | ModelFailure::RequestLimit
+                    | ModelFailure::OtherModel
+                    | ModelFailure::AdmissionError(_))
+            );
             return match answer {
                 Ok(_) => Ok(Ok(())),
-                Err(ModelFailure::Partial { .. }) => Err(Turn::PortError { message: "partial answer for a single probe".into() }),
+                Err(ModelFailure::Partial { .. }) => Err(Turn::PortError {
+                    message: "partial answer for a single probe".into(),
+                }),
                 Err(ModelFailure::AdmissionError(error)) => Err(super::port(error)),
                 Err(ModelFailure::RequestLimit) => Err(Turn::RequestLimit),
                 Err(ModelFailure::NotSent) => Err(Turn::NoRoom),
@@ -448,8 +499,22 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     ) -> (Vec<Candidate>, Answer) {
         let texts = batch.iter().map(|piece| piece.text.clone()).collect();
         let wanted = batch.len();
-        let answer = self.embed_within(generation, texts, timeout_ms, Some(batch[0].revision), &answers.remaining).await;
-        answers.called |= !matches!(answer, Err(ModelFailure::NotSent | ModelFailure::RequestLimit | ModelFailure::OtherModel | ModelFailure::AdmissionError(_)));
+        let answer = self
+            .embed_within(
+                generation,
+                texts,
+                timeout_ms,
+                Some(batch[0].revision),
+                &answers.remaining,
+            )
+            .await;
+        answers.called |= !matches!(
+            answer,
+            Err(ModelFailure::NotSent
+                | ModelFailure::RequestLimit
+                | ModelFailure::OtherModel
+                | ModelFailure::AdmissionError(_))
+        );
         let answer = answer.and_then(|results| {
             if results.len() == wanted {
                 Ok(results)
@@ -470,7 +535,14 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// answer that is ready wins. When the timer ends first the call is
     /// dropped; the adapter must then end the underlying request. This
     /// bounds the call only while this task's executor keeps running it.
-    async fn embed_within(&self, generation: &str, texts: Vec<String>, timeout_ms: i64, revision: Option<u64>, remaining: &std::sync::atomic::AtomicUsize) -> Answer {
+    async fn embed_within(
+        &self,
+        generation: &str,
+        texts: Vec<String>,
+        timeout_ms: i64,
+        revision: Option<u64>,
+        remaining: &std::sync::atomic::AtomicUsize,
+    ) -> Answer {
         let fence = self.fence.as_ref().ok_or(ModelFailure::NotSent)?;
         let permission = CallPermission {
             store: &self.store,
@@ -478,7 +550,8 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             fence,
             generation,
             revision,
-            minimum_ms: u64::try_from(timeout_ms.saturating_add(self.settings.lease_margin_ms)).map_err(|_| ModelFailure::NotSent)?,
+            minimum_ms: u64::try_from(timeout_ms.saturating_add(self.settings.lease_margin_ms))
+                .map_err(|_| ModelFailure::NotSent)?,
             timer: &self.timer,
             deadline_ms: self.timer.elapsed_ms().saturating_add(timeout_ms),
             remaining,
@@ -488,14 +561,19 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         };
         let mut slots = vec![None; texts.len()];
         let status = {
-            let mut call = self.model.embed_into(generation, texts, timeout_ms, &permission, &mut slots);
+            let mut call =
+                self.model
+                    .embed_into(generation, texts, timeout_ms, &permission, &mut slots);
             let mut timer = pin!(self.timer.sleep(timeout_ms));
             poll_fn(|cx| {
                 if let Poll::Ready(answer) = call.as_mut().poll(cx) {
                     return Poll::Ready(answer);
                 }
                 if timer.as_mut().poll(cx).is_ready() {
-                    if !permission.dispatched.load(std::sync::atomic::Ordering::Acquire) {
+                    if !permission
+                        .dispatched
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
                         return Poll::Ready(Err(ModelFailure::NotSent));
                     }
                     return Poll::Ready(Err(ModelFailure::Request {
@@ -503,7 +581,8 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                     }));
                 }
                 Poll::Pending
-            }).await
+            })
+            .await
         };
         let status = match permission.failure.into_inner() {
             Some(error) => Err(ModelFailure::AdmissionError(error)),
@@ -511,9 +590,14 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             None => status,
         };
         match status {
-            Ok(()) => slots.into_iter().collect::<Option<_>>().ok_or_else(|| ModelFailure::Request {
-                reason: "the model left an input unanswered".into(),
-            }),
+            Ok(()) => {
+                slots
+                    .into_iter()
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| ModelFailure::Request {
+                        reason: "the model left an input unanswered".into(),
+                    })
+            }
             Err(cause) if slots.iter().any(Option::is_some) => Err(ModelFailure::Partial {
                 slots,
                 cause: Box::new(cause),

@@ -264,13 +264,20 @@ impl FakeStore {
 
 #[async_trait]
 impl Store for FakeStore {
-    async fn admits(&self, fence: &Fence, generation: &str, minimum_ms: u64) -> Result<bool, PortError> {
+    async fn admits(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        minimum_ms: u64,
+    ) -> Result<bool, PortError> {
         let now = self.timer.now_ms();
         let row = self.row();
         if let Some(error) = &row.admission_error {
             return Err(error.clone());
         }
-        Ok(row.check(fence, now).is_ok() && row.generation.as_deref() == Some(generation) && row.lease_until_ms.abs_diff(now) >= minimum_ms)
+        Ok(row.check(fence, now).is_ok()
+            && row.generation.as_deref() == Some(generation)
+            && row.lease_until_ms.abs_diff(now) >= minimum_ms)
     }
 
     async fn claim(&self, owner: &str, lease_ms: i64) -> Result<Option<Fence>, PortError> {

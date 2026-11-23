@@ -114,7 +114,12 @@ pub struct Published {
 #[async_trait]
 pub trait Store: Send + Sync {
     /// Checks the current fence, generation and remaining lease without renewing.
-    async fn admits(&self, fence: &Fence, generation: &str, minimum_ms: u64) -> Result<bool, PortError>;
+    async fn admits(
+        &self,
+        fence: &Fence,
+        generation: &str,
+        minimum_ms: u64,
+    ) -> Result<bool, PortError>;
 
     /// Claims an unowned or ended lease. `None` while any lease is live.
     async fn claim(&self, owner: &str, lease_ms: i64) -> Result<Option<Fence>, PortError>;

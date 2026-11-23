@@ -491,7 +491,11 @@ impl Embedder for OpenAiCompat {
         self.embed_observed(inputs, None).await
     }
 
-    async fn embed_admitted(&self, inputs: &[&str], admission: &dyn crate::traits::RequestAdmission) -> Result<Vec<Vec<f32>>, LlmError> {
+    async fn embed_admitted(
+        &self,
+        inputs: &[&str],
+        admission: &dyn crate::traits::RequestAdmission,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
         self.embed_observed(inputs, Some(admission)).await
     }
 
@@ -501,7 +505,11 @@ impl Embedder for OpenAiCompat {
 }
 
 impl OpenAiCompat {
-    async fn embed_observed(&self, inputs: &[&str], admission: Option<&dyn crate::traits::RequestAdmission>) -> Result<Vec<Vec<f32>>, LlmError> {
+    async fn embed_observed(
+        &self,
+        inputs: &[&str],
+        admission: Option<&dyn crate::traits::RequestAdmission>,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
         let started = Instant::now();
         let mut report = EmbeddingRequestReport {
             http_requests: 1,
@@ -512,7 +520,9 @@ impl OpenAiCompat {
             outcome: EmbeddingRequestOutcome::Transport,
         };
         let result = self.embed_request(inputs, &mut report, admission).await;
-        if matches!(result, Err(LlmError::EmbeddingAdmission(_))) { return result; }
+        if matches!(result, Err(LlmError::EmbeddingAdmission(_))) {
+            return result;
+        }
         report.elapsed = started.elapsed();
         report.outcome = match &result {
             Ok(_) => EmbeddingRequestOutcome::Accepted,
@@ -562,7 +572,9 @@ impl OpenAiCompat {
                     .redirect(reqwest::redirect::Policy::none())
                     .retry(reqwest::retry::never())
                     .build()
-                    .map_err(|e| LlmError::Transport(format!("guarded client build failed: {e}")))?;
+                    .map_err(|e| {
+                        LlmError::Transport(format!("guarded client build failed: {e}"))
+                    })?;
                 self.guarded_client.get_or_init(|| guarded)
             }
         } else {
@@ -570,13 +582,20 @@ impl OpenAiCompat {
         };
         let request = self.authed(client.post(&url).json(&body));
         if let Some(permission) = admission {
-            permission.admit().await.map_err(LlmError::EmbeddingAdmission)?;
+            permission
+                .admit()
+                .await
+                .map_err(LlmError::EmbeddingAdmission)?;
         }
         if let Some(observer) = &self.embedding_observer {
-            observer.admit(inputs).map_err(LlmError::EmbeddingAdmission)?;
+            observer
+                .admit(inputs)
+                .map_err(LlmError::EmbeddingAdmission)?;
         }
         if let Some(permission) = admission {
-            permission.dispatch().map_err(LlmError::EmbeddingAdmission)?;
+            permission
+                .dispatch()
+                .map_err(LlmError::EmbeddingAdmission)?;
         }
         let resp = request.send().await.map_err(map_transport)?;
 

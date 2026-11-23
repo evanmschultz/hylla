@@ -333,7 +333,9 @@ impl Pieces for BoardPieces {
     }
 
     async fn still_allowed(&self, revision: u64, generation: &str) -> Result<bool, PortError> {
-        let Some(current) = self.declaration.current().await? else { return Ok(false); };
+        let Some(current) = self.declaration.current().await? else {
+            return Ok(false);
+        };
         Ok(current.generation == generation && self.revision().await? == revision)
     }
 

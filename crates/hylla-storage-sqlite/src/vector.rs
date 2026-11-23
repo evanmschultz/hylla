@@ -1775,7 +1775,8 @@ impl SqliteStorage {
                 {
                     return Ok(None);
                 }
-                this.exact_top_k_on(conn, &embedding, k, Some(&scope)).map(Some)
+                this.exact_top_k_on(conn, &embedding, k, Some(&scope))
+                    .map(Some)
             })
             .await
             .map_err(StorageError::from)

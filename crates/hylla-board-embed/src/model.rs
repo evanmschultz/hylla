@@ -36,7 +36,10 @@ pub const PROBE_TEXT: &str = "probe";
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelFailure {
     /// Some slots were answered before a later transport attempt stopped.
-    Partial { slots: Vec<Option<TextResult>>, cause: Box<ModelFailure> },
+    Partial {
+        slots: Vec<Option<TextResult>>,
+        cause: Box<ModelFailure>,
+    },
     /// The provider looks down for every text: no key, key refused, no
     /// credit, service down, unreachable, an error status.
     ProviderWide { reason: String },
@@ -62,7 +65,9 @@ pub enum ModelFailure {
 pub trait Admission: Send + Sync {
     async fn admit(&self) -> bool;
     /// Debit the turn after all local checks, immediately before sending.
-    fn dispatch(&self) -> bool { true }
+    fn dispatch(&self) -> bool {
+        true
+    }
 }
 
 /// A generation names one provider, model and width. Results are stored
@@ -105,7 +110,11 @@ pub trait Model: Send + Sync {
         let results = self.embed(generation, texts, timeout_ms, admission).await?;
         if results.len() != slots.len() {
             return Err(ModelFailure::Request {
-                reason: format!("the model gave {} answers for {} texts", results.len(), slots.len()),
+                reason: format!(
+                    "the model gave {} answers for {} texts",
+                    results.len(),
+                    slots.len()
+                ),
             });
         }
         for (slot, result) in slots.iter_mut().zip(results) {

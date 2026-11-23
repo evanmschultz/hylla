@@ -137,9 +137,7 @@ pub fn failure_class(error: &LlmError) -> ModelFailure {
         }
         LlmError::WidthMismatch { .. } => wide("the provider's vectors are not the declared width"),
         LlmError::EmbeddingAdmission(_) => ModelFailure::NotSent,
-        LlmError::EmbeddingObserver { .. } => {
-            wide("the request count could not be kept")
-        }
+        LlmError::EmbeddingObserver { .. } => wide("the request count could not be kept"),
         _ => wide("the embedding route failed"),
     }
 }
@@ -218,12 +216,16 @@ struct Permission<'a> {
 impl hylla_llm::traits::RequestAdmission for Permission<'_> {
     async fn admit(&self) -> Result<(), EmbeddingHookError> {
         self.dispatched.store(false, Ordering::Release);
-        if !self.call.admit().await { return Err(EmbeddingHookError::AdmissionRefused); }
+        if !self.call.admit().await {
+            return Err(EmbeddingHookError::AdmissionRefused);
+        }
         Ok(())
     }
 
     fn dispatch(&self) -> Result<(), EmbeddingHookError> {
-        if !self.call.dispatch() { return Err(EmbeddingHookError::AdmissionRefused); }
+        if !self.call.dispatch() {
+            return Err(EmbeddingHookError::AdmissionRefused);
+        }
         self.dispatched.store(true, Ordering::Release);
         Ok(())
     }
@@ -273,8 +275,14 @@ impl<E: EmbedderSource> Model for BoardModel<E> {
         admission: &dyn hylla_board_embed::Admission,
     ) -> Result<Vec<TextResult>, ModelFailure> {
         let mut slots = vec![None; texts.len()];
-        match self.embed_into(generation, texts, timeout_ms, admission, &mut slots).await {
-            Ok(()) => Ok(slots.into_iter().map(|slot| slot.expect("guard answered every input")).collect()),
+        match self
+            .embed_into(generation, texts, timeout_ms, admission, &mut slots)
+            .await
+        {
+            Ok(()) => Ok(slots
+                .into_iter()
+                .map(|slot| slot.expect("guard answered every input"))
+                .collect()),
             Err(cause) if slots.iter().any(Option::is_some) => Err(ModelFailure::Partial {
                 slots,
                 cause: Box::new(cause),
@@ -297,9 +305,22 @@ impl<E: EmbedderSource> Model for BoardModel<E> {
         };
         let limit = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let permission = Permission { call: admission, dispatched: false.into() };
-        let mut slots = GuardSlots { outcomes: vec![None; refs.len()], destination };
-        match tokio::time::timeout(limit, bound.embedder.embed_admitted(&refs, &permission, &mut slots.outcomes)).await {
+        let permission = Permission {
+            call: admission,
+            dispatched: false.into(),
+        };
+        let mut slots = GuardSlots {
+            outcomes: vec![None; refs.len()],
+            destination,
+        };
+        match tokio::time::timeout(
+            limit,
+            bound
+                .embedder
+                .embed_admitted(&refs, &permission, &mut slots.outcomes),
+        )
+        .await
+        {
             Err(_) if !permission.dispatched.load(Ordering::Acquire) => Err(ModelFailure::NotSent),
             Err(_) => Err(ModelFailure::Request {
                 reason: format!("the model did not answer in {timeout_ms} ms"),

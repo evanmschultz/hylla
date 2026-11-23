@@ -16,11 +16,24 @@ impl hylla_board_embed::Model for InterruptedBatch {
         Ok(Prepared::Ready)
     }
 
-    async fn embed(&self, _: &str, _: Vec<String>, _: i64, _: &dyn hylla_board_embed::Admission) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+    async fn embed(
+        &self,
+        _: &str,
+        _: Vec<String>,
+        _: i64,
+        _: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
         panic!("the worker must retain the output slots")
     }
 
-    async fn embed_into(&self, _: &str, texts: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission, slots: &mut [Option<hylla_board_embed::TextResult>]) -> Result<(), hylla_board_embed::ModelFailure> {
+    async fn embed_into(
+        &self,
+        _: &str,
+        texts: Vec<String>,
+        _: i64,
+        permission: &dyn hylla_board_embed::Admission,
+        slots: &mut [Option<hylla_board_embed::TextResult>],
+    ) -> Result<(), hylla_board_embed::ModelFailure> {
         assert!(permission.admit().await && permission.dispatch());
         assert_eq!(texts, ["a", "b"]);
         slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
@@ -36,7 +49,16 @@ impl hylla_board_embed::Model for InterruptedBatch {
 async fn interrupted_turn(rig: &Rig, takeover: bool) -> Turn {
     rig.piece("a", 1);
     rig.piece("b", 2);
-    hylla_board_embed::Worker::new(rig.store.clone(), rig.pieces.clone(), InterruptedBatch(takeover.then(|| rig.store.clone())), rig.timer.clone(), settings(), "w1").turn().await
+    hylla_board_embed::Worker::new(
+        rig.store.clone(),
+        rig.pieces.clone(),
+        InterruptedBatch(takeover.then(|| rig.store.clone())),
+        rig.timer.clone(),
+        settings(),
+        "w1",
+    )
+    .turn()
+    .await
 }
 
 #[tokio::test]
@@ -44,8 +66,20 @@ async fn failed_admission_reads_and_policy_denial_send_nothing_for_distinct_reas
     use hylla_board_embed::PortError;
 
     for (store, policy, expected) in [
-        (Some(PortError::new("lease unreadable")), None, Turn::PortError { message: "lease unreadable".into() }),
-        (None, Some(Err(PortError::new("policy unreadable"))), Turn::PortError { message: "policy unreadable".into() }),
+        (
+            Some(PortError::new("lease unreadable")),
+            None,
+            Turn::PortError {
+                message: "lease unreadable".into(),
+            },
+        ),
+        (
+            None,
+            Some(Err(PortError::new("policy unreadable"))),
+            Turn::PortError {
+                message: "policy unreadable".into(),
+            },
+        ),
         (None, Some(Ok(false)), Turn::PolicyMoving),
     ] {
         let rig = Rig::new();
@@ -62,7 +96,10 @@ async fn failed_admission_reads_and_policy_denial_send_nothing_for_distinct_reas
 #[tokio::test]
 async fn worker_timeout_publishes_only_the_completed_slot() {
     let rig = Rig::new();
-    assert!(matches!(interrupted_turn(&rig, false).await, Turn::PortError { .. }));
+    assert!(matches!(
+        interrupted_turn(&rig, false).await,
+        Turn::PortError { .. }
+    ));
     assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
     assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
 }
@@ -85,14 +122,28 @@ impl hylla_board_embed::Model for SplitThenRecover {
         Ok(Prepared::Ready)
     }
 
-    async fn embed(&self, _: &str, texts: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+    async fn embed(
+        &self,
+        _: &str,
+        texts: Vec<String>,
+        _: i64,
+        permission: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
         use hylla_board_embed::{ModelFailure, TextResult};
         // A locally cancelled attempt passes policy but never dispatches.
-        if !permission.admit().await { return Err(ModelFailure::NotSent); }
-        for _ in 0..if texts.len() == 2 { 3 } else { 1 } {
-            if !permission.admit().await || !permission.dispatch() { return Err(ModelFailure::NotSent); }
+        if !permission.admit().await {
+            return Err(ModelFailure::NotSent);
         }
-        if texts.len() == 2 { return Err(ModelFailure::ProviderWide { reason: "unavailable".into() }); }
+        for _ in 0..if texts.len() == 2 { 3 } else { 1 } {
+            if !permission.admit().await || !permission.dispatch() {
+                return Err(ModelFailure::NotSent);
+            }
+        }
+        if texts.len() == 2 {
+            return Err(ModelFailure::ProviderWide {
+                reason: "unavailable".into(),
+            });
+        }
         Ok(vec![TextResult::Vector(vec![1.0])])
     }
 }
@@ -102,11 +153,25 @@ async fn split_probe_and_singletons_share_one_allowance_until_next_turn() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.piece("b", 2);
-    let mut worker = hylla_board_embed::Worker::new(rig.store.clone(), rig.pieces.clone(), SplitThenRecover, rig.timer.clone(), settings(), "w1");
+    let mut worker = hylla_board_embed::Worker::new(
+        rig.store.clone(),
+        rig.pieces.clone(),
+        SplitThenRecover,
+        rig.timer.clone(),
+        settings(),
+        "w1",
+    );
     assert_eq!(worker.turn().await, Turn::RequestLimit);
     assert_eq!(rig.published(), vec![vec!["a".to_owned()]]);
     assert_eq!(rig.tries(), vec![("b".to_owned(), 0)]);
-    assert!(matches!(worker.turn().await, Turn::Published { embedded: 1, failed: 0, .. }));
+    assert!(matches!(
+        worker.turn().await,
+        Turn::Published {
+            embedded: 1,
+            failed: 0,
+            ..
+        }
+    ));
     assert!(rig.tries().is_empty());
 }
 
@@ -118,12 +183,27 @@ impl hylla_board_embed::Model for SplitWithCompletedSlot {
         Ok(Prepared::Ready)
     }
 
-    async fn embed(&self, _: &str, _: Vec<String>, _: i64, _: &dyn hylla_board_embed::Admission) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+    async fn embed(
+        &self,
+        _: &str,
+        _: Vec<String>,
+        _: i64,
+        _: &dyn hylla_board_embed::Admission,
+    ) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
         unreachable!("worker uses caller-owned slots")
     }
 
-    async fn embed_into(&self, _: &str, _: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission, slots: &mut [Option<hylla_board_embed::TextResult>]) -> Result<(), hylla_board_embed::ModelFailure> {
-        for _ in 0..5 { assert!(permission.admit().await && permission.dispatch()); }
+    async fn embed_into(
+        &self,
+        _: &str,
+        _: Vec<String>,
+        _: i64,
+        permission: &dyn hylla_board_embed::Admission,
+        slots: &mut [Option<hylla_board_embed::TextResult>],
+    ) -> Result<(), hylla_board_embed::ModelFailure> {
+        for _ in 0..5 {
+            assert!(permission.admit().await && permission.dispatch());
+        }
         slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
         assert!(!permission.admit().await);
         Err(hylla_board_embed::ModelFailure::NotSent)
@@ -135,7 +215,16 @@ async fn exhausted_sub_batch_publishes_only_completed_slots() {
     let rig = Rig::new();
     rig.piece("a", 1);
     rig.piece("b", 2);
-    let turn = hylla_board_embed::Worker::new(rig.store.clone(), rig.pieces.clone(), SplitWithCompletedSlot, rig.timer.clone(), settings(), "w1").turn().await;
+    let turn = hylla_board_embed::Worker::new(
+        rig.store.clone(),
+        rig.pieces.clone(),
+        SplitWithCompletedSlot,
+        rig.timer.clone(),
+        settings(),
+        "w1",
+    )
+    .turn()
+    .await;
     assert_eq!(turn, Turn::RequestLimit);
     assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
     assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
@@ -726,7 +815,10 @@ async fn answers_of_the_turn_survive_a_later_send_that_ends_with_no_room() {
     rig.pieces.row().on_revision = Some(Box::new(move |_| {
         let lease_end = store.row().lease_until_ms;
         if delayed_lease_end != Some(lease_end)
-            && model.texts().last().is_some_and(|texts| texts.as_slice() == ["a"])
+            && model
+                .texts()
+                .last()
+                .is_some_and(|texts| texts.as_slice() == ["a"])
         {
             timer.advance(26_000);
             delayed_lease_end = Some(lease_end);
@@ -865,7 +957,12 @@ async fn a_single_retry_whose_check_used_the_room_up_is_sent_in_full_after_a_ren
     let timer = rig.timer.clone();
     let mut delayed = false;
     rig.pieces.row().on_revision = Some(Box::new(move |_| {
-        if !delayed && model.texts().last().is_some_and(|texts| texts.as_slice() == ["a", "b"]) {
+        if !delayed
+            && model
+                .texts()
+                .last()
+                .is_some_and(|texts| texts.as_slice() == ["a", "b"])
+        {
             timer.advance(56_000);
             delayed = true;
         }

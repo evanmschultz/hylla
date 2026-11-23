@@ -225,7 +225,9 @@ pub enum LlmError {
 pub trait RequestAdmission: Send + Sync {
     async fn admit(&self) -> Result<(), crate::EmbeddingHookError>;
     /// Commit this admitted attempt once all local observers allow it.
-    fn dispatch(&self) -> Result<(), crate::EmbeddingHookError> { Ok(()) }
+    fn dispatch(&self) -> Result<(), crate::EmbeddingHookError> {
+        Ok(())
+    }
 }
 
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter
@@ -242,8 +244,14 @@ pub trait Embedder: Send + Sync {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError>;
 
     /// A transport without an admission boundary cannot carry guarded text.
-    async fn embed_admitted(&self, _inputs: &[&str], _admission: &dyn RequestAdmission) -> Result<Vec<Vec<f32>>, LlmError> {
-        Err(LlmError::EmbeddingAdmission(crate::EmbeddingHookError::AdmissionRefused))
+    async fn embed_admitted(
+        &self,
+        _inputs: &[&str],
+        _admission: &dyn RequestAdmission,
+    ) -> Result<Vec<Vec<f32>>, LlmError> {
+        Err(LlmError::EmbeddingAdmission(
+            crate::EmbeddingHookError::AdmissionRefused,
+        ))
     }
 
     /// The concrete model identifier (e.g. `"qwen3-embedding:8b"`) — thresholds

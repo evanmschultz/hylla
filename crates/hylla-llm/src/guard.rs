@@ -128,7 +128,10 @@ where
 {
     let mut out = vec![None; inputs.len()];
     guard_embed_into(embedder, inputs, config, count_tokens, &mut out).await?;
-    Ok(out.into_iter().map(|slot| slot.expect("every input answered")).collect())
+    Ok(out
+        .into_iter()
+        .map(|slot| slot.expect("every input answered"))
+        .collect())
 }
 
 /// Like [`guard_embed`], but leaves completed slots with the caller even on

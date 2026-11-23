@@ -205,7 +205,10 @@ async fn eighth_request_reaches_provider_and_ninth_waits_for_next_turn() {
             if call.inputs.len() == 1 {
                 rig::vectors(call)
             } else {
-                EmbeddingsReply::Status(400, r#"{"error":{"code":"context_length_exceeded"}}"#.into())
+                EmbeddingsReply::Status(
+                    400,
+                    r#"{"error":{"code":"context_length_exceeded"}}"#.into(),
+                )
             }
         }),
     )
@@ -219,16 +222,26 @@ async fn eighth_request_reaches_provider_and_ninth_waits_for_next_turn() {
     cards.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     let [a, b, c, d, e] = std::array::from_fn(|i| cards[i].1.as_str());
     let received = || {
-        rig.calls.lock().expect("receiver log").iter()
-            .map(|request| request.inputs.clone()).collect::<Vec<_>>()
+        rig.calls
+            .lock()
+            .expect("receiver log")
+            .iter()
+            .map(|request| request.inputs.clone())
+            .collect::<Vec<_>>()
     };
     let (mut worker, _) = rig.worker();
     assert!(matches!(worker.turn().await, Turn::Closed { .. }));
     assert_eq!(worker.turn().await, Turn::RequestLimit);
 
     let mut expected = vec![
-        vec![a, b, c, d, e], vec![a, b], vec![a], vec![b],
-        vec![c, d, e], vec![c], vec![d, e], vec![d],
+        vec![a, b, c, d, e],
+        vec![a, b],
+        vec![a],
+        vec![b],
+        vec![c, d, e],
+        vec![c],
+        vec![d, e],
+        vec![d],
     ];
     assert_eq!(received(), expected);
     for (id, _) in &cards[..4] {
@@ -240,7 +253,10 @@ async fn eighth_request_reaches_provider_and_ninth_waits_for_next_turn() {
     let row = rig.queue_row(pending).expect("unsent piece still queued");
     assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
 
-    assert!(matches!(worker.turn().await, Turn::Published { embedded: 1, .. }));
+    assert!(matches!(
+        worker.turn().await,
+        Turn::Published { embedded: 1, .. }
+    ));
     expected.push(vec![e]);
     assert_eq!(received(), expected);
     assert_eq!(rig.open_vectors(pending), 1);
@@ -251,23 +267,32 @@ struct Permit(bool);
 
 #[async_trait::async_trait]
 impl hylla_board_embed::Admission for Permit {
-    async fn admit(&self) -> bool { self.0 }
+    async fn admit(&self) -> bool {
+        self.0
+    }
 }
 
 struct PendingAdmission;
 
 #[async_trait::async_trait]
 impl hylla_board_embed::Admission for PendingAdmission {
-    async fn admit(&self) -> bool { std::future::pending().await }
+    async fn admit(&self) -> bool {
+        std::future::pending().await
+    }
 }
 
 #[tokio::test]
 async fn timeout_during_admission_is_not_sent() {
     let rig = Rig::answering("embed_a", false, Box::new(rig::vectors)).await;
     let ports = rig.ports();
-    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else {
+        panic!("usable")
+    };
     ports.model.prepare(&generation).await.unwrap();
-    let answer = ports.model.embed(&generation, vec!["alpha".into()], 10, &PendingAdmission).await;
+    let answer = ports
+        .model
+        .embed(&generation, vec!["alpha".into()], 10, &PendingAdmission)
+        .await;
     assert_eq!(answer, Err(ModelFailure::NotSent));
     assert!(rig.sent().is_empty());
 }
@@ -290,15 +315,29 @@ async fn dropping_adapter_at_second_admission_keeps_first_vector() {
     }
     let rig = Rig::answering("embed_single", false, Box::new(rig::vectors)).await;
     let ports = rig.ports();
-    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else {
+        panic!("usable")
+    };
     ports.model.prepare(&generation).await.unwrap();
-    let permission = HoldSecond { first: true.into(), blocked: tokio::sync::Notify::new() };
+    let permission = HoldSecond {
+        first: true.into(),
+        blocked: tokio::sync::Notify::new(),
+    };
     let mut slots = [None, None];
     tokio::select! {
         result = ports.model.embed_into(&generation, vec!["alpha".into(), "beta".into()], 10000, &permission, &mut slots) => panic!("second admission should block: {result:?}"),
         () = permission.blocked.notified() => (),
     }
-    assert_eq!(slots, [Some(hylla_board_embed::TextResult::Vector(rig::vector_of("fixture-single", "alpha"))), None]);
+    assert_eq!(
+        slots,
+        [
+            Some(hylla_board_embed::TextResult::Vector(rig::vector_of(
+                "fixture-single",
+                "alpha"
+            ))),
+            None
+        ]
+    );
     assert_eq!(rig.sent(), ["alpha"]);
 }
 
@@ -313,15 +352,34 @@ impl hylla_board_embed::Admission for FirstOnly {
 
 async fn only_first_request(rig: Rig, expected: &[&str]) {
     let ports = rig.ports();
-    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else {
+        panic!("usable")
+    };
     ports.model.prepare(&generation).await.unwrap();
     let permission = FirstOnly(true.into());
-    let answer = ports.model.embed(&generation, vec!["alpha".into(), "beta".into()], 10000, &permission).await;
+    let answer = ports
+        .model
+        .embed(
+            &generation,
+            vec!["alpha".into(), "beta".into()],
+            10000,
+            &permission,
+        )
+        .await;
     if expected == ["alpha"] {
-        assert_eq!(answer, Err(ModelFailure::Partial {
-            slots: vec![Some(hylla_board_embed::TextResult::Vector(rig::vector_of("fixture-single", "alpha"))), None],
-            cause: Box::new(ModelFailure::NotSent),
-        }));
+        assert_eq!(
+            answer,
+            Err(ModelFailure::Partial {
+                slots: vec![
+                    Some(hylla_board_embed::TextResult::Vector(rig::vector_of(
+                        "fixture-single",
+                        "alpha"
+                    ))),
+                    None
+                ],
+                cause: Box::new(ModelFailure::NotSent),
+            })
+        );
     } else {
         assert_eq!(answer, Err(ModelFailure::NotSent));
     }
@@ -336,7 +394,17 @@ async fn planned_chunks_require_fresh_admission() {
 
 #[tokio::test]
 async fn bisected_requests_require_fresh_admission() {
-    let rig = Rig::answering("embed_a", false, Box::new(|_| EmbeddingsReply::Status(400, r#"{"error":{"code":"context_length_exceeded"}}"#.into()))).await;
+    let rig = Rig::answering(
+        "embed_a",
+        false,
+        Box::new(|_| {
+            EmbeddingsReply::Status(
+                400,
+                r#"{"error":{"code":"context_length_exceeded"}}"#.into(),
+            )
+        }),
+    )
+    .await;
     only_first_request(rig, &["alpha", "beta"]).await;
 }
 
@@ -344,9 +412,14 @@ async fn bisected_requests_require_fresh_admission() {
 async fn refused_admission_is_not_a_provider_failure() {
     let rig = Rig::answering("embed_a", false, Box::new(rig::vectors)).await;
     let ports = rig.ports();
-    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else { panic!("usable") };
+    let Declared::Usable { generation } = ports.pieces.declared().await.unwrap() else {
+        panic!("usable")
+    };
     ports.model.prepare(&generation).await.unwrap();
-    let result = ports.model.embed(&generation, vec!["synthetic".into()], 1000, &Permit(false)).await;
+    let result = ports
+        .model
+        .embed(&generation, vec!["synthetic".into()], 1000, &Permit(false))
+        .await;
     assert_eq!(result, Err(ModelFailure::NotSent));
     assert!(rig.sent().is_empty());
     assert_eq!(ports.model.requests().attempts(), 0);
