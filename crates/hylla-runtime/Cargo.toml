@@ -13,6 +13,8 @@ authors.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+# a record fault in a report nobody reads is logged, never lost.
+tracing = { workspace = true }
 # the DAG engine + its AgentSpawner port (Engine/EngineError consumed at composition).
 hylla-workflow = { path = "../hylla-workflow" }
 # the production AgentSpawner impl (WorkflowAgentSpawner) + RunDir/profile spawn surface.
