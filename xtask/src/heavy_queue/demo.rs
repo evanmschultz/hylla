@@ -103,8 +103,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::config::{
-    Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, RunEnv, check_path, check_tool_path,
-    valid_sha256,
+    Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES,
+    DEFAULT_WAITING_LIMIT_SECS, RunEnv, check_path, check_tool_path, valid_sha256,
 };
 use super::facts::GitFactsReader;
 use super::fixture_runner::{
@@ -724,6 +724,8 @@ fn prepare(
         max_runs: DEFAULT_MAX_RUNS,
         max_load_1m: DEFAULT_MAX_LOAD_1M,
         max_run_secs: None,
+        waiting_limit_secs: DEFAULT_WAITING_LIMIT_SECS,
+        open_files: DEFAULT_OPEN_FILES,
         run_env: RunEnv::Sealed,
         operators: BTreeMap::new(),
         operator_jobs: BTreeMap::new(),

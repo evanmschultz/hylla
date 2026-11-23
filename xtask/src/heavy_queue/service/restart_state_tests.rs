@@ -7,6 +7,18 @@
 //! [`Left::index`] match every variant with no wildcard, and the test checks that the walk meets
 //! each index once, so a new state does not pass until it is walked.
 //!
+//! The table is tied to production in two places. [`rows_of`] matches every store [`State`] with
+//! no wildcard and names its walked rows, so a new store state does not compile without them. Each
+//! kept end's walk asserts that the record holds [`KeptFor::held`], the text production writes,
+//! and two tests walk the runners' list of held reasons
+//! ([`crate::heavy_queue::fixture_runner::HELD_REASONS`]), each alone and after `cancelled; `,
+//! and fail on one with no row. Tied by hand: a new held reason must also join that list, and the
+//! service's own fixed held texts ([`SERVICE_HELD`]), the uncertain start it writes with a doubt
+//! after `; ` ([`SERVICE_DOUBTED`]: one row walks the doubt of a kept completion; the doubts of a
+//! recorded child, a reported spawn, an unrecorded lock line, missing meta and a failed read are
+//! not walked), and the held texts it builds with a run's id (an admission that failed after its
+//! take, a take that panicked, a stop while admitting) are listed here, not in production.
+//!
 //! What frees each state, and what bounds ordinary admission meanwhile:
 //!
 //! - A run found queued is cancelled by the restart and keeps nothing: admission is open at once.
@@ -24,15 +36,31 @@
 //!   service write has no recorded proof: a plain reconcile refuses and names
 //!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
 //!   frees the run's exact lock line once both are gone, or at once when no spawn was recorded.
+//!   A cancel whose own evidence kept the claim records `cancelled; <reason>`, and is freed as
+//!   that reason is. A run kept for its group whose group number a new process took is never
+//!   freed by the tick; a plain reconcile refuses and names the attested form, which frees it.
+//!   A start whose spawn was not attempted, whose release then failed, keeps that proof, and a
+//!   plain reconcile frees it on it; the tick does not. A start whose runner said spawn not
+//!   attempted while a doubt stands records `start failed: ...; <doubt>`, is an uncertain start
+//!   with no spawn recorded, and only `reconcile <run> attest` frees it.
+//! - A run the scheduler's stop cancels while it is admitting keeps a claim that names no slot,
+//!   after its take: the start line and `held` name it, and `reconcile <run> attest` finds its
+//!   line by a search of the slot locks and frees it. Its slot is held meanwhile; the other admits.
+//! - A run kept for its group whose holder has left the config is freed as any such run is. A
+//!   claim that names no slot whose holder has left the config is named by `held` alone, and no
+//!   act or tick frees it, since the console reads it as an operator job's run that the restart
+//!   keeps no job for; the other slot admits meanwhile.
 //! - A release that worked but whose record failed leaves its record open on a free lock: no tick
 //!   frees it, and a plain reconcile records it free. An admission that failed after its take
 //!   keeps its slot with the proof that the runner was never called, and a plain reconcile frees
 //!   it on that proof. A take that panicked keeps a claim with no slot named: the start line and
 //!   `held` name it, and `reconcile <run> attest` records it free once a search of the slot locks
 //!   finds no line of the run. The walk's take took nothing, so both slots admit.
-//! - Every such claim keeps one slot and is counted lost, so the other slot admits at once, and
-//!   when every slot is lost each submit is refused with [`ALL_SLOTS_LOST`] at once: nothing
-//!   waits without end.
+//! - Every such claim keeps one slot, so the other slot admits at once. A claim the tick frees by
+//!   itself once its run's processes end is waiting; every other one, and one whose group number
+//!   went to new processes, is lost. When every slot is lost each submit is refused with
+//!   [`ALL_SLOTS_LOST`] at once: nothing waits without end. When waiting and lost claims take
+//!   every slot together, a submit queues and the hold names the wait (`lost_slots_tests`).
 //! - On the production lock folders: a take cut off before its holder file was renamed into place
 //!   leaves a folder with only [`HOLDER_TEMP`], which no search can name, so the tick refuses the
 //!   admitting run's free and audits it once; the folder's removal by hand lets the tick free it. A
@@ -62,6 +90,7 @@
 //!   beside walk asserts the strict hold.
 //! - An end the store could not record lives in memory only; a restart reads the record as it is,
 //!   which is one of the states above.
+//! - A record in [`State::KilledAtStop`]: no code writes that state.
 
 use std::any::Any;
 use std::sync::atomic::AtomicU64;
@@ -118,7 +147,7 @@ enum Left {
     OutputPastBound,
     /// A run that ended with its slot kept, for this reason.
     EndedKept(KeptFor),
-    /// Restart-left claims in every slot.
+    /// Restart-left claims with no spawn recorded in every slot.
     AllSlotsLost,
     /// On the production lock folders, a run cut off admitting whose folder holds only the take's
     /// temporary file.
@@ -139,6 +168,16 @@ enum Left {
     GateMarkerUnreadable,
     /// The gate's marker, with a modified time in the future.
     GateMarkerInFuture,
+    /// A run that ended with its slot kept for its group, whose group number a new process took.
+    EndedKeptGroupReused,
+    /// A run the scheduler's stop cancelled while it was admitting, after its take.
+    SchedulerStoppedAdmitting,
+    /// A run whose spawn was not attempted, whose release then failed.
+    ReleaseFailedNotSpawned,
+    /// A run kept for its group, whose holder has since left the config.
+    HolderLeftConfig,
+    /// A claim that names no slot, whose holder has since left the config.
+    HolderLeftConfigSlotless,
     /// An operator job's run, started strict or beside.
     Job(Job, JobForm),
 }
@@ -166,6 +205,17 @@ enum KeptFor {
     Dropped,
     /// A release that failed after the runner affirmed the run's work gone.
     ReleaseFailed,
+    /// An accepted cancel whose own evidence kept the claim: each runner reason after
+    /// `cancelled; `.
+    CancelledNoEof,
+    CancelledNotExited,
+    CancelledNotOurChild,
+    CancelledWatchUncertain,
+    CancelledSpawnUnrecorded,
+    CancelledOwnerFailed,
+    /// A start whose runner said spawn not attempted but kept its completion: an uncertain start
+    /// that carries its doubt after `; `.
+    StartFailedDoubt,
 }
 
 /// An operator job's run as a restart finds it.
@@ -203,7 +253,7 @@ impl Left {
     /// The index of the first state after the kept ends.
     const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
     /// The index of the first operator job state.
-    const JOBS: usize = Self::AFTER_KEPT + 10;
+    const JOBS: usize = Self::AFTER_KEPT + 15;
     /// How many states the table lists.
     const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
 
@@ -231,6 +281,11 @@ impl Left {
             Self::GateMarkerPastLimit => Self::AFTER_KEPT + 7,
             Self::GateMarkerUnreadable => Self::AFTER_KEPT + 8,
             Self::GateMarkerInFuture => Self::AFTER_KEPT + 9,
+            Self::EndedKeptGroupReused => Self::AFTER_KEPT + 10,
+            Self::SchedulerStoppedAdmitting => Self::AFTER_KEPT + 11,
+            Self::ReleaseFailedNotSpawned => Self::AFTER_KEPT + 12,
+            Self::HolderLeftConfig => Self::AFTER_KEPT + 13,
+            Self::HolderLeftConfigSlotless => Self::AFTER_KEPT + 14,
             Self::Job(job, form) => {
                 let form = match form {
                     JobForm::Strict => 0,
@@ -267,7 +322,12 @@ impl Left {
             Self::GateMarkerYoung => Self::GateMarkerPastLimit,
             Self::GateMarkerPastLimit => Self::GateMarkerUnreadable,
             Self::GateMarkerUnreadable => Self::GateMarkerInFuture,
-            Self::GateMarkerInFuture => Self::Job(Job::Pending, JobForm::Strict),
+            Self::GateMarkerInFuture => Self::EndedKeptGroupReused,
+            Self::EndedKeptGroupReused => Self::SchedulerStoppedAdmitting,
+            Self::SchedulerStoppedAdmitting => Self::ReleaseFailedNotSpawned,
+            Self::ReleaseFailedNotSpawned => Self::HolderLeftConfig,
+            Self::HolderLeftConfig => Self::HolderLeftConfigSlotless,
+            Self::HolderLeftConfigSlotless => Self::Job(Job::Pending, JobForm::Strict),
             Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
             Self::Job(job, JobForm::Beside) => match job.next() {
                 Some(job) => Self::Job(job, JobForm::Strict),
@@ -278,7 +338,7 @@ impl Left {
 }
 
 impl KeptFor {
-    const COUNT: usize = 15;
+    const COUNT: usize = 22;
 
     const fn index(self) -> usize {
         match self {
@@ -297,6 +357,13 @@ impl KeptFor {
             Self::StartFailed => 12,
             Self::Dropped => 13,
             Self::ReleaseFailed => 14,
+            Self::CancelledNoEof => 15,
+            Self::CancelledNotExited => 16,
+            Self::CancelledNotOurChild => 17,
+            Self::CancelledWatchUncertain => 18,
+            Self::CancelledSpawnUnrecorded => 19,
+            Self::CancelledOwnerFailed => 20,
+            Self::StartFailedDoubt => 21,
         }
     }
 
@@ -316,7 +383,52 @@ impl KeptFor {
             Self::OwnerFailed => Some(Self::StartFailed),
             Self::StartFailed => Some(Self::Dropped),
             Self::Dropped => Some(Self::ReleaseFailed),
-            Self::ReleaseFailed => None,
+            Self::ReleaseFailed => Some(Self::CancelledNoEof),
+            Self::CancelledNoEof => Some(Self::CancelledNotExited),
+            Self::CancelledNotExited => Some(Self::CancelledNotOurChild),
+            Self::CancelledNotOurChild => Some(Self::CancelledWatchUncertain),
+            Self::CancelledWatchUncertain => Some(Self::CancelledSpawnUnrecorded),
+            Self::CancelledSpawnUnrecorded => Some(Self::CancelledOwnerFailed),
+            Self::CancelledOwnerFailed => Some(Self::StartFailedDoubt),
+            Self::StartFailedDoubt => None,
+        }
+    }
+
+    /// Every kept reason, in the table's order.
+    fn all() -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(Self::GroupLive), |why| why.next())
+    }
+
+    /// The held text the runner or the service records for this reason, as production writes it.
+    fn held(self) -> String {
+        let after_cancel = |reason: &str| fixture::cancelled_reason(Some(reason));
+        match self {
+            Self::GroupLive => fixture::GROUP_LIVE.to_string(),
+            // The bound's stop and the run limit's stop record a cancel's held text.
+            Self::Cancelled | Self::OutputStopped | Self::RunLimited => {
+                fixture::cancelled_reason(None)
+            }
+            Self::CancelledGroupLive => after_cancel(fixture::GROUP_LIVE),
+            Self::NoEof => fixture::NO_EOF.to_string(),
+            Self::NotExited => fixture::NOT_EXITED.to_string(),
+            Self::NotOurChild => fixture::NOT_OUR_CHILD.to_string(),
+            Self::ChildUnlogged => fixture::CHILD_UNLOGGED.to_string(),
+            Self::WatchUncertain => fixture::WATCH_UNCERTAIN.to_string(),
+            Self::SpawnUnrecorded => fixture::SPAWN_UNRECORDED.to_string(),
+            Self::OwnerFailed => fixture::OWNER_FAILED.to_string(),
+            Self::StartFailed => START_FAILED.to_string(),
+            Self::Dropped => DROPPED.to_string(),
+            Self::ReleaseFailed => RELEASE_FAILED.to_string(),
+            Self::CancelledNoEof => after_cancel(fixture::NO_EOF),
+            Self::CancelledNotExited => after_cancel(fixture::NOT_EXITED),
+            Self::CancelledNotOurChild => after_cancel(fixture::NOT_OUR_CHILD),
+            Self::CancelledWatchUncertain => after_cancel(fixture::WATCH_UNCERTAIN),
+            Self::CancelledSpawnUnrecorded => after_cancel(fixture::SPAWN_UNRECORDED),
+            Self::CancelledOwnerFailed => after_cancel(fixture::OWNER_FAILED),
+            Self::StartFailedDoubt => format!(
+                "{START_FAILED}; the runner said spawn not attempted but kept its completion, so \
+                 its start is uncertain"
+            ),
         }
     }
 
@@ -337,7 +449,14 @@ impl KeptFor {
             | Self::OwnerFailed
             | Self::StartFailed
             | Self::Dropped
-            | Self::ReleaseFailed => false,
+            | Self::ReleaseFailed
+            | Self::CancelledNoEof
+            | Self::CancelledNotExited
+            | Self::CancelledNotOurChild
+            | Self::CancelledWatchUncertain
+            | Self::CancelledSpawnUnrecorded
+            | Self::CancelledOwnerFailed
+            | Self::StartFailedDoubt => false,
         }
     }
 
@@ -352,7 +471,14 @@ impl KeptFor {
             | Self::SpawnUnrecorded
             | Self::OwnerFailed
             | Self::StartFailed
-            | Self::Dropped => true,
+            | Self::Dropped
+            | Self::CancelledNoEof
+            | Self::CancelledNotExited
+            | Self::CancelledNotOurChild
+            | Self::CancelledWatchUncertain
+            | Self::CancelledSpawnUnrecorded
+            | Self::CancelledOwnerFailed
+            | Self::StartFailedDoubt => true,
             Self::GroupLive
             | Self::Cancelled
             | Self::CancelledGroupLive
@@ -408,6 +534,133 @@ fn every_state_a_restart_can_leave_is_walked_and_bounded_or_named() {
     assert_eq!(walked.len(), Left::COUNT, "the walk missed a state");
 }
 
+/// The held texts the service itself records as a fixed reason, listed here by hand.
+const SERVICE_HELD: [&str; 3] = [START_FAILED, DROPPED, RELEASE_FAILED];
+/// The service's fixed held texts it also writes followed by `; <doubt>`: one row walks one of its
+/// doubts, the others are tied by hand.
+const SERVICE_DOUBTED: [&str; 1] = [START_FAILED];
+/// The runners' held reasons that never follow `cancelled; `: a cancel's own, and
+/// `child-unlogged`, which the runner writes only over a released end. A cancel that wins over a
+/// logged run whose child record was not saved records plain `cancelled`, so the tick frees it on
+/// its group alone: an open fault, not a rule this list asserts.
+const NEVER_AFTER_CANCEL: [&str; 2] = [fixture::CANCELLED, fixture::CHILD_UNLOGGED];
+
+#[test]
+fn every_held_reason_the_runners_and_the_service_record_has_a_kept_row() {
+    let rows: Vec<String> = KeptFor::all().map(KeptFor::held).collect();
+    for reason in fixture::HELD_REASONS {
+        assert!(rows.iter().any(|row| row == reason), "{reason} has no row");
+        if !NEVER_AFTER_CANCEL.contains(reason) {
+            let compound = fixture::cancelled_reason(Some(*reason));
+            assert!(rows.contains(&compound), "{compound} has no row");
+        }
+    }
+    for reason in SERVICE_HELD {
+        assert!(rows.iter().any(|row| row == reason), "{reason} has no row");
+    }
+    for reason in SERVICE_DOUBTED {
+        let doubted = format!("{reason}; ");
+        assert!(
+            rows.iter().any(|row| row.starts_with(&doubted)),
+            "{reason} with a doubt has no row"
+        );
+    }
+}
+
+#[test]
+fn the_kept_rows_map_each_held_reason_once_and_name_no_other() {
+    let rows: BTreeSet<String> = KeptFor::all().map(KeptFor::held).collect();
+    let compound = format!("{}; ", fixture::CANCELLED);
+    let doubted = |row: &str| {
+        SERVICE_DOUBTED
+            .iter()
+            .any(|reason| row.starts_with(&format!("{reason}; ")))
+    };
+    let (cancelled, bare): (Vec<&String>, Vec<&String>) =
+        rows.iter().partition(|row| row.starts_with(&compound));
+    let runners: Vec<&&String> = bare
+        .iter()
+        .filter(|row| !SERVICE_HELD.contains(&row.as_str()) && !doubted(row.as_str()))
+        .collect();
+    assert_eq!(runners.len(), fixture::HELD_REASONS.len(), "{runners:?}");
+    assert_eq!(
+        cancelled.len(),
+        fixture::HELD_REASONS.len() - NEVER_AFTER_CANCEL.len(),
+        "{cancelled:?}"
+    );
+    assert_eq!(
+        bare.len() - runners.len(),
+        SERVICE_HELD.len() + SERVICE_DOUBTED.len(),
+        "{bare:?}"
+    );
+}
+
+/// The rows that build a run whose record a restart finds in `state`. The match has no wildcard,
+/// so a new store state does not compile until its rows are named.
+fn rows_of(state: State) -> &'static [Left] {
+    match state {
+        State::Queued => &[Left::Queued],
+        State::Admitting => &[
+            Left::AdmittingWithLine,
+            Left::AdmittingNoLine,
+            Left::AdmittingTmpOnlyFolder,
+        ],
+        State::Spawning => &[Left::SpawningRecorded, Left::SpawningUnrecorded],
+        State::Running => &[
+            Left::RunningChildAlive,
+            Left::RunningChildGone,
+            Left::RunningGroupReused,
+            Left::OutputHeldOutside,
+            Left::OutputPastBound,
+        ],
+        State::Ok => &[
+            Left::EndedKept(KeptFor::GroupLive),
+            Left::ReleaseUnrecorded,
+            Left::EndedKeptGroupReused,
+            Left::HolderLeftConfig,
+        ],
+        State::Failed => &[
+            Left::EndedKept(KeptFor::StartFailed),
+            Left::EndedKept(KeptFor::StartFailedDoubt),
+            Left::EndedKept(KeptFor::Dropped),
+            Left::ReleaseFailedNotSpawned,
+        ],
+        State::Cancelled => &[
+            Left::EndedKept(KeptFor::Cancelled),
+            Left::AdmissionFailedTaken,
+            Left::TakePanicked,
+            Left::SchedulerStoppedAdmitting,
+            Left::HolderLeftConfigSlotless,
+        ],
+        // The second restart of a walk that crashed first finds the run lost.
+        State::Lost => &[
+            Left::SpawningRecorded,
+            Left::SpawningUnrecorded,
+            Left::RunningChildAlive,
+            Left::AllSlotsLost,
+        ],
+        // No code writes it, so no restart finds it.
+        State::KilledAtStop => &[],
+    }
+}
+
+#[test]
+fn every_store_state_a_restart_can_find_has_walked_rows() {
+    let walked: Vec<Left> =
+        std::iter::successors(Some(Left::FIRST), |state| state.next()).collect();
+    for state in State::ALL {
+        let rows = rows_of(state);
+        assert_eq!(
+            rows.is_empty(),
+            state == State::KilledAtStop,
+            "{state:?}: {rows:?}"
+        );
+        for row in rows {
+            assert!(walked.contains(row), "{state:?}: {row:?} is not walked");
+        }
+    }
+}
+
 /// What a caught panic said.
 fn said(cause: &(dyn Any + Send)) -> String {
     match cause.downcast_ref::<String>() {
@@ -442,6 +695,11 @@ fn walk(state: Left) {
         Left::GateMarkerPastLimit => gate_marker(true),
         Left::GateMarkerUnreadable => gate_marker_untold(false),
         Left::GateMarkerInFuture => gate_marker_untold(true),
+        Left::EndedKeptGroupReused => ended_kept_group_reused(),
+        Left::SchedulerStoppedAdmitting => scheduler_stopped_admitting(),
+        Left::ReleaseFailedNotSpawned => release_failed_not_spawned(),
+        Left::HolderLeftConfig => holder_left_the_config(),
+        Left::HolderLeftConfigSlotless => holder_left_the_config_slotless(),
         Left::Job(job, form) => job_walk(job, form),
     }
 }
@@ -695,7 +953,12 @@ fn running_group_reused() {
     let b = admitted_at_once(&h, "bo", "k1");
     never_by_the_tick(&h, a);
     let out = reconcile(&h, a);
-    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("the kernel gave the group's number to a new process"),
+        "{out}"
+    );
+    // The members are the new process's, so the attested form passes the group's reading.
     let out = attest(&h, a);
     assert!(out.contains("recorded it free on your word"), "{out}");
     assert!(meta(&h, a).lock_released_at.is_some());
@@ -771,6 +1034,9 @@ fn end_kept(h: &Harness, why: KeptFor) -> RunId {
     if why == KeptFor::StartFailed {
         h.runner
             .fail_next_start(StartError::Uncertain("the spawn may have run".into()));
+    } else if why == KeptFor::StartFailedDoubt {
+        h.runner
+            .fail_next_start_keeping(StartError::SpawnNotAttempted("made-up refusal".into()));
     } else {
         *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
     }
@@ -792,15 +1058,25 @@ fn end_kept(h: &Harness, why: KeptFor) -> RunId {
         KeptFor::WatchUncertain => held(fixture::WATCH_UNCERTAIN),
         KeptFor::SpawnUnrecorded => held(fixture::SPAWN_UNRECORDED),
         KeptFor::OwnerFailed => held(fixture::OWNER_FAILED),
-        KeptFor::StartFailed => {}
+        KeptFor::StartFailed | KeptFor::StartFailedDoubt => {}
         KeptFor::Dropped => h.runner.drop_live(a),
         KeptFor::ReleaseFailed => {
             h.slots.state.lock().unwrap().fail_release_once = true;
             h.runner.finish(a);
         }
+        KeptFor::CancelledNoEof
+        | KeptFor::CancelledNotExited
+        | KeptFor::CancelledNotOurChild
+        | KeptFor::CancelledWatchUncertain
+        | KeptFor::CancelledSpawnUnrecorded
+        | KeptFor::CancelledOwnerFailed => h.runner.finish_cancelled_held(a, &why.held()),
     }
     let end = h.wait("ada", a);
     assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    if why == KeptFor::StartFailedDoubt {
+        // The kept completion's late end finds the run ended and frees nothing.
+        h.runner.finish(a);
+    }
     a
 }
 
@@ -819,7 +1095,7 @@ fn ended_kept(why: KeptFor) {
         .insert(PGID, vec![PID + 1]);
     let a = end_kept(&h, why);
     let recorded = meta(&h, a);
-    assert!(recorded.held.is_some(), "{recorded:?}");
+    assert_eq!(recorded.held, Some(why.held()), "{recorded:?}");
     assert_eq!(group_kept(recorded.held.as_deref()), why.tick_frees());
     restart_ticking(&mut h);
     let started = start_line(&h, a);
@@ -862,7 +1138,8 @@ fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
     );
     let recorded = meta(h, id);
     let spawned = recorded.child_pid.is_some();
-    assert_eq!(spawned, why != KeptFor::StartFailed, "{recorded:?}");
+    let spawn_expected = !matches!(why, KeptFor::StartFailed | KeptFor::StartFailedDoubt);
+    assert_eq!(spawned, spawn_expected, "{recorded:?}");
     if spawned {
         let out = attest(h, id);
         assert!(
@@ -1059,6 +1336,238 @@ fn take_panicked() {
     assert_eq!(evidence["evidence"]["searched"], true, "{evidence}");
     h.runner.finish(b);
     h.runner.finish(c);
+}
+
+/// Ada's run ended with its slot kept for its group, and after the restart its leader's pid has
+/// another start time while its group number lists that new process.
+fn ended_kept_group_reused() {
+    let mut h = ordinary();
+    // The attested form frees only a lock line in the run's holder form, as a take writes it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let a = end_kept(&h, KeptFor::GroupLive);
+    restart_ticking(&mut h);
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.insert(PGID, vec![PID]);
+        procs.starts.insert(PID, START + 1);
+    }
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("frees it: reconcile {a} attest, on your word")),
+        "{shown}"
+    );
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("the kernel gave the group's number to a new process")
+            && out.contains(&format!("then type reconcile {a} attest")),
+        "{out}"
+    );
+    let line = h.slots.state.lock().unwrap().held[0]
+        .clone()
+        .expect("the run's slot is held");
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's run takes slot 0, then the write of its slot and lock line panics on the scheduler's
+/// thread, so the scheduler stops with the run at the head and admitting, and the stop ends it
+/// cancelled with its claim kept and no slot named. Slot 1 carries another claim. Returns the run
+/// and its lock line.
+fn stopped_while_admitting(h: &Harness) -> (RunId, String) {
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.whole_lines = true;
+        slots.held = [Some(OTHER.into()), Some(OTHER.into())];
+    }
+    let a = h.submit("ada", "k1");
+    h.panic_next_write(AT_LOCK_LINE);
+    h.slots.state.lock().unwrap().held[0] = None;
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Cancelled,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = meta(h, a);
+    let stopped = format!("the scheduler stopped while {a} was admitting");
+    assert!(
+        recorded
+            .held
+            .as_deref()
+            .is_some_and(|held| held.starts_with(&stopped))
+            && recorded.slot.is_none()
+            && recorded.lock_line.is_none()
+            && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    assert!(h.runner.starts().is_empty(), "it never started");
+    let line = h.slots.state.lock().unwrap().held[0]
+        .clone()
+        .expect("the take took slot 0");
+    (a, line)
+}
+
+fn scheduler_stopped_admitting() {
+    let mut h = ordinary();
+    let (a, line) = stopped_while_admitting(&h);
+    let held = meta(&h, a).held.unwrap_or_default();
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.starts_with(&format!(
+            "heavy: {a} (ada) ended cancelled and keeps a claim whose slot is not known (slot \
+             unknown): "
+        )) && started.contains(&held),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    // Its lock holds slot 0, so only slot 1 admits.
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    // The attested form finds the run's own line by a search of the slot locks and frees it.
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's start says its spawn was not attempted, and the release of its slot then fails.
+fn release_failed_not_spawned() {
+    let mut h = ordinary();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.whole_lines = true;
+        slots.fail_release_once = true;
+    }
+    h.runner
+        .fail_next_start(StartError::SpawnNotAttempted("made-up refusal".into()));
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Failed,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = meta(&h, a);
+    assert!(
+        matches!(
+            recorded.evidence,
+            Some(SlotEvidence::SpawnNotAttempted { .. })
+        ) && recorded.held.as_deref() == Some(RELEASE_FAILED)
+            && recorded.child_pid.is_none()
+            && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's run ends with its slot kept for its group, and ada leaves the config before the restart.
+fn holder_left_the_config() {
+    let mut h = ordinary();
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let a = end_kept(&h, KeptFor::GroupLive);
+    h.config.holders.remove("ada");
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    h.processes.state.lock().unwrap().groups.clear();
+    freed_by_the_tick(&h, a);
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// The claim [`stopped_while_admitting`] leaves, with no slot named, after ada left the config.
+/// The console reads such a claim as an operator job's (`operator_run`), and the restart keeps no
+/// job for it, so no act and no tick frees it: that free is not asserted here.
+fn holder_left_the_config_slotless() {
+    let mut h = ordinary();
+    let (a, _) = stopped_while_admitting(&h);
+    h.config.holders.remove("ada");
+    restart_ticking(&mut h);
+    named_in_held(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    h.runner.finish(b);
 }
 
 /// Takes on the production lock folders fail while set, leaving their folder.

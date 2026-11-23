@@ -15,7 +15,9 @@
 //!   does not authenticate the caller.
 //! - `holds_name` guards the name index and the terminal index together: two
 //!   rows with `holds_name = 1` never share a name, and never share a
-//!   terminal. A row holds its name while it is starting or living.
+//!   terminal. A row holds its name while it is starting or living. A save
+//!   is refused too when such a row holds another spelling of its name, as
+//!   the stored aliases give it.
 //! - Every write is one statement that carries the state it expects in its
 //!   `WHERE` clause, inside one immediate transaction. A write that finds
 //!   another state is refused with the state it found, and changes nothing.
@@ -29,6 +31,7 @@ use std::collections::BTreeSet;
 use camino::Utf8PathBuf;
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::board_names::alias_names_in;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
@@ -135,9 +138,10 @@ impl SettingsDb {
     /// [`crate::SettingsError::InvalidAgentRecord`] for an empty name or terminal, a
     /// start or working folder that is not an absolute path, or a type id no
     /// stored type has; [`crate::SettingsError::AgentRecordTaken`] for a short id
-    /// given before, or a name or terminal a starting or living agent holds;
-    /// timestamp, contention or driver failures. A refusal writes nothing:
-    /// neither the row nor the id.
+    /// given before, a terminal a starting or living agent holds, or a name one
+    /// holds under any spelling of it; [`crate::SettingsError::CorruptRow`] for
+    /// an aliases row that does not parse; timestamp, contention or driver
+    /// failures. A refusal writes nothing: neither the row nor the id.
     pub async fn agent_record_save(
         &self,
         agent: &NewAgentRecord,
@@ -434,7 +438,9 @@ fn check_new(agent: &NewAgentRecord) -> Result<(), SettingsError> {
 }
 
 /// The first of the short id, the name and the terminal that is already
-/// taken, read in the writer's transaction.
+/// taken, read in the writer's transaction. The name is taken when a
+/// starting or living agent holds it under any spelling the stored aliases
+/// give it.
 fn first_clash(
     tx: &Transaction,
     agent: &NewAgentRecord,
@@ -454,12 +460,16 @@ fn first_clash(
     )? {
         return Ok(taken("short_id", short_id));
     }
-    if any_row(
-        tx,
-        "SELECT 1 FROM agent_records WHERE name = ?1 AND holds_name = 1",
-        &agent.name,
-    )? {
+    let holds = "SELECT 1 FROM agent_records WHERE name = ?1 AND holds_name = 1";
+    if any_row(tx, holds, &agent.name)? {
         return Ok(taken("name", &agent.name));
+    }
+    // A message to any spelling of a session reaches one holder, so a record under another
+    // spelling holds this name too.
+    for spelling in alias_names_in(tx)?.all_names_of(&agent.name) {
+        if spelling != agent.name && any_row(tx, holds, &spelling)? {
+            return Ok(taken("name", &agent.name));
+        }
     }
     if let Some(terminal) = &agent.terminal
         && any_row(
@@ -1307,5 +1317,75 @@ mod tests {
             db.agent_short_ids_given().await.expect("given"),
             BTreeSet::from([id("aaaaaa"), id("bbbbbb")])
         );
+    }
+
+    /// A save is refused while a starting or living agent holds another
+    /// spelling of its name, from either side of an alias, and writes
+    /// nothing; once that agent ended, the name saves. Fails when the save
+    /// checks only the literal name.
+    #[tokio::test]
+    async fn agent_record_another_spelling_of_a_held_name_is_taken() {
+        let (db, type_id) = db_with_type().await;
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        for (holder, asked, ids) in [
+            ("b-old", "b-new", ("aaaaaa", "bbbbbb")),
+            ("b-new", "b-old", ("cccccc", "dddddd")),
+        ] {
+            let held = new_agent(ids.0, holder, &type_id, &format!("term-{}", ids.0));
+            db.agent_record_save(&held).await.expect("the holder saves");
+            let before = both_tables(&db).await;
+            let wanted = new_agent(ids.1, asked, &type_id, &format!("term-{}", ids.1));
+            let err = db
+                .agent_record_save(&wanted)
+                .await
+                .expect_err("another spelling is held");
+            assert_taken(&err, "name");
+            assert!(
+                matches!(&err, SettingsError::AgentRecordTaken { value, .. } if value == asked),
+                "{err:?}"
+            );
+            assert_eq!(both_tables(&db).await, before, "a refusal wrote");
+            db.agent_record_mark_living(&held.short_id)
+                .await
+                .expect("living");
+            db.agent_record_mark_ended(&held.short_id, at(1_800_000_100))
+                .await
+                .expect("ended");
+            db.agent_record_save(&wanted)
+                .await
+                .expect("the name is free once its holder ended");
+            db.agent_record_remove_failed_start(&wanted.short_id)
+                .await
+                .expect("cleared for the other side");
+        }
+        db.agent_record_save(&new_agent("eeeeee", "builder-1", &type_id, "term-e"))
+            .await
+            .expect("control: a name of no alias saves beside them");
+    }
+
+    /// An aliases row no reader takes says nothing of which spellings are
+    /// one name, so a save is refused and writes nothing. Fails when a row
+    /// that does not parse is read as no aliases.
+    #[tokio::test]
+    async fn agent_record_an_unreadable_aliases_row_refuses_the_save() {
+        let (db, type_id) = db_with_type().await;
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": 42}),
+        )
+        .await
+        .expect("a row no reader takes");
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_save(&new_agent("aaaaaa", "builder-1", &type_id, "term-1"))
+            .await
+            .expect_err("refused");
+        assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
+        assert_eq!(both_tables(&db).await, before, "a refusal wrote");
     }
 }

@@ -12,16 +12,17 @@
 //! SIGKILL; an operator's `stop-job` act sends a job that ignores its SIGTERM one SIGKILL after
 //! the grace, audited once with the operator's name and reason, and a job that obeys it none; a
 //! recovered job gets no stop from either, and `reconcile` refuses its run in either form;
-//! `clear-job` refuses a live job, a standing marker and an unconfirmed retype, and lifts a hold no evidence can lift only in its
-//! attested form; and a start recorded during a stop still records the job's group. A job waits to
-//! start, holding new admission at once, while an ordinary run is live or an ended one keeps its
-//! slot claim, or while its floor does not hold; it
-//! shows queued with its fixed text in list and wait, refuses a second request, and is cancelled
+//! `clear-job` refuses a live job, a standing marker and an unconfirmed retype, and lifts a hold
+//! no evidence can lift only in its attested form; and a start recorded during a stop still
+//! records the job's group. A job waits to start, holding new admission at once, while an ordinary
+//! run is live or an ended one keeps its slot claim, or while its floor does not hold; it shows
+//! queued with its fixed text in list and wait, refuses a second request, and is cancelled
 //! by `clear-job`, by the scheduler's stop and by a restart; nothing starts once a stop has begun.
 //! A strict job behind a live run drains: it is never cancelled at its `max_wait_secs`, every
 //! session's hold shows the drain with a count only and the console names the run; the job starts
 //! once the run ends, or at its `max_drain_secs` it is cancelled with a count only, its hold lifts
-//! and new ordinary runs start beside the live one.
+//! and new ordinary runs start beside the live one. That limit counts only the time a live run
+//! drains: a wait on a run not yet recorded running counts none of it.
 //! A beside job behind its floor is cancelled once its `max_wait_secs` pass; its requester cannot
 //! cancel it. A strict job behind a run a restart found alive starts once the
 //! console frees that run, or once the scheduler's tick frees it when its child is gone, with no
@@ -33,7 +34,8 @@
 //! before, with one audit line, whether it waits on its output, its marker or an attested clear
 //! for a job that left the config; its record stays held, the next request is still refused, and
 //! a restart keeps its clock. A strict job still live past its `max_secs` lifts it at
-//! `max_secs` plus `held_limit_secs` from its start, with nothing signalled.
+//! `max_secs` plus `held_limit_secs` from its start, with nothing signalled, and a job that ended
+//! past its `max_secs` keeps its hold only until then, not `held_limit_secs` from its end.
 //! A beside job starts while an ordinary run is live and lets ordinary runs go on beside it; only
 //! its standing marker holds them, while it runs, after its end and after a restart, and a hold it
 //! keeps for another reason still refuses its next request. When its marker is the gate's, sessions
@@ -57,6 +59,7 @@ use crate::heavy_queue::operator_job::{
 };
 use crate::heavy_queue::protocol::{CAPACITY_HELD, OperatorAction};
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
+use crate::heavy_queue::store::{FailWrite, WriteStep};
 
 /// The job's one requester.
 pub(super) const ORCH: &str = "orch";
@@ -1583,6 +1586,71 @@ fn a_strict_job_behind_a_live_run_drains_until_its_max_drain_secs() {
 }
 
 #[test]
+fn the_drain_limit_counts_only_the_time_a_live_run_drains() {
+    const LIMIT: u64 = 900;
+    let h = harness_job(exits_3, false, |_, job| {
+        job.max_drain_secs = LIMIT;
+        // Far past every look below, so the wait limit cancels nothing.
+        job.max_wait_secs = 10 * LIMIT;
+    });
+    // The start's running write fails, so the record stays spawning: the job waits on the run,
+    // which drains nothing.
+    h.fail_next_write(FailWrite {
+        into: State::Running,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    let run = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![run]);
+    until("the failed running write", || {
+        audit_lines(&h, "error")
+            .iter()
+            .any(|line| line["what"] == "recording a start")
+    });
+    assert_eq!(meta(&h, run).state, State::Spawning);
+    let job = accepted(&h, "k1");
+    // Well past its max_drain_secs since the job was accepted, with nothing drained.
+    let waited = LIMIT + 100;
+    look_after(&h, waited);
+    assert!(job_waits(&h), "a run not recorded running drains nothing");
+    assert_ne!(
+        h.list_as("bo").hold,
+        Some(drain_hold(1)),
+        "a wait on a run not recorded running is no drain"
+    );
+    assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
+
+    // The run is recorded running now, so it drains from this look on. Every look below is at
+    // or after this one, so no scheduler tick between them adds time.
+    let mut record = meta(&h, run);
+    record.state = State::Running;
+    let service = h.service.as_ref().unwrap();
+    service.shared.lock().store.plant_meta(&record).unwrap();
+    look_after(&h, waited);
+    assert!(
+        job_waits(&h),
+        "all the time since its accept passed its max_drain_secs, none of it drained"
+    );
+    assert_eq!(h.list_as("bo").hold, Some(drain_hold(1)));
+    look_after(&h, waited + LIMIT - 1);
+    assert!(
+        job_waits(&h),
+        "one second short of its max_drain_secs drained"
+    );
+    assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
+
+    look_after(&h, waited + LIMIT);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(reason.starts_with(JOB_DRAINED_TOO_LONG), "{reason}");
+    let expired = audit_lines(&h, "operator-job-drain-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["drained_s"], LIMIT);
+    assert_eq!(starts(&root(&h)), 0);
+    h.runner.finish(run);
+}
+
+#[test]
 fn a_strict_job_that_drains_still_never_gives_up_at_its_max_wait() {
     let h = harness_job(exits_3, false, |_, job| {
         job.max_wait_secs = 60;
@@ -2223,6 +2291,54 @@ fn a_strict_job_live_past_its_max_secs_lifts_ordinary_admission_at_its_limit() {
     h.runner.finish(run);
 }
 
+#[test]
+fn a_kept_hold_of_a_job_that_ended_past_its_max_secs_lifts_at_its_max_secs_plus_its_limit() {
+    const MAX_SECS: u64 = 600;
+    // Past the record's planted start, so the lift is still ahead when the job ends.
+    const LIMIT: u64 = 3600;
+    let h = harness_job(leaves_its_marker_after_go, true, |_, job| {
+        job.max_secs = Some(MAX_SECS);
+        job.held_limit_secs = LIMIT;
+    });
+    let (job, _) = start(&h, "k1");
+    until("the job's start record", || {
+        let recorded = meta(&h, job);
+        recorded.pgid.is_some() && recorded.started_at.is_some()
+    });
+    // Its record says it started long enough ago that its max_secs passed before its end.
+    let started = unix_now() - MAX_SECS - 100;
+    let mut record = meta(&h, job);
+    record.started_at = Some(started);
+    let service = h.service.as_ref().unwrap();
+    service.shared.lock().store.plant_meta(&record).unwrap();
+    fs::write(root(&h).join("go"), "").unwrap();
+    match h.wait(ORCH, job) {
+        Reply::End {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason, MARKER_STANDS),
+        other => panic!("the job's end: {other:?}"),
+    }
+    let ended = meta(&h, job).ended_at.unwrap();
+    let since = started + MAX_SECS;
+    assert!(since < ended, "{since} {ended}");
+    let held = kept(&h);
+    assert_eq!((held.since, held.limit_secs), (since, LIMIT), "{held:?}");
+    let run = h.submit("bo", "k1");
+    until("the job's hold", || held_by_the_job(&h));
+    assert_eq!(hold_at(&h, since + LIMIT - 1).as_deref(), Some(JOB_RUNS));
+    assert!(expired_lines(&h).is_empty());
+    // Lifted at its max_secs plus its limit, long before its end plus its limit.
+    assert_eq!(hold_at(&h, since + LIMIT), None);
+    let expired = expired_lines(&h);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["since"], since);
+    assert_eq!(h.wait_starts(1), vec![run]);
+    fs::remove_file(root(&h).join("job-marker")).unwrap();
+    until("the record's release", || !job_holds(&h));
+    h.runner.finish(run);
+}
+
 /// A job that notes its start, makes its marker, waits for `go` for at most ten seconds, and
 /// exits 0, leaving the marker behind.
 fn leaves_its_marker_after_go(root: &Path) -> Vec<String> {
@@ -2261,7 +2377,11 @@ fn a_live_hold_its_limit_lifted_stays_lifted_once_the_job_ends_with_its_marker_s
     }
     let held = kept(&h);
     assert!(held.expired, "{held:?}");
-    assert_eq!(hold_at(&h, since + 60), None);
+    // The kept hold counts from the end, so its own clock would still hold a second before its
+    // limit; the lift its live hold had wins.
+    let ended = meta(&h, job).ended_at.unwrap();
+    assert_eq!(held.since, ended, "{held:?}");
+    assert_eq!(hold_at(&h, ended + 59), None);
     assert_eq!(expired_lines(&h).len(), 1, "one line per lift");
     assert_eq!(denial(ask(&h, ORCH, ORCH, JOB, "k2")), JOB_BUSY);
     fs::remove_file(root(&h).join("job-marker")).unwrap();
