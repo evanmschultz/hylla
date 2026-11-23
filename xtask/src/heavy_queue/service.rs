@@ -354,14 +354,169 @@ impl Hold {
     }
 }
 
+/// What one read of a standing lock folder's holder file found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HolderRead {
+    /// The holder file's whole text.
+    Line(String),
+    /// The folder stands with no holder file, as a take cut off before its rename leaves it.
+    NoHolder,
+    /// The holder file stands but could not be read; the text says why.
+    Unreadable(String),
+}
+
+/// What heavy-run's own rule (`heavy_run::judge`) says of the holder of one of its own lock
+/// folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldRouteVerdict {
+    /// Its wrapper, or a member of its program's group, still runs.
+    Live,
+    /// Its work is proven ended, so heavy-run frees it at its next try.
+    Ended,
+    /// Neither is proven; the text says why.
+    Unproven(String),
+}
+
+/// One lock folder that stands among the names the slots count as busy, as one read found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// The lock folder.
+    pub slot: PathBuf,
+    /// What its holder file holds.
+    pub holder: HolderRead,
+    /// The holder file's modified time in unix seconds, when it could be read.
+    pub modified: Option<u64>,
+    /// For one of heavy-run's own lock folders (`heavy_run::LOCK_DIRS`), what its rule says of the
+    /// holder; `None` for a slot name of the run service.
+    pub old_route: Option<OldRouteVerdict>,
+}
+
+impl Standing {
+    /// The exact line its holder file holds, when it was read.
+    pub fn line(&self) -> Option<&str> {
+        match &self.holder {
+            HolderRead::Line(line) => Some(line.as_str()),
+            HolderRead::NoHolder | HolderRead::Unreadable(_) => None,
+        }
+    }
+}
+
+/// One read of every lock folder that stands among the names the slots count as busy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandingRead {
+    /// Each folder found standing, in the slots' order.
+    pub folders: Vec<Standing>,
+    /// `Ok` when every name was read; why not otherwise, so a folder missing from `folders` is not
+    /// taken as gone.
+    pub whole: std::result::Result<(), String>,
+}
+
+/// What a lock folder holds when one look finds one of the shapes a take or a free leaves: the
+/// one file in it with its exact text, or nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockContent {
+    /// The holder file alone, with its text.
+    Holder(String),
+    /// The take's temporary file alone, `holder.part`, with its text: a take cut off after it
+    /// opened that file.
+    Part(String),
+    /// One holder file a free moved aside, `holder.freeing-<token>`, alone: its name and text. A
+    /// free cut off midway leaves it.
+    Freeing { name: String, text: String },
+    /// Nothing: a take cut off between making the folder and opening its file.
+    Empty,
+}
+
+impl LockContent {
+    /// The name and the exact text of its one file; `None` for an empty folder.
+    pub fn file(&self) -> Option<(&str, &str)> {
+        match self {
+            LockContent::Holder(text) => Some((crate::heavy_run::HOLDER_FILE, text.as_str())),
+            LockContent::Part(text) => Some((crate::heavy_run::HOLDER_TEMP, text.as_str())),
+            LockContent::Freeing { name, text } => Some((name.as_str(), text.as_str())),
+            LockContent::Empty => None,
+        }
+    }
+}
+
+/// One look at a lock folder, for `free-lock`: which folder it was, what it held, its file's
+/// modified time and, for one of heavy-run's own lock folders, what heavy-run's rule reads of its
+/// file's line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockLook {
+    /// The lock folder.
+    pub slot: PathBuf,
+    /// The folder's device and file number, so a free touches only the folder that was looked at.
+    pub folder: (u64, u64),
+    /// What it held.
+    pub content: LockContent,
+    /// Its one file's modified time in unix seconds, when it could be read.
+    pub modified: Option<u64>,
+    /// For one of heavy-run's own lock folders, what heavy-run's rule says of its file's line.
+    pub old_route: Option<OldRouteVerdict>,
+}
+
+/// What a look at a lock folder by its name found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockLookRead {
+    /// The name is none of the lock folders the slots count as busy.
+    NotKnown,
+    /// No folder stands under that name.
+    Gone,
+    /// The folder, in one of the shapes [`LockContent`] names.
+    Found(LockLook),
+    /// The folder cannot be read, or holds something else; the text says why and lists what is
+    /// there.
+    Refused(String),
+}
+
+/// What a free of a looked-at lock folder did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockFreed {
+    /// The folder and its file are gone.
+    Removed,
+    /// The folder is gone, is no longer the folder that was looked at, or holds something else:
+    /// nothing was removed.
+    Changed,
+    /// A step failed; the text says what happened and what stays.
+    Failed(String),
+}
+
+/// Why a search of the slot locks is not complete: its text, and every lock folder that text
+/// names, when the slots can tell them. A folder named here is the one whose state stopped the
+/// search, so a refusal points the operator at it and at no other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchError {
+    /// What stopped the search, as the operator reads it.
+    pub why: String,
+    /// The lock folders that text names, in search order; empty when it names none.
+    pub folders: Vec<PathBuf>,
+}
+
+impl SearchError {
+    /// An error whose text names no folder the slots can tell.
+    pub fn unnamed(why: String) -> Self {
+        Self {
+            why,
+            folders: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
     fn hold(&self) -> Option<Hold>;
-    /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
-    /// slot and the exact line written into its lock, or `None` when every slot is busy or a hold
-    /// set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing and
-    /// ends the admission with no claim; a [`TakeError::Failed`] took nothing and holds the run
+    /// Takes a free slot for `holder` (the text [`RunId::service_lock_holder`] gives) and returns
+    /// the slot and the exact line written into its lock, or `None` when every slot is busy or a
+    /// hold set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing
+    /// and ends the admission with no claim; a [`TakeError::Failed`] took nothing and holds the run
     /// with its reason; a [`TakeError::Uncertain`] may have left a lock in place, so the run's
     /// claim is kept.
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError>;
@@ -379,6 +534,14 @@ pub trait Slots: Send + Sync {
         _owns: &dyn Fn(&str) -> bool,
     ) -> std::result::Result<Option<(PathBuf, String)>, String> {
         Err("these slots cannot be searched for a lock line".to_string())
+    }
+    /// As [`Slots::find_line`], with the lock folders that stopped a search that is not complete;
+    /// slots that cannot tell them give the error with none.
+    fn search_line(
+        &self,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> std::result::Result<Option<(PathBuf, String)>, SearchError> {
+        self.find_line(owns).map_err(SearchError::unnamed)
     }
     /// What the slots measured when they admitted the run whose lock carries `lock_line`, for the
     /// `admitted` audit line; `None` from slots that measure nothing.
@@ -399,6 +562,22 @@ pub trait Slots: Send + Sync {
     /// no end freed; `None` from slots that do not say, which then never refuse a run on it.
     fn count(&self) -> Option<usize> {
         None
+    }
+    /// Every lock folder that stands among the names the slots count as busy, whoever made it,
+    /// with its holder file's text and modified time; `None` from slots that do not list them,
+    /// which then never count another holder's lock toward a refusal.
+    fn standing(&self) -> Option<StandingRead> {
+        None
+    }
+    /// The lock folder named `name` among the names the slots count as busy, as one look finds
+    /// it; slots that cannot look at a folder by name refuse.
+    fn look(&self, _name: &str) -> LockLookRead {
+        LockLookRead::Refused("these slots cannot look at a lock folder by name".to_string())
+    }
+    /// Frees the folder `look` found, only while it is still that folder and holds what the look
+    /// read; slots that cannot free a folder fail and remove nothing.
+    fn free_looked(&self, _look: &LockLook) -> LockFreed {
+        LockFreed::Failed("these slots cannot free a lock folder".to_string())
     }
 }
 
@@ -917,6 +1096,14 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             json!({ "reason": cut_to(reason, AUDIT_DETAIL_MAX), "epoch": store.epoch() }),
         );
     }
+    let replaced_service_id = store.replaced_service_id().map(|why| {
+        let service = store.service_id().to_string();
+        audit.write(
+            "service-id-replaced",
+            json!({ "reason": cut_to(why, AUDIT_DETAIL_MAX), "service_id": &service }),
+        );
+        lost_slots::service_id_replaced_line(&cut_to(why, AUDIT_DETAIL_MAX), &service)
+    });
     for left in &leftovers {
         audit.write(
             "leftover",
@@ -998,6 +1185,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let unslotted = held_without_slot(&store, &leftovers);
     let mut leftover_lines =
         leftover_lines(&config, &leftovers, &unslotted, frees_leftovers, &past);
+    leftover_lines.extend(replaced_service_id);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     leftover_lines.extend(at_start.unreadable.iter().map(set_aside_line));
@@ -1005,11 +1193,29 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let runs = store.read_runs()?;
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
-    let recordless = lost_slots::recordless(&runs, &names, store.issued_below());
+    // A lock with this service's id names a number it gave out, so that number is never given
+    // out again, even when the counter lost it. A number too far above the counter to move it
+    // there is named, and a take passes over it.
+    let counter = store.issued_below();
+    let far = store.pass(&names.own_runs(store.service_id()))?;
+    let mine = store.mine();
+    for id in far {
+        let slot = lost_slots::slot_naming(&*slots, id, mine).map(|(slot, _)| slot);
+        audit.write(
+            "own-lock-far-above",
+            json!({
+                "id": id.to_string(),
+                "issued_below": counter,
+                "path": slot.as_ref().map(|s| cut_to(&s.display().to_string(), AUDIT_DETAIL_MAX)),
+            }),
+        );
+        leftover_lines.push(lost_slots::far_own_line(slot.as_deref(), id, counter));
+    }
+    let recordless = lost_slots::recordless(&runs, &names, mine);
     leftover_lines.extend(
         recordless
             .iter()
-            .map(|&id| format!("heavy: {}", lost_slots::recordless_line(&*slots, id))),
+            .map(|&id| format!("heavy: {}", lost_slots::recordless_line(&*slots, id, mine))),
     );
     // A set-aside run's claim may be open, as may one a lock names with no record, so their
     // folders stay.
@@ -1093,6 +1299,8 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             all_lost: None,
             claims_unread: None,
             claims_seen: BTreeMap::new(),
+            others_seen: BTreeMap::new(),
+            others_lost: None,
             live: BTreeSet::new(),
             live_claims: HashMap::new(),
             unparsed_kept: HashMap::new(),
@@ -1759,6 +1967,14 @@ struct Inner {
     /// an end in the future, or a clock stepped back, still reaches the waiting limit. It lives in
     /// memory only, so a restart counts again from its own first look.
     claims_seen: BTreeMap<RunId, u64>,
+    /// The unix second this service first saw each standing lock folder that no live run or claim
+    /// of its own holds, keyed by the folder and its exact line, or no line, so a folder whose
+    /// holder file has no readable time still reaches the waiting limit. It lives in memory only;
+    /// across a restart the holder file's own time carries the clock.
+    others_seen: BTreeMap<lost_slots::FolderKey, u64>,
+    /// The episode in which other holders' locks past the waiting limit, with the lost claims,
+    /// hold every slot, while it stands, so its audit line and console line come once.
+    others_lost: Option<lost_slots::OthersLost>,
     /// The ordinary runs handed to the runner whose end this service has not yet taken: a slot one
     /// of them holds frees by itself when it ends.
     live: BTreeSet<RunId>,
@@ -2279,7 +2495,8 @@ impl Shared {
         if inner.over_bound_holds(&request.holder) {
             return Ok(self.deny(&fields, OVER_BOUND.into()));
         }
-        if let Some(reason) = self.slots_refusal(&mut inner) {
+        let (refusal, searched) = self.slots_refusal(&mut inner);
+        if let Some(reason) = refusal {
             return Ok(self.deny(&fields, reason.into()));
         }
         let now = unix_now();
@@ -2289,7 +2506,14 @@ impl Shared {
             principal.grant.clone(),
             hash,
         );
-        let id = match inner.store.submit(&spec, now) {
+        // A lock with this service's id written since the start names a number the start did not
+        // pass over; a new run given it would share that number, so the take passes over every
+        // number such a lock names now. The search the refusal's read of the claims made serves;
+        // only when the claims were not read does this search the slot locks itself.
+        let named = searched
+            .unwrap_or_else(|| lost_slots::lock_names(&*self.slots))
+            .own_runs(inner.store.service_id());
+        let id = match inner.store.submit_past(&spec, now, &named) {
             Ok(Submitted::New(id)) => id,
             Ok(Submitted::Existing { id, state, .. }) => {
                 if let Err(reply) = self.run_of(&inner, "submit", id, &principal) {
@@ -2506,6 +2730,12 @@ impl Shared {
 
     /// The head and what its facts read needs, when nothing holds it and its request is kept.
     fn head_to_read(&self, inner: &mut Inner) -> Head {
+        self.head_to_read_at(inner, unix_now())
+    }
+
+    /// [`Shared::head_to_read`] at unix second `now`, which every waiting limit of the head look is
+    /// measured on, so a test drives the head look at a moment and sleeps for none.
+    fn head_to_read_at(&self, inner: &mut Inner, now: u64) -> Head {
         let Some(&id) = inner.queue.front() else {
             inner.hold = None;
             return Head::Idle;
@@ -2526,9 +2756,10 @@ impl Shared {
             self.cancel_queued(inner, id, OVER_BOUND, None);
             return Head::Next;
         }
-        // Before any hold too: no hold lifts while every slot is lost, or while claims unread past
-        // their limit leave every slot busy, so the run ends now rather than wait without end.
-        if let Some(reason) = self.still_refused(inner) {
+        // Before any hold too: no hold lifts while every slot is lost, while other holders' locks
+        // past the limit fill the rest, or while claims unread past their limit leave every slot
+        // busy, so the run ends now rather than wait without end.
+        if let Some(reason) = self.still_refused_at(inner, now) {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
@@ -2537,7 +2768,7 @@ impl Shared {
             self.cancel_queued(inner, id, reason, None);
             return Head::Next;
         }
-        if self.head_held(inner, id) {
+        if self.head_held_at(inner, id, now) {
             return Head::Idle;
         }
         let Some(queued) = inner.admitted.get(&id).cloned() else {
@@ -2556,13 +2787,18 @@ impl Shared {
     /// first, so its text is the one shown when both hold. A hold check that panics stops the
     /// scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
+        self.head_held_at(inner, id, unix_now())
+    }
+
+    /// [`Shared::head_held`] at unix second `now`, which the slots' wait is measured on.
+    fn head_held_at(&self, inner: &mut Inner, id: RunId, now: u64) -> bool {
         if let Some(hold) = self.operator_hold(inner) {
             self.set_hold(inner, id, hold);
             return true;
         }
         match self.slots_hold() {
             Ok(Some(hold)) => {
-                let hold = self.with_slots_wait(inner, hold);
+                let hold = self.with_slots_wait_at(inner, hold, now);
                 self.set_hold(inner, id, hold);
                 true
             }
@@ -2638,7 +2874,7 @@ impl Shared {
                 return Admission::Next;
             }
         };
-        let holder = id.lock_holder(&meta.holder);
+        let holder = id.service_lock_holder(&meta.holder, inner.store.service_id());
         let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(|| self.slots.take(&holder))) else {
             // The take may have left its lock in place, so the claim is kept; a slot set that
             // panics is not trusted with the next run.
