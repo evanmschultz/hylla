@@ -373,64 +373,43 @@ pub async fn board_sessions_set(
 /// connects again under the name is listed again.
 ///
 /// `sessions` is the data root's folder where each live session holds its
-/// name ([`hylla_config::DataDirs::board_sessions`]). The name is held while
-/// it is removed, so no session can start under it halfway.
+/// name ([`hylla_config::DataDirs::board_sessions`]). The core holds the
+/// name while it is removed, so no session can start under it halfway
+/// ([`hylla_settings::remove_free_living_board_identity`]).
 ///
 /// # Errors
 /// [`CardChangeError::NoSuchSession`] when no session has the name;
 /// [`CardChangeError::SessionConnected`] while it is connected;
-/// [`CardChangeError::SessionUnknown`] when that cannot be told; or a store
-/// failure.
+/// [`CardChangeError::SessionHeldByAgent`] while an agent Hylla started
+/// holds a name of it; [`CardChangeError::SessionUnknown`] when either cannot
+/// be told, or the removal could not be written.
 pub async fn board_session_remove(
     settings: &SettingsDb,
     sessions: &std::path::Path,
     request: BoardSessionRemoveRequest,
 ) -> Result<BoardSessionRemoveRequest, CardChangeError> {
-    let gone = || CardChangeError::NoSuchSession {
-        name: request.name.clone(),
-    };
-    // A removal racing this one took it first: as gone as never there.
-    let settings_err = |e| match e {
-        SettingsError::InvalidBoardNames { .. } => gone(),
-        other => CardChangeError::Board(KanbanBoardError::Settings(other)),
-    };
-    let names = settings.board_names().await.map_err(settings_err)?;
-    let current = names.current(&request.name).to_owned();
-    if names.identity(&current).is_none() {
-        return Err(gone());
+    use hylla_settings::BoardNameClaimError;
+    match hylla_settings::remove_free_living_board_identity(settings, sessions, &request.name).await
+    {
+        Ok(Some(removed)) => Ok(BoardSessionRemoveRequest { name: removed.name }),
+        Ok(None) => Err(CardChangeError::NoSuchSession { name: request.name }),
+        Err(BoardNameClaimError::Taken { name, holder }) => {
+            Err(CardChangeError::SessionConnected { name, holder })
+        }
+        Err(BoardNameClaimError::HeldByRecord {
+            name,
+            record_name,
+            short_id,
+        }) => Err(CardChangeError::SessionHeldByAgent {
+            name,
+            record_name,
+            short_id,
+        }),
+        Err(source) => Err(CardChangeError::SessionUnknown {
+            name: request.name,
+            source,
+        }),
     }
-    let dir = sessions.to_path_buf();
-    let name = current.clone();
-    // Off the async workers: the hold waits a moment out while a session is
-    // starting.
-    let held =
-        tokio::task::spawn_blocking(move || hylla_settings::hold_free_board_name(&dir, &name))
-            .await
-            .map_err(|e| CardChangeError::SessionUnknown {
-                name: current.clone(),
-                source: hylla_settings::BoardNameClaimError::Io {
-                    op: "hold",
-                    path: sessions.to_path_buf(),
-                    source: std::io::Error::other(e),
-                },
-            })?;
-    let _hold = match held {
-        Ok(hold) => hold,
-        Err(hylla_settings::BoardNameClaimError::Taken { name, holder }) => {
-            return Err(CardChangeError::SessionConnected { name, holder });
-        }
-        Err(source) => {
-            return Err(CardChangeError::SessionUnknown {
-                name: current,
-                source,
-            });
-        }
-    };
-    let removed = settings
-        .board_identity_remove(&current)
-        .await
-        .map_err(settings_err)?;
-    Ok(BoardSessionRemoveRequest { name: removed.name })
 }
 
 /// Makes one change to the board's colours, card kinds or entry labels.
