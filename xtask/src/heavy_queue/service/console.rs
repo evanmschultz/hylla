@@ -110,12 +110,16 @@
 //! and its held reason. It stays there if its record is repaired by hand, since a record that
 //! holds no end the service recorded is not evidence. Both forms of `reconcile <run id>` read
 //! that claim with the proofs and the refusals a readable record with the same held reason gets,
-//! and free the slot by that exact line. With nothing in memory (after a restart), the plain form refuses, and `reconcile <run id>
-//! attest` frees a run the store sets aside on the operator's word alone, as it frees a readable
-//! record with no spawn recorded: only the slot whose lock line names that run, found by a search
-//! of the slot locks, and it refuses while the locks cannot be searched whole or when no lock names
-//! the run. Its intent, evidence and outcome lines say the record does not parse, and the record
-//! stays set aside: a person repairs or removes it by hand to clear it, with no restart.
+//! and free the slot by that exact line. With nothing in memory (after a restart), the plain form
+//! refuses, and `reconcile <run id> attest` frees a run the store sets aside on the operator's
+//! word: only the slot whose lock line names that run, found by a search of the slot locks. It
+//! reads the child and group the run's newest `spawned` audit line names, as a readable record's
+//! attested form reads its own, and refuses while they live; with no spawn line read, the word
+//! stands alone, as for a readable record with no spawn recorded. It refuses while the locks
+//! cannot be searched whole, when no lock names the run, and when the only lock that names it is
+//! held under another holder than the run's owner. Its intent, evidence and outcome lines say the
+//! record does not parse, and the record stays set aside: a person repairs or removes it by hand to
+//! clear it, with no restart.
 //! While this service still runs the run, both forms refuse: its end decides its slot. Every other
 //! act on a set-aside run refuses, since its state is unknown.
 //!
@@ -889,6 +893,10 @@ impl Shared {
             Ok(None) if inner.unparsed_kept.contains_key(&id) => {
                 return self.reconcile_unparsed(inner, id, attest, None);
             }
+            // A number this store never gave out names no claim of this service's.
+            Ok(None) if id.0 >= inner.store.issued_below() => {
+                return self.refuse(id, None, never_given_out(id));
+            }
             // A lock that names a run with no record is a claim whose record went by hand.
             Ok(None)
                 if super::lost_slots::lock_names(&*self.slots)
@@ -1049,11 +1057,13 @@ impl Shared {
     /// readable record with the same held reason needs, and refuses as that record's would. With
     /// none (after a restart, or a record removed by hand), only the attested form acts, and only
     /// on a run the store sets aside or one with no record: it frees the slot whose lock line names
-    /// the run, found by a search of the slot locks, on the operator's word alone, as it frees a
-    /// readable record with no spawn recorded. It refuses while this service still runs the run,
-    /// while the locks cannot be searched whole, and when no lock names the run; for a run with no
-    /// record, also when more than one lock names it. Nothing writes the record: a set-aside one
-    /// stays set aside.
+    /// the run, found by a search of the slot locks, on the operator's word, once the child and
+    /// group the run's `spawned` audit line names are gone, as it frees a readable record
+    /// ([`attested_by_spawn_line`]). With no spawn line read, the word stands alone. It refuses
+    /// while this service still runs the run, while the locks cannot be searched whole, when no
+    /// lock names the run, and when the lock's holder is not the set-aside run's owner; for a run
+    /// with no record, also when more than one lock names it, or when this store never gave out
+    /// its number. Nothing writes the record: a set-aside one stays set aside.
     fn reconcile_unparsed(
         &self,
         inner: &mut Inner,
@@ -1088,22 +1098,25 @@ impl Shared {
                 return self.refuse(id, None, why);
             }
             None if !attest => return self.refuse(id, None, unread),
-            None => match self.set_aside_lock(inner, id) {
-                Ok(lock) => Plan {
+            // Its clear-job reads the job held in memory, not the record.
+            None if inner
+                .operator
+                .as_ref()
+                .is_some_and(|active| active.id == id) =>
+            {
+                let why = format!(
+                    "{unread}; it is the operator job that holds admission, so clear-job {id} owns \
+                     its hold"
+                );
+                return self.refuse(id, None, why);
+            }
+            None => match self
+                .set_aside_lock(inner, id)
+                .and_then(|lock| attested_by_spawn_line(self, inner, id).map(|read| (lock, read)))
+            {
+                Ok((lock, evidence)) => Plan {
                     lock: Some(lock),
-                    evidence: json!({
-                        "kind": "attested",
-                        "attested": ATTESTED,
-                        "overrode": null,
-                        "child_pid": null,
-                        "pgid": null,
-                        "child_start_time": null,
-                        "pid_start_now": null,
-                        "group_empty": null,
-                        "group_reused": false,
-                        "output_free": null,
-                        "searched": true,
-                    }),
+                    evidence,
                     attested: true,
                 },
                 Err(why) => return self.refuse(id, None, format!("{unread}; {why}")),
@@ -1142,39 +1155,62 @@ impl Shared {
 
     /// The slot lock whose line names set-aside run `id`, or run `id` with no record, or why the
     /// attested reconcile of a run with no claim in memory refuses: the store lists the run with a
-    /// record that parses, the slot locks cannot be searched whole, or no lock names it, so it
-    /// holds no slot ([`Shared::recordless_lock`] for a run with no record).
+    /// record that parses, the slot locks cannot be searched whole, no lock names it, so it holds
+    /// no slot, or the only lock that names it is held under another holder than the run's owner,
+    /// as its key record names it, so that lock is not this run's ([`Shared::recordless_lock`]
+    /// for a run with no record).
     fn set_aside_lock(
         &self,
         inner: &Inner,
         id: RunId,
     ) -> std::result::Result<(PathBuf, String), String> {
-        match inner.store.read_runs() {
-            Ok(runs) if runs.unreadable.iter().any(|bad| bad.id == id) => {}
-            Ok(runs) if !runs.ids().any(|known| known == id) => return self.recordless_lock(id),
-            Ok(_) => {
-                return Err(format!(
-                    "the store does not list it as set aside now, so nothing shows its claim; \
-                     type reconcile {id} attest again"
-                ));
-            }
+        let owner = match inner.store.read_runs_owned() {
+            Ok(runs) => match runs.unreadable.iter().find(|bad| bad.id == id) {
+                Some(bad) => bad.owner.as_ref().map(|(holder, _)| holder.clone()),
+                None if !runs.ids().any(|known| known == id) => {
+                    return self.recordless_lock(inner, id);
+                }
+                None => {
+                    return Err(format!(
+                        "the store does not list it as set aside now, so nothing shows its \
+                         claim; type reconcile {id} attest again"
+                    ));
+                }
+            },
             Err(e) => {
                 return Err(format!(
                     "the runs cannot be listed ({e:#}), so nothing shows it is set aside; type \
                      reconcile {id} attest again later"
                 ));
             }
-        }
-        let owns = |line: &str| super::lost_slots::names_run(line, id);
-        let found = panic::catch_unwind(AssertUnwindSafe(|| self.slots.find_line(&owns)))
-            .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()));
-        match found {
+        };
+        let names = |line: &str| super::lost_slots::names_run(line, id);
+        // With its owner known, only a lock held under that owner is the run's.
+        let owned = |line: &str| {
+            names(line)
+                && owner.as_deref().is_none_or(|owner| {
+                    super::lost_slots::run_of_line(line).is_some_and(|(_, holder)| holder == owner)
+                })
+        };
+        let search = |owns: &dyn Fn(&str) -> bool| {
+            panic::catch_unwind(AssertUnwindSafe(|| self.slots.find_line(owns)))
+                .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()))
+        };
+        let none = "no slot's lock names it now, so it holds no slot and nothing is freed";
+        match search(&owned) {
             Ok(Some(lock)) => Ok(lock),
-            Ok(None) => Err(
-                "no slot's lock names it now, so it holds no slot and nothing is \
-                             freed"
-                    .to_string(),
-            ),
+            Ok(None) => match (&owner, search(&names)) {
+                (Some(owner), Ok(Some((slot, line)))) => {
+                    let holder = super::lost_slots::run_of_line(&line).map_or("", |(_, h)| h);
+                    Err(format!(
+                        "{} names it under the holder {holder}, but its key record names its \
+                         owner {owner}, so that lock is not this run's and nothing is freed; \
+                         check the slot locks by hand",
+                        slot.display()
+                    ))
+                }
+                _ => Err(none.to_string()),
+            },
             Err(e) => Err(format!(
                 "the slot locks cannot be searched for a lock that names it: {e}; type reconcile \
                  {id} attest again once they can be read"
@@ -1184,8 +1220,17 @@ impl Shared {
 
     /// The one slot lock whose line names run `id`, which has no record, or why the attested
     /// reconcile refuses. Nothing but that line shows the claim, so it refuses unless every lock
-    /// reads and exactly one names the run: a lock that cannot be read may name it too.
-    fn recordless_lock(&self, id: RunId) -> std::result::Result<(PathBuf, String), String> {
+    /// reads and exactly one names the run: a lock that cannot be read may name it too. A number
+    /// this store never gave out names no claim of its own; a lower number another service's line
+    /// names cannot be told from this store's own.
+    fn recordless_lock(
+        &self,
+        inner: &Inner,
+        id: RunId,
+    ) -> std::result::Result<(PathBuf, String), String> {
+        if id.0 >= inner.store.issued_below() {
+            return Err(never_given_out(id));
+        }
         let names = super::lost_slots::lock_names(&*self.slots);
         if let Err(e) = &names.whole {
             return Err(format!(
@@ -1622,10 +1667,11 @@ fn assess_restarted(
         ));
     };
     if attest {
-        let pid_start_now = attested_child_gone(shared, meta)?;
+        let pid_start_now =
+            attested_child_gone(shared, meta.id, meta.child_pid.zip(meta.child_start_time))?;
         let group_reused =
             meta.child_pid.is_some() && meta.child_pid == meta.pgid && pid_start_now.is_some();
-        let group_empty = attested_group_empty(shared, meta, group_reused)?;
+        let group_empty = attested_group_empty(shared, meta.id, meta.pgid, group_reused)?;
         return Ok(Plan {
             lock: Some((slot, line)),
             evidence: json!({
@@ -1697,10 +1743,11 @@ fn assess_attested(
         return Err(why.to_string());
     }
     let holder = id.lock_holder(&meta.holder);
-    let pid_start_now = attested_child_gone(shared, meta)?;
+    let pid_start_now =
+        attested_child_gone(shared, meta.id, meta.child_pid.zip(meta.child_start_time))?;
     let group_reused =
         meta.child_pid.is_some() && meta.child_pid == meta.pgid && pid_start_now.is_some();
-    let group_empty = attested_group_empty(shared, meta, group_reused)?;
+    let group_empty = attested_group_empty(shared, meta.id, meta.pgid, group_reused)?;
     if group_proof_applies(meta) && group_empty != Some(false) {
         return Err(on_its_proof());
     }
@@ -1746,13 +1793,61 @@ fn assess_attested(
     })
 }
 
-/// The start time the process table gives the pid of run `meta`'s recorded child now, or why the
-/// attested form must refuse: that pid still has the recorded start time, so the child
-/// still runs, or the pid cannot be read. `None` when no child is recorded or its pid is gone.
-fn attested_child_gone(shared: &Shared, meta: &Meta) -> std::result::Result<Option<u64>, String> {
-    let id = meta.id;
-    match (meta.child_pid, meta.child_start_time) {
-        (Some(pid), Some(start)) if pid > 1 => match shared.processes.start_time(pid) {
+/// The readings the attested form takes of run `id`, which has no record that parses and nothing
+/// held in memory, as the evidence of its free, or why it must refuse. The run's newest `spawned`
+/// audit line gives its child and group, which are read as a readable record's are
+/// ([`attested_child_gone`], [`attested_group_empty`]): it refuses while they live. When no spawn
+/// line can be read (the run never spawned, or its line was rotated out), nothing more can be
+/// checked, so the operator's word stands alone, and the evidence says no spawn line was read.
+fn attested_by_spawn_line(
+    shared: &Shared,
+    inner: &Inner,
+    id: RunId,
+) -> std::result::Result<Value, String> {
+    let spawn = shared.audit.spawn_of(id);
+    let (pid_start_now, group_empty, group_reused) = match spawn {
+        Some((pid, pgid, start)) => {
+            let pid_start_now = attested_child_gone(shared, id, Some((pid, start)))?;
+            let group_reused = pid == pgid && pid_start_now.is_some();
+            let group_empty = attested_group_empty(shared, id, Some(pgid), group_reused)?;
+            (pid_start_now, group_empty, group_reused)
+        }
+        None => (None, None, false),
+    };
+    let output_free = spawn.and_then(|_| {
+        shared
+            .processes
+            .output_free(&inner.store.output_path(id))
+            .ok()
+    });
+    let spawn_line = if spawn.is_some() { "read" } else { "none read" };
+    Ok(json!({
+        "kind": "attested",
+        "attested": ATTESTED,
+        "overrode": null,
+        "spawn_line": spawn_line,
+        "child_pid": spawn.map(|(pid, _, _)| pid),
+        "pgid": spawn.map(|(_, pgid, _)| pgid),
+        "child_start_time": spawn.map(|(_, _, start)| start),
+        "pid_start_now": pid_start_now,
+        "group_empty": group_empty,
+        "group_reused": group_reused,
+        "output_free": output_free,
+        "searched": true,
+    }))
+}
+
+/// The start time the process table gives the pid of run `id`'s recorded child, `child` (its pid
+/// and start time), now, or why the attested form must refuse: that pid still has the recorded
+/// start time, so the child still runs, or the pid cannot be read. `None` when no child is
+/// recorded or its pid is gone.
+fn attested_child_gone(
+    shared: &Shared,
+    id: RunId,
+    child: Option<(i32, u64)>,
+) -> std::result::Result<Option<u64>, String> {
+    match child {
+        Some((pid, start)) if pid > 1 => match shared.processes.start_time(pid) {
             Ok(Some(now)) if now == start => Err(format!(
                 "the run's child, pid {pid} with its recorded start time, still runs; \
                  {KILL_FIRST}, then type reconcile {id} attest again"
@@ -1767,17 +1862,17 @@ fn attested_child_gone(shared: &Shared, meta: &Meta) -> std::result::Result<Opti
     }
 }
 
-/// Whether the recorded group of run `meta` lists empty now, or why the attested form must
+/// Whether run `id`'s recorded group, `pgid`, lists empty now, or why the attested form must
 /// refuse: it still lists members, or it cannot be read whole. `None` when no group is recorded.
 /// `reused` says the group's leader was the run's child and its pid now has another start time,
 /// so the members listed now are of the new process's group, not the run's.
 fn attested_group_empty(
     shared: &Shared,
-    meta: &Meta,
+    id: RunId,
+    pgid: Option<i32>,
     reused: bool,
 ) -> std::result::Result<Option<bool>, String> {
-    let id = meta.id;
-    let Some(pgid) = meta.pgid.filter(|pgid| *pgid > 1) else {
+    let Some(pgid) = pgid.filter(|pgid| *pgid > 1) else {
         return Ok(None);
     };
     match shared.processes.group_is_empty(pgid) {
@@ -1792,6 +1887,17 @@ fn attested_group_empty(
              type reconcile {id} attest again later"
         )),
     }
+}
+
+/// Why a reconcile of run `id` refuses when this store never gave out its number: no run of this
+/// service has it, so a slot lock that names it is another holder's, such as another run
+/// service's on the same disk, and that holder frees it.
+fn never_given_out(id: RunId) -> String {
+    format!(
+        "this service never gave out run {id}, so it has no such run; a slot lock that names it \
+         is another holder's, such as another run service's on the same disk, and frees when \
+         that holder ends; no command here frees it"
+    )
 }
 
 /// Why the attested form can never free ended run `meta`'s claim, whatever is read later: its

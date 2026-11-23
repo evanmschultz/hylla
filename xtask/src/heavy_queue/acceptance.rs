@@ -2773,6 +2773,51 @@ mod tests {
     }
 
     #[test]
+    fn a_published_record_with_real_syncs_flushes_the_file_and_its_folder() {
+        let scratch = TestDirs::new().unwrap();
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        scratch
+            .guard
+            .publish(&scratch.path, "record.json", b"{}")
+            .unwrap();
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                real_dirs: 1,
+                ..durable::Counts::default()
+            }
+        );
+        assert_eq!(fs::read(scratch.path.join("record.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn a_made_folder_with_real_syncs_flushes_its_parent() {
+        let scratch = TestDirs::new().unwrap();
+        let inner = scratch.path.join("inner");
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        scratch.guard.create_dir(&inner).unwrap();
+        let made = durable::since(before);
+        scratch.guard.sync_parent(&inner).unwrap();
+        let synced = durable::since(before);
+        let one_folder = durable::Counts {
+            real_dirs: 1,
+            ..durable::Counts::default()
+        };
+        assert_eq!(made, one_folder, "a made folder syncs its parent once");
+        assert_eq!(
+            synced,
+            durable::Counts {
+                real_dirs: 2,
+                ..durable::Counts::default()
+            },
+            "a parent sync alone adds one folder sync"
+        );
+    }
+
+    #[test]
     fn the_owned_helper_publishes_whole_records_beside_the_reservation_and_never_over_one() {
         let scratch = TestDirs::new().unwrap();
         let (volume, reservation) = stand_in(&scratch, "orch pid=1 token=00000000000000aa\n");

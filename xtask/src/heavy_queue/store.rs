@@ -792,6 +792,13 @@ impl Store {
         &self.epoch
     }
 
+    /// The lowest run number this store has not given out: every number it gave out is below it.
+    /// A number at or above it was never this store's, so a slot lock that names one is another
+    /// holder's, such as another run service's on the same disk.
+    pub fn issued_below(&self) -> u64 {
+        self.floor
+    }
+
     fn state_dir(&self) -> PathBuf {
         self.root.join("state")
     }
@@ -1527,12 +1534,12 @@ struct EpochRecord {
 
 /// Keeps the epoch while the run counter goes on from where the epoch file and the run folders
 /// saw it, and writes a new one otherwise: in a new state folder, or one whose counter was lost,
-/// set back or holds no number. A new epoch's counter starts past every run folder still on disk, so no run number in
-/// use is given out again; the counter is written after the epoch file, so a crash between the
-/// two only renews the epoch once more. A damaged epoch file is replaced, not fatal: a new epoch
-/// is always safe, because each run keeps the epoch it was submitted under. A notices file of the
-/// kept epoch names a run number given out under it, so a counter at or below one, even with the
-/// epoch file set back to match, renews the epoch too.
+/// set back or holds no number. A new epoch's counter starts past every run folder still on disk,
+/// so no run number in use is given out again; the counter is written after the epoch file, so a
+/// crash between the two only renews the epoch once more. A damaged epoch file is replaced, not
+/// fatal: a new epoch is always safe, because each run keeps the epoch it was submitted under. A
+/// notices file of the kept epoch names a run number given out under it, so a counter at or below
+/// one, even with the epoch file set back to match, renews the epoch too.
 fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
     let counter_path = state.join(NEXT_ID_FILE);
     let counter = match fs::read_to_string(&counter_path) {
@@ -1923,6 +1930,19 @@ mod tests {
         assert_eq!(new_run(&mut store, "ada", "k3"), RunId(3));
         assert_eq!(counter(&dir).as_deref(), Some("4\n"));
         assert_eq!(RunId(3).to_string(), "r3");
+    }
+
+    #[test]
+    fn every_number_given_out_is_below_the_issued_bound_and_a_reopen_keeps_it() {
+        let (dir, mut store) = fresh();
+        assert_eq!(store.issued_below(), 1, "nothing given out yet");
+        let first = new_run(&mut store, "ada", "k1");
+        let second = new_run(&mut store, "ada", "k2");
+        assert_eq!(store.issued_below(), second.0 + 1);
+        assert!(first.0 < store.issued_below());
+        drop(store);
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.issued_below(), second.0 + 1);
     }
 
     #[test]

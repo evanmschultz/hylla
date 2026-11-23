@@ -5542,6 +5542,24 @@ mod tests {
     }
 
     #[test]
+    fn the_output_identity_with_real_syncs_flushes_the_file_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        drop(open_output(&output).unwrap());
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                real_dirs: 1,
+                ..durable::Counts::default()
+            }
+        );
+        assert!(store::output_id_path(&output).is_file());
+    }
+
+    #[test]
     fn the_output_probe_counts_a_symlink_a_fifo_a_gone_file_and_a_held_file_as_not_free() {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
