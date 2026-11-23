@@ -453,10 +453,9 @@ impl MeasuredSlots {
         }
         let hold = match &snapshot.live {
             Err(e) => Some(lock_slots::failed_check("a slot's lock", UNREADABLE, e)),
-            Ok(live) if *live >= self.limits.max_runs => Some(Hold::new(format!(
-                "all {} slots busy",
-                self.limits.max_runs
-            ))),
+            Ok(live) if *live >= self.limits.max_runs => {
+                Some(lock_slots::all_busy(u64::from(self.limits.max_runs)))
+            }
             Ok(_) => None,
         };
         if let Some(hold) = hold {
@@ -759,6 +758,11 @@ mod tests {
             taken.push((slot, line));
         }
         assert_eq!(reason_of(&p, &s).as_deref(), Some("all 3 slots busy"));
+        let busy = hold_of(&p, &s).unwrap();
+        assert!(
+            lock_slots::is_all_busy(&busy),
+            "the service reads this hold as every slot busy: {busy:?}"
+        );
         assert_eq!(s.take("bo run=r9"), Ok(None));
         assert_eq!(made(&p), 3, "no fourth lock");
         for (slot, line) in &taken {

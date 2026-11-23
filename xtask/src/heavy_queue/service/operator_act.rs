@@ -7,7 +7,13 @@
 //! checks, so no act frees a slot, lifts a hold or sends a signal the console would not:
 //! `reconcile` and `reconcile-attest` ([`Shared::reconcile_by`]; the attested form frees a run a
 //! restart found live, or an ended run whose kept slot no recorded proof covers), `clear-job` and
-//! `clear-job-attest` ([`Shared::clear_job_by`]), and `stop-job` ([`Shared::stop_job_by`]).
+//! `clear-job-attest` ([`Shared::clear_job_by`]), `stop-job` ([`Shared::stop_job_by`]), and
+//! `stop-run-attest` and `stop-job-attest`, the console's `stop-run <run id> attest` and
+//! `stop-job <run id> attest` ([`Shared::stop_survivor_by`]): one SIGTERM, on the operator's
+//! word, to the recorded group of a run or job a restart found live, only while its leader's pid
+//! still has its recorded start time, once while this service runs, and never a SIGKILL; it
+//! frees nothing. Its limit is the console's: this service is not that run's parent, so between
+//! the reading and the signal the leader could end and its number go to a new group.
 //! Two acts have no console command. `cancel-run` ends a queued ordinary run of any holder
 //! cancelled, as its submitter's own cancel does: it has no process, so nothing is signalled.
 //! `stop-run` asks the runner to cancel a running ordinary run ([`Runner::cancel`]); the runner
@@ -39,7 +45,7 @@
 //! names no run or job; only the audit says why. The service cannot tell the operator from another
 //! process of this user that reads the operator's secret file.
 
-use super::console::{self, Actor, Asker, Reconciled};
+use super::console::{self, Actor, Asker, Attested, Reconciled, Survivor};
 use super::operator::{self, Stopped};
 use super::*;
 use crate::heavy_queue::outbox::ActNotice;
@@ -62,7 +68,7 @@ pub(super) struct Ask<'a> {
 
 /// What an act came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Acted {
+pub(super) enum Acted {
     /// It changed something.
     Changed,
     /// What it asks was already done; nothing changed.
@@ -155,6 +161,20 @@ impl Shared {
             }
             OperatorAction::CancelRun => self.cancel_run(id, actor),
             OperatorAction::StopRun => self.stop_run(id, actor),
+            OperatorAction::StopRunAttest | OperatorAction::StopJobAttest => {
+                let survivor = if action == OperatorAction::StopRunAttest {
+                    Survivor::Run
+                } else {
+                    Survivor::Job
+                };
+                let stopped = self.stop_survivor_by(id, survivor, actor);
+                let acted = match stopped.came_to {
+                    Attested::Sent => Acted::Changed,
+                    Attested::Already => Acted::Already,
+                    Attested::Refused => Acted::Refused,
+                };
+                (acted, stopped.line)
+            }
         };
         if acted == Acted::Changed {
             self.notice_act(&principal, action, id, &line, ask.reason);
@@ -225,8 +245,20 @@ impl Shared {
     /// child, and the run reports its own end. Asked once per run: the same act again asks
     /// nothing more. The act's intent fields stay with the run, so the SIGKILL's
     /// audit line names this operator. The runner is asked with the service's lock let go, since
-    /// it may report an end meanwhile. Audited in three `run-stop` lines.
+    /// it may report an end meanwhile. A cancel the runner accepted whose wake of the run's owner
+    /// failed is still an act asked, and its intent stays: the owner takes it at its next look.
+    /// Audited in three `run-stop` lines.
     fn stop_run(&self, id: RunId, actor: Actor<'_>) -> (Acted, String) {
+        self.stop_run_with(id, actor, |id| self.runner.cancel(id))
+    }
+
+    /// [`Self::stop_run`], with `cancel` as the runner's cancel, so a test gives its answer.
+    pub(super) fn stop_run_with(
+        &self,
+        id: RunId,
+        actor: Actor<'_>,
+        cancel: impl FnOnce(RunId) -> std::result::Result<(), String>,
+    ) -> (Acted, String) {
         const WHAT: &str = "run-stop";
         let mut guard = self.lock();
         let inner = &mut *guard;
@@ -277,7 +309,16 @@ impl Shared {
                 _ if state.is_finished() => Some(format!(
                     "run {id} has ended {state}, so nothing of it is stopped; reconcile {id} frees \
                      a slot it keeps, on its proof, and reconcile-attest {id}, on your word, one \
-                     no recorded proof covers"
+                     no recorded proof covers{}",
+                    if matches!(meta.interrupted, Some(State::Spawning | State::Running)) {
+                        format!(
+                            "; a restart found it live, so stop-run-attest {id} sends its group \
+                             one SIGTERM on your word while its leader still has its recorded \
+                             start time"
+                        )
+                    } else {
+                        String::new()
+                    }
                 )),
                 _ => Some(format!(
                     "run {id} is {state}, and its runner does not hold it yet; stop-run {id} again \
@@ -290,18 +331,33 @@ impl Shared {
         }
         inner.run_stops.insert(id, actor.intent(json!({})));
         drop(guard);
-        let cancelled = panic::catch_unwind(AssertUnwindSafe(|| self.runner.cancel(id)))
+        let cancelled = panic::catch_unwind(AssertUnwindSafe(move || cancel(id)))
             .unwrap_or_else(|_| Err("the runner's cancel panicked".to_string()));
-        if let Err(why) = cancelled {
-            self.lock().run_stops.remove(&id);
-            return self.run_act_refused(WHAT, id, why);
-        }
-        self.run_act_outcome(WHAT, id, "cancel-asked", None);
+        // An accepted cancel stands though its wake failed, so its intent stays for the SIGKILL's
+        // audit line.
+        let unwoken = match cancelled {
+            Ok(()) => None,
+            Err(why) if crate::heavy_queue::command_runner::is_unwoken_cancel(&why) => Some(why),
+            Err(why) => {
+                self.lock().run_stops.remove(&id);
+                return self.run_act_refused(WHAT, id, why);
+            }
+        };
+        self.run_act_outcome(WHAT, id, "cancel-asked", unwoken.as_deref());
+        let woke = if unwoken.is_some() {
+            format!(
+                "; its wake of the run's owner failed, so the owner takes it at its next look, \
+                 within {}s",
+                crate::heavy_queue::command_runner::OUTPUT_POLL.as_secs()
+            )
+        } else {
+            String::new()
+        };
         let line = format!(
-            "{id}: asked its runner to end it; the runner sends its group one SIGTERM under its \
-             own identity checks, unless it already had one, and one SIGKILL at most {}s later if \
-             the run is still its unreaped child, and the run ends cancelled or held as the runner \
-             decides",
+            "{id}: asked its runner to end it{woke}; the runner sends its group one SIGTERM under \
+             its own identity checks, unless it already had one, and one SIGKILL at most {}s later \
+             if the run is still its unreaped child, and the run ends cancelled or held as the \
+             runner decides",
             crate::heavy_queue::command_runner::RUN_KILL_GRACE.as_secs()
         );
         (Acted::Changed, line)
@@ -326,7 +382,7 @@ impl Shared {
         let why = match inner.store.meta(id) {
             Ok(Some(meta)) => return Ok(meta),
             Ok(None) => format!("there is no run {id}"),
-            Err(e) => format!("cannot read run {id}'s record: {e:#}"),
+            Err(e) => set_aside_act(id, &e),
         };
         self.audit.write(
             &format!("{what}-evidence"),

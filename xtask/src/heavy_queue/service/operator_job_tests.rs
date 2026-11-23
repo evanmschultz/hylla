@@ -46,6 +46,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use super::admission_tests::Harness;
+use super::operator_act_tests::set_aside_run;
 use super::reconcile_tests::{OTHER as OTHER_CLAIM, console};
 use super::*;
 use crate::heavy_queue::config::{Assignment, RunEnv};
@@ -88,6 +89,17 @@ pub(super) fn exits_3(root: &Path) -> Vec<String> {
 pub(super) fn gated(root: &Path) -> Vec<String> {
     sh(&format!(
         "echo start >> '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.05; \
+         i=$((i+1)); done; exit 3",
+        root.join("starts").display(),
+        root.join("go").display()
+    ))
+}
+
+/// A job that notes its start in `starts`, waits for `go` for at most a minute, far past
+/// [`PATIENCE`], then exits 3.
+fn gated_a_minute(root: &Path) -> Vec<String> {
+    sh(&format!(
+        "echo start >> '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 1200 ]; do sleep 0.05; \
          i=$((i+1)); done; exit 3",
         root.join("starts").display(),
         root.join("go").display()
@@ -891,6 +903,10 @@ fn stop_job_refuses_a_job_a_restart_found() {
         out.contains(&format!("clear-job {job} attest lists")),
         "{out}"
     );
+    assert!(
+        out.contains(&format!("stop-job {job} attest sends")),
+        "{out}"
+    );
     assert!(!out.contains("kill -TERM"), "{out}");
     assert_eq!(outcomes(&h, "job-stop", job), ["refused"]);
     assert!(starts(&root(&h)) == 1 && job_holds(&h));
@@ -919,14 +935,7 @@ fn kill_grace_ms(job: &mut OperatorJob, ms: u64) {
 
 /// The operator's `stop-job` act on run `id`, with [`KILL_WHY`].
 fn operator_stops(h: &Harness, id: RunId) -> Reply {
-    let op = Op::OperatorAct {
-        credential: h.creds[ORCH].clone(),
-        holder: ORCH.into(),
-        action: OperatorAction::StopJob,
-        id,
-        reason: KILL_WHY.into(),
-    };
-    h.client().call(&op).unwrap()
+    operator_act(h, OperatorAction::StopJob, id)
 }
 
 /// The job's run `id` started, its trap set and its start recorded.
@@ -1120,6 +1129,90 @@ fn an_operators_stop_job_of_a_job_a_restart_left_sends_nothing() {
     fs::write(root(&h).join("go"), "").unwrap();
     until("the hold's lift", || !job_holds(&h));
     assert!(audit_lines(&h, "job-kill").is_empty());
+}
+
+/// The operator's act `action` on run `id`, with [`KILL_WHY`].
+fn operator_act(h: &Harness, action: OperatorAction, id: RunId) -> Reply {
+    let op = Op::OperatorAct {
+        credential: h.creds[ORCH].clone(),
+        holder: ORCH.into(),
+        action,
+        id,
+        reason: KILL_WHY.into(),
+    };
+    h.client().call(&op).unwrap()
+}
+
+#[test]
+fn stop_job_attest_sends_a_restart_left_job_one_sigterm_once_and_its_hold_lifts() {
+    let mut h = harness(gated_a_minute, false);
+    let job = restarted_while_it_runs(&mut h);
+    let recorded = meta(&h, job);
+    let (pid, start) = (recorded.pgid.unwrap(), recorded.child_start_time.unwrap());
+    assert_eq!(recorded.child_pid, Some(pid));
+    // The stand-in table shows the job's real leader with its recorded start time, and lets a
+    // SIGTERM reach that group only, since it is this test's own job.
+    {
+        let mut state = h.processes.state.lock().unwrap();
+        state.starts.insert(pid, start);
+        state.own.push(pid);
+    }
+    let out = console(&h, &format!("stop-job {job} attest\n{job}\n"));
+    assert!(
+        out.contains("LIMIT: this service is not the parent"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{job}: sent group {pid} one SIGTERM on your word")),
+        "{out}"
+    );
+    assert!(out.contains("no SIGKILL follows"), "{out}");
+    // The job's own loop runs a minute, so a lift within PATIENCE comes only from its SIGTERM.
+    until("the hold's lift", || !job_holds(&h));
+    assert!(!root(&h).join("go").exists());
+    let again = console(&h, &format!("stop-job {job} attest\n{job}\n"));
+    assert!(again.contains("already sent"), "{again}");
+    assert_eq!(
+        h.processes.state.lock().unwrap().terms,
+        [pid],
+        "one SIGTERM"
+    );
+    assert_eq!(
+        outcomes(&h, "job-stop-attest", job),
+        ["sigterm-sent", "already-sent"]
+    );
+    let sent = &audit_lines(&h, "job-stop-attest-outcome")[0];
+    assert_eq!(sent["sent"], true, "{sent}");
+    assert_eq!(
+        (&sent["pid"], &sent["pgid"]),
+        (&json!(pid), &json!(pid)),
+        "{sent}"
+    );
+    assert_eq!(sent["recorded_start"], start, "{sent}");
+    assert_eq!(sent["start_now"], start, "{sent}");
+    let intents = audit_lines(&h, "job-stop-attest-intent");
+    assert_eq!(intents.len(), 2, "{intents:?}");
+    assert!(
+        intents.iter().all(|line| line["by"] == "console"),
+        "{intents:?}"
+    );
+    assert!(audit_lines(&h, "job-kill").is_empty(), "no SIGKILL");
+}
+
+#[test]
+fn stop_job_attest_refuses_a_job_this_service_runs_and_names_stop_job() {
+    let h = harness(gated, false);
+    let job = started(&h);
+    let why = denial(operator_act(&h, OperatorAction::StopJobAttest, job));
+    assert!(why.contains(&format!("stop-job {job} stops it")), "{why}");
+    assert!(why.contains("refused, nothing sent"), "{why}");
+    let why = denial(operator_act(&h, OperatorAction::StopRunAttest, job));
+    assert!(why.contains(&format!("stop-job {job} attest")), "{why}");
+    assert_eq!(outcomes(&h, "job-stop-attest", job), ["refused"]);
+    assert_eq!(outcomes(&h, "run-stop-attest", job), ["refused"]);
+    assert!(job_holds(&h), "the job runs on");
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
 }
 
 #[test]
@@ -2617,4 +2710,28 @@ fn a_strict_job_behind_a_run_a_restart_found_alive_gives_up_at_its_max_wait_with
         "the restart-left run keeps its claim"
     );
     h.runner.finish(b);
+}
+
+#[test]
+fn a_strict_job_behind_a_run_whose_record_does_not_parse_names_it_and_gives_up_at_its_max_wait() {
+    let mut h = harness(exits_3, false);
+    let a = set_aside_run(&mut h);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    look_after(&h, 1);
+    assert!(job_waits(&h));
+    let detail = active(&h).unwrap().detail();
+    assert!(
+        detail.contains(&format!("runs {a} have records that do not parse")),
+        "{detail}"
+    );
+    assert!(!detail.contains("the runs cannot be read"), "{detail}");
+    look_after(&h, DEFAULT_MAX_WAIT_SECS);
+    assert!(!job_holds(&h));
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(&format!("{JOB_WAITED_TOO_LONG}: ")),
+        "{reason}"
+    );
+    assert_eq!(starts(&root(&h)), 0);
 }
