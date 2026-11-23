@@ -109,7 +109,7 @@ where
     L: Fn(&[String]) -> HolderObservation,
 {
     let (record, record_end) = record_has_ended(settings, short_id, at).await?;
-    let marks = board_step(settings, work, &record.agent.name, short_id, lock, policy).await;
+    let marks = ended_board_step(settings, work, &record.agent.name, short_id, lock, policy).await;
     Ok(AgentEnded {
         record,
         record_end,
@@ -117,9 +117,18 @@ where
     })
 }
 
-/// The board step of [`agent_has_ended`]: reads the queue and the columns, then marks the duties
-/// of `name` under the token `short_id` and tells each card.
-async fn board_step<L>(
+/// The board step of [`agent_has_ended`] alone, for an agent whose record is already ended:
+/// reads the queue and the columns, then marks the duties of `name` under the token `short_id`
+/// and tells each card. It reads and writes no agent record.
+///
+/// A second run with the same `short_id` repeats nothing: a duty already marked for this ending
+/// is not marked again, and no second notice is written.
+///
+/// # Errors
+/// [`BoardStepError::Queue`] or [`BoardStepError::Columns`] when `settings.db` could not be
+/// read for the queue or the columns, and nothing was marked; [`BoardStepError::Marks`] when the
+/// marks or the notices could not be written, and some cards may be marked.
+pub(crate) async fn ended_board_step<L>(
     settings: &SettingsDb,
     work: &WorkGraph,
     name: &str,
