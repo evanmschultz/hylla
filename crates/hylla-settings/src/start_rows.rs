@@ -36,6 +36,10 @@ use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned
 use crate::util::{self, Listing, list_drained};
 use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
+mod shipped;
+
+pub(crate) use shipped::{START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET};
+
 /// One part of a stored word: literal text, or the name of a slot.
 ///
 /// Stored as exactly one of `{"text": ...}` or `{"slot": ...}`. Anything else
@@ -410,6 +414,41 @@ pub enum StartRowsError {
         profile: ProfileName,
         /// What would be wrong with that profile.
         fault: ProfileFault,
+    },
+    /// A reset found a component of the shipped name that Hylla did not write:
+    /// it is the user's own, and a reset would overwrite it.
+    #[error(
+        "start component {:?} is your own, not the one Hylla ships; remove it first to take \
+         the shipped one",
+        .name.as_str()
+    )]
+    ComponentIsYours {
+        /// The shipped name.
+        name: ProfileName,
+    },
+    /// A reset found a profile of the shipped name that Hylla did not write.
+    #[error(
+        "start profile {:?} is your own, not the one Hylla ships; remove it first to take \
+         the shipped one",
+        .name.as_str()
+    )]
+    ProfileIsYours {
+        /// The shipped name.
+        name: ProfileName,
+    },
+    /// A reset of a shipped profile names a component that is deleted or is
+    /// the user's own. A reset never brings back a component on its own.
+    #[error(
+        "start profile {:?} names start component {:?}, which is deleted or is not the one \
+         Hylla ships; reset that component first",
+        .profile.as_str(),
+        .component.as_str()
+    )]
+    ResetNeedsComponent {
+        /// The profile being reset.
+        profile: ProfileName,
+        /// The first component it names that is not ready.
+        component: ProfileName,
     },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]
@@ -985,6 +1024,66 @@ fn replace_profile(
     Ok(())
 }
 
+/// Removes a profile row in the caller's transaction.
+fn remove_profile(tx: &Transaction, name: &ProfileName) -> Result<(), SettingsError> {
+    tx.execute(
+        "DELETE FROM start_profiles WHERE name = ?1",
+        [Value::Text(name.as_str().to_owned())],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// What would be wrong with a stored profile, with `changed` read in place of
+/// that component's stored row. `None` means it can start.
+fn naming_profile_fault(
+    tx: &Transaction,
+    changed: Option<(&ProfileName, &[StartWord])>,
+    profile: &ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<Option<ProfileFault>, StartRowsError> {
+    let loaded = load_words(tx, entries, changed)?
+        .map_err(|missing| stored_names_missing(profile, &missing))?;
+    Ok(profile_fault(before, entries, &loaded)?)
+}
+
+/// The refusal of a change to `component` that would leave `profile` unable
+/// to start. A stored name it would show that looks like a key value is not
+/// shown.
+fn breaks_profile(
+    component: &ProfileName,
+    profile: ProfileName,
+    fault: ProfileFault,
+) -> StartRowsError {
+    if let Err(refusal) = screen_stored(std::iter::once(profile.as_str()).chain(fault.texts())) {
+        return refusal;
+    }
+    StartRowsError::BreaksProfile {
+        component: component.clone(),
+        profile,
+        fault,
+    }
+}
+
+/// Refuses a change to `component` that leaves `profile`, which names it,
+/// unable to start. `words` stands in for the component's stored row when the
+/// change is not written yet.
+fn check_naming_profile(
+    tx: &Transaction,
+    component: &ProfileName,
+    words: Option<&[StartWord]>,
+    profile: ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<(), StartRowsError> {
+    let changed = words.map(|words| (component, words));
+    match naming_profile_fault(tx, changed, &profile, before, entries)? {
+        None => Ok(()),
+        Some(fault) => Err(breaks_profile(component, profile, fault)),
+    }
+}
+
 /// Refuses a profile that names a missing component or cannot start.
 fn check_profile(
     tx: &Transaction,
@@ -1102,17 +1201,8 @@ impl SettingsDb {
                 }
                 check_component(name, &words)?;
                 for (profile, before, entries) in profiles_naming(&tx, name)? {
-                    let changed = Some((name, words.as_slice()));
-                    let loaded = load_words(&tx, &entries, changed)?
-                        .map_err(|missing| stored_names_missing(&profile, &missing))?;
-                    if let Some(fault) = profile_fault(&before, &entries, &loaded)? {
-                        screen_stored(std::iter::once(profile.as_str()).chain(fault.texts()))?;
-                        return Err(StartRowsError::BreaksProfile {
-                            component: name.clone(),
-                            profile,
-                            fault,
-                        });
-                    }
+                    let changed = Some(words.as_slice());
+                    check_naming_profile(&tx, name, changed, profile, &before, &entries)?;
                 }
                 replace_component(&tx, name, &words, now)?;
                 let row = component_row(&tx, name)?;
