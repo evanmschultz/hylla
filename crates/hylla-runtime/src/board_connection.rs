@@ -15,6 +15,7 @@
 use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hylla_config::{DATA_DIR_VAR, DataDirs};
@@ -23,7 +24,9 @@ use hylla_harness::{
     ToolDef, UpstreamCommand, compile_session_overlay, load_mint, mint_and_seed, verify_narrows,
     verify_session_pins,
 };
-use hylla_settings::{BoardIdentity, BoardNameClaimError, SettingsDb, SettingsError, ShortId};
+use hylla_settings::{
+    BoardIdentity, BoardNameClaim, BoardNameClaimError, SettingsDb, SettingsError, ShortId,
+};
 use serde_json::{Map, Value, json};
 
 use crate::RuntimeError;
@@ -136,6 +139,12 @@ pub enum BoardConnectionError {
         #[source]
         source: std::io::Error,
     },
+    /// The caller stopped waiting for the mint, so its run folder was removed.
+    #[error("the caller stopped waiting for the board connection; its run folder was removed")]
+    Abandoned,
+    /// The mint's own task panicked or was cancelled, so no answer exists.
+    #[error("the board connection's mint stopped before it finished")]
+    Stopped(#[source] tokio::task::JoinError),
 }
 
 impl From<RuntimeError> for BoardConnectionError {
@@ -156,13 +165,25 @@ impl From<GateError> for BoardConnectionError {
 /// The order: read the type; check the name and resolve it to its current name, refusing the
 /// person by either; resolve the limit; take the name's claim; make the run folder; probe the
 /// serve's tools with no board name; compile, mint and verify the pins; write and sync the entry;
-/// bind the board identity last. The claim is held until this returns.
+/// bind the board identity last.
 ///
 /// The name is not tied to the agent: any name no live serve and no agent record holds is
 /// minted, and a name bound before keeps its identity. The caller passes the agent's own name;
 /// tying the name to the agent is B12 slice 2.
 ///
 /// On success the caller holds the written entry, the kept run folder, and a bound identity.
+///
+/// From the claim on, the work runs in a task of its own, which owns the name's claim and the
+/// run folder; this call awaits it. Dropping this call's future does not stop the task, so the
+/// claim and the folder are let go only once the bind has committed or refused, never while it
+/// runs, and the task always lets the claim go when it ends. A caller that is gone before the
+/// bind commits gets no identity: the bind asks, inside its transaction and just before the
+/// commit, whether this call still waits, and rolls back when it does not; the task then removes
+/// the run folder. One window stays: a caller gone after that commit leaves the identity of a
+/// fresh name bound, since nothing deletes an identity by name, while the task still removes the
+/// run folder and lets the name go. A name bound before keeps its identity in every case. All
+/// of this holds while the runtime runs: a runtime that shuts down drops the task at its bind,
+/// letting the claim and the folder go while a bind already past its check may still commit.
 ///
 /// On a refusal or failure: before the run folder is made (type, name, limit, claim, a run
 /// folder of that name already there), nothing was written but the name's lock file, whose hold
@@ -180,7 +201,8 @@ impl From<GateError> for BoardConnectionError {
 /// one an agent record holds), [`BoardConnectionError::RunDir`],
 /// [`BoardConnectionError::CorpusTypeNotServed`], [`BoardConnectionError::Runtime`] (an
 /// unknown limit, a failed probe), [`BoardConnectionError::Gate`],
-/// [`BoardConnectionError::ConfigWrite`], [`BoardConnectionError::Settings`].
+/// [`BoardConnectionError::ConfigWrite`], [`BoardConnectionError::Settings`],
+/// [`BoardConnectionError::Stopped`] when the mint's task panicked.
 pub async fn mint_board_connection(
     request: &BoardConnectionRequest<'_>,
 ) -> Result<BoardConnection, BoardConnectionError> {
@@ -200,9 +222,9 @@ pub async fn mint_board_connection(
     let base = resolve_base_policy(settings, agent_type, limit).await?;
     hylla_harness::gate::verify_archive_reach(&base)?;
 
-    // Held until this returns: a live serve, or an agent record holding any name of this
+    // Held until the bind has ended: a live serve, or an agent record holding any name of this
     // session, refuses the mint before anything is made.
-    let _claim = hylla_settings::claim_living_agent_name(
+    let claim = hylla_settings::claim_living_agent_name(
         settings,
         request.dirs.board_sessions().path.as_std_path(),
         &name.given,
@@ -232,21 +254,116 @@ pub async fn mint_board_connection(
         fault: crate::upstream::UpstreamProbeFault::Stopped(err),
     })??;
 
-    publish(
-        run,
-        &Publish {
-            settings,
-            agent_type,
-            name: &name.current,
-            base: &base,
-            tools: &tools,
-            upstream: upstream(request.program, Some(&name.current)),
-            server_name: request.server_name,
-            program: request.program,
-            root: &root,
-        },
-    )
-    .await
+    let owned = Owned {
+        agent_type: agent_type.to_owned(),
+        upstream: upstream(request.program, Some(&name.current)),
+        name: name.current,
+        base,
+        tools,
+        server_name: request.server_name.to_owned(),
+        program: request.program.clone(),
+        root,
+    };
+    let (db, bound) = (settings.clone(), owned.name.clone());
+    mint_tail(claim, run, owned, store_bind(db, bound), ()).await
+}
+
+/// Whether the caller still waits for its mint: it holds the one strong count while it does.
+#[derive(Debug, Clone)]
+struct Wanted(Weak<()>);
+
+impl Wanted {
+    fn still(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+/// What the mint's task owns beside the claim and the run folder: every value [`Publish`]
+/// borrows. `SettingsDb` is a handle whose clones share one connection, so its clone is cheap.
+struct Owned {
+    agent_type: String,
+    name: String,
+    base: Policy,
+    tools: Vec<ToolDef>,
+    upstream: UpstreamCommand,
+    server_name: String,
+    program: GateProgram,
+    root: String,
+}
+
+impl Owned {
+    fn publishing(&self) -> Publish<'_> {
+        Publish {
+            agent_type: &self.agent_type,
+            name: &self.name,
+            base: &self.base,
+            tools: &self.tools,
+            upstream: self.upstream.clone(),
+            server_name: &self.server_name,
+            program: &self.program,
+            root: &self.root,
+        }
+    }
+}
+
+/// The bind's answer: the identity, or `None` when the caller no longer waits.
+type BindFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<Option<BoardIdentity>, SettingsError>> + Send>>;
+
+/// The mint's own bind: the store's bind of `name` under a fresh id, refused inside its
+/// transaction when the caller no longer waits. The tests run this same bind.
+fn store_bind(
+    settings: SettingsDb,
+    name: String,
+) -> impl FnOnce(Wanted) -> BindFuture + Send + 'static {
+    move |wanted: Wanted| -> BindFuture {
+        Box::pin(async move {
+            settings
+                .board_identity_bind_if(&name, &uuid::Uuid::new_v4().to_string(), move || {
+                    wanted.still()
+                })
+                .await
+        })
+    }
+}
+
+/// Runs [`publish_with`] in a task that owns `claim`, `run` and `owned`, and awaits it. Only
+/// once the bind has ended, whether or not this future is still awaited, the task lets go of the
+/// run folder when the work failed or the caller is gone by then, then the claim, then `ended`;
+/// a test reads the end of the task by `ended`. A caller gone after that check leaves an unkept
+/// answer, whose folder goes when the runtime drops it, after the claim.
+async fn mint_tail<B, BFut, W>(
+    claim: BoardNameClaim,
+    run: SeededRunDir,
+    owned: Owned,
+    bind: B,
+    ended: W,
+) -> Result<BoardConnection, BoardConnectionError>
+where
+    B: FnOnce(Wanted) -> BFut + Send + 'static,
+    BFut: Future<Output = Result<Option<BoardIdentity>, SettingsError>> + Send + 'static,
+    W: Send + 'static,
+{
+    let caller = Arc::new(());
+    let wanted = Wanted(Arc::downgrade(&caller));
+    let task = tokio::spawn(async move {
+        let asked = wanted.clone();
+        let published = publish_with(run, &owned.publishing(), move || bind(asked)).await;
+        let published = match published {
+            // Gone after the commit: the identity stays bound, the folder goes now.
+            Ok(minted) if !wanted.still() => {
+                drop(minted);
+                Err(BoardConnectionError::Abandoned)
+            }
+            other => other,
+        };
+        drop(claim);
+        drop(ended);
+        published
+    });
+    let published = task.await.map_err(BoardConnectionError::Stopped)?;
+    drop(caller);
+    published.map(Published::keep)
 }
 
 /// A typed board name and the current name it means.
@@ -311,9 +428,8 @@ fn upstream(program: &GateProgram, name: Option<&str>) -> UpstreamCommand {
     }
 }
 
-/// What [`publish`] needs beside the run folder.
+/// What [`publish_with`] needs beside the run folder.
 struct Publish<'a> {
-    settings: &'a SettingsDb,
     agent_type: &'a str,
     /// The current board name: the session's `author` pin and the identity bound.
     name: &'a str,
@@ -325,32 +441,37 @@ struct Publish<'a> {
     root: &'a str,
 }
 
-/// Compiles, mints and verifies the pins over the probed `tools`, writes the entry, and binds the
-/// identity last. `run` is consumed: on any failure it drops, and the harness removes its tree
-/// as best effort.
-async fn publish(
+/// A published connection whose run folder is not kept yet: dropped, it removes the folder.
+#[derive(Debug)]
+struct Published {
+    config_path: PathBuf,
     run: SeededRunDir,
-    p: &Publish<'_>,
-) -> Result<BoardConnection, BoardConnectionError> {
-    let (settings, name) = (p.settings, p.name);
-    publish_with(run, p, move || async move {
-        settings
-            .board_identity_bind(name, &uuid::Uuid::new_v4().to_string())
-            .await
-    })
-    .await
+    name: String,
 }
 
-/// [`publish`], with `bind` as its last step, so a test can make the bind fail once the entry
-/// is written.
+impl Published {
+    /// The connection, its run folder kept.
+    fn keep(self) -> BoardConnection {
+        BoardConnection {
+            config_path: self.config_path,
+            run: self.run.into_kept(),
+            name: self.name,
+        }
+    }
+}
+
+/// Compiles, mints and verifies the pins over the probed `tools`, writes the entry, and runs
+/// `bind` last, so a test can make the bind fail once the entry is written. `run` is consumed:
+/// on any failure it drops, and the harness removes its tree as best effort. A bind that answers
+/// `None`, refused because the caller is gone, is [`BoardConnectionError::Abandoned`].
 async fn publish_with<B, BFut>(
     run: SeededRunDir,
     p: &Publish<'_>,
     bind: B,
-) -> Result<BoardConnection, BoardConnectionError>
+) -> Result<Published, BoardConnectionError>
 where
     B: FnOnce() -> BFut,
-    BFut: Future<Output = Result<BoardIdentity, SettingsError>>,
+    BFut: Future<Output = Result<Option<BoardIdentity>, SettingsError>>,
 {
     let scope = SessionScope {
         session: run.run_id().to_owned(),
@@ -398,11 +519,13 @@ where
     })?;
 
     // Last, so a failure before it leaves no identity behind. A name bound before keeps its id,
-    // and a bind that fails stores nothing.
-    bind().await?;
-    Ok(BoardConnection {
+    // and a bind that fails or is refused stores nothing.
+    if bind().await?.is_none() {
+        return Err(BoardConnectionError::Abandoned);
+    }
+    Ok(Published {
         config_path: config_path.into_std_path_buf(),
-        run: run.into_kept(),
+        run,
         name: p.name.to_owned(),
     })
 }
@@ -466,14 +589,12 @@ mod tests {
     }
 
     fn publishing<'a>(
-        settings: &'a SettingsDb,
         name: &'a str,
         base: &'a Policy,
         tools: &'a [ToolDef],
         program: &'a GateProgram,
     ) -> Publish<'a> {
         Publish {
-            settings,
             agent_type: "builder",
             name,
             base,
@@ -482,6 +603,61 @@ mod tests {
             server_name: SERVER,
             program,
             root: "/data/root",
+        }
+    }
+
+    /// [`publish_with`] with the store's own bind, for a caller that waits for it.
+    async fn publish(
+        settings: &SettingsDb,
+        run: SeededRunDir,
+        p: &Publish<'_>,
+    ) -> Result<BoardConnection, BoardConnectionError> {
+        let caller = Arc::new(());
+        let wanted = Wanted(Arc::downgrade(&caller));
+        let bind = store_bind(settings.clone(), p.name.to_owned());
+        let published = publish_with(run, p, move || bind(wanted)).await;
+        drop(caller);
+        published.map(Published::keep)
+    }
+
+    /// What the mint's task owns for `name` under [`board_limit`].
+    fn owning(name: &str) -> Owned {
+        let (base, tools) = board_limit();
+        let program = program();
+        let upstream = upstream(&program, Some(name));
+        Owned {
+            agent_type: "builder".to_owned(),
+            name: name.to_owned(),
+            base,
+            tools,
+            upstream,
+            server_name: SERVER.to_owned(),
+            program,
+            root: "/data/root".to_owned(),
+        }
+    }
+
+    /// Whether a holder has `name`'s lock in `dir` now. Tries it once and lets it go.
+    fn held(dir: &Path, name: &str) -> bool {
+        let path = dir.join(format!("{name}.lock"));
+        let file = std::fs::File::open(&path).expect("the lock file");
+        match file.try_lock() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(err)) => panic!("lock {name}: {err}"),
+        }
+    }
+
+    /// Polls `caller` until the bind says it has `reached` its start, so the task is spawned and
+    /// in the bind. Panics when the mint ends first.
+    async fn until_reached<F: Future + Unpin>(
+        caller: &mut F,
+        reached: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        tokio::select! {
+            biased;
+            got = reached => got.expect("the bind says it is reached"),
+            _ = caller => panic!("the mint ended before its bind"),
         }
     }
 
@@ -606,8 +782,9 @@ mod tests {
         let run = seeded(&temp, "agent-corpus").await;
         let root = run.root().to_owned();
         let err = publish(
+            &settings,
             run,
-            &publishing(&settings, "builder-corpus", &base, &tools, &program),
+            &publishing("builder-corpus", &base, &tools, &program),
         )
         .await
         .expect_err("a corpus tool with no corpus");
@@ -647,7 +824,7 @@ mod tests {
             // A folder where the entry goes: the write's `create_new` is refused.
             std::fs::create_dir(run.claude().join(BOARD_CONFIG_FILE).as_std_path())
                 .expect("a folder in the entry's place");
-            let err = publish(run, &publishing(&settings, name, &base, &tools, &program))
+            let err = publish(&settings, run, &publishing(name, &base, &tools, &program))
                 .await
                 .expect_err("the entry cannot be written");
             assert!(
@@ -698,14 +875,14 @@ mod tests {
             let db = &settings;
             let err = publish_with(
                 run,
-                &publishing(&settings, name, &base, &tools, &program),
+                &publishing(name, &base, &tools, &program),
                 move || async move {
                     assert!(
                         entry.exists(),
                         "{name}: the entry is written before the bind"
                     );
                     // The store's own bind, refused: a blank id is no id.
-                    db.board_identity_bind(name, " ").await
+                    db.board_identity_bind(name, " ").await.map(Some)
                 },
             )
             .await
@@ -739,6 +916,188 @@ mod tests {
         );
     }
 
+    /// A caller whose future is dropped while the bind runs: the task runs the bind to its commit
+    /// with the name's claim still held and the run folder still there, then removes the folder
+    /// and lets the name go. The identity of the fresh name stays bound, the one window the mint
+    /// leaves. Fails when the bind runs in the caller's own future: dropped with it, the bind
+    /// never commits and nothing is seen at the commit.
+    #[tokio::test]
+    async fn a_caller_dropped_while_the_bind_runs_lets_go_only_after_the_commit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = temp.path().join("sessions");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let name = "builder-dropped";
+        let claim = hylla_settings::claim_living_agent_name(&settings, &sessions, name, name)
+            .await
+            .expect("the name's claim");
+        let run = seeded(&temp, "agent-dropped").await;
+        let root = run.root().to_owned();
+        let (reached_tx, reached) = tokio::sync::oneshot::channel();
+        let (go, go_rx) = tokio::sync::oneshot::channel::<()>();
+        let (seen_tx, seen) = tokio::sync::oneshot::channel();
+        let (ended, task_end) = tokio::sync::oneshot::channel::<()>();
+        let bind = {
+            let (db, dir, root) = (settings.clone(), sessions.clone(), root.clone());
+            move |_: Wanted| async move {
+                reached_tx.send(()).expect("the test waits for the bind");
+                go_rx.await.expect("go");
+                // The store's own bind, which commits whether or not the caller still waits.
+                let bound = db.board_identity_bind(name, "u-dropped").await;
+                let at_commit = (held(&dir, name), root.exists());
+                seen_tx.send(at_commit).expect("the test reads it");
+                bound.map(Some)
+            }
+        };
+        let caller = mint_tail(claim, run, owning(name), bind, ended);
+        let mut caller = Box::pin(caller);
+        until_reached(&mut caller, reached).await;
+        drop(caller);
+        go.send(()).expect("the bind waits for go");
+        assert_eq!(
+            seen.await.expect("the bind committed"),
+            (true, true),
+            "at the commit the name is held and the run folder is there"
+        );
+        assert!(task_end.await.is_err(), "the task ended");
+        assert!(!root.exists(), "the run folder is removed");
+        assert!(!held(&sessions, name), "the name is let go");
+        assert!(
+            settings
+                .board_identity(name)
+                .await
+                .expect("identity")
+                .is_some(),
+            "a commit made stays"
+        );
+    }
+
+    /// A caller gone before the bind's transaction gets no identity: the mint's own bind asks
+    /// whether the caller still waits, and rolls back. Reopened from the file, the fresh name is
+    /// unbound, the run folder is gone and the name is free. Fails when the bind does not ask.
+    #[tokio::test]
+    async fn a_caller_gone_before_the_commit_gets_no_identity() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("settings.db");
+        let file = file.to_str().expect("utf8").to_owned();
+        let settings = SettingsDb::open(&file).await.expect("settings");
+        let sessions = temp.path().join("sessions");
+        let name = "builder-gone";
+        let claim = hylla_settings::claim_living_agent_name(&settings, &sessions, name, name)
+            .await
+            .expect("the name's claim");
+        let run = seeded(&temp, "agent-gone").await;
+        let root = run.root().to_owned();
+        let (reached_tx, reached) = tokio::sync::oneshot::channel();
+        let (go, go_rx) = tokio::sync::oneshot::channel::<()>();
+        let (seen_tx, seen) = tokio::sync::oneshot::channel();
+        let (ended, task_end) = tokio::sync::oneshot::channel::<()>();
+        let bind = {
+            let db = settings.clone();
+            move |wanted: Wanted| async move {
+                reached_tx.send(()).expect("the test waits for the bind");
+                go_rx.await.expect("go");
+                let bound = store_bind(db, name.to_owned())(wanted).await;
+                seen_tx
+                    .send(matches!(bound, Ok(None)))
+                    .expect("the test reads it");
+                bound
+            }
+        };
+        let caller = mint_tail(claim, run, owning(name), bind, ended);
+        let mut caller = Box::pin(caller);
+        until_reached(&mut caller, reached).await;
+        drop(caller);
+        go.send(()).expect("the bind waits for go");
+        assert!(seen.await.expect("the bind ran"), "the bind refused");
+        assert!(task_end.await.is_err(), "the task ended");
+        assert!(!root.exists(), "the run folder is removed");
+        assert!(!held(&sessions, name), "the name is let go");
+        drop(settings);
+        let reopened = SettingsDb::open(file).await.expect("settings again");
+        assert!(
+            reopened
+                .board_identity(name)
+                .await
+                .expect("identity")
+                .is_none(),
+            "no identity is stored for the fresh name"
+        );
+    }
+
+    /// A mint whose caller waits answers the connection through its task, keeps the run folder,
+    /// binds the identity and lets the name go. Fails when the task refuses a caller that waits,
+    /// or keeps the claim past its end.
+    #[tokio::test]
+    async fn an_awaited_mint_answers_the_connection_and_lets_the_name_go() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = temp.path().join("sessions");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let name = "builder-awaited";
+        let claim = hylla_settings::claim_living_agent_name(&settings, &sessions, name, name)
+            .await
+            .expect("the name's claim");
+        let run = seeded(&temp, "agent-awaited").await;
+        let db = settings.clone();
+        let connection = mint_tail(
+            claim,
+            run,
+            owning(name),
+            store_bind(db, name.to_owned()),
+            (),
+        )
+        .await
+        .expect("a connection");
+        assert_eq!(connection.name, name);
+        assert!(connection.run.root().exists(), "the run folder is kept");
+        assert!(connection.config_path.exists(), "the entry is written");
+        assert!(!held(&sessions, name), "the name is let go");
+        assert!(
+            settings
+                .board_identity(name)
+                .await
+                .expect("identity")
+                .is_some(),
+            "the identity is bound"
+        );
+    }
+
+    /// A mint whose task panics answers `Stopped`, and the unwinding lets the run folder and the
+    /// name go. Fails when the panic is swallowed, or a guard outlives the task.
+    #[tokio::test]
+    async fn a_mint_whose_task_panics_answers_stopped_and_lets_go() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = temp.path().join("sessions");
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let name = "builder-panics";
+        let claim = hylla_settings::claim_living_agent_name(&settings, &sessions, name, name)
+            .await
+            .expect("the name's claim");
+        let run = seeded(&temp, "agent-panics").await;
+        let root = run.root().to_owned();
+        let answer = mint_tail(
+            claim,
+            run,
+            owning(name),
+            |_: Wanted| -> BindFuture { panic!("the bind panics") },
+            (),
+        )
+        .await;
+        assert!(
+            matches!(answer, Err(BoardConnectionError::Stopped(ref err)) if err.is_panic()),
+            "the panic is reported as Stopped"
+        );
+        assert!(!root.exists(), "the run folder is removed");
+        assert!(!held(&sessions, name), "the name is let go");
+        assert!(
+            settings
+                .board_identity(name)
+                .await
+                .expect("identity")
+                .is_none(),
+            "no identity is stored"
+        );
+    }
+
     /// The written entry holds the gate's command and arguments and the data root, and nothing
     /// else; the identity is bound and the run folder kept. Fails when an environment value
     /// other than the data root is copied into the file.
@@ -750,8 +1109,9 @@ mod tests {
         let program = program();
         let run = seeded(&temp, "agent-shape").await;
         let connection = publish(
+            &settings,
             run,
-            &publishing(&settings, "builder-shape", &base, &tools, &program),
+            &publishing("builder-shape", &base, &tools, &program),
         )
         .await
         .expect("a connection");
