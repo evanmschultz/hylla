@@ -16,11 +16,11 @@
 //! The lock folders keep honest sessions in order. Any process of the same user can make or remove
 //! them, so they do not defend against a hostile one.
 //!
-//! Admission needs every check to pass: the gate's marker is absent, the build volume is mounted
-//! with the lock root on it and free space at or above the floor (the fixed slots' own checks),
-//! a slot is free, no run was admitted within the settle time, the 1-minute load average is under
-//! `max_load_1m`, and the kernel's memory pressure level is not critical. A take runs every check again
-//! just before its first folder creation. A reading that cannot be taken holds admission: doubt
+//! Admission needs every check to pass: the gate's marker is absent or past its time limit, the
+//! build volume is mounted with the lock root on it and free space at or above the floor (the
+//! fixed slots' own checks), a slot is free, no run was admitted within the settle time, the
+//! 1-minute load average is under `max_load_1m`, and the kernel's memory pressure level is not
+//! critical. A take runs every check again just before its first folder creation. A reading that cannot be taken holds admission: doubt
 //! never admits a run.
 //!
 //! The settle time exists because the 1-minute load is a moving average and a run adds load only
@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 use crate::heavy_run::{self, LOCK_DIRS, LockOps};
 
 use super::config::Config;
-use super::lock_slots::{self, GIB, LockSlots, Probe, UNREADABLE};
+use super::lock_slots::{self, GIB, GateClock, GatePastLimit, LockSlots, Probe, UNREADABLE};
 use super::service::{Hold, Slots, TakeError};
 
 /// How long after an admission nothing more is admitted, so the load can show the new run.
@@ -336,6 +336,12 @@ impl MeasuredSlots {
         self
     }
 
+    /// Reads the gate marker's age through `clock`, as the fixed slots' gate check does.
+    pub fn with_gate_clock(mut self, clock: GateClock) -> Self {
+        self.base = self.base.with_gate_clock(clock);
+        self
+    }
+
     /// Reads the load and the memory pressure through `readings`.
     pub fn with_readings(mut self, readings: Arc<dyn Readings>) -> Self {
         self.readings = readings;
@@ -532,6 +538,18 @@ impl Slots for MeasuredSlots {
     fn find_line(&self, owns: &dyn Fn(&str) -> bool) -> Result<Option<(PathBuf, String)>, String> {
         self.base.find_in(&self.known_dirs(), owns)
     }
+
+    fn gate_past_limit(&self) -> Option<GatePastLimit> {
+        self.base.gate_note()
+    }
+
+    fn gate_past_limit_news(&self) -> Option<GatePastLimit> {
+        self.base.gate_news()
+    }
+
+    fn count(&self) -> Option<usize> {
+        usize::try_from(self.limits.max_runs).ok()
+    }
 }
 
 #[cfg(test)]
@@ -695,6 +713,13 @@ mod tests {
     }
 
     #[test]
+    fn the_slots_count_max_runs() {
+        let p = place();
+        let fake = Fake::calm();
+        assert_eq!(slots(&p, 3, &fake).count(), Some(3));
+    }
+
+    #[test]
     fn limits_refuse_a_count_or_load_out_of_range() {
         for max_runs in [0, 17] {
             let err = Limits::new(max_runs, 4.0).unwrap_err();
@@ -852,6 +877,37 @@ mod tests {
         assert_eq!(made(&p), 0);
         fs::remove_file(&p.marker).unwrap();
         assert!(s.hold().is_none());
+    }
+
+    #[test]
+    fn a_gate_marker_past_its_limit_no_longer_holds_the_measured_slots() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+        static NOW: AtomicU64 = AtomicU64::new(0);
+        const MODIFIED: u64 = 1_000_000;
+        fn now() -> SystemTime {
+            UNIX_EPOCH + Duration::from_secs(NOW.load(Ordering::SeqCst))
+        }
+        fn modified(_: &Path) -> io::Result<SystemTime> {
+            Ok(UNIX_EPOCH + Duration::from_secs(MODIFIED))
+        }
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake).with_gate_clock(GateClock { now, modified });
+        let limit = p.config.gate_marker_limit_secs();
+        fs::write(&p.marker, "").unwrap();
+        NOW.store(MODIFIED + limit - 1, Ordering::SeqCst);
+        assert_eq!(hold_of(&p, &s).unwrap().reason, lock_slots::GATE_ON);
+        assert_eq!(s.take("ada run=r1"), Ok(None));
+        assert_eq!(Slots::gate_past_limit(&s), None);
+        NOW.store(MODIFIED + limit, Ordering::SeqCst);
+        assert!(s.hold().is_none(), "the marker is past its limit");
+        let past = Slots::gate_past_limit_news(&s).unwrap();
+        assert_eq!((past.age_secs, past.limit_secs), (limit, limit));
+        assert_eq!(Slots::gate_past_limit_news(&s), None, "once per marker");
+        assert!(p.marker.exists(), "the marker stays");
+        let (slot, line) = s.take("ada run=r1").unwrap().unwrap();
+        s.release(&slot, &line).unwrap();
     }
 
     #[test]

@@ -375,6 +375,40 @@ pub enum SettingsError {
         reason: String,
     },
 
+    /// An alias change that would alter what a held name means: a running
+    /// serve or an agent Hylla started holds the name. Nothing was written.
+    #[error(
+        "aliases refused: {name:?} is held by {by}, so what it means cannot change while it is \
+         held. Nothing was written"
+    )]
+    BoardNameHeld {
+        /// The held name the change touches.
+        name: String,
+        /// Who holds it.
+        by: &'static str,
+    },
+
+    /// An alias change touching a name whose lock could not be read, so it
+    /// is not proven free. Nothing was written.
+    #[error(
+        "aliases refused: who holds {name:?} could not be read ({reason}). Nothing was written"
+    )]
+    BoardNameOwnershipUnknown {
+        /// The name the change touches.
+        name: String,
+        /// Why its lock could not be read.
+        reason: String,
+    },
+
+    /// An alias change that could not hold the board's names still: the
+    /// admission lock stayed held, or the row moved while it was checked.
+    /// Nothing was written.
+    #[error("aliases refused: {reason}. Nothing was written")]
+    BoardNamesBusy {
+        /// What held it up.
+        reason: String,
+    },
+
     /// A recipient-picker window that would list no session, not even one
     /// connected now.
     #[error("how long sessions are listed refused: {reason}")]
@@ -1111,6 +1145,10 @@ impl SettingsError {
             | Self::ProfileInUse { .. }
             // A CONFLICT with another writer, not a value the caller got wrong.
             | Self::ConceptAnalogyPolicyChanged { .. }
+            // A CONFLICT with a holder of the name, not a value the caller got wrong.
+            | Self::BoardNameHeld { .. }
+            | Self::BoardNameOwnershipUnknown { .. }
+            | Self::BoardNamesBusy { .. }
             // The user's own rename, which a reset would undo.
             | Self::AgentTypeRenamed { .. }
             // The agent's state, not a value the caller declared.

@@ -171,15 +171,19 @@ async fn names_held_under_another_name_of_the_same_session() {
             .await
             .expect("bound");
     }
-    db.board_aliases_set(&BoardAliases {
-        aliases: [
-            ("builder-old", "builder-new"),
-            ("reviewer-old", "reviewer-new"),
-        ]
-        .into_iter()
-        .map(|(old, new)| (old.to_owned(), new.to_owned()))
-        .collect(),
-    })
+    let sessions = tempfile::tempdir().expect("sessions");
+    db.board_aliases_set(
+        sessions.path(),
+        &BoardAliases {
+            aliases: [
+                ("builder-old", "builder-new"),
+                ("reviewer-old", "reviewer-new"),
+            ]
+            .into_iter()
+            .map(|(old, new)| (old.to_owned(), new.to_owned()))
+            .collect(),
+        },
+    )
     .await
     .expect("aliases");
     let asked = names(&["builder-new", "reviewer-new"]);

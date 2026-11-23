@@ -7,14 +7,18 @@
 //! run moves queued, admitting, spawning and running in the store as a run does, so a restart finds
 //! it. A hold kept past the program's end is recorded on the run as `held`, so the requester's
 //! list shows the run as holding capacity until the evidence [`Held`] names is in. Only then is
-//! the run's record marked free.
+//! the run's record marked free. A kept hold, and a job live past its `max_secs`, holds ordinary
+//! admission only up to its limit, as the module doc of [`operator_job`] says; the record stays
+//! held past it.
 //!
 //! The console reaches a job too: `stop-job` sends a running job's group its one SIGTERM,
 //! `clear-job` cancels a job that waits to start or lifts a kept hold once its evidence is in, and
 //! `clear-job <run id> attest` lifts one on the operator's word when no evidence can come. Each is
 //! typed twice and audits its intent, its evidence and its outcome. An operator's act over the
-//! socket (`super::operator_act`) runs the same three through the same functions here. No
-//! requester reaches them.
+//! socket (`super::operator_act`) runs the same three through the same functions here. An
+//! operator's `stop-job` also arms the one SIGKILL the module doc of [`operator_job`] describes,
+//! which the job's thread sends after the grace and audits in one `job-kill` line. No requester
+//! reaches them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -27,8 +31,8 @@ use crate::heavy_queue::command_runner;
 use crate::heavy_queue::fixture_runner::process_start_time;
 use crate::heavy_queue::lock_slots::{GIB, volume_free_bytes};
 use crate::heavy_queue::operator_job::{
-    self, Active, Form, Group, Held, JobControl, JobEnd, OperatorJob, Output, Phase, Prepared,
-    Spawned, Stop, StopBy,
+    self, Active, Form, Group, Held, JobControl, JobEnd, Kill, OperatorJob, Output, Phase,
+    Prepared, Spawned, Stop, StopBy,
 };
 use crate::heavy_queue::store::Leftover;
 
@@ -220,9 +224,11 @@ impl Shared {
     }
 
     /// Starts the operator job that waits to start once nothing it waits on remains, or records
-    /// what it still waits on, or gives up on it once its `max_wait_secs` have counted. The limit
-    /// counts only while nothing it waits on is a live ordinary run: a run that drains is no hang
-    /// of the job's, and a hung one is ended by the operator's `stop-run`. The scheduler calls it
+    /// what it still waits on, or gives up on it once its `max_wait_secs` have counted or its
+    /// `max_drain_secs` have drained. The wait limit counts only while nothing it waits on is a
+    /// live ordinary run: a run that drains is no hang of the job's, and a hung one is ended by the
+    /// operator's `stop-run`. The drain limit counts only while it waits on a live run, so a drain
+    /// that never ends does not hold every session for good. The scheduler calls it
     /// under the service's lock on every tick. Nothing starts once a stop has begun or the
     /// scheduler has stopped.
     pub(super) fn start_pending_job(self: &Arc<Self>, inner: &mut Inner) {
@@ -230,8 +236,8 @@ impl Shared {
     }
 
     /// [`Shared::start_pending_job`] at unix second `now`, which the records take, and at `at` on
-    /// the monotonic clock, which the wait limit is measured on. Tests pass an `at` past the
-    /// job's `max_wait_secs`, so no test sleeps for the limit.
+    /// the monotonic clock, which both limits are measured on. Tests pass an `at` past the job's
+    /// `max_wait_secs` or `max_drain_secs`, so no test sleeps for a limit.
     pub(super) fn start_pending_job_at(self: &Arc<Self>, inner: &mut Inner, now: u64, at: Instant) {
         let Some(Active {
             id,
@@ -252,7 +258,7 @@ impl Shared {
             return;
         };
         let (waits, drains) = self.job_waits(inner, id, declared);
-        let mut counted = Duration::ZERO;
+        let (mut counted, mut drain_time) = (Duration::ZERO, Duration::ZERO);
         if let Some(Active {
             phase:
                 Phase::Pending {
@@ -275,9 +281,12 @@ impl Shared {
             counted = at
                 .saturating_duration_since(*accepted)
                 .saturating_sub(*paused);
+            drain_time = *paused;
         }
         if let Some(waits) = waits {
-            if drains.is_empty() && counted >= Duration::from_secs(declared.max_wait_secs) {
+            if !drains.is_empty() && drain_time >= Duration::from_secs(declared.max_drain_secs) {
+                self.give_up_drained(inner, id, &drains, declared.max_drain_secs, drain_time);
+            } else if drains.is_empty() && counted >= Duration::from_secs(declared.max_wait_secs) {
                 self.give_up_pending(inner, id, &waits, declared.max_wait_secs);
             }
             return;
@@ -311,7 +320,13 @@ impl Shared {
         inner.operator = Some(Active {
             id,
             job: job.clone(),
-            phase: Phase::Live,
+            // Counted from now until the spawn reports its recorded start, so a spawn that never
+            // reports still has its limit.
+            phase: Phase::Live {
+                since: declared.max_secs.map(|max| now.saturating_add(max)),
+                limit_secs: declared.held_limit_secs,
+                expired: false,
+            },
             form,
         });
         self.audit.write(
@@ -418,8 +433,8 @@ impl Shared {
         };
         if !live.is_empty() {
             waits.push(format!(
-                "runs {} are live and drain: nothing new is admitted until they end, and the wait \
-                 limit does not count meanwhile",
+                "runs {} are live and drain: nothing new is admitted until they end; the wait \
+                 limit does not count meanwhile, and the drain limit does",
                 named(&live)
             ));
         }
@@ -470,6 +485,31 @@ impl Shared {
             cut_to(waits, AUDIT_DETAIL_MAX)
         );
         self.cancel_pending(inner, id, &reason, "max-wait");
+    }
+
+    /// Ends the operator job run `id`, which has waited on the live runs `runs` to end for
+    /// `drained` in all, at least its `limit`, cancelled with
+    /// [`operator_job::JOB_DRAINED_TOO_LONG`] and how many runs were left, and lifts its hold. The
+    /// runs go on untouched; only the audit names them.
+    fn give_up_drained(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        runs: &[RunId],
+        limit: u64,
+        drained: Duration,
+    ) {
+        self.audit.write(
+            "operator-job-drain-expired",
+            json!({
+                "id": id.to_string(),
+                "max_drain_secs": limit,
+                "drained_s": drained.as_secs(),
+                "runs": runs.iter().map(RunId::to_string).collect::<Vec<_>>(),
+            }),
+        );
+        let reason = format!("{}: {}", operator_job::JOB_DRAINED_TOO_LONG, runs.len());
+        self.cancel_pending(inner, id, &reason, "max-drain");
     }
 
     /// Records the submitted notice of an operator job's run; a failure is audited, and the next
@@ -541,6 +581,24 @@ impl Shared {
                     .store
                     .set_state(id, State::Running, Change::default(), now)
             });
+        let started = recorded
+            .as_ref()
+            .ok()
+            .and_then(|meta| meta.started_at)
+            .unwrap_or(now);
+        let max_secs = inner
+            .operator
+            .as_ref()
+            .filter(|active| active.id == id)
+            .and_then(|active| self.config.operator_jobs.get(&active.job))
+            .and_then(|declared| declared.max_secs);
+        if let Some(Active {
+            phase: Phase::Live { since, .. },
+            ..
+        }) = inner.operator.as_mut().filter(|active| active.id == id)
+        {
+            *since = max_secs.map(|max| started.saturating_add(max));
+        }
         match recorded {
             Ok(meta) => self.audit.write(
                 "operator-job-started",
@@ -590,6 +648,7 @@ impl Shared {
             held,
             error,
             stopped,
+            killed,
         } = ending(&end, marker);
         let state = job_state(code, stopped);
         let kept = held.as_ref().map(|held| held.record_text(job));
@@ -600,14 +659,41 @@ impl Shared {
                 Some(active) => active.form.clone(),
                 None => self.job_form(job),
             };
+            // A hold its limit lifted while the program ran stays lifted.
+            let lifted = inner
+                .operator
+                .as_ref()
+                .is_some_and(|active| active.phase.lifted_at_limit());
             inner.operator = held.map(|held| Active {
                 id,
                 job: job.to_string(),
-                phase: Phase::Held(held),
+                phase: Phase::Held(Held {
+                    expired: lifted,
+                    ..held
+                }),
                 form,
             });
         }
+        let now = unix_now();
         let recorded = self.record_job_end(inner, id, state, code, reason, kept.clone());
+        // The limit's clock comes from the end the record took, so a restart finds the same one.
+        let declared = self.config.operator_jobs.get(job);
+        let max_secs = declared.and_then(|d| d.max_secs);
+        let since = inner.store.meta(id).ok().flatten().map_or(now, |meta| {
+            hold_since(meta.started_at, meta.ended_at, max_secs, now)
+        });
+        if let Some(Active {
+            id: held_id,
+            phase: Phase::Held(held),
+            ..
+        }) = &mut inner.operator
+            && *held_id == id
+            && !theirs
+        {
+            held.since = since;
+            held.limit_secs =
+                declared.map_or(operator_job::DEFAULT_HELD_LIMIT_SECS, |d| d.held_limit_secs);
+        }
         self.audit.write(
             "operator-job-ended",
             json!({
@@ -617,6 +703,7 @@ impl Shared {
                 "code": code,
                 "proof": matches!(end, JobEnd::Exited { .. }).then_some(reason),
                 "stopped_by": stopped.map(StopBy::word),
+                "sigkill_sent": killed,
                 "marker": shown,
                 "held": kept.as_deref().map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
                 "error": error.map(|why| cut_to(why, AUDIT_DETAIL_MAX)),
@@ -796,11 +883,22 @@ impl Shared {
     /// The hold an operator job puts on every session's admission, if one does now: a strict job
     /// from its request until its hold lifts, with [`operator_job::JOB_RUNS`], or
     /// [`operator_job::drain_hold`] while it waits on live runs to end; a beside job only
-    /// while its marker stands, with [`operator_job::JOB_MARKER_HOLDS`]. The scheduler and the list
+    /// while its marker stands, with [`operator_job::JOB_MARKER_HOLDS`]. A kept hold, or a job
+    /// live past its `max_secs`, holds no more once its limit passes. The scheduler and the list
     /// ask this before the slots' hold, so when the marker is also the gate's, this text wins.
     pub(super) fn operator_hold(&self, inner: &mut Inner) -> Option<Hold> {
+        self.operator_hold_at(inner, unix_now())
+    }
+
+    /// [`Shared::operator_hold`] at unix second `now`, which the limit is measured on, so a test
+    /// passes a moment past the limit and sleeps for none.
+    pub(super) fn operator_hold_at(&self, inner: &mut Inner, now: u64) -> Option<Hold> {
         self.refresh_operator(inner);
+        self.expire_operator_hold_at(inner, now);
         let active = inner.operator.as_ref()?;
+        if active.phase.lifted_at_limit() {
+            return None;
+        }
         let reason = match (&active.form, &active.phase) {
             (Form::Strict, Phase::Pending { drains, .. }) if !drains.is_empty() => {
                 operator_job::drain_hold(drains.len())
@@ -812,6 +910,45 @@ impl Shared {
             .form
             .holds_admission()
             .then(|| Hold::with_detail(reason, active.detail()))
+    }
+
+    /// Lifts the hold on ordinary admission of a kept hold, or of a job live past its
+    /// `max_secs`, once its limit has passed at unix second `now`, and audits that once with what
+    /// the hold still waited on and what the service reads now. Nothing is signalled and nothing
+    /// removed, and the service keeps the job, so its next request is still refused and its
+    /// evidence or a clear still frees its record. The scheduler calls it on every tick, so the
+    /// line comes at the limit with no run queued.
+    pub(super) fn expire_operator_hold_at(&self, inner: &mut Inner, now: u64) {
+        let Some(active) = inner.operator.as_mut() else {
+            return;
+        };
+        let Some((since, secs)) = active.phase.limit() else {
+            return;
+        };
+        if now < since.saturating_add(secs) {
+            return;
+        }
+        active.phase.lift_at_limit();
+        let (id, job) = (active.id, active.job.clone());
+        let live = matches!(active.phase, Phase::Live { .. });
+        let (form, unproven) = (active.form.word(), active.phase.unproven());
+        let held_admission = active.form.holds_admission();
+        let readings = clear_evidence(inner, id);
+        self.audit.write(
+            "operator-hold-expired",
+            json!({
+                "id": id.to_string(),
+                "operator_job": job,
+                "form": form,
+                "held_admission": held_admission,
+                "held_limit_secs": secs,
+                "since": since,
+                "still_live": live,
+                "unproven": cut_to(&unproven, AUDIT_DETAIL_MAX),
+                "readings": readings,
+            }),
+        );
+        self.changed.notify_all();
     }
 }
 
@@ -861,6 +998,11 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
                     shared.audit_stop(id, intent, stop, None);
                 }
             },
+            |kill| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.audit_kill(id, kill);
+                }
+            },
         );
         // A program that never started leaves the service still held here.
         let shared = held.borrow_mut().take().or_else(|| weak.upgrade());
@@ -896,10 +1038,24 @@ fn run_job(shared: Arc<Shared>, id: RunId, job: &str, prepared: &Prepared, outpu
 pub(super) enum Stopped {
     /// The one SIGTERM was sent now.
     Sent,
-    /// The one SIGTERM was sent before, by this; nothing was sent now.
-    Already(StopBy),
+    /// The one SIGTERM was sent before; nothing was sent now.
+    Already(Repeat),
     /// Nothing was sent, with why.
     Refused(String),
+}
+
+/// A stop that found the job's one SIGTERM sent before.
+pub(super) struct Repeat {
+    /// Who sent the SIGTERM.
+    pub(super) by: StopBy,
+    /// Whether the job's one SIGKILL waits for its grace.
+    pub(super) kill_armed: bool,
+    /// Whether this stop armed it.
+    pub(super) armed_now: bool,
+    /// The grace, in milliseconds.
+    pub(super) grace_ms: u64,
+    /// Whether the job's thread already sent that SIGKILL.
+    pub(super) killed: bool,
 }
 
 /// A clear of an operator job that went ahead: the console's line, and whether it changed
@@ -913,10 +1069,30 @@ pub(super) struct Cleared {
 pub(super) fn stop_line(id: RunId, stopped: &Stopped) -> String {
     match stopped {
         Stopped::Sent => format!("{id}: sent its group one SIGTERM"),
-        Stopped::Already(by) => format!(
-            "{id}: one SIGTERM was already sent, by the {}; nothing more was sent",
-            by.word()
-        ),
+        Stopped::Already(Repeat {
+            by,
+            kill_armed,
+            armed_now,
+            grace_ms,
+            killed,
+        }) => {
+            let when = "if it is still this service's unreaped child";
+            let kill = match (*kill_armed, *armed_now) {
+                (true, true) => format!(
+                    "; this act armed one SIGKILL, which follows after the grace of {grace_ms} ms \
+                     {when}"
+                ),
+                (true, false) => {
+                    format!("; one SIGKILL is already armed and follows after the grace {when}")
+                }
+                (false, _) if *killed => "; its one SIGKILL was already sent".to_string(),
+                (false, _) => String::new(),
+            };
+            format!(
+                "{id}: one SIGTERM was already sent, by the {}; no second SIGTERM was sent{kill}",
+                by.word()
+            )
+        }
         Stopped::Refused(why) => format!("{id}: refused, nothing sent: {why}"),
     }
 }
@@ -987,6 +1163,31 @@ impl Shared {
         );
     }
 
+    /// The one `job-kill` audit line of the job thread's try at the SIGKILL an operator's stop of
+    /// run `id` armed: the proof it was sent on, read with the program unreaped, or why its checks
+    /// sent nothing; and the act that armed it, with the operator's name and whole reason.
+    fn audit_kill(&self, id: RunId, kill: &Kill) {
+        let fields = match &kill.sent {
+            Ok(proof) => json!({
+                "id": id.to_string(),
+                "outcome": "sigkill-sent",
+                "pid": proof.pid,
+                "pgid": proof.pgid,
+                "recorded_start": proof.recorded_start,
+                "start_now": proof.start_now,
+                "ppid": proof.ppid,
+                "reaped": false,
+            }),
+            Err(why) => json!({
+                "id": id.to_string(),
+                "outcome": "refused",
+                "why": cut_to(why, AUDIT_DETAIL_MAX),
+            }),
+        };
+        self.audit
+            .write("job-kill", with(&fields, kill.asker.clone()));
+    }
+
     /// What the console shows before it asks for the run id again: the job and its group, or why
     /// no stop is offered.
     pub(super) fn stop_preview(&self, id: RunId) -> String {
@@ -1001,23 +1202,43 @@ impl Shared {
     }
 
     /// Sends the running operator job `id`'s group its one SIGTERM for `actor`, or says why not.
-    /// It takes the service's lock, then the job's, and audits after it lets both go.
+    /// An operator's act also arms the job's one SIGKILL after the grace, once the program has had
+    /// its one SIGTERM ([`JobControl::terminate_for_operator`]). It takes the service's lock, then
+    /// the job's, and audits after it lets both go.
     pub(super) fn stop_job_by(&self, id: RunId, actor: Actor<'_>) -> Stopped {
         let inner = self.lock();
         let (stop, control) = match stop_plan(&inner, id) {
-            Ok((_, control)) => (control.terminate(actor.stop_by()), Some(control)),
+            Ok((_, control)) => {
+                let stop = match actor {
+                    Actor::Operator(_) => control.terminate_for_operator(actor.intent(json!({}))),
+                    Actor::Console => control.terminate(actor.stop_by()),
+                };
+                (stop, Some(control))
+            }
             Err(why) => (Stop::refused(why), None),
         };
         drop(inner);
+        let control = control.as_deref();
         // A stop refused before its signal by a control that has sent its SIGTERM is a repeat.
         let already = control
             .and_then(|control| control.signalled())
             .filter(|_| stop.sent.is_err() && !stop.tried);
         let intent = actor.intent(json!({ "confirmed": true }));
         self.audit_stop(id, intent, &stop, already);
+        // The control, not this stop's evidence, knows of a SIGKILL an earlier act armed or sent.
+        let kill_armed = control.is_some_and(|control| control.kill_armed());
+        let killed = control.is_some_and(|control| control.killed());
+        let armed_now = stop.evidence["sigkill_armed_now"] == true;
+        let grace_ms = stop.evidence["sigkill_grace_ms"].as_u64().unwrap_or(0);
         match (stop.sent, already) {
             (Ok(()), _) => Stopped::Sent,
-            (Err(_), Some(by)) => Stopped::Already(by),
+            (Err(_), Some(by)) => Stopped::Already(Repeat {
+                by,
+                kill_armed,
+                armed_now,
+                grace_ms,
+                killed,
+            }),
             (Err(why), None) => Stopped::Refused(why),
         }
     }
@@ -1221,13 +1442,37 @@ impl Shared {
             format!("operator job {job} run {id}: {detail}"),
             format!("  form: {}", active.form.describe()),
         ];
-        if let Phase::Pending { drains, .. } = &active.phase
+        if active.phase.lifted_at_limit() {
+            lines.push(
+                "  limit: its hold on ordinary admission lifted at its held_limit_secs; nothing \
+                 was signalled or removed"
+                    .to_string(),
+            );
+        } else if let Some((since, secs)) = active.phase.limit() {
+            let left = since.saturating_add(secs).saturating_sub(unix_now());
+            lines.push(format!(
+                "  limit: its hold on ordinary admission lifts by itself in {left}s, its \
+                 held_limit_secs of {secs}s"
+            ));
+        }
+        if let Phase::Pending { drains, paused, .. } = &active.phase
             && !drains.is_empty()
         {
             let ids: Vec<String> = drains.iter().map(RunId::to_string).collect();
+            let limit = self.config.operator_jobs.get(job).map_or_else(
+                || "its max_drain_secs is not known".to_string(),
+                |declared| {
+                    let left = declared.max_drain_secs.saturating_sub(paused.as_secs());
+                    format!(
+                        "its max_drain_secs of {}s cancels the job {left}s after the last look if \
+                         they still run",
+                        declared.max_drain_secs
+                    )
+                },
+            );
             lines.push(format!(
-                "  drains: {} live runs: {}; nothing new is admitted and the wait limit does not \
-                 count until they end; the operator's stop-run ends a hung one",
+                "  drains: {} live runs: {}; {limit}; nothing new is admitted and the wait limit \
+                 does not count until they end; the operator's stop-run ends a hung one",
                 drains.len(),
                 ids.join(", ")
             ));
@@ -1252,7 +1497,7 @@ fn stop_plan(inner: &Inner, id: RunId) -> std::result::Result<(&str, Arc<JobCont
         .ok_or_else(not_ours)?;
     match &active.phase {
         Phase::Pending { .. } => Err(format!("it has not started; clear-job {id} cancels it")),
-        Phase::Live => match &inner.job_control {
+        Phase::Live { .. } => match &inner.job_control {
             Some((of, control)) if *of == id => Ok((active.job.as_str(), Arc::clone(control))),
             _ => Err(
                 "its program has not started, or its identity was not proven at its start"
@@ -1310,7 +1555,7 @@ fn assess_clear(inner: &Inner, id: RunId, attest: bool) -> std::result::Result<C
     };
     let held = match &active.phase {
         Phase::Pending { .. } => return Ok(Clear::Pending),
-        Phase::Live => {
+        Phase::Live { .. } => {
             return Err(format!(
                 "the job runs; use stop-job {id}, then wait for its end"
             ));
@@ -1373,7 +1618,7 @@ fn clear_evidence(inner: &Inner, id: RunId) -> Value {
     let active = inner.operator.as_ref().filter(|active| active.id == id);
     let held = active.and_then(|active| match &active.phase {
         Phase::Held(held) => Some(held),
-        Phase::Pending { .. } | Phase::Live => None,
+        Phase::Pending { .. } | Phase::Live { .. } => None,
     });
     let pgid = held.and_then(|held| match held.group {
         Group::Empty(pgid) => Some(pgid),
@@ -1383,7 +1628,7 @@ fn clear_evidence(inner: &Inner, id: RunId) -> Value {
         "job": active.map(|active| active.job.as_str()),
         "phase": active.map(|active| match active.phase {
             Phase::Pending { .. } => "pending",
-            Phase::Live => "live",
+            Phase::Live { .. } => "live",
             Phase::Held(_) => "held",
         }),
         "marker": held.and_then(|held| held.marker.as_ref()).map(|m| m.to_string_lossy()),
@@ -1403,16 +1648,19 @@ fn clear_evidence(inner: &Inner, id: RunId) -> Value {
 }
 
 /// A job's end as the service records it: the code, the record's reason, the hold kept if any,
-/// and the error only the audit keeps.
+/// and the error, who sent the one SIGTERM and whether an operator's SIGKILL followed, which only
+/// the audit keeps.
 struct Ending<'a> {
     code: Option<i32>,
     reason: &'static str,
     held: Option<Held>,
     error: Option<&'a str>,
     stopped: Option<StopBy>,
+    killed: bool,
 }
 
-/// How `end` ends a job that declares `marker`.
+/// How `end` ends a job that declares `marker`. A kept hold's limit is not known here: the caller
+/// sets its clock and its length from the run's record and the job's config.
 fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
     match end {
         JobEnd::NotStarted(why) => Ending {
@@ -1421,6 +1669,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             held: None,
             error: Some(why.as_str()),
             stopped: None,
+            killed: false,
         },
         JobEnd::Exited {
             code,
@@ -1428,8 +1677,12 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
             marker_stands,
             output,
             stopped,
+            killed,
         } => {
-            let reason = if let Some(by) = stopped {
+            // The SIGKILL ended the job, whoever sent the SIGTERM before it.
+            let reason = if *killed {
+                operator_job::KILLED_BY_OPERATOR
+            } else if let Some(by) = stopped {
                 by.reason()
             } else if *marker_stands {
                 operator_job::MARKER_STANDS
@@ -1449,6 +1702,10 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
                     marker_unknown: false,
                     group,
                     output_open: *output == Output::Open,
+                    // No limit passes before the caller sets the clock.
+                    since: u64::MAX,
+                    limit_secs: operator_job::DEFAULT_HELD_LIMIT_SECS,
+                    expired: false,
                 })
             } else {
                 None
@@ -1459,6 +1716,7 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
                 held,
                 error: None,
                 stopped: *stopped,
+                killed: *killed,
             }
         }
         JobEnd::Unknown { why, pgid } => Ending {
@@ -1469,10 +1727,25 @@ fn ending(end: &JobEnd, marker: Option<PathBuf>) -> Ending<'_> {
                 marker_unknown: false,
                 group: group_of(*pgid),
                 output_open: false,
+                since: u64::MAX,
+                limit_secs: operator_job::DEFAULT_HELD_LIMIT_SECS,
+                expired: false,
             }),
             error: Some(why.as_str()),
             stopped: None,
+            killed: false,
         },
+    }
+}
+
+/// The unix second a kept hold's limit counts from, read from a run's recorded `started` and
+/// `ended` times: its end, or, when the job declares `max_secs`, its start plus `max_secs` if
+/// that came first. A record with no end yet, as when its end write failed, counts from `now`.
+fn hold_since(started: Option<u64>, ended: Option<u64>, max_secs: Option<u64>, now: u64) -> u64 {
+    let ended = ended.unwrap_or(now);
+    match (started, max_secs) {
+        (Some(started), Some(max)) => ended.min(started.saturating_add(max)),
+        _ => ended,
     }
 }
 
@@ -1589,6 +1862,7 @@ pub(super) fn recovered(
         // Only the spawning write comes before a start, so a run found admitting started nothing.
         let started = left.interrupted != State::Admitting;
         let marker = job.and_then(|(_, declared)| declared.marker.clone());
+        let max_secs = job.and_then(|(_, declared)| declared.max_secs);
         let held = Held {
             marker: marker.filter(|_| started),
             // With its job gone, nothing names its marker, so the group alone never lifts the hold.
@@ -1599,6 +1873,14 @@ pub(super) fn recovered(
                 Group::Reaped
             },
             output_open: false,
+            // The record's own times, so a later restart counts from the same moment.
+            since: meta.as_ref().map_or(now, |meta| {
+                hold_since(meta.started_at, meta.ended_at, max_secs, now)
+            }),
+            limit_secs: job.map_or(operator_job::DEFAULT_HELD_LIMIT_SECS, |(_, declared)| {
+                declared.held_limit_secs
+            }),
+            expired: false,
         };
         let started_beside = meta.as_ref().is_some_and(|meta| meta.beside);
         let form = match job {
@@ -1656,7 +1938,7 @@ pub(super) fn recovered_line(active: &Active) -> String {
             .marker
             .as_deref()
             .filter(|marker| operator_job::marker_stands(marker)),
-        Phase::Pending { .. } | Phase::Live => None,
+        Phase::Pending { .. } | Phase::Live { .. } => None,
     };
     let way = match standing {
         Some(marker) => format!(
@@ -1687,11 +1969,81 @@ mod tests {
             marker_stands: false,
             output: Output::Closed,
             stopped: Some(StopBy::OutputBound),
+            killed: false,
         };
         let ending = ending(&end, None);
         assert_eq!(ending.reason, operator_job::STOPPED_AT_OUTPUT_BOUND);
         assert_eq!(ending.code, Some(143));
         assert!(ending.held.is_none(), "a closed output keeps no hold");
         assert_eq!(job_state(ending.code, ending.stopped), State::Failed);
+    }
+
+    #[test]
+    fn a_job_an_operators_sigkill_ended_says_so_whoever_sent_its_sigterm() {
+        for by in [
+            StopBy::Console,
+            StopBy::MaxSecs,
+            StopBy::Operator,
+            StopBy::OutputBound,
+        ] {
+            let end = JobEnd::Exited {
+                code: 137,
+                pgid: Some(4321),
+                marker_stands: false,
+                output: Output::Closed,
+                stopped: Some(by),
+                killed: true,
+            };
+            let ending = ending(&end, None);
+            assert_eq!(ending.reason, operator_job::KILLED_BY_OPERATOR, "{by:?}");
+            assert_eq!(
+                ending.stopped,
+                Some(by),
+                "the audit keeps who sent the SIGTERM"
+            );
+            assert!(ending.killed);
+            assert_eq!(job_state(ending.code, ending.stopped), State::Failed);
+        }
+    }
+
+    #[test]
+    fn a_repeated_stop_says_whether_it_armed_the_sigkill() {
+        let id = RunId(7);
+        let line = |kill_armed, armed_now| {
+            let repeat = Repeat {
+                by: StopBy::MaxSecs,
+                kill_armed,
+                armed_now,
+                grace_ms: 30_000,
+                killed: !kill_armed && !armed_now,
+            };
+            stop_line(id, &Stopped::Already(repeat))
+        };
+        let now = line(true, true);
+        assert!(now.contains("already sent, by the max-secs"), "{now}");
+        assert!(
+            now.contains("this act armed one SIGKILL, which follows after the grace of 30000 ms"),
+            "{now}"
+        );
+        let before = line(true, false);
+        assert!(before.contains("one SIGKILL is already armed"), "{before}");
+        let sent = line(false, false);
+        assert!(sent.contains("its one SIGKILL was already sent"), "{sent}");
+    }
+
+    #[test]
+    fn a_kept_holds_limit_counts_from_its_end_or_its_max_secs_moment_whichever_came_first() {
+        const S: u64 = 1_000;
+        assert_eq!(
+            hold_since(Some(S), Some(S + 900), Some(600), 5_000),
+            S + 600
+        );
+        assert_eq!(
+            hold_since(Some(S), Some(S + 300), Some(600), 5_000),
+            S + 300
+        );
+        assert_eq!(hold_since(Some(S), Some(S + 900), None, 5_000), S + 900);
+        assert_eq!(hold_since(Some(S), None, None, 5_000), 5_000);
+        assert_eq!(hold_since(None, Some(S + 900), Some(600), 5_000), S + 900);
     }
 }
