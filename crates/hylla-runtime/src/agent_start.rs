@@ -1051,8 +1051,9 @@ mod tests {
     /// most 15 s, then wait 15 s.
     fn heartbeat(beat: &str) -> String {
         format!(
-            "( i=0; while [ \"$i\" -lt 75 ]; do echo beat >> '{beat}'; i=$((i+1)); sleep 0.2; \
-             done ) &\nsleep 15\n"
+            "sleep 15 & sleeper=$!\necho \"$sleeper\" > '{beat}.pid'\n\
+             ( i=0; while [ \"$i\" -lt 75 ]; do echo beat >> '{beat}'; i=$((i+1)); sleep 0.2; \
+             done ) &\nwait \"$sleeper\"\n"
         )
     }
 
@@ -1273,12 +1274,25 @@ mod tests {
         }
     }
 
-    /// The heartbeat has beaten, and stays unchanged for 1 s: no process of the agent is left.
+    /// Check the heartbeat writer and the separate sleeper: a quiet file alone cannot see the sleeper.
     async fn assert_quiet(path: &str) {
         let first = lines_in(path);
         assert!(first > 0, "control: the background child beat");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(lines_in(path), first, "a process outlived the agent's end");
+        let pid: u32 = std::fs::read_to_string(format!("{path}.pid"))
+            .expect("fixture recorded the sleeper before its first beat")
+            .trim()
+            .parse()
+            .expect("numeric sleeper pid");
+        let lookup = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .expect("look up the fixture sleeper");
+        assert!(
+            lookup.status.code() == Some(1) && lookup.stdout.is_empty() && lookup.stderr.is_empty(),
+            "sleeper {pid} still exists or its lookup failed: {lookup:?}"
+        );
     }
 
     /// The run trees left under the spawner's base.
