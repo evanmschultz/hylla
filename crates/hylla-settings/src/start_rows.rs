@@ -1591,7 +1591,7 @@ mod tests {
     async fn a_lone_component_need_not_form_a_command() {
         let (_dir, _path, db) = store().await;
         component(&db, "flag", &[vec![text("-v")]]).await;
-        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")]]).await;
         component(&db, "empty", &[]).await;
         assert_eq!(
             db.start_component_list(None)
@@ -1688,10 +1688,10 @@ mod tests {
 
     /// The first prompt needs a literal `--` before it or a `--flag=` word.
     #[tokio::test]
-    async fn profile_with_first_prompt_outside_a_guard_is_refused() {
+    async fn profile_with_prompt_outside_a_guard_is_refused() {
         let (_dir, _path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
-        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")]]).await;
         component(&db, "guard", &[vec![text("--")]]).await;
         let refused = db
             .start_profile_create(
@@ -1816,7 +1816,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        let unguarded = [vec![text("tool")], vec![slot("first_prompt")]];
+        let unguarded = [vec![text("tool")], vec![slot("prompt")]];
         let refused = db.start_component_update(&name("tool"), &unguarded).await;
         assert!(
             matches!(
@@ -1834,11 +1834,7 @@ mod tests {
             tool
         );
 
-        let guarded = vec![
-            vec![text("tool2")],
-            vec![text("--")],
-            vec![slot("first_prompt")],
-        ];
+        let guarded = vec![vec![text("tool2")], vec![text("--")], vec![slot("prompt")]];
         let changed = db
             .start_component_update(&name("tool"), &guarded)
             .await
@@ -1877,7 +1873,7 @@ mod tests {
             .expect("b");
 
         let refused = db
-            .start_component_update(&name("shared"), &[vec![slot("first_prompt")]])
+            .start_component_update(&name("shared"), &[vec![slot("prompt")]])
             .await;
         assert!(
             matches!(
@@ -2406,7 +2402,7 @@ mod tests {
         let (_dir, path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
         let guard = component(&db, "guard", &[vec![text("--")]]).await;
-        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")]]).await;
         db.start_profile_create(
             &name("p"),
             "",

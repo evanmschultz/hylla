@@ -958,17 +958,17 @@ mod tests {
     fn a_words(component: &str) -> Vec<StartWord> {
         match component {
             "fx-program" => vec![vec![text("tool")]],
-            "fx-name" => vec![vec![text("--name="), slot("agent_name")]],
+            "fx-name" => vec![vec![text("--name="), slot("name")]],
             "fx-model" => vec![vec![text("--model="), slot("model")]],
             "fx-type" => vec![vec![text("--type="), slot("type")]],
-            "fx-prompt" => vec![vec![text("--")], vec![slot("first_prompt")]],
+            "fx-prompt" => vec![vec![text("--")], vec![slot("prompt")]],
             other => panic!("release A ships no component {other}"),
         }
     }
 
     /// The words release B ships for `fx-name`.
     fn b_name() -> Vec<StartWord> {
-        vec![vec![text("--agent-name="), slot("agent_name")]]
+        vec![vec![text("--agent-name="), slot("name")]]
     }
 
     fn a_hash(component: &str) -> String {
@@ -1290,10 +1290,10 @@ mod tests {
         let db = memory().await;
         seed(&db, &Release::a()).await.expect("seed A");
         let full = Values {
-            agent_name: Some("b1"),
+            name: Some("b1"),
             agent_type: Some("builder"),
             model: Some("opus"),
-            first_prompt: Some("Work card k"),
+            prompt: Some("Work card k"),
             ..Values::default()
         };
         assert_eq!(
@@ -1308,7 +1308,7 @@ mod tests {
             ])
         );
         let bare = Values {
-            agent_name: Some("b1"),
+            name: Some("b1"),
             agent_type: Some("builder"),
             ..Values::default()
         };
@@ -1324,10 +1324,7 @@ mod tests {
     async fn an_edited_row_keeps_the_users_words_and_is_reported() {
         let db = memory().await;
         seed(&db, &Release::a()).await.expect("seed A");
-        let mine = vec![
-            vec![text("--name="), slot("agent_name")],
-            vec![text("--quiet")],
-        ];
+        let mine = vec![vec![text("--name="), slot("name")], vec![text("--quiet")]];
         db.start_component_update(&name("fx-name"), &mine)
             .await
             .expect("edit the component");
@@ -1491,7 +1488,7 @@ mod tests {
         )
         .await
         .expect("the user's own profile");
-        let unguarded = [vec![slot("first_prompt")]];
+        let unguarded = [vec![slot("prompt")]];
         let c = Release::a()
             .words("fx-name", &b_name())
             .words("fx-prompt", &unguarded);
@@ -1665,7 +1662,7 @@ mod tests {
         let (a_components, a_profiles) = (a.components_text(), a.profiles_text());
         let db = memory().await;
         seed(&db, &a).await.expect("seed A");
-        let mine = [vec![text("--agent="), slot("agent_name")]];
+        let mine = [vec![text("--agent="), slot("name")]];
         db.start_component_update(&name("fx-name"), &mine)
             .await
             .expect("edit");
