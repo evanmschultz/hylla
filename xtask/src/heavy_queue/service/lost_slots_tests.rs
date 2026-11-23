@@ -58,6 +58,18 @@
 //! from the sweep each end makes, however often it sweeps, beside the one the start wrote for a
 //! record already set aside.
 //!
+//! After a restart, the attested reconcile of a set-aside run, or of one with no record, reads
+//! the child and group its `spawned` audit line names: it refuses while the child runs and while
+//! the group lists members, and frees the slot once they are gone, its evidence naming the spawn
+//! line; with no spawn line read it frees on the word alone and says so. It refuses a lock that
+//! names the set-aside run under another holder than its owner. Lines that name run numbers this
+//! store never gave out are another holder's: they keep their slots busy, so a submit queues
+//! behind them, they start no episode, `held` does not name them, and the attested reconcile
+//! refuses them. In memory, the attested reconcile refuses a claim kept for its group while the
+//! group lists members. A kept end whose record was removed is not recorded, so a record put back
+//! by hand is not trusted and the claim keeps its way out. A start that cannot read every slot
+//! lock sweeps no run's folders, and says so once in the audit.
+//!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
 //! `held` gives one line with since when and the limit, and the stretch is audited once with its
@@ -2290,6 +2302,10 @@ fn after_a_restart_the_attested_reconcile_frees_the_slot_a_lock_names_for_a_set_
     assert_eq!(evidence["lock_line"], line);
     assert_eq!(evidence["evidence"]["kind"], "attested");
     assert_eq!(evidence["evidence"]["searched"], true);
+    assert_eq!(
+        evidence["evidence"]["spawn_line"], "none read",
+        "no spawn was recorded, so the word stands alone"
+    );
     assert_eq!(last_of(&h, "reconcile-outcome", a)["attested"], true);
     assert!(
         std::fs::read(record_path(&h, a))
@@ -2346,4 +2362,281 @@ fn a_record_that_stops_parsing_while_the_service_runs_is_audited_once_by_the_swe
     assert_eq!(audited[1]["id"], b.to_string());
     assert_eq!(audited[1]["holder"], "bo");
     assert_eq!(audited[1]["key"], "k1");
+}
+
+/// The harness with takes writing whole holder lines, the tick off, and each start recording
+/// ada's child ([`PID`], [`PGID`], [`START`]), which the process table shows alive.
+fn spawning_whole() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.slots.state.lock().unwrap().whole_lines = true;
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.serve();
+    child_lives(&h);
+    h
+}
+
+#[test]
+fn after_a_restart_the_attested_reconcile_reads_the_spawn_line_of_a_run_with_no_good_record() {
+    // Set aside (its record does not parse), then with no record at all.
+    for gone in [false, true] {
+        let mut h = spawning_whole();
+        let a = h.submit("ada", "k1");
+        assert_eq!(h.wait_starts(1), vec![a]);
+        let line = whole_line(a, "ada");
+        if gone {
+            std::fs::remove_file(record_path(&h, a)).unwrap();
+        } else {
+            spoil_record(&h, a);
+        }
+        h.runner.finish_held(a, GROUP_LIVE);
+        h.restart();
+        let shared = &h.service.as_ref().unwrap().shared;
+        assert!(shared.lock().unparsed_kept.is_empty(), "nothing in memory");
+        let form = if gone { "no record" } else { "set aside" };
+
+        // While the child runs, the attested form refuses.
+        let early = reconcile_attest(&h, a);
+        assert!(early.contains("still runs"), "{form}: {early}");
+        // The child is gone and its pid with it, but its group still lists a member.
+        {
+            let mut procs = h.processes.state.lock().unwrap();
+            procs.starts.remove(&PID);
+            procs.groups.insert(PGID, vec![PID + 1]);
+        }
+        let grouped = reconcile_attest(&h, a);
+        assert!(
+            grouped.contains(&format!("process group {PGID} still lists members")),
+            "{form}: {grouped}"
+        );
+        {
+            let slots = h.slots.state.lock().unwrap();
+            assert_eq!(slots.held[0].as_deref(), Some(line.as_str()), "{form}");
+            assert!(slots.releases.is_empty(), "{form}: {:?}", slots.releases);
+        }
+
+        // Once the group is empty, the operator's word frees the slot by its exact line.
+        h.processes.state.lock().unwrap().groups.clear();
+        let out = reconcile_attest(&h, a);
+        assert!(
+            out.contains(&format!(
+                "{a}: released its lock and recorded it free on your word"
+            )),
+            "{form}: {out}"
+        );
+        assert_eq!(h.slots.state.lock().unwrap().releases, vec![line.clone()]);
+        let evidence = last_of(&h, "reconcile-evidence", a)["evidence"].clone();
+        assert_eq!(evidence["spawn_line"], "read", "{form}: {evidence}");
+        assert_eq!(evidence["child_pid"], PID, "{form}: {evidence}");
+        assert_eq!(evidence["pgid"], PGID, "{form}: {evidence}");
+        assert_eq!(evidence["child_start_time"], START, "{form}: {evidence}");
+        assert_eq!(evidence["pid_start_now"], Value::Null, "{form}: {evidence}");
+        assert_eq!(evidence["group_empty"], true, "{form}: {evidence}");
+        assert_eq!(evidence["group_reused"], false, "{form}: {evidence}");
+        assert_eq!(
+            outcomes(&h, a),
+            ["refused", "refused", "released"],
+            "{form}"
+        );
+    }
+}
+
+#[test]
+fn the_attested_reconcile_refuses_a_lock_that_names_a_set_aside_run_under_another_holder() {
+    let mut h = counted_whole();
+    let (a, b) = two_running(&h);
+    let own = whole_line(a, "ada");
+    spoil_record(&h, a);
+    h.runner.finish_held(a, GROUP_LIVE);
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+    h.restart();
+
+    // The same number under another holder, as a second service's own run of that number writes.
+    let other = whole_line(a, "bo");
+    h.slots.state.lock().unwrap().held[0] = Some(other.clone());
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!("{a}: refused, nothing changed")) && out.contains("not this run's"),
+        "{out}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.held[0].as_deref(), Some(other.as_str()));
+        assert!(!slots.releases.contains(&other), "{:?}", slots.releases);
+    }
+
+    // A line under its owner, ada, is its own and is freed.
+    h.slots.state.lock().unwrap().held[0] = Some(own.clone());
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    assert_eq!(h.slots.state.lock().unwrap().releases.last(), Some(&own));
+}
+
+#[test]
+fn lines_that_name_run_numbers_this_store_never_gave_out_are_another_holders() {
+    let h = counted_whole();
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    let (x, y) = (RunId(issued_below + 100), RunId(issued_below + 101));
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(whole_line(x, "ada"));
+        slots.held[1] = Some(whole_line(y, "bo"));
+    }
+
+    // They hold busy slots, as the old locks' own holders do: nothing is lost and nothing refuses.
+    assert!(lost_at(&h, unix_now()).is_none());
+    assert_eq!(refusal_at(&h, unix_now()), None);
+    let c = h.submit("cy", "k1");
+    head_hold_with(&h, "all 2 slots busy");
+    assert!(
+        h.runner.starts().is_empty(),
+        "the run queues behind the busy slots"
+    );
+    let refused = events(&h, "dispatch-refused");
+    assert!(
+        refused.iter().all(|row| row["id"] != c.to_string()),
+        "{refused:?}"
+    );
+    assert!(episodes(&h).is_empty(), "{:?}", episodes(&h));
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("which has no record"), "{shown}");
+
+    // The attested reconcile refuses each, and frees nothing.
+    for id in [x, y] {
+        let out = reconcile_attest(&h, id);
+        assert!(
+            out.contains(&format!("{id}: refused, nothing changed"))
+                && out.contains("never gave out"),
+            "{out}"
+        );
+    }
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+#[test]
+fn the_in_memory_attested_reconcile_refuses_a_claim_kept_for_its_group_while_the_group_lives() {
+    let h = ticking_with_child();
+    let (a, line) = kept_unparsed(&h, GROUP_LIVE);
+    // The child is gone and its pid with it, but its group still lists a member.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.starts.remove(&PID);
+        procs.groups.insert(PGID, vec![PID + 1]);
+    }
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!("{a}: refused, nothing changed"))
+            && out.contains(&format!("process group {PGID} still lists members")),
+        "{out}"
+    );
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0].as_deref(),
+        Some(line.as_str())
+    );
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().unparsed_kept.contains_key(&a));
+
+    // The group empties: the tick frees the slot on its proof.
+    h.processes.state.lock().unwrap().groups.clear();
+    tick(&h);
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![line]);
+}
+
+#[test]
+fn a_kept_claim_whose_record_was_removed_and_put_back_by_hand_keeps_its_way_out() {
+    let h = ticking_with_child();
+    child_lives(&h);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = whole_line(a, "ada");
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    let good = std::fs::read(record_path(&h, a)).unwrap();
+    std::fs::remove_file(record_path(&h, a)).unwrap();
+    h.runner.finish_held(a, GROUP_LIVE);
+    // The run has no record, so no wait can be asked for it: its end shows in the audit.
+    until("the kept end's audit line", || {
+        !unreadable_end_lines(&h, a).is_empty()
+    });
+    assert_eq!(unreadable_end_lines(&h, a)[0]["slot"], "kept");
+    until("the end is recorded as unrecorded", || {
+        events(&h, "end-unrecorded")
+            .iter()
+            .any(|row| row["id"] == a.to_string())
+    });
+    let unrecorded: Vec<Value> = events(&h, "end-unrecorded")
+        .into_iter()
+        .filter(|row| row["id"] == a.to_string())
+        .collect();
+    assert_eq!(unrecorded.len(), 1, "{unrecorded:?}");
+
+    // The record is put back, but it holds no end the service recorded.
+    std::fs::write(record_path(&h, a), good).unwrap();
+    tick(&h);
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(
+        shared.lock().unparsed_kept.contains_key(&a),
+        "the claim keeps its way out"
+    );
+    assert!(
+        h.slots.state.lock().unwrap().releases.is_empty(),
+        "the group lives"
+    );
+    let plain = reconcile(&h, a);
+    assert!(
+        plain.contains(&format!("{a}: refused, nothing changed"))
+            && !plain.contains("could not record this run's end"),
+        "{plain}"
+    );
+
+    // The group ends and its pid names another process: the tick frees the slot.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    let b = h.submit("bo", "k1");
+    tick(&h);
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "the freed slot admits bo's run"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![line.clone()]);
+    let freed = last_of(&h, "leftover-freed", a);
+    assert_eq!(
+        freed["record"],
+        "parses but holds no end the service recorded"
+    );
+    assert!(!shared.lock().unparsed_kept.contains_key(&a));
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_start_that_cannot_read_every_slot_lock_sweeps_no_run_home() {
+    let mut h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    std::fs::remove_file(record_path(&h, a)).unwrap();
+    h.runner.finish_held(a, GROUP_LIVE);
+    let home = RunHome::of(&h.config.state_dir, "ada", "k1");
+    assert!(home.root.exists(), "the folders stay with the kept slot");
+
+    // No lock can be read at the start, so the lock that names the run cannot be seen.
+    h.slots.state.lock().unwrap().find_fails = true;
+    h.restart();
+    assert!(home.root.exists(), "{}", home.root.display());
+    let skipped = events(&h, "home-sweep-skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    let error = skipped[0]["error"].as_str().unwrap();
+    assert!(error.contains("made-up read error"), "{error}");
+
+    // Every lock reads again: the lock that names the run keeps its folders.
+    h.slots.state.lock().unwrap().find_fails = false;
+    h.restart();
+    assert!(home.root.exists(), "{}", home.root.display());
+    assert_eq!(events(&h, "home-sweep-skipped").len(), 1);
 }

@@ -75,8 +75,9 @@
 //! protocol's line bound. A denial quotes a requester's value cut to [`request::ECHO_MAX`] (its
 //! checkout to [`request::ECHO_PATH_MAX`]), and a submit's denial is itself cut to
 //! [`AUDIT_DETAIL_MAX`], so its reply stays inside that bound too. What it hears of a stored
-//! reason or notice body is decided when it asks, from the record's structured fields and the service's fixed texts, so a record an older service
-//! wrote with paths or argv in its texts shows none.
+//! reason or notice body is decided when it asks, from the record's structured fields and the
+//! service's fixed texts, so a record an older service wrote with paths or argv in its texts shows
+//! none.
 //!
 //! Facts can change while a run waits (a jobs cap raised, a build folder gone, the gate's mark
 //! made), so just before the queue's head takes a slot the service reads its facts again and runs
@@ -993,7 +994,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let runs = store.read_runs()?;
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
-    let recordless = lost_slots::recordless(&runs, &names);
+    let recordless = lost_slots::recordless(&runs, &names, store.issued_below());
     leftover_lines.extend(
         recordless
             .iter()
@@ -1011,7 +1012,19 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
                 .any(|bad| bad.id.to_string() == owner)
             || recordless.iter().any(|id| id.to_string() == owner)
     };
-    for swept in run_home::sweep(&state_dir, claim_open) {
+    // A lock that cannot be read may name a run with no record, whose folders a live run may
+    // still use, so no folder is swept then.
+    let swept = match &names.whole {
+        Ok(()) => run_home::sweep(&state_dir, claim_open),
+        Err(why) => {
+            audit.write(
+                "home-sweep-skipped",
+                json!({ "error": cut_to(why, AUDIT_DETAIL_MAX) }),
+            );
+            Vec::new()
+        }
+    };
+    for swept in swept {
         match swept {
             run_home::Swept::Removed { root, owner } => audit.write(
                 "home-swept",
@@ -1418,9 +1431,9 @@ pub fn start(parts: Parts) -> Result<Service> {
 }
 
 /// Starts as [`start`] does, with `processes` as the process table the console and the
-/// scheduler read and the attested stop sends through, so a test can stand in for it. `tick` says whether the scheduler frees a
-/// leftover claim on its own, which a test of the console's own reconcile turns off, and the bound
-/// of an output no owner reads, which a test makes small.
+/// scheduler read and the attested stop sends through, so a test can stand in for it. `tick` says
+/// whether the scheduler frees a leftover claim on its own, which a test of the console's own
+/// reconcile turns off, and the bound of an output no owner reads, which a test makes small.
 pub(crate) fn start_reading(
     parts: Parts,
     processes: Arc<dyn Processes>,
@@ -3215,11 +3228,14 @@ impl Shared {
         let meta = match inner.store.meta(id) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
-                self.error(
-                    &format!("ending run {id}"),
-                    &anyhow!("run {id} has no meta"),
-                );
+                let e = anyhow!("run {id} has no meta");
+                self.error(&format!("ending run {id}"), &e);
                 self.unreadable_end_slot(inner, id, state, &slot_end, claim);
+                // A kept end is not recorded, so a record restored by hand later is not taken
+                // as holding it.
+                if matches!(slot_end, SlotEnd::Held(_)) {
+                    self.unrecorded_end(inner, id, state, code, reason, &e);
+                }
                 return;
             }
             Err(e) => {
@@ -4620,6 +4636,31 @@ impl Audit {
         }
     }
 
+    /// The child run `id`'s newest `spawned` line names: its pid, group and start time. It reads
+    /// the current file, then the one rotated out. `None` when neither holds a whole line for the
+    /// run, as when the line was rotated out twice or a file cannot be read.
+    fn spawn_of(&self, id: RunId) -> Option<(i32, i32, u64)> {
+        // Held so no rotation moves the file between the two reads.
+        let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = id.to_string();
+        let child = |line: &Value| {
+            let pid = i32::try_from(line["pid"].as_i64()?).ok()?;
+            let pgid = i32::try_from(line["pgid"].as_i64()?).ok()?;
+            Some((pid, pgid, line["start_time"].as_u64()?))
+        };
+        [self.path.clone(), self.path.with_extension("jsonl.1")]
+            .iter()
+            .find_map(|path| {
+                let text = fs::read_to_string(path).ok()?;
+                text.lines()
+                    .rev()
+                    .filter(|line| line.contains("\"spawned\""))
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .find(|line| line["event"] == "spawned" && line["id"] == wanted.as_str())
+                    .and_then(|line| child(&line))
+            })
+    }
+
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
         if fs::metadata(&self.path).is_ok_and(|m| m.len() >= AUDIT_ROTATE_BYTES) {
             fs::rename(&self.path, self.path.with_extension("jsonl.1"))?;
@@ -4746,6 +4787,41 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.contains("\"event\":\"x\""), "{text}");
+    }
+
+    #[test]
+    fn a_runs_spawn_is_read_from_its_newest_spawned_line_in_the_current_or_rotated_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Audit::new(dir.path());
+        let spawned = |id: &str, pid: i32| {
+            json!({ "event": "spawned", "id": id, "pid": pid, "pgid": pid, "start_time": 7 })
+                .to_string()
+        };
+        // The rotated file holds r1's and r2's lines; the current one a newer line of r2's.
+        let rotated = format!("{}\n{}\n", spawned("r1", 11), spawned("r2", 21));
+        fs::write(dir.path().join(format!("{AUDIT_FILE}.1")), rotated).unwrap();
+        let current = format!(
+            "{}\n{}\n{{\"event\":\"spawned\",\"id\":\"r3\"",
+            spawned("r2", 22),
+            json!({ "event": "ended", "id": "r1", "pid": 99 })
+        );
+        fs::write(dir.path().join(AUDIT_FILE), current).unwrap();
+        assert_eq!(
+            audit.spawn_of(RunId(2)),
+            Some((22, 22, 7)),
+            "the newest line"
+        );
+        assert_eq!(
+            audit.spawn_of(RunId(1)),
+            Some((11, 11, 7)),
+            "from the rotated file"
+        );
+        assert_eq!(
+            audit.spawn_of(RunId(3)),
+            None,
+            "a line cut short is not read"
+        );
+        assert_eq!(audit.spawn_of(RunId(4)), None, "no line names it");
     }
 
     #[test]

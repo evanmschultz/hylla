@@ -246,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_file_with_real_syncs_flushes_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home_in(tmp.path());
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        create(&home, "r1").unwrap();
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                ..durable::Counts::default()
+            },
+            "the owner file is the one sync a run's folders make"
+        );
+        remove(&home, "r1").unwrap();
+    }
+
+    #[test]
     fn the_folders_are_made_new_private_and_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let home = home_in(tmp.path());
