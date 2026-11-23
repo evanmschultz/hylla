@@ -87,7 +87,8 @@
 //!   audited once. That first sighting lives in the running service, so a restart counts again
 //!   from its own: each start bounds the hold by one limit.
 //! - An operator job found queued is cancelled by the restart and holds nothing. One found
-//!   admitting started nothing and is freed by the restart itself. A kept hold, of a job found
+//!   admitting started nothing and is freed by the restart itself, also once its operator left
+//!   the config, since its admitting write marks its record a job's. A kept hold, of a job found
 //!   live or of one that ended with its hold kept, lifts ordinary admission at its
 //!   `held_limit_secs` on the unix-second clock its record names, strict or beside; its evidence
 //!   (an empty group, a removed marker) or the attested `clear-job` frees its record.
@@ -118,7 +119,7 @@ use super::lock_slots_tests::{
 use super::lost_slots_tests::denied;
 use super::operator_job_tests::{
     ORCH, accepted, active, exits_3, gated, harness_job, hold_at, job_holds, job_run_left_in,
-    job_waits, kept as kept_hold, leaves_its_marker, leaves_its_output_open,
+    job_run_marked_in, job_waits, kept as kept_hold, leaves_its_marker, leaves_its_output_open,
     restarted_while_it_runs, root, start as start_job, thread_ended, until,
 };
 use super::reconcile_tests::{OTHER, console, events, meta, reconcile};
@@ -239,6 +240,8 @@ enum Job {
     Pending,
     /// Cut off admitting.
     Admitting,
+    /// Cut off admitting, its operator since gone from the config.
+    AdmittingOperatorLeft,
     /// Running, its process group recorded.
     LiveGroupRecorded,
     /// Spawning, with no process group recorded.
@@ -517,25 +520,27 @@ impl KeptFor {
 }
 
 impl Job {
-    const COUNT: usize = 8;
+    const COUNT: usize = 9;
 
     const fn index(self) -> usize {
         match self {
             Self::Pending => 0,
             Self::Admitting => 1,
-            Self::LiveGroupRecorded => 2,
-            Self::LiveGroupUnrecorded => 3,
-            Self::LivePastMaxSecs => 4,
-            Self::HeldMarker => 5,
-            Self::HeldOutputOpen => 6,
-            Self::HeldJobGone => 7,
+            Self::AdmittingOperatorLeft => 2,
+            Self::LiveGroupRecorded => 3,
+            Self::LiveGroupUnrecorded => 4,
+            Self::LivePastMaxSecs => 5,
+            Self::HeldMarker => 6,
+            Self::HeldOutputOpen => 7,
+            Self::HeldJobGone => 8,
         }
     }
 
     const fn next(self) -> Option<Self> {
         match self {
             Self::Pending => Some(Self::Admitting),
-            Self::Admitting => Some(Self::LiveGroupRecorded),
+            Self::Admitting => Some(Self::AdmittingOperatorLeft),
+            Self::AdmittingOperatorLeft => Some(Self::LiveGroupRecorded),
             Self::LiveGroupRecorded => Some(Self::LiveGroupUnrecorded),
             Self::LiveGroupUnrecorded => Some(Self::LivePastMaxSecs),
             Self::LivePastMaxSecs => Some(Self::HeldMarker),
@@ -546,19 +551,111 @@ impl Job {
     }
 }
 
-#[test]
-fn every_state_a_restart_can_leave_is_walked_and_bounded_or_named() {
-    let mut walked = Vec::new();
+/// The families the walk is split into, one test each, so that no single test walks the whole
+/// table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    /// A run a restart found before its end.
+    Runs,
+    /// A run that ended and kept its slot.
+    Kept,
+    /// A slot, a lock folder or the gate's marker that no live record explains.
+    Slots,
+    /// An end, a release or a holder the restart finds half recorded.
+    Ends,
+    /// An operator job.
+    Jobs,
+}
+
+impl Left {
+    /// The family whose test walks this state. The match has no wildcard, so a new state does not
+    /// compile until a family walks it.
+    const fn family(self) -> Family {
+        match self {
+            Self::Queued
+            | Self::AdmittingWithLine
+            | Self::AdmittingNoLine
+            | Self::SpawningRecorded
+            | Self::SpawningUnrecorded
+            | Self::RunningChildAlive
+            | Self::RunningChildGone
+            | Self::RunningGroupReused
+            | Self::OutputHeldOutside
+            | Self::OutputPastBound => Family::Runs,
+            Self::EndedKept(_) => Family::Kept,
+            Self::ReleaseUnrecorded
+            | Self::AdmissionFailedTaken
+            | Self::TakePanicked
+            | Self::AllSlotsLost
+            | Self::AdmittingTmpOnlyFolder
+            | Self::AdmissionLeftFolder
+            | Self::GateMarkerYoung
+            | Self::GateMarkerPastLimit
+            | Self::GateMarkerUnreadable
+            | Self::GateMarkerInFuture => Family::Slots,
+            Self::EndedKeptGroupReused
+            | Self::SchedulerStoppedAdmitting
+            | Self::ReleaseFailedNotSpawned
+            | Self::HolderLeftConfig
+            | Self::HolderLeftConfigSlotless => Family::Ends,
+            Self::Job(..) => Family::Jobs,
+        }
+    }
+}
+
+/// Walks every state of one family, in the table's order, and names the state that fails.
+fn walk_family(family: Family) {
+    let mut walked = 0;
     let mut next = Some(Left::FIRST);
     while let Some(state) = next {
-        if let Err(cause) = panic::catch_unwind(AssertUnwindSafe(|| walk(state))) {
-            panic!("state {state:?}: {}", said(&*cause));
+        if state.family() == family {
+            if let Err(cause) = panic::catch_unwind(AssertUnwindSafe(|| walk(state))) {
+                panic!("state {state:?}: {}", said(&*cause));
+            }
+            walked += 1;
         }
-        assert_eq!(state.index(), walked.len(), "{state:?} is out of its place");
-        walked.push(state);
         next = state.next();
     }
-    assert_eq!(walked.len(), Left::COUNT, "the walk missed a state");
+    assert!(walked > 0, "{family:?} walks no state");
+}
+
+/// The table itself: every state once, each in its place. The family tests walk them, and
+/// [`Left::family`] gives every state a family.
+#[test]
+fn the_table_lists_every_state_a_restart_can_leave_once_and_in_its_place() {
+    let mut listed = 0;
+    let mut next = Some(Left::FIRST);
+    while let Some(state) = next {
+        assert_eq!(state.index(), listed, "{state:?} is out of its place");
+        listed += 1;
+        next = state.next();
+    }
+    assert_eq!(listed, Left::COUNT, "the table missed a state");
+}
+
+#[test]
+fn every_state_of_a_run_a_restart_found_before_its_end_is_walked_and_bounded_or_named() {
+    walk_family(Family::Runs);
+}
+
+#[test]
+fn every_state_of_a_run_that_ended_and_kept_its_slot_is_walked_and_bounded_or_named() {
+    walk_family(Family::Kept);
+}
+
+#[test]
+fn every_state_of_a_slot_no_live_record_explains_is_walked_and_bounded_or_named() {
+    walk_family(Family::Slots);
+}
+
+#[test]
+fn every_state_of_a_half_recorded_end_or_holder_is_walked_and_bounded_or_named() {
+    walk_family(Family::Ends);
+}
+
+#[test]
+fn every_state_of_an_operator_job_a_restart_can_leave_is_walked_and_bounded_or_named() {
+    walk_family(Family::Jobs);
 }
 
 /// The rows of each held reason the runners write: the reason alone, and `cancelled; <reason>`
@@ -1929,6 +2026,7 @@ fn job_walk(job: Job, form: JobForm) {
     match job {
         Job::Pending => job_pending(form),
         Job::Admitting => job_admitting(form),
+        Job::AdmittingOperatorLeft => job_admitting_operator_left(form),
         Job::LiveGroupRecorded => job_live_group_recorded(form),
         Job::LiveGroupUnrecorded => job_live_group_unrecorded(form),
         Job::LivePastMaxSecs => job_live_past_max_secs(form),
@@ -2034,7 +2132,7 @@ fn job_pending(form: JobForm) {
 
 fn job_admitting(form: JobForm) {
     let mut h = job_harness(exits_3, form, |_, _| {});
-    let job = job_run_left_in(&h, &[State::Admitting], form == JobForm::Beside);
+    let job = job_run_marked_in(&h, ORCH, &[State::Admitting], form == JobForm::Beside);
     h.restart();
     // It started no program, so the restart itself frees it.
     assert!(!job_holds(&h));
@@ -2048,6 +2146,31 @@ fn job_admitting(form: JobForm) {
     );
     let lines = h.service.as_ref().unwrap().leftover_lines();
     assert!(lines.is_empty(), "{lines:?}");
+    let b = admitted_at_once(&h, "bo", "k1");
+    h.runner.finish(b);
+}
+
+/// The job's run left admitting, as the service writes it, and its operator gone before the
+/// restart. Its record marks it a job's, so the restart frees it as it frees one whose operator
+/// stayed, and no strict job waits on it.
+fn job_admitting_operator_left(form: JobForm) {
+    let mut h = job_harness(exits_3, form, |_, _| {});
+    let job = job_run_marked_in(&h, ORCH, &[State::Admitting], form == JobForm::Beside);
+    h.config.operators.remove(ORCH);
+    h.restart();
+    assert!(!job_holds(&h));
+    let recorded = meta(&h, job);
+    assert!(recorded.job, "{recorded:?}");
+    assert!(recorded.lock_released_at.is_some(), "{recorded:?}");
+    let leftover = events(&h, "operator-job-leftover");
+    assert!(
+        leftover.iter().any(|line| line["id"] == job.to_string()
+            && line["freed"] == true
+            && line["held"] == false
+            && line["operator_listed"] == false),
+        "{leftover:?}"
+    );
+    no_start_line(&h, job);
     let b = admitted_at_once(&h, "bo", "k1");
     h.runner.finish(b);
 }
