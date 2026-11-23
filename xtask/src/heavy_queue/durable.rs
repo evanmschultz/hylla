@@ -2,35 +2,67 @@
 //!
 //! The store, the outbox, the run homes, the grant secrets, the output identity files, the demo
 //! and the acceptance helper sync through it. The slot lock writes in `crate::heavy_run` call
-//! `sync_all` themselves, so they always reach the drive, in tests too. The integration tests
-//! under `xtask/tests` link the library built without `cfg(test)`, so every sync they cause is
-//! real.
+//! `sync_all` themselves, so they always reach the drive, in tests too.
 //!
 //! On macOS `File::sync_all` is a full flush of the drive, which stalls every other writer on it.
 //! The service's own tests write many hundreds of small files, so in this crate's test build each
 //! seam sync is counted and skipped by default, and a test that must prove a real sync turns it
-//! on for its own thread with `real_syncs`. Outside the test build both functions are the plain
-//! sync.
+//! on for its own thread with `real_syncs`.
 //!
-//! The switch and the counts are per thread. A test reads only the syncs its own thread made, so
-//! a store write on another thread, an owner thread or a parallel test, never adds to them, and
-//! runs counted whatever this thread chose. A real-sync test therefore writes on its own thread.
+//! Outside the test build both functions are the plain sync, unless a test harness in this
+//! process called `service::skip_syncs_for_this_test_process` ([`skip_syncs`]). The integration
+//! tests under `xtask/tests` link the library built without `cfg(test)` and start their service
+//! in process, so that call is their way to skip the syncs; the `heavy` children they spawn are
+//! clients, or a `serve` that is refused before it opens any state, so none of them writes a
+//! store. No config key, environment variable, flag or feature reaches the switch: only the
+//! harness's own function in `service` names it, and neither the `heavy` binary, `serve` nor
+//! the other service modules do, which a test checks in their sources. Once set it holds for
+//! every store, outbox and run home of the process until it exits. The test build ignores it, so
+//! its per-thread counts stay exact.
+//!
+//! The test build's switch and counts are per thread. A test reads only the syncs its own thread
+//! made, so a store write on another thread, an owner thread or a parallel test, never adds to
+//! them, and runs counted whatever this thread chose. A real-sync test therefore writes on its own
+//! thread.
 
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Syncs the contents of `file` to the drive.
+/// True once a test harness in this process asked that no sync reach the drive.
+static SKIPPED: AtomicBool = AtomicBool::new(false);
+
+/// Makes every later sync of this process skip the drive, for the rest of its life.
+pub(crate) fn skip_syncs() {
+    SKIPPED.store(true, Ordering::SeqCst);
+}
+
+/// Whether a test harness in this process turned the syncs off.
+#[cfg(not(test))]
+fn skipped() -> bool {
+    SKIPPED.load(Ordering::SeqCst)
+}
+
+/// Syncs the contents of `file` to the drive, unless this process skips syncs.
 #[cfg(not(test))]
 pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    if skipped() {
+        return Ok(());
+    }
     file.sync_all()
 }
 
-/// Syncs the entries of the folder `dir` to the drive. An error opening it or syncing it is the
-/// same `io::Error`, which each caller words.
+/// Syncs the entries of the folder `dir` to the drive, unless this process skips syncs. It
+/// opens the folder either way, so a missing folder still fails. An error opening it or syncing
+/// it is the same `io::Error`, which each caller words.
 #[cfg(not(test))]
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir).and_then(|d| d.sync_all())
+    let folder = File::open(dir)?;
+    if skipped() {
+        return Ok(());
+    }
+    folder.sync_all()
 }
 
 /// Syncs the contents of `file` when this thread asked for real syncs; counts it either way.
@@ -218,6 +250,42 @@ mod tests {
         sync_dir(tmp.path()).unwrap();
         assert_eq!(since(before).counted_dirs, 1);
         assert_eq!(since(before).real_dirs, 0);
+    }
+
+    #[test]
+    fn neither_the_heavy_binary_nor_serve_names_the_sync_skip() {
+        for (file, source) in [
+            ("xtask/src/bin/heavy.rs", include_str!("../bin/heavy.rs")),
+            ("xtask/src/heavy_queue/serve.rs", include_str!("serve.rs")),
+            ("xtask/src/heavy_queue/config.rs", include_str!("config.rs")),
+            ("xtask/src/heavy_queue/store.rs", include_str!("store.rs")),
+            ("xtask/src/heavy_queue/demo.rs", include_str!("demo.rs")),
+            (
+                "xtask/src/heavy_queue/service/console.rs",
+                include_str!("service/console.rs"),
+            ),
+            (
+                "xtask/src/heavy_queue/service/lost_slots.rs",
+                include_str!("service/lost_slots.rs"),
+            ),
+        ] {
+            assert!(
+                !source.contains("skip_syncs"),
+                "{file} names the sync skip, which only an in-process test harness may set"
+            );
+        }
+        let service = include_str!("service.rs");
+        assert_eq!(
+            service.matches("skip_syncs").count(),
+            2,
+            "service.rs names the sync skip only in the harness's own function"
+        );
+        assert!(
+            service.contains(
+                "pub fn skip_syncs_for_this_test_process() {\n    durable::skip_syncs();\n}"
+            ),
+            "only the harness's own function in service.rs turns the syncs off"
+        );
     }
 
     #[test]

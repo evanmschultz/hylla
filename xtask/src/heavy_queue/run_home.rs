@@ -30,8 +30,9 @@ const KEY_PREFIX: &str = "key-";
 
 /// Makes `home`'s folders for the run `owner`: its holder's folder and the folder of all runs
 /// when missing, then the run's own folder with its owner file, its `CARGO_HOME`, its `TMPDIR`
-/// and its `HOME`, each new. Anything already at the run's folder fails the make, so a run never
-/// takes over another's folders or a leftover.
+/// and its `HOME`, each new. A shared folder made new is synced into its parent, the holder's
+/// folder once the run's folder is in it, and the run's folder once its owner file is. Anything already at the run's folder fails the make,
+/// so a run never takes over another's folders or a leftover.
 pub fn create(home: &RunHome, owner: &str) -> Result<(), String> {
     let holder = home
         .root
@@ -40,9 +41,17 @@ pub fn create(home: &RunHome, owner: &str) -> Result<(), String> {
     let all = holder
         .parent()
         .ok_or_else(|| format!("{} has no parent", holder.display()))?;
-    shared_folder(all)?;
-    shared_folder(holder)?;
+    if shared_folder(all)? {
+        let state_dir = all
+            .parent()
+            .ok_or_else(|| format!("{} has no parent", all.display()))?;
+        sync_folder(state_dir)?;
+    }
+    if shared_folder(holder)? {
+        sync_folder(all)?;
+    }
     fresh(&home.root, PRIVATE)?;
+    sync_folder(holder)?;
     write_owner(&home.root, owner)?;
     fresh(&home.cargo_home(), PRIVATE)?;
     fresh(&home.tmp(), PRIVATE)?;
@@ -167,7 +176,8 @@ pub fn sweep(state_dir: &Path, claim_open: impl Fn(&str) -> bool) -> Vec<Swept> 
     swept
 }
 
-/// Writes the owner file in the new run folder `root`, owner-only and never over another.
+/// Writes the owner file in the new run folder `root`, owner-only and never over another, and
+/// syncs `root` once the file is in place, so the file's name lasts as well as its bytes.
 fn write_owner(root: &Path, owner: &str) -> Result<(), String> {
     let path = root.join(OWNER_FILE);
     let mut file = OpenOptions::new()
@@ -178,7 +188,13 @@ fn write_owner(root: &Path, owner: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
     file.write_all(owner.as_bytes())
         .and_then(|()| durable::sync_file(&file))
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    sync_folder(root)
+}
+
+/// Syncs the entries of the folder `dir`, so a name made in it lasts.
+fn sync_folder(dir: &Path) -> Result<(), String> {
+    durable::sync_dir(dir).map_err(|e| format!("cannot sync {}: {e}", dir.display()))
 }
 
 /// The run the owner file in `root` names.
@@ -196,15 +212,16 @@ fn read_owner(root: &Path) -> Result<String, String> {
 }
 
 /// A folder several runs share: made owner-only when missing, and refused when it is anything
-/// but a real folder, such as a link that would lead the runs' folders elsewhere.
-fn shared_folder(dir: &Path) -> Result<(), String> {
+/// but a real folder, such as a link that would lead the runs' folders elsewhere. True when it
+/// made the folder.
+fn shared_folder(dir: &Path) -> Result<bool, String> {
     match DirBuilder::new().mode(PRIVATE).create(dir) {
-        Ok(()) => set_mode(dir, PRIVATE),
+        Ok(()) => set_mode(dir, PRIVATE).map(|()| true),
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(dir)
                 .map_err(|e| format!("{} cannot be read ({e})", dir.display()))?;
             if meta.is_dir() {
-                Ok(())
+                Ok(false)
             } else {
                 Err(format!("{} is not a folder", dir.display()))
             }
@@ -246,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_file_with_real_syncs_flushes_the_file() {
+    fn the_owner_file_with_real_syncs_flushes_the_file_and_every_folder_it_made_a_name_in() {
         let tmp = tempfile::tempdir().unwrap();
         let home = home_in(tmp.path());
         let _real = durable::real_syncs();
@@ -256,11 +273,35 @@ mod tests {
             durable::since(before),
             durable::Counts {
                 real_files: 1,
+                real_dirs: 4,
                 ..durable::Counts::default()
             },
-            "the owner file is the one sync a run's folders make"
+            "the owner file, the run's folder, the holder's folder, the folder of all runs and \
+             the state folder are the syncs a first run's folders make"
         );
         remove(&home, "r1").unwrap();
+    }
+
+    #[test]
+    fn a_second_run_of_a_holder_syncs_only_its_own_folder_and_the_holder_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = home_in(tmp.path());
+        create(&first, "r1").unwrap();
+        let second = RunHome::of(tmp.path(), "ada", "k2");
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        create(&second, "r2").unwrap();
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                real_dirs: 2,
+                ..durable::Counts::default()
+            },
+            "shared folders already in place are not synced again"
+        );
+        remove(&second, "r2").unwrap();
+        remove(&first, "r1").unwrap();
     }
 
     #[test]

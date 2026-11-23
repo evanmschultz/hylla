@@ -592,6 +592,14 @@ card = "lane-bo"
     }
 
     #[test]
+    fn a_durability_key_is_refused_as_unknown() {
+        for word in ["\"full\"", "\"tests-skip\""] {
+            let err = Config::parse(&format!("durability = {word}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("durability"), "{word}: {err}");
+        }
+    }
+
+    #[test]
     fn max_run_secs_is_off_when_absent_and_refused_outside_60_to_86400() {
         assert_eq!(Config::parse(GOOD).unwrap().max_run_secs, None);
         for secs in [MAX_RUN_SECS_MIN, 3600, MAX_RUN_SECS_MAX] {
