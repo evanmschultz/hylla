@@ -26,6 +26,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
 use super::config::{Assignment, Config};
+use super::durable;
 use super::identity::{Credential, GrantRef, Issuer, Principal, Refused};
 use super::store::{private_dir, random_hex, sync_dir};
 
@@ -269,7 +270,7 @@ fn write_secret(path: &Path) -> Result<[u8; 32]> {
         .open(path)
         .with_context(|| format!("cannot make {}", path.display()))?;
     file.write_all(secret.as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(digest(secret.as_bytes()))
 }

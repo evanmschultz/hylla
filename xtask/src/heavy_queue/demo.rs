@@ -106,6 +106,7 @@ use super::config::{
     Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES,
     DEFAULT_WAITING_LIMIT_SECS, RunEnv, check_path, check_tool_path, valid_sha256,
 };
+use super::durable;
 use super::facts::GitFactsReader;
 use super::fixture_runner::{
     self, ChildLog, ChildReap, ChildStart, FixtureJob, FixtureRunner, Layout,
@@ -664,7 +665,7 @@ pub fn publish_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         .open(&temp)
         .map_err(|e| format!("cannot make {}: {e}", temp.display()))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
     drop(file);
     let linked = fs::hard_link(&temp, &path).map_err(|e| match e.kind() {
@@ -675,9 +676,7 @@ pub fn publish_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         fs::remove_file(&temp).map_err(|e| format!("cannot remove {}: {e}", temp.display()));
     linked?;
     unlinked?;
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
+    durable::sync_dir(dir).map_err(|e| format!("cannot sync {}: {e}", dir.display()))
 }
 
 /// Makes the checkout, the build folder, the service config and the fixture job.

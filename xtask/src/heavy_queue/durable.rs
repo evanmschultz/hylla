@@ -1,0 +1,221 @@
+//! The one seam for every fsync the run service makes: a file's contents, or a folder's entries.
+//!
+//! On macOS `File::sync_all` is a full flush of the drive, which stalls every other writer on it.
+//! The service's own tests write many hundreds of small files, so in this crate's test build each
+//! sync is counted and skipped by default, and a test that must prove a real sync turns it on for
+//! its own thread with `real_syncs`. Outside the test build both functions are the plain sync.
+//!
+//! The switch and the counts are per thread. A test reads only the syncs its own thread made, so
+//! a store write on another thread, an owner thread or a parallel test, never adds to them, and
+//! runs counted whatever this thread chose. A real-sync test therefore writes on its own thread.
+
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+/// Syncs the contents of `file` to the drive.
+#[cfg(not(test))]
+pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Syncs the entries of the folder `dir` to the drive. An error opening it or syncing it is the
+/// same `io::Error`, which each caller words.
+#[cfg(not(test))]
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir).and_then(|d| d.sync_all())
+}
+
+/// Syncs the contents of `file` when this thread asked for real syncs; counts it either way.
+#[cfg(test)]
+pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    if switch::note(switch::Kind::File) {
+        file.sync_all()
+    } else {
+        Ok(())
+    }
+}
+
+/// Opens the folder `dir` always, so a missing folder still fails, and syncs it when this
+/// thread asked for real syncs; counts it either way.
+#[cfg(test)]
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    let folder = File::open(dir)?;
+    if switch::note(switch::Kind::Dir) {
+        folder.sync_all()
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) use switch::{Counts, counts, real_syncs};
+
+/// The test build's per-thread switch and counts.
+#[cfg(test)]
+mod switch {
+    use std::cell::Cell;
+
+    /// What a sync made durable.
+    #[derive(Clone, Copy)]
+    pub(super) enum Kind {
+        File,
+        Dir,
+    }
+
+    /// The syncs this thread made so far, split by kind and by whether the drive was flushed.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct Counts {
+        pub(crate) real_files: u64,
+        pub(crate) real_dirs: u64,
+        pub(crate) counted_files: u64,
+        pub(crate) counted_dirs: u64,
+    }
+
+    thread_local! {
+        static REAL: Cell<bool> = const { Cell::new(false) };
+        static COUNTS: Cell<Counts> = const { Cell::new(Counts {
+            real_files: 0,
+            real_dirs: 0,
+            counted_files: 0,
+            counted_dirs: 0,
+        }) };
+    }
+
+    /// Counts one sync of `kind` on this thread; true when it must reach the drive.
+    pub(super) fn note(kind: Kind) -> bool {
+        let real = REAL.with(Cell::get);
+        COUNTS.with(|c| {
+            let mut n = c.get();
+            match (kind, real) {
+                (Kind::File, true) => n.real_files += 1,
+                (Kind::Dir, true) => n.real_dirs += 1,
+                (Kind::File, false) => n.counted_files += 1,
+                (Kind::Dir, false) => n.counted_dirs += 1,
+            }
+            c.set(n);
+        });
+        real
+    }
+
+    /// The syncs this thread made so far.
+    pub(crate) fn counts() -> Counts {
+        COUNTS.with(Cell::get)
+    }
+
+    /// Restores this thread's earlier choice when dropped.
+    pub(crate) struct RealSyncs {
+        before: bool,
+    }
+
+    impl Drop for RealSyncs {
+        fn drop(&mut self) {
+            REAL.with(|r| r.set(self.before));
+        }
+    }
+
+    /// Makes every sync on this thread reach the drive until the guard drops.
+    pub(crate) fn real_syncs() -> RealSyncs {
+        RealSyncs {
+            before: REAL.with(|r| r.replace(true)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heavy_queue::store;
+
+    /// The syncs made between `before` and now on this thread.
+    fn since(before: Counts) -> Counts {
+        let now = counts();
+        Counts {
+            real_files: now.real_files - before.real_files,
+            real_dirs: now.real_dirs - before.real_dirs,
+            counted_files: now.counted_files - before.counted_files,
+            counted_dirs: now.counted_dirs - before.counted_dirs,
+        }
+    }
+
+    #[test]
+    fn a_record_write_with_real_syncs_flushes_the_file_and_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("record.json");
+        let _real = real_syncs();
+        let before = counts();
+        store::write_atomic(&path, b"{}\n").unwrap();
+        assert_eq!(
+            since(before),
+            Counts {
+                real_files: 1,
+                real_dirs: 1,
+                ..Counts::default()
+            }
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}\n");
+    }
+
+    #[test]
+    fn a_folder_sync_with_real_syncs_flushes_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _real = real_syncs();
+        let before = counts();
+        store::sync_dir(tmp.path()).unwrap();
+        assert_eq!(
+            since(before),
+            Counts {
+                real_dirs: 1,
+                ..Counts::default()
+            }
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_published_record_with_real_syncs_flushes_the_file_and_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _real = real_syncs();
+        let before = counts();
+        crate::heavy_queue::demo::publish_new(tmp.path(), "record", b"whole").unwrap();
+        assert_eq!(
+            since(before),
+            Counts {
+                real_files: 1,
+                real_dirs: 1,
+                ..Counts::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_record_write_in_tests_is_counted_and_never_flushed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let before = counts();
+        store::write_atomic(&tmp.path().join("record.json"), b"{}\n").unwrap();
+        assert_eq!(
+            since(before),
+            Counts {
+                counted_files: 1,
+                counted_dirs: 1,
+                ..Counts::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_guard_restores_counted_syncs() {
+        let tmp = tempfile::tempdir().unwrap();
+        drop(real_syncs());
+        let before = counts();
+        sync_dir(tmp.path()).unwrap();
+        assert_eq!(since(before).counted_dirs, 1);
+        assert_eq!(since(before).real_dirs, 0);
+    }
+
+    #[test]
+    fn a_counted_folder_sync_still_fails_on_a_missing_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(sync_dir(&tmp.path().join("missing")).is_err());
+    }
+}

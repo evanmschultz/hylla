@@ -553,6 +553,11 @@ impl Completion {
             .store
             .set_state(id, State::Spawning, change, unix_now())
             .map_err(|e| format!("{e:#}"))?;
+        // The claim keeps the child too, so an end whose record no longer reads can still be
+        // proven.
+        if let Some(claim) = inner.live_claims.get_mut(&id) {
+            claim.child = Some((pid, pgid, start_time));
+        }
         self.shared.audit.write(
             "spawned",
             json!({ "id": id.to_string(), "pid": pid, "pgid": pgid, "start_time": start_time }),
@@ -624,7 +629,11 @@ impl Completion {
         earlier: bool,
         errno: Option<i32>,
     ) {
-        self.stop_has_news(super::command_runner::Unenforced::RunLimit);
+        if signalled || earlier {
+            self.sigterm_sent();
+        } else {
+            self.stop_has_news(super::command_runner::Unenforced::RunLimit);
+        }
         self.shared.audit.write(
             "run-limit",
             json!({
@@ -647,6 +656,8 @@ impl Completion {
         tried: &std::result::Result<super::command_runner::KillProof, String>,
     ) {
         use super::command_runner::KillCause;
+        // A SIGKILL is tried only after the run's SIGTERM was sent.
+        self.sigterm_sent();
         let who = match cause {
             KillCause::RunLimit => json!({ "by": "max_run_secs" }),
             KillCause::StopRun => {
@@ -682,10 +693,12 @@ impl Completion {
     /// for `tries` tries: the run goes on and keeps its slot, and the runner tries the stop again
     /// at its slow pace while the run lives. The audit hears it once per stop, and the console's
     /// `held` and the requester's `list` name it while the run lives, so a run that outlives its
-    /// limit is not silent. A later try that sends the SIGTERM or ends the stop clears the note
-    /// ([`Self::output_passed`], [`Self::run_limit_passed`]). A try the runner ends with no news,
-    /// because a cancel already signalled the run or the run exited, leaves it until the run leaves
-    /// the live set: the cancel's own SIGKILL bounds that wait.
+    /// limit is not silent. Once the run's one SIGTERM is heard as sent, by either stop, by a
+    /// limit that found it sent earlier, or by the SIGKILL tried after it, neither stop is tried
+    /// again, so every note of the run goes ([`Self::output_passed`], [`Self::run_limit_passed`],
+    /// [`Self::killed`]). A later try that ends one stop with no send clears that stop's note. A
+    /// cancel's own SIGTERM is not heard here: a note stays after it until the cancel's SIGKILL is
+    /// tried or the run leaves the live set, so the kill grace bounds that wait.
     pub fn unenforced(&self, stop: super::command_runner::Unenforced, tries: u32) {
         let mut inner = self.shared.lock();
         let stops = inner.unenforced.entry(self.id).or_default();
@@ -710,11 +723,21 @@ impl Completion {
         }
     }
 
+    /// Drops every shown note of this run's stops: its one SIGTERM was sent, and after it neither
+    /// the output bound nor the run limit is tried again.
+    fn sigterm_sent(&self) {
+        self.shared.lock().unenforced.remove(&self.id);
+    }
+
     /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
     /// sent the run's one SIGTERM for it; `errno` names a `killpg` that failed. Only the audit
     /// hears it: a run not signalled goes on, and the end comes as for any run.
     pub fn output_passed(&self, size: u64, bound: u64, signalled: bool, errno: Option<i32>) {
-        self.stop_has_news(super::command_runner::Unenforced::OutputBound);
+        if signalled {
+            self.sigterm_sent();
+        } else {
+            self.stop_has_news(super::command_runner::Unenforced::OutputBound);
+        }
         self.shared.audit.write(
             "output-bound",
             json!({
@@ -968,7 +991,16 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     leftover_lines.extend(at_start.unreadable.iter().map(set_aside_line));
     store.sweep(now, &Limits::default())?;
     let runs = store.read_runs()?;
-    // A set-aside run's claim may be open, so its folders stay.
+    // A lock that names a run with no record is a claim only the attested reconcile frees.
+    let names = lost_slots::lock_names(&*slots);
+    let recordless = lost_slots::recordless(&runs, &names);
+    leftover_lines.extend(
+        recordless
+            .iter()
+            .map(|&id| format!("heavy: {}", lost_slots::recordless_line(&*slots, id))),
+    );
+    // A set-aside run's claim may be open, as may one a lock names with no record, so their
+    // folders stay.
     let claim_open = |owner: &str| {
         runs.metas
             .iter()
@@ -977,6 +1009,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
                 .unreadable
                 .iter()
                 .any(|bad| bad.id.to_string() == owner)
+            || recordless.iter().any(|id| id.to_string() == owner)
     };
     for swept in run_home::sweep(&state_dir, claim_open) {
         match swept {
@@ -1038,6 +1071,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             claims_seen: BTreeMap::new(),
             live: BTreeSet::new(),
             live_claims: HashMap::new(),
+            unparsed_kept: HashMap::new(),
             held_pipes: HashMap::new(),
             end_holders: HashMap::new(),
             unenforced: BTreeMap::new(),
@@ -1181,7 +1215,8 @@ fn leftover_lines(
 }
 
 /// The start's line for a run whose record is set aside: what it is, why, that it counts as a held
-/// slot while a slot's lock names it, and what a person does, since no command frees it.
+/// slot while a slot's lock names it, that `reconcile <run id> attest` frees the slot a lock names
+/// for it, and what a person does to clear the record ([`clear_record`]).
 fn set_aside_line(bad: &Unreadable) -> String {
     let id = bad.id;
     let holder = match &bad.owner {
@@ -1193,26 +1228,45 @@ fn set_aside_line(bad: &Unreadable) -> String {
     let why = bad.error.replacen(&path, "it", 1);
     format!(
         "heavy: {id}{holder}: its record does not parse ({}); its state is unknown, so it \
-         counts as a held slot while a slot's lock names it, and its key and number stay taken; no \
-         command frees it: repair or remove {path} by hand, then restart the service",
+         counts as a held slot while a slot's lock names it, and its key and number stay taken; \
+         reconcile {id} attest at the console frees the slot a lock names for it, on your word, \
+         once you checked by hand that none of its processes remain; {}",
         cut_to(&why, SET_ASIDE_LINE_MAX),
+        clear_record(id, &path),
+    )
+}
+
+/// How a person clears the set-aside record of run `id` at `path`: by hand, with no restart. A
+/// lock that still names the run once its record is removed is a claim with no record, which only
+/// `reconcile <run id> attest` frees, so the text says so.
+fn clear_record(id: RunId, path: &str) -> String {
+    format!(
+        "to clear the record, repair or remove {path} by hand, with no restart; once it is \
+         removed, a slot lock that still names {id} is freed only by reconcile {id} attest"
     )
 }
 
 /// Why an act on run `id` changes nothing when its record cannot be read or does not parse, with
-/// the read's `error`: its state is unknown, so no command acts on it, as its start line says.
+/// the read's `error`: its state is unknown, so only the attested reconcile acts on it, as its
+/// start line says.
 fn set_aside_act(id: RunId, error: &anyhow::Error) -> String {
     format!(
         "run {id}'s record does not parse or cannot be read ({error:#}), so its state is unknown \
-         and nothing is done; no command frees it: repair or remove its record by hand, then \
-         restart the service"
+         and nothing is done; no command frees it but reconcile {id} attest, which frees the slot \
+         a lock names for it, on your word, once you checked by hand that none of its processes \
+         remain; {}",
+        clear_record(id, "it")
     )
 }
 
-/// Whether run `id`'s recorded end keeps its claim for `no-eof`, so its kept held pipe still
-/// serves a reading. An end the store could not record, or a record that cannot be read, keeps no
-/// pipe: no plain proof frees such a claim.
+/// Whether run `id`'s end keeps its claim for `no-eof`, so its kept held pipe still serves a
+/// reading: its recorded end says so, or, when its record was gone or could not be read at its
+/// end, the end the service holds in memory does. Any other end the store could not record, or a
+/// record that cannot be read, keeps no pipe: no plain proof frees such a claim.
 fn keeps_pipe(inner: &Inner, id: RunId) -> bool {
+    if let Some(kept) = inner.unparsed_kept.get(&id) {
+        return console::output_kept(Some(kept.held.as_str()));
+    }
     !inner.unrecorded.contains_key(&id)
         && matches!(
             inner.store.meta(id),
@@ -1679,6 +1733,11 @@ struct Inner {
     /// record no longer reads still frees that slot on the runner's word. An entry goes at the
     /// run's end. It lives in memory only.
     live_claims: HashMap<RunId, LiveClaim>,
+    /// Each run whose end kept its slot while its record was gone or could not be read, with what
+    /// its live claim and its end said, so the tick and a reconcile free that slot on the proofs a
+    /// readable record's kept claim needs. An entry goes when its slot is freed or its record
+    /// reads again. It lives in memory only, so a restart has none.
+    unparsed_kept: HashMap<RunId, KeptUnparsed>,
     /// The read end of the held pipe of each run whose recorded end keeps its claim for `no-eof`,
     /// as its runner handed it over, so the tick and a plain reconcile can read that pipe's end of
     /// file. One per such claim at most: an entry goes when its claim is freed, by any path, or at
@@ -1694,14 +1753,74 @@ struct Inner {
     unenforced: BTreeMap<RunId, Vec<(super::command_runner::Unenforced, u32)>>,
 }
 
-/// The slot a live run took, the exact line its lock carries, and the holder and key that name
-/// its owned folders.
+/// The slot a live run took, the exact line its lock carries, the holder and key that name its
+/// owned folders, and its child once the runner recorded it.
 #[derive(Debug)]
 struct LiveClaim {
     slot: PathBuf,
     line: String,
     holder: String,
     key: String,
+    /// The child's pid, process group and start time, as its spawn record wrote them.
+    child: Option<(i32, i32, u64)>,
+    /// Whether its record marked it an operator job's run, or a run beside the slots.
+    job: bool,
+    beside: bool,
+}
+
+/// A run whose end kept its slot while its record was gone or could not be read: its live claim,
+/// the state its end took, why the runner kept the slot, and the unix second of that end.
+#[derive(Debug)]
+struct KeptUnparsed {
+    claim: LiveClaim,
+    state: State,
+    held: String,
+    ended_at: u64,
+}
+
+impl KeptUnparsed {
+    /// A record of run `id` built from what the service holds of it in memory: ended with its slot
+    /// kept for its held reason and no proof recorded, so the proofs a readable record's kept claim
+    /// needs read it unchanged. Fields the service does not hold are empty, and nothing writes it.
+    fn meta(&self, id: RunId) -> Meta {
+        let claim = &self.claim;
+        let (child_pid, pgid, child_start_time) = match claim.child {
+            Some((pid, pgid, start)) => (Some(pid), Some(pgid), Some(start)),
+            None => (None, None, None),
+        };
+        Meta {
+            id,
+            holder: claim.holder.clone(),
+            key: claim.key.clone(),
+            session: None,
+            grant: None,
+            epoch: None,
+            request_hash: String::new(),
+            checkout: PathBuf::new(),
+            argv: Vec::new(),
+            env_keys: Vec::new(),
+            state: self.state,
+            reason: None,
+            interrupted: None,
+            submitted_at: self.ended_at,
+            slot: Some(claim.slot.clone()),
+            lock_line: Some(claim.line.clone()),
+            lock_released_at: None,
+            held: Some(self.held.clone()),
+            evidence: None,
+            child_pid,
+            pgid,
+            child_start_time,
+            started_at: None,
+            ended_at: Some(self.ended_at),
+            code: None,
+            acked: false,
+            output_removed_at: None,
+            texts: 0,
+            beside: claim.beside,
+            job: claim.job,
+        }
+    }
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -1745,8 +1864,9 @@ impl Unrecorded {
 
 /// [`protocol::CAPACITY_HELD`] while a run whose end went unrecorded may still hold its slot: its
 /// record shows an open claim, or names a slot with no recorded release. Its slot stays taken until
-/// an operator check, unless its record was gone or could not be read at its end and the runner's
-/// end freed the slot ([`Shared::unreadable_end_slot`]).
+/// an operator check. A record that could not be read at the end, and reads again after the
+/// runner's end freed the slot by the claim held in memory ([`Shared::unreadable_end_slot`]),
+/// still shows its claim open, so this says held then too: a claim too many, never one too few.
 fn unrecorded_held(meta: &Meta) -> Option<String> {
     let claim = meta.lock_open() || (meta.slot.is_some() && meta.lock_released_at.is_none());
     claim.then(|| protocol::CAPACITY_HELD.to_string())
@@ -2583,6 +2703,9 @@ impl Shared {
             line,
             holder: meta.holder.clone(),
             key: meta.key.clone(),
+            child: None,
+            job: meta.job,
+            beside: meta.beside,
         };
         inner.live_claims.insert(id, claim);
         let run = StartRun {
@@ -3096,12 +3219,12 @@ impl Shared {
                     &format!("ending run {id}"),
                     &anyhow!("run {id} has no meta"),
                 );
-                self.unreadable_end_slot(id, &slot_end, claim);
+                self.unreadable_end_slot(inner, id, state, &slot_end, claim);
                 return;
             }
             Err(e) => {
                 // Before the end's own line, which counts the claims with this slot as it is left.
-                self.unreadable_end_slot(id, &slot_end, claim);
+                self.unreadable_end_slot(inner, id, state, &slot_end, claim);
                 self.unrecorded_end(inner, id, state, code, reason, &e);
                 return;
             }
@@ -3151,9 +3274,11 @@ impl Shared {
                     self.error(&format!("recording the end of run {id}"), &e);
                     meta
                 }
-                // The failed write left the record unreadable.
-                Err(_) => {
-                    self.unreadable_end_slot(id, &slot_end, claim);
+                // A store write never leaves a torn record, so the record is gone or unreadable
+                // now by a read that failed or a change from outside the service. The claim held
+                // in memory decides the slot, as when the end's first read finds it so.
+                Ok(None) | Err(_) => {
+                    self.unreadable_end_slot(inner, id, state, &slot_end, claim);
                     self.unrecorded_end(inner, id, state, code, reason, &e);
                     return;
                 }
@@ -3202,12 +3327,20 @@ impl Shared {
 
     /// Frees or keeps the slot of run `id`, whose record was gone or could not be read at its end,
     /// from what its admission took. An end that would free the slot on a readable record frees it
-    /// the same way, by its exact lock line, and removes the run's owned folders, so no slot stays
-    /// held by a record nothing can repair from the console; the record stays set aside and,
-    /// naming no slot then, stops counting at the waiting limit. A kept end keeps the slot, as does
-    /// a run with no taken slot known or a release that fails: nothing is freed on a guess. One
-    /// `end-unreadable-slot` audit line says which and why.
-    fn unreadable_end_slot(&self, id: RunId, slot_end: &SlotEnd, claim: Option<LiveClaim>) {
+    /// the same way, by its exact lock line, and removes the run's owned folders; the record stays
+    /// set aside and, naming no slot then, stops counting at the waiting limit. A kept end keeps
+    /// the slot, as does a run with no taken slot known or a release that fails: nothing is freed
+    /// on a guess. A kept end with its claim known goes to [`Inner::unparsed_kept`], so the tick
+    /// frees it on the proof its held reason needs and `reconcile <run id> attest` on the
+    /// operator's word. One `end-unreadable-slot` audit line says which and why.
+    fn unreadable_end_slot(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        state: State,
+        slot_end: &SlotEnd,
+        claim: Option<LiveClaim>,
+    ) {
         let Some(claim) = claim else {
             self.audit.write(
                 "end-unreadable-slot",
@@ -3220,16 +3353,10 @@ impl Shared {
             );
             return;
         };
+        let path = claim.slot.to_string_lossy().into_owned();
+        let lock_line = cut_to(&claim.line, AUDIT_DETAIL_MAX);
         let (left, why) = match slot_end {
-            SlotEnd::Held(held) => (
-                "kept",
-                format!(
-                    "the run's record could not be read and the runner's end kept the slot ({}); \
-                     no command frees it until the record is repaired or removed by hand and \
-                     the service restarted",
-                    cut_to(held, AUDIT_DETAIL_MAX)
-                ),
-            ),
+            SlotEnd::Held(held) => ("kept", self.keep_unparsed(inner, id, state, held, claim)),
             SlotEnd::Released | SlotEnd::SpawnNotAttempted(_) => {
                 match self.release_slot(id, &claim.slot, &claim.line) {
                     Ok(()) => {
@@ -3256,11 +3383,49 @@ impl Shared {
             json!({
                 "id": id.to_string(),
                 "slot": left,
-                "path": claim.slot.to_string_lossy(),
-                "lock_line": cut_to(&claim.line, AUDIT_DETAIL_MAX),
+                "path": path,
+                "lock_line": lock_line,
                 "why": why,
             }),
         );
+    }
+
+    /// Keeps `claim`, the claim of run `id` whose end in `state` kept its slot for `held` while
+    /// its record was gone or could not be read, for the tick and a reconcile, and says what frees
+    /// it.
+    fn keep_unparsed(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        state: State,
+        held: &str,
+        claim: LiveClaim,
+    ) -> String {
+        let kept = KeptUnparsed {
+            claim,
+            state,
+            held: held.to_string(),
+            ended_at: unix_now(),
+        };
+        let by_tick = self.frees_leftovers
+            && leftovers::proof_of_claim(self, inner, &kept.meta(id)).is_some();
+        inner.unparsed_kept.insert(id, kept);
+        let way_out = if by_tick {
+            format!(
+                "the scheduler's tick frees it once the proof its held reason needs holds, as it \
+                 frees a readable record's; reconcile {id} attest at the console frees it on your \
+                 word before then"
+            )
+        } else {
+            format!(
+                "reconcile {id} attest at the console frees it on your word, once you checked by \
+                 hand that none of the run's processes remain"
+            )
+        };
+        format!(
+            "the run's record could not be read and the runner's end kept the slot ({}); {way_out}",
+            cut_to(held, AUDIT_DETAIL_MAX)
+        )
     }
 
     /// Audits a run's end, with who held its output at a `no-eof` end when the runner read it,
