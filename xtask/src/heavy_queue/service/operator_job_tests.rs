@@ -41,6 +41,8 @@
 //! keeps for another reason still refuses its next request. When its marker is the gate's, sessions
 //! see its own text. No request can make a job beside, and a job started strict holds strictly
 //! after a restart whose config made it beside.
+//! A strict job behind a run whose record does not parse and that no slot names waits on it only
+//! within the waiting limit from its first sighting, and starts from the limit on.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -598,6 +600,14 @@ fn a_strict_job_never_waits_on_a_job_run_left_admitting_whose_operator_left_the_
     assert_eq!(recorded.interrupted, Some(State::Admitting), "{recorded:?}");
     assert!(recorded.lock_released_at.is_some(), "{recorded:?}");
     assert!(!recorded.lock_open(), "{recorded:?}");
+    {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let inner = shared.lock();
+        assert!(
+            shared.operator_run(&inner, &recorded),
+            "its job mark alone makes it a job's run once its operator left the config"
+        );
+    }
     let leftover = audit_lines(&h, "operator-job-leftover");
     assert!(
         leftover.iter().any(|line| line["id"] == left.to_string()
@@ -1695,6 +1705,15 @@ fn look_after(h: &Harness, secs: u64) {
     shared.start_pending_job_at(&mut inner, unix_now(), at);
 }
 
+/// One look of the scheduler at the job that waits to start at unix second `now` on the records'
+/// clock, one second after it was accepted on the monotonic clock, far within its limits.
+fn look_at(h: &Harness, now: u64) {
+    let at = pending_accepted(h) + Duration::from_secs(1);
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.start_pending_job_at(&mut inner, now, at);
+}
+
 /// The reason of run `id`'s end, which must be a cancel with no code.
 fn cancelled_with(h: &Harness, id: RunId) -> String {
     match h.wait(ORCH, id) {
@@ -2760,6 +2779,37 @@ fn a_strict_job_behind_a_run_a_restart_found_alive_gives_up_at_its_max_wait_with
         "the restart-left run keeps its claim"
     );
     h.runner.finish(b);
+}
+
+/// The set-aside run's lock was freed at its end, so no slot names it: the job waits on it only
+/// within the waiting limit from its first sighting, which the job's own wait takes.
+#[test]
+fn a_strict_job_behind_a_set_aside_run_no_slot_names_waits_within_the_waiting_limit_only() {
+    let mut h = harness(exits_3, false);
+    let a = set_aside_run(&mut h);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let (seen, limit) = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let inner = shared.lock();
+        let seen = inner.claims_seen.get(&a).copied();
+        (seen, shared.config.waiting_limit_secs)
+    };
+    let seen = seen.expect("the job's wait took the first sighting");
+    look_at(&h, seen + limit - 1);
+    assert!(job_waits(&h), "within the waiting limit");
+    let detail = active(&h).unwrap().detail();
+    assert!(
+        detail.contains(&format!("runs {a} have records that do not parse")),
+        "{detail}"
+    );
+    look_at(&h, seen + limit);
+    assert!(
+        matches!(h.wait(ORCH, job), Reply::End { code: Some(3), .. }),
+        "at the limit the job starts and runs to its own exit"
+    );
+    assert_eq!(starts(&root(&h)), 1);
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
 }
 
 #[test]

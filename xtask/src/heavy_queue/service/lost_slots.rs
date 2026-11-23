@@ -34,13 +34,15 @@
 //!
 //! A run whose record does not parse is set aside by the store: its state is unknown, so its slot
 //! may be held. Unless it is a live run this service started, it counts as lost while a slot's
-//! holder line names it, or while the slot locks cannot be read whole ([`SlotEvidence`]). When
+//! holder line names it, or while the slot locks cannot be read whole ([`SetAsideEvidence`]). When
 //! every lock reads and none names it, it holds no slot: admission takes a slot by making its lock
 //! folder, which fails while any lock stands, so a run no lock names holds nothing a take could
 //! hand out twice. It counts as lost then only within the waiting limit from its first sighting,
 //! the same clock and the same `waiting_limit_secs` the waiting claims use, so a bad record cannot
-//! refuse every session for good. No command frees a record that does not parse: a person repairs
-//! or removes it by hand and restarts the service.
+//! refuse every session for good. A strict operator job waits on such a run by the same count
+//! ([`Shared::set_aside_may_hold`]), its first sighting taken by the job's wait too. One search
+//! of the slot locks per read serves every set-aside run. No command frees a record that does not
+//! parse: a person repairs or removes it by hand and restarts the service.
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
@@ -284,7 +286,7 @@ pub(super) type Found = std::result::Result<Option<(PathBuf, String)>, String>;
 
 /// What the slot locks say of a run whose record does not parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SlotEvidence {
+pub(super) enum SetAsideEvidence {
     /// A slot's holder line names the run, so its slot is held.
     Named,
     /// Every lock was read and none names the run.
@@ -293,7 +295,7 @@ pub(super) enum SlotEvidence {
     Unknown,
 }
 
-impl SlotEvidence {
+impl SetAsideEvidence {
     /// The evidence a search of the slot locks gives.
     pub(super) fn of(search: &std::thread::Result<Found>) -> Self {
         match search {
@@ -309,14 +311,14 @@ impl SlotEvidence {
 /// seconds of `seen`, its first sighting. A sighting later than `now`, or none yet, counts as
 /// `now`.
 pub(super) fn set_aside_counts(
-    evidence: SlotEvidence,
+    evidence: SetAsideEvidence,
     seen: Option<u64>,
     now: u64,
     limit: u64,
 ) -> bool {
     match evidence {
-        SlotEvidence::Named | SlotEvidence::Unknown => true,
-        SlotEvidence::NoneNamed => {
+        SetAsideEvidence::Named | SetAsideEvidence::Unknown => true,
+        SetAsideEvidence::NoneNamed => {
             now < seen.map_or(now, |seen| seen.min(now)).saturating_add(limit)
         }
     }
@@ -406,25 +408,46 @@ impl Shared {
         panic::catch_unwind(AssertUnwindSafe(|| self.slots.find_line(&owns)))
     }
 
-    /// What the slot locks say of set-aside run `id`, with a panic of the search caught.
-    fn set_aside_evidence(&self, id: RunId) -> SlotEvidence {
-        let owns = |line: &str| names_run(line, id);
-        SlotEvidence::of(&panic::catch_unwind(AssertUnwindSafe(|| {
+    /// What the slot locks say of each set-aside run of `ids`, read in one search with a panic
+    /// caught. The search is offered every holder line and takes none, so it reads every lock: a
+    /// run a line names is named, and every other one is named by none only when every lock read.
+    fn set_aside_evidence(&self, ids: &[RunId]) -> Vec<(RunId, SetAsideEvidence)> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let named = std::cell::RefCell::new(BTreeSet::new());
+        let owns = |line: &str| {
+            for &id in ids {
+                if names_run(line, id) {
+                    named.borrow_mut().insert(id);
+                }
+            }
+            false
+        };
+        let whole = SetAsideEvidence::of(&panic::catch_unwind(AssertUnwindSafe(|| {
             self.slots.find_line(&owns)
-        })))
+        })));
+        let named = named.into_inner();
+        ids.iter()
+            .map(|&id| match whole {
+                SetAsideEvidence::NoneNamed if named.contains(&id) => (id, SetAsideEvidence::Named),
+                whole => (id, whole),
+            })
+            .collect()
     }
 
-    /// Whether set-aside run `id` may hold a slot at unix second `now`, as the claims count it:
-    /// a slot names it, the locks cannot be read whole, or its first sighting is within the
+    /// The set-aside runs of `ids` that may hold a slot at unix second `now`, as the claims count
+    /// them: a slot names it, the locks cannot be read whole, or its first sighting is within the
     /// waiting limit.
-    pub(super) fn set_aside_may_hold(&self, inner: &Inner, id: RunId, now: u64) -> bool {
-        let seen = inner.claims_seen.get(&id).copied();
-        set_aside_counts(
-            self.set_aside_evidence(id),
-            seen,
-            now,
-            self.config.waiting_limit_secs,
-        )
+    pub(super) fn set_aside_may_hold(&self, inner: &Inner, ids: &[RunId], now: u64) -> Vec<RunId> {
+        let limit = self.config.waiting_limit_secs;
+        self.set_aside_evidence(ids)
+            .into_iter()
+            .filter(|&(id, evidence)| {
+                set_aside_counts(evidence, inner.claims_seen.get(&id).copied(), now, limit)
+            })
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// Whether the scheduler's tick frees run `meta`'s counted claim by itself once its run's
@@ -525,11 +548,7 @@ impl Shared {
             .collect();
         let mut claims = Claims {
             count,
-            lost: set_aside
-                .iter()
-                .copied()
-                .filter(|&id| self.set_aside_may_hold(inner, id, now))
-                .collect(),
+            lost: self.set_aside_may_hold(inner, &set_aside, now),
             waiting: Vec::new(),
             past_limit: Vec::new(),
             kept: runs

@@ -39,7 +39,8 @@
 //! first sighting and not from the limit on, after which a free slot admits a run; ones that holder
 //! lines name deny past the limit, until a line goes; a line of another run or not in the
 //! service's whole form names none; and while the slot locks cannot be read whole a set-aside run
-//! counts with no limit.
+//! counts with no limit, so set-aside runs in every slot still deny far past the limit, and from
+//! the first search that reads every lock they count by the limit again.
 //!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
@@ -57,7 +58,7 @@ use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives};
 use super::lost_slots::{
-    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SlotEvidence, SlotsWait, names_run,
+    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, names_run,
     set_aside_counts,
 };
 use super::operator_job_tests::until;
@@ -1641,6 +1642,26 @@ fn a_set_aside_run_a_slots_holder_line_names_keeps_counting_past_the_waiting_lim
 }
 
 #[test]
+fn set_aside_runs_stay_lost_past_the_waiting_limit_while_the_slot_locks_cannot_be_read() {
+    let mut h = counted_whole();
+    let (a, b) = two_set_aside(&mut h);
+    let t0 = unix_now();
+    seen_at(&h, &[a, b], t0);
+    h.slots.state.lock().unwrap().find_fails = true;
+    let far = t0 + 10 * LIMIT;
+
+    let lost = lost_at(&h, far).expect("a lock that cannot be read may be theirs");
+    assert_eq!(lost.ids, vec![a, b]);
+    assert!(lost.past_limit.is_empty(), "{lost:?}");
+    assert_eq!(refusal_at(&h, far), Some(ALL_SLOTS_LOST));
+
+    // Every lock reads again and none names them: at the limit they count for nothing.
+    h.slots.state.lock().unwrap().find_fails = false;
+    assert_eq!(lost_at(&h, t0 + LIMIT), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), None);
+}
+
+#[test]
 fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
     let id = RunId(2);
     assert!(names_run(&whole_line(id, "ada"), id));
@@ -1669,20 +1690,20 @@ fn a_set_aside_run_counts_with_no_limit_while_the_slot_locks_cannot_be_read_whol
         PathBuf::from("/fake-slot-0"),
         whole_line(RunId(1), "ada"),
     ))));
-    assert_eq!(SlotEvidence::of(&unread), SlotEvidence::Unknown);
-    assert_eq!(SlotEvidence::of(&panicked), SlotEvidence::Unknown);
-    assert_eq!(SlotEvidence::of(&none), SlotEvidence::NoneNamed);
-    assert_eq!(SlotEvidence::of(&named), SlotEvidence::Named);
+    assert_eq!(SetAsideEvidence::of(&unread), SetAsideEvidence::Unknown);
+    assert_eq!(SetAsideEvidence::of(&panicked), SetAsideEvidence::Unknown);
+    assert_eq!(SetAsideEvidence::of(&none), SetAsideEvidence::NoneNamed);
+    assert_eq!(SetAsideEvidence::of(&named), SetAsideEvidence::Named);
 
     let far = 10 * LIMIT;
-    for evidence in [SlotEvidence::Unknown, SlotEvidence::Named] {
+    for evidence in [SetAsideEvidence::Unknown, SetAsideEvidence::Named] {
         assert!(
             set_aside_counts(evidence, Some(0), far, LIMIT),
             "{evidence:?}"
         );
         assert!(set_aside_counts(evidence, None, far, LIMIT), "{evidence:?}");
     }
-    let none_named = |seen, now| set_aside_counts(SlotEvidence::NoneNamed, seen, now, LIMIT);
+    let none_named = |seen, now| set_aside_counts(SetAsideEvidence::NoneNamed, seen, now, LIMIT);
     assert!(none_named(Some(0), LIMIT - 1), "within the limit");
     assert!(!none_named(Some(0), LIMIT), "at the limit");
     assert!(none_named(None, far), "a first sighting counts from now");
