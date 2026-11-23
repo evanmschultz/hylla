@@ -2191,7 +2191,10 @@ mod tests {
         let e = db
             .start_component_update(
                 &name("tool"),
-                &[vec![text("tool")], vec![text(&format!("API_TOKEN={value}"))]],
+                &[
+                    vec![text("tool")],
+                    vec![text(&format!("API_TOKEN={value}"))],
+                ],
             )
             .await
             .expect_err("a key-like word is refused");

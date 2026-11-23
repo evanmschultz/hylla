@@ -289,7 +289,10 @@ fn ends_value(b: u8) -> bool {
 
 /// The leading bytes of `bytes` up to the first byte that ends a value.
 fn piece(bytes: &[u8]) -> &[u8] {
-    let len = bytes.iter().position(|b| ends_value(*b)).unwrap_or(bytes.len());
+    let len = bytes
+        .iter()
+        .position(|b| ends_value(*b))
+        .unwrap_or(bytes.len());
     &bytes[..len]
 }
 
