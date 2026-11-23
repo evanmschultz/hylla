@@ -157,6 +157,9 @@ frees the slot, only while holder still reads the line it checked, and takes it.
 process group id has a member, so that slot stays held. Anything not proven stays held: a
 line in an older format or another tool's, a line whose program was not yet recorded, a
 process table that cannot be read, and every system but macOS. No signal is ever sent.
+A line in the run service's shape, <holder> run=r<N> pid=<pid> token=<token>, is never freed
+here and never read as idle: its run may still build after the service's process is gone, so
+only the service's console frees it.
 --status shows the same verdict for each slot and frees nothing. A link or a file where a lock
 folder would be is never followed: that slot reads as held, and a person must check it.
 
@@ -166,10 +169,13 @@ for the run (a simulator, an app opened with open). Such work can outlive a free
 
 Each hold found with no work gets one held-idle line on stderr and in the file
 heavy-run-held-idle.log in the lock folder's root, with the slot, the holder, since (the
-holder file's modified time) and the reason. A hold in an older format or another tool's,
-whose process is gone, is recorded once per wait or refusal, and a person must free it:
-remove <lock>/holder, then the folder. A hold whose wrapper never recorded its program stays
-held unrecorded: the program may still run. The file is kept under 256 KiB.
+holder file's modified time) and the reason. A hold in an older format or another tool's
+(not the run service's), whose process is gone, is recorded once per wait or refusal, and a
+person must free it:
+remove <lock>/holder, then the folder. A take stopped between writing its line and renaming it
+leaves <lock>/holder.part: remove that file too before the folder. A hold whose wrapper never
+recorded its program stays held unrecorded: the program may still run. The file is kept under
+256 KiB.
 
 Ownership is cooperative. Among participants that never remove or replace a lock they do not
 hold, this tool removes only its own lock or a lock whose work is proven ended. It is no
@@ -232,9 +238,12 @@ fn parse_args(args: &[String]) -> Result<Cmd> {
             "--status" => status = true,
             "--wait" => wait = true,
             "--holder" => match it.next() {
-                Some(name) if valid_name(name) => holder = Some(name.clone()),
+                Some(name) if valid_name(name) && !name.contains(" run=r") => {
+                    holder = Some(name.clone())
+                }
                 _ => bail!(
-                    "--holder needs a name: one line, not empty, not starting with `-`\n{USAGE}"
+                    "--holder needs a name: one line, not empty, not starting with `-`, without \
+                     ` run=r` (the run service's mark)\n{USAGE}"
                 ),
             },
             other => bail!("unknown argument {other}\n{USAGE}"),
@@ -794,21 +803,23 @@ fn start_value(text: &str) -> Option<Option<u64>> {
 }
 
 /// The pid a line in any other format names: its last `pid=<digits>` word. This tool's older
-/// lines and other tools' lines (`<holder> run=r<N> pid=<pid> token=<token>`) both name one.
+/// lines, other tools' lines and the run service's lines
+/// (`<holder> run=r<N> pid=<pid> token=<token>`) all name one.
 fn old_format_pid(text: &str) -> Option<u32> {
     text.split_whitespace()
         .rev()
         .find_map(|word| word.strip_prefix("pid=").and_then(pid_number))
 }
 
-/// Why a lock folder with no holder file stays held, and what a person does about it.
 /// What a slot reads as when a link or a file stands where its lock folder would. Nothing in
 /// it or behind it is read or changed.
 const NOT_A_FOLDER: &str =
     "it is not a folder of its own (a link or a file stands there); a person must check it";
 
-const NO_HOLDER: &str =
-    "it has no holder file; a person must check that its work ended, then remove the folder";
+/// Why a lock folder with no holder file stays held, and what a person does about it. A take
+/// stopped before its rename leaves [`HOLDER_TEMP`] in the folder.
+const NO_HOLDER: &str = "it has no holder file; a person must check that its work ended, then \
+     remove holder.part if it is there, then the folder";
 
 /// What a status adds after the holder of a hold proven ended.
 const ENDED_NOTE: &str =
@@ -826,6 +837,10 @@ pub(crate) enum Verdict {
     Idle(String),
     /// The tool cannot tell, so the hold stays. The text says why.
     Unsure(String),
+    /// A line in the run service's shape whose process, the given pid, is gone. Its run's
+    /// process group may still build, so only the service's console frees it. Only the exact
+    /// shape the service writes counts; any other ` run=r` line is another tool's.
+    Service(u32),
 }
 
 impl Verdict {
@@ -836,6 +851,10 @@ impl Verdict {
             Verdict::Ended => ENDED_NOTE.to_owned(),
             Verdict::Idle(why) => format!(" (idle: {why}; a person must free it)"),
             Verdict::Unsure(why) => format!(" (unsure: {why}; it stays held)"),
+            Verdict::Service(pid) => format!(
+                " (held by the run service: its process {pid} is gone, but its run may still \
+                 build; the service's console frees it)"
+            ),
         }
     }
 }
@@ -852,6 +871,9 @@ pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
         };
         return match table.start_time(pid) {
             Ok(Some(_)) => Verdict::Live,
+            Ok(None) if queue_line(text).is_some_and(|found| found.contains(" run=r")) => {
+                Verdict::Service(pid)
+            }
             Ok(None) => Verdict::Idle(format!(
                 "its process {pid} is gone, but its line is not in this tool's current format, \
                  so the end of its work cannot be proven"
@@ -1283,23 +1305,35 @@ fn take_any(dirs: &[PathBuf], name: &str, wrapper_start: Option<u64>) -> Result<
 
 /// Whether `line` is a whole holder line [`try_take`] writes for `name`: the name, ` pid=` and
 /// digits, ` token=` and sixteen lowercase hex digits, and the closing newline. A line cut short
-/// anywhere, its newline included, is not one.
+/// anywhere, its newline included, is not one, and neither is a name whose holder holds a space.
 pub fn is_holder_line_of(line: &str, name: &str) -> bool {
-    let Some(body) = line.strip_suffix('\n') else {
-        return false;
-    };
-    let Some((rest, token)) = body.rsplit_once(" token=") else {
-        return false;
-    };
-    let Some((found, pid)) = rest.rsplit_once(" pid=") else {
-        return false;
-    };
+    queue_line(line) == Some(name)
+}
+
+/// The name a whole [`try_take`] line holds, when `line` is one and its name is a queue holder.
+fn queue_line(line: &str) -> Option<&str> {
+    let body = line.strip_suffix('\n')?;
+    let (rest, token) = body.rsplit_once(" token=")?;
+    let (found, pid) = rest.rsplit_once(" pid=")?;
     let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    found == name
+    (queue_holder(found)
         && !pid.is_empty()
         && pid.bytes().all(|b| b.is_ascii_digit())
         && token.len() == 16
-        && token.bytes().all(hex)
+        && token.bytes().all(hex))
+    .then_some(found)
+}
+
+/// Whether `name` is a holder alone or the run service's `<holder> run=r<N>`, where the holder
+/// is a valid name with no space. A holder that may hold a space could end in ` run=r<N>` and
+/// read as another holder's run.
+fn queue_holder(name: &str) -> bool {
+    let holder = match name.split_once(" run=r") {
+        Some((holder, run)) if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) => holder,
+        Some(_) => return false,
+        None => name,
+    };
+    valid_name(holder) && !holder.contains(char::is_whitespace)
 }
 
 /// The command for `program` in a new process group of its own, whose id is its pid. So the
@@ -1950,6 +1984,10 @@ printf 'someone else\n' > "$1/holder""#;
         assert!(parse_args(&args(&["--holder", "--wait", "--", "cargo"])).is_err());
         assert!(parse_args(&args(&["--status", "--holder", "me"])).is_err());
         assert!(parse_args(&args(&["--status", "--", "cargo"])).is_err());
+        assert!(
+            parse_args(&args(&["--holder", "ada run=r1", "--", "cargo"])).is_err(),
+            "a holder in the run service's shape"
+        );
     }
 
     /// Writes half of the line, then fails, as a full disk mid-write does.
@@ -2474,7 +2512,7 @@ printf 'someone else\n' > "$1/holder""#;
     fn an_old_format_line_whose_process_is_gone_stays_held_and_is_recorded_once_per_refusal() {
         let lines = [
             "old pid=4000001 token=x\n",
-            "orch run=r3 pid=4000002 token=y\n",
+            "other run=x pid=4000002 token=y\n",
         ];
         let (d, dirs) = held_slots(lines);
         let table = Fake::alive();
@@ -3023,9 +3061,10 @@ printf 'someone else\n' > "$1/holder""#;
         let mut live = Fake::alive();
         live.starts.insert(WRAPPER, 5);
         assert_eq!(judge(&line, &live), Verdict::Live);
-        assert!(
-            matches!(judge(&line, &Fake::alive()), Verdict::Idle(_)),
-            "a gone process leaves the slot to a person or the service"
+        assert_eq!(
+            judge(&line, &Fake::alive()),
+            Verdict::Service(WRAPPER),
+            "a gone service process leaves the slot to the service's console"
         );
         assert!(
             !is_holder_line_of(&hold(false), "gone"),
@@ -3034,5 +3073,41 @@ printf 'someone else\n' > "$1/holder""#;
         let lines = [line.as_str(), "other pid=1 token=x\n"];
         let (d, dirs) = held_slots(lines);
         assert_refused(&d, &dirs, lines, &Fake::alive());
+        assert_eq!(
+            records(&d),
+            Vec::<String>::new(),
+            "a service lock is never held-idle"
+        );
+        let shown = status(&dirs[0], &Fake::alive());
+        assert!(shown.contains("held by the run service"), "{shown}");
+        assert!(shown.contains("the service's console frees it"), "{shown}");
+        assert!(!shown.contains(" (idle: "), "{shown}");
+        assert!(!shown.contains("a person must free it"), "{shown}");
+    }
+
+    #[test]
+    fn the_help_and_the_no_holder_text_name_the_temporary_file() {
+        assert!(HELP.contains(HOLDER_TEMP), "{HELP}");
+        assert!(HELP.contains("(not the run service's)"), "{HELP}");
+        assert!(NO_HOLDER.contains(HOLDER_TEMP), "{NO_HOLDER}");
+    }
+
+    #[test]
+    fn a_holder_that_holds_a_space_is_never_the_queues_own() {
+        assert!(valid_name("ada x"), "a holder name may hold a space");
+        let tail = " pid=7 token=00000000000000ff\n";
+        for name in [
+            "ada x run=r1",
+            "ada run=r1 run=r2",
+            "ada run=r",
+            "ada run=rx",
+        ] {
+            let line = format!("{name}{tail}");
+            assert!(!is_holder_line_of(&line, name), "{line:?}");
+        }
+        for name in ["ada run=r1", "me"] {
+            let line = format!("{name}{tail}");
+            assert!(is_holder_line_of(&line, name), "{line:?}");
+        }
     }
 }

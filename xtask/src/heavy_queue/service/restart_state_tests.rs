@@ -1,0 +1,2121 @@
+//! One table of every state this service's own code can leave at a restart, each built through
+//! the seams the single-case tests use, then the service restarted, then three things asserted:
+//! that no session's ordinary admission is held past a limit this code names (driven through the
+//! seams to one second before the limit and to the limit, or shown open at once, or refused at
+//! once instead of waiting); what frees the slot or the hold; and that the start line, the held
+//! list or the list's hold names it. [`Left`] lists the states; [`walk`], [`Left::next`] and
+//! [`Left::index`] match every variant with no wildcard, and the test checks that the walk meets
+//! each index once, so a new state does not pass until it is walked.
+//!
+//! The table is tied to production in two places. [`rows_of`] matches every store [`State`] with
+//! no wildcard and names its walked rows, so a new store state does not compile without them. Each
+//! kept end's walk asserts that the record holds [`KeptFor::held`], the text production writes,
+//! and two tests walk the runners' list of held reasons
+//! ([`crate::heavy_queue::fixture_runner::HELD_REASONS`]), each alone and after `cancelled; `,
+//! and fail on one with no row. Tied by hand: a new held reason must also join that list, and the
+//! service's own fixed held texts ([`SERVICE_HELD`]), the uncertain start it writes with a doubt
+//! after `; ` ([`SERVICE_DOUBTED`]: one row walks the doubt of a kept completion; the doubts of a
+//! recorded child, a reported spawn, an unrecorded lock line, missing meta and a failed read are
+//! not walked), and the held texts it builds with a run's id (an admission that failed after its
+//! take, a take that panicked, a stop while admitting) are listed here, not in production.
+//!
+//! What frees each state, and what bounds ordinary admission meanwhile:
+//!
+//! - A run found queued is cancelled by the restart and keeps nothing: admission is open at once.
+//! - A run found admitting, with its slot and lock line recorded or with neither, started
+//!   nothing: the tick frees it, after a search of the slot locks when no line is recorded.
+//! - A run found spawning or running with its child recorded keeps its slot while the child or
+//!   its group lives, and the tick frees it once both are gone. With no child recorded, or with
+//!   its group number now given to other processes, only `reconcile <run> attest` frees it.
+//! - A run whose output a process outside its group holds is kept until that process ends, then
+//!   the tick frees it. A run whose output passed the bound refuses its holder's runs at once, and
+//!   the refusal lifts with its claim.
+//! - A run that ended with its slot kept for its group (`group-live`, `cancelled`, a stop at the
+//!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A release
+//!   that failed is freed by a plain reconcile. Every other kept reason the runners and the
+//!   service write has no recorded proof: a plain reconcile refuses and names
+//!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
+//!   frees the run's exact lock line once both are gone, or at once when no spawn was recorded.
+//!   A cancel whose own evidence kept the claim records `cancelled; <reason>`, and is freed as
+//!   that reason is. A run kept for its group whose group number a new process took is never
+//!   freed by the tick; a plain reconcile refuses and names the attested form, which frees it.
+//!   A start whose spawn was not attempted, whose release then failed, keeps that proof, and a
+//!   plain reconcile frees it on it; the tick does not. A start whose runner said spawn not
+//!   attempted while a doubt stands records `start failed: ...; <doubt>`, is an uncertain start
+//!   with no spawn recorded, and only `reconcile <run> attest` frees it.
+//! - A run the scheduler's stop cancels while it is admitting keeps a claim that names no slot,
+//!   after its take: the start line and `held` name it, and `reconcile <run> attest` finds its
+//!   line by a search of the slot locks and frees it. Its slot is held meanwhile; the other admits.
+//! - A run kept for its group whose holder has left the config is freed as any such run is. A
+//!   claim that names no slot whose holder has left the config is named by `held` alone, and no
+//!   act or tick frees it, since the console reads it as an operator job's run that the restart
+//!   keeps no job for; the other slot admits meanwhile.
+//! - A release that worked but whose record failed leaves its record open on a free lock: no tick
+//!   frees it, and a plain reconcile records it free. An admission that failed after its take
+//!   keeps its slot with the proof that the runner was never called, and a plain reconcile frees
+//!   it on that proof. A take that panicked keeps a claim with no slot named: the start line and
+//!   `held` name it, and `reconcile <run> attest` records it free once a search of the slot locks
+//!   finds no line of the run. The walk's take took nothing, so both slots admit.
+//! - Every such claim keeps one slot, so the other slot admits at once. A claim the tick frees by
+//!   itself once its run's processes end is waiting; every other one, and one whose group number
+//!   went to new processes, is lost. When every slot is lost each submit is refused with
+//!   [`ALL_SLOTS_LOST`] at once: nothing waits without end. When waiting and lost claims take
+//!   every slot together, a submit queues and the hold names the wait (`lost_slots_tests`).
+//! - On the production lock folders: a take cut off before its holder file was renamed into place
+//!   leaves a folder with only [`HOLDER_TEMP`], which no search can name, so the tick refuses the
+//!   admitting run's free and audits it once; the folder's removal by hand lets the tick free it. A
+//!   take whose cleanup failed keeps its folder and its claim: `reconcile <run> attest` refuses
+//!   while the folder stands, naming it and its removal by hand, and frees the record once it is
+//!   gone; the folder's removal also lets its slot admit.
+//! - The gate's marker holds admission until [`Config::gate_marker_limit_secs`] from its modified
+//!   time, when the service starts with it standing too; a marker already past it admits at once
+//!   and is audited once. A marker whose age cannot be read, or whose modified time is in the
+//!   future, holds until the limit from when this service first saw it so, then admits and is
+//!   audited once. That first sighting lives in the running service, so a restart counts again
+//!   from its own: each start bounds the hold by one limit.
+//! - An operator job found queued is cancelled by the restart and holds nothing. One found
+//!   admitting started nothing and is freed by the restart itself. A kept hold, of a job found
+//!   live or of one that ended with its hold kept, lifts ordinary admission at its
+//!   `held_limit_secs` on the unix-second clock its record names, strict or beside; its evidence
+//!   (an empty group, a removed marker) or the attested `clear-job` frees its record.
+//!
+//! States this code cannot leave, so they have no variant:
+//!
+//! - An admitting record with its lock line but no slot: one write records both.
+//! - An operator job's kept hold with its output open: a restart cannot see the output, so it
+//!   rebuilds the hold with `output_open` false, waiting on the job's group, where the output's
+//!   holder is. The job held with its group unproven is that same hold. [`Job::HeldOutputOpen`]
+//!   asserts the change.
+//! - An operator job whose job left the config holds strictly whatever form it started in; its
+//!   beside walk asserts the strict hold.
+//! - An end the store could not record lives in memory only; a restart reads the record as it is,
+//!   which is one of the states above.
+//! - A record in [`State::KilledAtStop`]: no code writes that state.
+
+use std::any::Any;
+use std::sync::atomic::AtomicU64;
+
+use super::admission_tests::{Harness, OutputProbe};
+use super::console::{OUTPUT_HELD, group_kept};
+use super::leftover_tick_tests::{
+    OutputHolder, PGID, PID, START, child_lives, grow_output, lost_run, tick,
+};
+use super::lock_slots_tests::{
+    mounted, plenty, refuse_remove_dir, start_with, wait_for_hold, write_half_then_fail,
+};
+use super::lost_slots_tests::denied;
+use super::operator_job_tests::{
+    ORCH, accepted, active, exits_3, gated, harness_job, hold_at, job_holds, job_run_left_in,
+    job_waits, kept as kept_hold, leaves_its_marker, leaves_its_output_open,
+    restarted_while_it_runs, root, start as start_job, thread_ended, until,
+};
+use super::reconcile_tests::{OTHER, console, events, meta, reconcile};
+use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
+use super::*;
+use crate::heavy_queue::fixture_runner as fixture;
+use crate::heavy_queue::lock_slots::{
+    GATE_ON, GATE_PAST_LIMIT, GATE_PAST_LIMIT_EVENT, GateClock, LockSlots, Probe,
+};
+use crate::heavy_queue::operator_job::{
+    DEFAULT_HELD_LIMIT_SECS, Group, JOB_MARKER_HOLDS, JOB_RUNS, OperatorJob,
+};
+use crate::heavy_queue::store::{FailWrite, RESTARTED, WriteStep};
+use crate::heavy_run::{self, HOLDER_FILE, HOLDER_TEMP, LOCK_DIRS, LockOps};
+
+/// Every state this service's code can leave at a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// An ordinary run that waited in the queue.
+    Queued,
+    /// A run cut off admitting after its slot and lock line were recorded.
+    AdmittingWithLine,
+    /// A run cut off admitting after its take, before its slot and lock line were recorded.
+    AdmittingNoLine,
+    /// A run cut off spawning after its child was recorded.
+    SpawningRecorded,
+    /// A run cut off spawning before any child was recorded.
+    SpawningUnrecorded,
+    /// A running run whose child still lives.
+    RunningChildAlive,
+    /// A running run whose child and group are gone.
+    RunningChildGone,
+    /// A running run whose child is gone and whose group number now names other processes.
+    RunningGroupReused,
+    /// A running run whose child is gone while a process outside its group holds its output.
+    OutputHeldOutside,
+    /// A running run whose output, which no owner reads now, is past the bound.
+    OutputPastBound,
+    /// A run that ended with its slot kept, for this reason.
+    EndedKept(KeptFor),
+    /// Restart-left claims with no spawn recorded in every slot.
+    AllSlotsLost,
+    /// On the production lock folders, a run cut off admitting whose folder holds only the take's
+    /// temporary file.
+    AdmittingTmpOnlyFolder,
+    /// On the production lock folders, a failed take whose cleanup left its folder.
+    AdmissionLeftFolder,
+    /// The gate's marker, younger than its limit.
+    GateMarkerYoung,
+    /// The gate's marker, already past its limit.
+    GateMarkerPastLimit,
+    /// A run whose release worked but whose record of it failed, so its record stays open.
+    ReleaseUnrecorded,
+    /// A run whose admission failed after its slot was taken.
+    AdmissionFailedTaken,
+    /// A run whose slot take panicked, so its record names no slot.
+    TakePanicked,
+    /// The gate's marker, whose age cannot be read.
+    GateMarkerUnreadable,
+    /// The gate's marker, with a modified time in the future.
+    GateMarkerInFuture,
+    /// A run that ended with its slot kept for its group, whose group number a new process took.
+    EndedKeptGroupReused,
+    /// A run the scheduler's stop cancelled while it was admitting, after its take.
+    SchedulerStoppedAdmitting,
+    /// A run whose spawn was not attempted, whose release then failed.
+    ReleaseFailedNotSpawned,
+    /// A run kept for its group, whose holder has since left the config.
+    HolderLeftConfig,
+    /// A claim that names no slot, whose holder has since left the config.
+    HolderLeftConfigSlotless,
+    /// An operator job's run, started strict or beside.
+    Job(Job, JobForm),
+}
+
+/// Why an ended run kept its slot: each held reason the runners and the service record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptFor {
+    GroupLive,
+    Cancelled,
+    CancelledGroupLive,
+    /// Stopped at the output bound while its group still had a member.
+    OutputStopped,
+    /// Stopped at its `max_run_secs` while its group still had a member.
+    RunLimited,
+    NoEof,
+    NotExited,
+    NotOurChild,
+    ChildUnlogged,
+    WatchUncertain,
+    SpawnUnrecorded,
+    OwnerFailed,
+    /// An uncertain start.
+    StartFailed,
+    /// A runner that let go of the run without an end.
+    Dropped,
+    /// A release that failed after the runner affirmed the run's work gone.
+    ReleaseFailed,
+    /// An accepted cancel whose own evidence kept the claim: each runner reason after
+    /// `cancelled; `.
+    CancelledNoEof,
+    CancelledNotExited,
+    CancelledNotOurChild,
+    CancelledWatchUncertain,
+    CancelledSpawnUnrecorded,
+    CancelledOwnerFailed,
+    /// A start whose runner said spawn not attempted but kept its completion: an uncertain start
+    /// that carries its doubt after `; `.
+    StartFailedDoubt,
+}
+
+/// An operator job's run as a restart finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Job {
+    /// Accepted, waiting to start.
+    Pending,
+    /// Cut off admitting.
+    Admitting,
+    /// Running, its process group recorded.
+    LiveGroupRecorded,
+    /// Spawning, with no process group recorded.
+    LiveGroupUnrecorded,
+    /// Running past its `max_secs`.
+    LivePastMaxSecs,
+    /// Ended with its marker standing.
+    HeldMarker,
+    /// Ended with a process of its group holding its output open.
+    HeldOutputOpen,
+    /// Ended with its marker standing, and its job since gone from the config.
+    HeldJobGone,
+}
+
+/// The form the operator job is declared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobForm {
+    Strict,
+    Beside,
+}
+
+impl Left {
+    const FIRST: Self = Self::Queued;
+    /// The index of the first kept end.
+    const KEPT: usize = 10;
+    /// The index of the first state after the kept ends.
+    const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
+    /// The index of the first operator job state.
+    const JOBS: usize = Self::AFTER_KEPT + 15;
+    /// How many states the table lists.
+    const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
+
+    /// This state's place in the table, which the walk meets in order.
+    const fn index(self) -> usize {
+        match self {
+            Self::Queued => 0,
+            Self::AdmittingWithLine => 1,
+            Self::AdmittingNoLine => 2,
+            Self::SpawningRecorded => 3,
+            Self::SpawningUnrecorded => 4,
+            Self::RunningChildAlive => 5,
+            Self::RunningChildGone => 6,
+            Self::RunningGroupReused => 7,
+            Self::OutputHeldOutside => 8,
+            Self::OutputPastBound => 9,
+            Self::EndedKept(why) => Self::KEPT + why.index(),
+            Self::ReleaseUnrecorded => Self::AFTER_KEPT,
+            Self::AdmissionFailedTaken => Self::AFTER_KEPT + 1,
+            Self::TakePanicked => Self::AFTER_KEPT + 2,
+            Self::AllSlotsLost => Self::AFTER_KEPT + 3,
+            Self::AdmittingTmpOnlyFolder => Self::AFTER_KEPT + 4,
+            Self::AdmissionLeftFolder => Self::AFTER_KEPT + 5,
+            Self::GateMarkerYoung => Self::AFTER_KEPT + 6,
+            Self::GateMarkerPastLimit => Self::AFTER_KEPT + 7,
+            Self::GateMarkerUnreadable => Self::AFTER_KEPT + 8,
+            Self::GateMarkerInFuture => Self::AFTER_KEPT + 9,
+            Self::EndedKeptGroupReused => Self::AFTER_KEPT + 10,
+            Self::SchedulerStoppedAdmitting => Self::AFTER_KEPT + 11,
+            Self::ReleaseFailedNotSpawned => Self::AFTER_KEPT + 12,
+            Self::HolderLeftConfig => Self::AFTER_KEPT + 13,
+            Self::HolderLeftConfigSlotless => Self::AFTER_KEPT + 14,
+            Self::Job(job, form) => {
+                let form = match form {
+                    JobForm::Strict => 0,
+                    JobForm::Beside => 1,
+                };
+                Self::JOBS + 2 * job.index() + form
+            }
+        }
+    }
+
+    /// The state after this one in the table, or `None` after the last.
+    const fn next(self) -> Option<Self> {
+        Some(match self {
+            Self::Queued => Self::AdmittingWithLine,
+            Self::AdmittingWithLine => Self::AdmittingNoLine,
+            Self::AdmittingNoLine => Self::SpawningRecorded,
+            Self::SpawningRecorded => Self::SpawningUnrecorded,
+            Self::SpawningUnrecorded => Self::RunningChildAlive,
+            Self::RunningChildAlive => Self::RunningChildGone,
+            Self::RunningChildGone => Self::RunningGroupReused,
+            Self::RunningGroupReused => Self::OutputHeldOutside,
+            Self::OutputHeldOutside => Self::OutputPastBound,
+            Self::OutputPastBound => Self::EndedKept(KeptFor::GroupLive),
+            Self::EndedKept(why) => match why.next() {
+                Some(why) => Self::EndedKept(why),
+                None => Self::ReleaseUnrecorded,
+            },
+            Self::ReleaseUnrecorded => Self::AdmissionFailedTaken,
+            Self::AdmissionFailedTaken => Self::TakePanicked,
+            Self::TakePanicked => Self::AllSlotsLost,
+            Self::AllSlotsLost => Self::AdmittingTmpOnlyFolder,
+            Self::AdmittingTmpOnlyFolder => Self::AdmissionLeftFolder,
+            Self::AdmissionLeftFolder => Self::GateMarkerYoung,
+            Self::GateMarkerYoung => Self::GateMarkerPastLimit,
+            Self::GateMarkerPastLimit => Self::GateMarkerUnreadable,
+            Self::GateMarkerUnreadable => Self::GateMarkerInFuture,
+            Self::GateMarkerInFuture => Self::EndedKeptGroupReused,
+            Self::EndedKeptGroupReused => Self::SchedulerStoppedAdmitting,
+            Self::SchedulerStoppedAdmitting => Self::ReleaseFailedNotSpawned,
+            Self::ReleaseFailedNotSpawned => Self::HolderLeftConfig,
+            Self::HolderLeftConfig => Self::HolderLeftConfigSlotless,
+            Self::HolderLeftConfigSlotless => Self::Job(Job::Pending, JobForm::Strict),
+            Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
+            Self::Job(job, JobForm::Beside) => match job.next() {
+                Some(job) => Self::Job(job, JobForm::Strict),
+                None => return None,
+            },
+        })
+    }
+}
+
+impl KeptFor {
+    const COUNT: usize = 22;
+
+    const fn index(self) -> usize {
+        match self {
+            Self::GroupLive => 0,
+            Self::Cancelled => 1,
+            Self::CancelledGroupLive => 2,
+            Self::OutputStopped => 3,
+            Self::RunLimited => 4,
+            Self::NoEof => 5,
+            Self::NotExited => 6,
+            Self::NotOurChild => 7,
+            Self::ChildUnlogged => 8,
+            Self::WatchUncertain => 9,
+            Self::SpawnUnrecorded => 10,
+            Self::OwnerFailed => 11,
+            Self::StartFailed => 12,
+            Self::Dropped => 13,
+            Self::ReleaseFailed => 14,
+            Self::CancelledNoEof => 15,
+            Self::CancelledNotExited => 16,
+            Self::CancelledNotOurChild => 17,
+            Self::CancelledWatchUncertain => 18,
+            Self::CancelledSpawnUnrecorded => 19,
+            Self::CancelledOwnerFailed => 20,
+            Self::StartFailedDoubt => 21,
+        }
+    }
+
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::GroupLive => Some(Self::Cancelled),
+            Self::Cancelled => Some(Self::CancelledGroupLive),
+            Self::CancelledGroupLive => Some(Self::OutputStopped),
+            Self::OutputStopped => Some(Self::RunLimited),
+            Self::RunLimited => Some(Self::NoEof),
+            Self::NoEof => Some(Self::NotExited),
+            Self::NotExited => Some(Self::NotOurChild),
+            Self::NotOurChild => Some(Self::ChildUnlogged),
+            Self::ChildUnlogged => Some(Self::WatchUncertain),
+            Self::WatchUncertain => Some(Self::SpawnUnrecorded),
+            Self::SpawnUnrecorded => Some(Self::OwnerFailed),
+            Self::OwnerFailed => Some(Self::StartFailed),
+            Self::StartFailed => Some(Self::Dropped),
+            Self::Dropped => Some(Self::ReleaseFailed),
+            Self::ReleaseFailed => Some(Self::CancelledNoEof),
+            Self::CancelledNoEof => Some(Self::CancelledNotExited),
+            Self::CancelledNotExited => Some(Self::CancelledNotOurChild),
+            Self::CancelledNotOurChild => Some(Self::CancelledWatchUncertain),
+            Self::CancelledWatchUncertain => Some(Self::CancelledSpawnUnrecorded),
+            Self::CancelledSpawnUnrecorded => Some(Self::CancelledOwnerFailed),
+            Self::CancelledOwnerFailed => Some(Self::StartFailedDoubt),
+            Self::StartFailedDoubt => None,
+        }
+    }
+
+    /// Every kept reason, in the table's order.
+    fn all() -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(Self::GroupLive), |why| why.next())
+    }
+
+    /// The held text the runner or the service records for this reason, as production writes it.
+    fn held(self) -> String {
+        let after_cancel = |reason: &str| fixture::cancelled_reason(Some(reason));
+        match self {
+            Self::GroupLive => fixture::GROUP_LIVE.to_string(),
+            // The bound's stop and the run limit's stop record a cancel's held text.
+            Self::Cancelled | Self::OutputStopped | Self::RunLimited => {
+                fixture::cancelled_reason(None)
+            }
+            Self::CancelledGroupLive => after_cancel(fixture::GROUP_LIVE),
+            Self::NoEof => fixture::NO_EOF.to_string(),
+            Self::NotExited => fixture::NOT_EXITED.to_string(),
+            Self::NotOurChild => fixture::NOT_OUR_CHILD.to_string(),
+            Self::ChildUnlogged => fixture::CHILD_UNLOGGED.to_string(),
+            Self::WatchUncertain => fixture::WATCH_UNCERTAIN.to_string(),
+            Self::SpawnUnrecorded => fixture::SPAWN_UNRECORDED.to_string(),
+            Self::OwnerFailed => fixture::OWNER_FAILED.to_string(),
+            Self::StartFailed => START_FAILED.to_string(),
+            Self::Dropped => DROPPED.to_string(),
+            Self::ReleaseFailed => RELEASE_FAILED.to_string(),
+            Self::CancelledNoEof => after_cancel(fixture::NO_EOF),
+            Self::CancelledNotExited => after_cancel(fixture::NOT_EXITED),
+            Self::CancelledNotOurChild => after_cancel(fixture::NOT_OUR_CHILD),
+            Self::CancelledWatchUncertain => after_cancel(fixture::WATCH_UNCERTAIN),
+            Self::CancelledSpawnUnrecorded => after_cancel(fixture::SPAWN_UNRECORDED),
+            Self::CancelledOwnerFailed => after_cancel(fixture::OWNER_FAILED),
+            Self::StartFailedDoubt => format!(
+                "{START_FAILED}; the runner said spawn not attempted but kept its completion, so \
+                 its start is uncertain"
+            ),
+        }
+    }
+
+    /// Whether the tick frees the kept slot once the run's group empties.
+    const fn tick_frees(self) -> bool {
+        match self {
+            Self::GroupLive
+            | Self::Cancelled
+            | Self::CancelledGroupLive
+            | Self::OutputStopped
+            | Self::RunLimited => true,
+            Self::NoEof
+            | Self::NotExited
+            | Self::NotOurChild
+            | Self::ChildUnlogged
+            | Self::WatchUncertain
+            | Self::SpawnUnrecorded
+            | Self::OwnerFailed
+            | Self::StartFailed
+            | Self::Dropped
+            | Self::ReleaseFailed
+            | Self::CancelledNoEof
+            | Self::CancelledNotExited
+            | Self::CancelledNotOurChild
+            | Self::CancelledWatchUncertain
+            | Self::CancelledSpawnUnrecorded
+            | Self::CancelledOwnerFailed
+            | Self::StartFailedDoubt => false,
+        }
+    }
+
+    /// Whether only the attested form frees the kept slot: no recorded proof covers it.
+    const fn attest_frees(self) -> bool {
+        match self {
+            Self::NoEof
+            | Self::NotExited
+            | Self::NotOurChild
+            | Self::ChildUnlogged
+            | Self::WatchUncertain
+            | Self::SpawnUnrecorded
+            | Self::OwnerFailed
+            | Self::StartFailed
+            | Self::Dropped
+            | Self::CancelledNoEof
+            | Self::CancelledNotExited
+            | Self::CancelledNotOurChild
+            | Self::CancelledWatchUncertain
+            | Self::CancelledSpawnUnrecorded
+            | Self::CancelledOwnerFailed
+            | Self::StartFailedDoubt => true,
+            Self::GroupLive
+            | Self::Cancelled
+            | Self::CancelledGroupLive
+            | Self::OutputStopped
+            | Self::RunLimited
+            | Self::ReleaseFailed => false,
+        }
+    }
+}
+
+impl Job {
+    const COUNT: usize = 8;
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Pending => 0,
+            Self::Admitting => 1,
+            Self::LiveGroupRecorded => 2,
+            Self::LiveGroupUnrecorded => 3,
+            Self::LivePastMaxSecs => 4,
+            Self::HeldMarker => 5,
+            Self::HeldOutputOpen => 6,
+            Self::HeldJobGone => 7,
+        }
+    }
+
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::Pending => Some(Self::Admitting),
+            Self::Admitting => Some(Self::LiveGroupRecorded),
+            Self::LiveGroupRecorded => Some(Self::LiveGroupUnrecorded),
+            Self::LiveGroupUnrecorded => Some(Self::LivePastMaxSecs),
+            Self::LivePastMaxSecs => Some(Self::HeldMarker),
+            Self::HeldMarker => Some(Self::HeldOutputOpen),
+            Self::HeldOutputOpen => Some(Self::HeldJobGone),
+            Self::HeldJobGone => None,
+        }
+    }
+}
+
+#[test]
+fn every_state_a_restart_can_leave_is_walked_and_bounded_or_named() {
+    let mut walked = Vec::new();
+    let mut next = Some(Left::FIRST);
+    while let Some(state) = next {
+        if let Err(cause) = panic::catch_unwind(AssertUnwindSafe(|| walk(state))) {
+            panic!("state {state:?}: {}", said(&*cause));
+        }
+        assert_eq!(state.index(), walked.len(), "{state:?} is out of its place");
+        walked.push(state);
+        next = state.next();
+    }
+    assert_eq!(walked.len(), Left::COUNT, "the walk missed a state");
+}
+
+/// The held texts the service itself records as a fixed reason, listed here by hand.
+const SERVICE_HELD: [&str; 3] = [START_FAILED, DROPPED, RELEASE_FAILED];
+/// The service's fixed held texts it also writes followed by `; <doubt>`: one row walks one of its
+/// doubts, the others are tied by hand.
+const SERVICE_DOUBTED: [&str; 1] = [START_FAILED];
+/// The runners' held reasons that never follow `cancelled; `: a cancel's own, and
+/// `child-unlogged`, which the runner writes only over a released end. A cancel that wins over a
+/// logged run whose child record was not saved records plain `cancelled`, so the tick frees it on
+/// its group alone: an open fault, not a rule this list asserts.
+const NEVER_AFTER_CANCEL: [&str; 2] = [fixture::CANCELLED, fixture::CHILD_UNLOGGED];
+
+#[test]
+fn every_held_reason_the_runners_and_the_service_record_has_a_kept_row() {
+    let rows: Vec<String> = KeptFor::all().map(KeptFor::held).collect();
+    for reason in fixture::HELD_REASONS {
+        assert!(rows.iter().any(|row| row == reason), "{reason} has no row");
+        if !NEVER_AFTER_CANCEL.contains(reason) {
+            let compound = fixture::cancelled_reason(Some(*reason));
+            assert!(rows.contains(&compound), "{compound} has no row");
+        }
+    }
+    for reason in SERVICE_HELD {
+        assert!(rows.iter().any(|row| row == reason), "{reason} has no row");
+    }
+    for reason in SERVICE_DOUBTED {
+        let doubted = format!("{reason}; ");
+        assert!(
+            rows.iter().any(|row| row.starts_with(&doubted)),
+            "{reason} with a doubt has no row"
+        );
+    }
+}
+
+#[test]
+fn the_kept_rows_map_each_held_reason_once_and_name_no_other() {
+    let rows: BTreeSet<String> = KeptFor::all().map(KeptFor::held).collect();
+    let compound = format!("{}; ", fixture::CANCELLED);
+    let doubted = |row: &str| {
+        SERVICE_DOUBTED
+            .iter()
+            .any(|reason| row.starts_with(&format!("{reason}; ")))
+    };
+    let (cancelled, bare): (Vec<&String>, Vec<&String>) =
+        rows.iter().partition(|row| row.starts_with(&compound));
+    let runners: Vec<&&String> = bare
+        .iter()
+        .filter(|row| !SERVICE_HELD.contains(&row.as_str()) && !doubted(row.as_str()))
+        .collect();
+    assert_eq!(runners.len(), fixture::HELD_REASONS.len(), "{runners:?}");
+    assert_eq!(
+        cancelled.len(),
+        fixture::HELD_REASONS.len() - NEVER_AFTER_CANCEL.len(),
+        "{cancelled:?}"
+    );
+    assert_eq!(
+        bare.len() - runners.len(),
+        SERVICE_HELD.len() + SERVICE_DOUBTED.len(),
+        "{bare:?}"
+    );
+}
+
+/// The rows that build a run whose record a restart finds in `state`. The match has no wildcard,
+/// so a new store state does not compile until its rows are named.
+fn rows_of(state: State) -> &'static [Left] {
+    match state {
+        State::Queued => &[Left::Queued],
+        State::Admitting => &[
+            Left::AdmittingWithLine,
+            Left::AdmittingNoLine,
+            Left::AdmittingTmpOnlyFolder,
+        ],
+        State::Spawning => &[Left::SpawningRecorded, Left::SpawningUnrecorded],
+        State::Running => &[
+            Left::RunningChildAlive,
+            Left::RunningChildGone,
+            Left::RunningGroupReused,
+            Left::OutputHeldOutside,
+            Left::OutputPastBound,
+        ],
+        State::Ok => &[
+            Left::EndedKept(KeptFor::GroupLive),
+            Left::ReleaseUnrecorded,
+            Left::EndedKeptGroupReused,
+            Left::HolderLeftConfig,
+        ],
+        State::Failed => &[
+            Left::EndedKept(KeptFor::StartFailed),
+            Left::EndedKept(KeptFor::StartFailedDoubt),
+            Left::EndedKept(KeptFor::Dropped),
+            Left::ReleaseFailedNotSpawned,
+        ],
+        State::Cancelled => &[
+            Left::EndedKept(KeptFor::Cancelled),
+            Left::AdmissionFailedTaken,
+            Left::TakePanicked,
+            Left::SchedulerStoppedAdmitting,
+            Left::HolderLeftConfigSlotless,
+        ],
+        // The second restart of a walk that crashed first finds the run lost.
+        State::Lost => &[
+            Left::SpawningRecorded,
+            Left::SpawningUnrecorded,
+            Left::RunningChildAlive,
+            Left::AllSlotsLost,
+        ],
+        // No code writes it, so no restart finds it.
+        State::KilledAtStop => &[],
+    }
+}
+
+#[test]
+fn every_store_state_a_restart_can_find_has_walked_rows() {
+    let walked: Vec<Left> =
+        std::iter::successors(Some(Left::FIRST), |state| state.next()).collect();
+    for state in State::ALL {
+        let rows = rows_of(state);
+        assert_eq!(
+            rows.is_empty(),
+            state == State::KilledAtStop,
+            "{state:?}: {rows:?}"
+        );
+        for row in rows {
+            assert!(walked.contains(row), "{state:?}: {row:?} is not walked");
+        }
+    }
+}
+
+/// What a caught panic said.
+fn said(cause: &(dyn Any + Send)) -> String {
+    match cause.downcast_ref::<String>() {
+        Some(text) => text.clone(),
+        None => cause
+            .downcast_ref::<&str>()
+            .map_or_else(String::new, |text| (*text).to_string()),
+    }
+}
+
+/// Builds `state`, restarts the service, and asserts its bound, its free and its name.
+fn walk(state: Left) {
+    match state {
+        Left::Queued => queued(),
+        Left::AdmittingWithLine => admitting(true),
+        Left::AdmittingNoLine => admitting(false),
+        Left::SpawningRecorded => spawning(true),
+        Left::SpawningUnrecorded => spawning(false),
+        Left::RunningChildAlive => running_child_alive(),
+        Left::RunningChildGone => running_child_gone(),
+        Left::RunningGroupReused => running_group_reused(),
+        Left::OutputHeldOutside => output_held_outside(),
+        Left::OutputPastBound => output_past_bound(),
+        Left::EndedKept(why) => ended_kept(why),
+        Left::ReleaseUnrecorded => release_unrecorded(),
+        Left::AdmissionFailedTaken => admission_failed_taken(),
+        Left::TakePanicked => take_panicked(),
+        Left::AllSlotsLost => all_slots_lost(),
+        Left::AdmittingTmpOnlyFolder => admitting_tmp_only_folder(),
+        Left::AdmissionLeftFolder => admission_left_folder(),
+        Left::GateMarkerYoung => gate_marker(false),
+        Left::GateMarkerPastLimit => gate_marker(true),
+        Left::GateMarkerUnreadable => gate_marker_untold(false),
+        Left::GateMarkerInFuture => gate_marker_untold(true),
+        Left::EndedKeptGroupReused => ended_kept_group_reused(),
+        Left::SchedulerStoppedAdmitting => scheduler_stopped_admitting(),
+        Left::ReleaseFailedNotSpawned => release_failed_not_spawned(),
+        Left::HolderLeftConfig => holder_left_the_config(),
+        Left::HolderLeftConfigSlotless => holder_left_the_config_slotless(),
+        Left::Job(job, form) => job_walk(job, form),
+    }
+}
+
+/// What a start line adds when the scheduler frees the run on its own.
+const BY_ITSELF: &str = "the scheduler also frees it on its own on that proof";
+/// The bound of an output no owner reads in the walk past it.
+const BOUND: u64 = 1024;
+
+/// The admission tests' harness with its two slots counted, so lost claims in every slot refuse.
+fn ordinary() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.slots.state.lock().unwrap().counted = true;
+    h.serve();
+    h
+}
+
+/// The restart each walk asserts after: a plain one, with the scheduler's own free on from it.
+fn restart_ticking(h: &mut Harness) {
+    h.leftover_tick = true;
+    h.restart();
+}
+
+/// The start line that names ordinary run `id`.
+fn start_line(h: &Harness, id: RunId) -> String {
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    let named = format!("{id} (");
+    lines
+        .iter()
+        .find(|line| line.contains(&named))
+        .cloned()
+        .unwrap_or_else(|| panic!("no start line names {id}: {lines:?}"))
+}
+
+/// No start line names run `id`.
+fn no_start_line(h: &Harness, id: RunId) {
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    let named = format!("{id} ");
+    assert!(lines.iter().all(|line| !line.contains(&named)), "{lines:?}");
+}
+
+/// `held` at the console names run `id`.
+fn named_in_held(h: &Harness, id: RunId) {
+    let shown = console(h, "held\n");
+    assert!(shown.contains(&id.to_string()), "{shown}");
+}
+
+/// `holder`'s run under `key` starts with no wait on any limit; returns it.
+fn admitted_at_once(h: &Harness, holder: &str, key: &str) -> RunId {
+    let before = h.runner.starts().len();
+    let id = h.submit(holder, key);
+    let starts = h.wait_starts(before + 1);
+    assert_eq!(starts.last(), Some(&id), "{holder} {key}: {starts:?}");
+    id
+}
+
+/// The scheduler's tick frees run `id`'s claim, audited as its own act.
+fn freed_by_the_tick(h: &Harness, id: RunId) {
+    until("the tick's free", || meta(h, id).lock_released_at.is_some());
+    let freed = events(h, "leftover-freed");
+    assert!(
+        freed
+            .iter()
+            .any(|line| line["id"] == id.to_string() && line["by"] == "scheduler"),
+        "{freed:?}"
+    );
+}
+
+/// Ticks free nothing of run `id`.
+fn never_by_the_tick(h: &Harness, id: RunId) {
+    for _ in 0..3 {
+        tick(h);
+    }
+    assert!(meta(h, id).lock_released_at.is_none());
+    let freed = events(h, "leftover-freed");
+    assert!(
+        freed.iter().all(|line| line["id"] != id.to_string()),
+        "{freed:?}"
+    );
+}
+
+/// The `leftover-check-failed` lines of run `id`.
+fn check_failures(h: &Harness, id: RunId) -> Vec<Value> {
+    events(h, "leftover-check-failed")
+        .into_iter()
+        .filter(|line| line["id"] == id.to_string())
+        .collect()
+}
+
+/// `reconcile <id> attest` at the console, confirmed.
+fn attest(h: &Harness, id: RunId) -> String {
+    console(h, &format!("reconcile {id} attest\n{id}\n"))
+}
+
+/// The process table shows ada's child and its group gone.
+fn child_gone(h: &Harness) {
+    let mut procs = h.processes.state.lock().unwrap();
+    procs.groups.clear();
+    procs.starts.clear();
+}
+
+fn free_second_slot(h: &Harness) {
+    h.slots.state.lock().unwrap().held[1] = None;
+}
+
+fn queued() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().held = [Some(OTHER.into()), Some(OTHER.into())];
+    let a = h.submit("ada", "k1");
+    assert_eq!(meta(&h, a).state, State::Queued);
+    h.restart_after_crash();
+    restart_ticking(&mut h);
+    let recorded = meta(&h, a);
+    assert_eq!(recorded.state, State::Cancelled);
+    assert_eq!(recorded.reason.as_deref(), Some(RESTARTED));
+    assert!(!recorded.lock_open(), "{recorded:?}");
+    no_start_line(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    h.runner.finish(b);
+}
+
+fn admitting(with_line: bool) {
+    let mut h = ordinary();
+    let at = if with_line {
+        FailWrite {
+            into: State::Spawning,
+            lock_line: false,
+            step: WriteStep::Meta,
+        }
+    } else {
+        AT_LOCK_LINE
+    };
+    let (a, line) = cut_off_admitting(&mut h, at);
+    assert_eq!(meta(&h, a).lock_line.is_some(), with_line);
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    let named = if with_line {
+        "so it started nothing, and keeps slot /fake-slot-0"
+    } else {
+        "may keep a slot its record does not name"
+    };
+    assert!(
+        started.contains(named) && started.contains(BY_ITSELF),
+        "{started}"
+    );
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    freed_by_the_tick(&h, a);
+    assert!(
+        h.slots.state.lock().unwrap().releases.contains(&line),
+        "the tick released the run's own line"
+    );
+    h.runner.finish(b);
+}
+
+fn spawning(recorded: bool) {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    if recorded {
+        child_lives(&h);
+        *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    }
+    // The start's running write fails, so the record stays spawning.
+    h.fail_next_write(FailWrite {
+        into: State::Running,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.restart_after_crash();
+    restart_ticking(&mut h);
+    let left = meta(&h, a);
+    assert_eq!(left.state, State::Lost);
+    assert_eq!(left.interrupted, Some(State::Spawning), "{left:?}");
+    assert_eq!(left.child_pid.is_some(), recorded, "{left:?}");
+    let started = start_line(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    if recorded {
+        assert!(
+            started.contains("keeps slot /fake-slot-0")
+                && started.contains("once its group has ended")
+                && started.contains(BY_ITSELF),
+            "{started}"
+        );
+        child_gone(&h);
+        freed_by_the_tick(&h, a);
+    } else {
+        assert!(
+            started.contains(&format!(
+                "no spawn was recorded, so only reconcile {a} attest at the console frees it"
+            )),
+            "{started}"
+        );
+        let out = attest(&h, a);
+        assert!(out.contains("recorded it free on your word"), "{out}");
+    }
+    h.runner.finish(b);
+}
+
+fn running_child_alive() {
+    let mut h = ordinary();
+    child_lives(&h);
+    let (a, line) = lost_run(&mut h, |_| {});
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("keeps slot /fake-slot-0") && started.contains(BY_ITSELF),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    child_gone(&h);
+    freed_by_the_tick(&h, a);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    h.runner.finish(b);
+}
+
+fn running_child_gone() {
+    let mut h = ordinary();
+    let (a, _) = lost_run(&mut h, |_| {});
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(started.contains(BY_ITSELF), "{started}");
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    freed_by_the_tick(&h, a);
+    h.runner.finish(b);
+}
+
+fn running_group_reused() {
+    let mut h = ordinary();
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |_| {});
+    restart_ticking(&mut h);
+    // The pid and the group number now name other processes.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .starts
+        .insert(PID, START + 1);
+    start_line(&h, a);
+    named_in_held(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("the kernel gave the group's number to a new process"),
+        "{out}"
+    );
+    // The members are the new process's, so the attested form passes the group's reading.
+    let out = attest(&h, a);
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    assert!(meta(&h, a).lock_released_at.is_some());
+    h.runner.finish(b);
+}
+
+fn output_held_outside() {
+    let mut h = ordinary();
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |_| {});
+    restart_ticking(&mut h);
+    h.processes.state.lock().unwrap().outputs = OutputProbe::Real;
+    let output = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .output_path(a);
+    let holder = OutputHolder::start(&output);
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    start_line(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let failed = check_failures(&h, a);
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(OUTPUT_HELD), "{error}");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains("  output: a process holds the file now"),
+        "{shown}"
+    );
+    drop(holder);
+    freed_by_the_tick(&h, a);
+    h.runner.finish(b);
+}
+
+fn output_past_bound() {
+    let mut h = ordinary();
+    h.output_max = BOUND;
+    child_lives(&h);
+    let (a, _) = lost_run(&mut h, |h| {
+        grow_output(h, h.runner.starts()[0], 2 * BOUND as usize);
+    });
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("its output is past the bound"),
+        "{started}"
+    );
+    // Its holder is refused at once, never kept waiting.
+    assert_eq!(denied(&h, "ada", "k2"), OVER_BOUND);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    child_gone(&h);
+    freed_by_the_tick(&h, a);
+    h.runner.finish(b);
+    let next = admitted_at_once(&h, "ada", "k3");
+    h.runner.finish(next);
+}
+
+/// Ada's run, with its child recorded unless its start fails, ends under a live service with its
+/// slot kept for `why`. Returns the run.
+fn end_kept(h: &Harness, why: KeptFor) -> RunId {
+    if why == KeptFor::StartFailed {
+        h.runner
+            .fail_next_start(StartError::Uncertain("the spawn may have run".into()));
+    } else if why == KeptFor::StartFailedDoubt {
+        h.runner
+            .fail_next_start_keeping(StartError::SpawnNotAttempted("made-up refusal".into()));
+    } else {
+        *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    }
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let held = |reason: &str| h.runner.finish_held(a, reason);
+    match why {
+        KeptFor::GroupLive => held(fixture::GROUP_LIVE),
+        KeptFor::Cancelled => h.runner.finish_cancelled(a, Some(0)),
+        KeptFor::CancelledGroupLive => h
+            .runner
+            .finish_cancelled_held(a, &fixture::cancelled_reason(Some(fixture::GROUP_LIVE))),
+        KeptFor::OutputStopped => h.runner.finish_output_stopped(a),
+        KeptFor::RunLimited => h.runner.finish_run_limited(a, true),
+        KeptFor::NoEof => held(fixture::NO_EOF),
+        KeptFor::NotExited => held(fixture::NOT_EXITED),
+        KeptFor::NotOurChild => held(fixture::NOT_OUR_CHILD),
+        KeptFor::ChildUnlogged => held(fixture::CHILD_UNLOGGED),
+        KeptFor::WatchUncertain => held(fixture::WATCH_UNCERTAIN),
+        KeptFor::SpawnUnrecorded => held(fixture::SPAWN_UNRECORDED),
+        KeptFor::OwnerFailed => held(fixture::OWNER_FAILED),
+        KeptFor::StartFailed | KeptFor::StartFailedDoubt => {}
+        KeptFor::Dropped => h.runner.drop_live(a),
+        KeptFor::ReleaseFailed => {
+            h.slots.state.lock().unwrap().fail_release_once = true;
+            h.runner.finish(a);
+        }
+        KeptFor::CancelledNoEof
+        | KeptFor::CancelledNotExited
+        | KeptFor::CancelledNotOurChild
+        | KeptFor::CancelledWatchUncertain
+        | KeptFor::CancelledSpawnUnrecorded
+        | KeptFor::CancelledOwnerFailed => h.runner.finish_cancelled_held(a, &why.held()),
+    }
+    let end = h.wait("ada", a);
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    if why == KeptFor::StartFailedDoubt {
+        // The kept completion's late end finds the run ended and frees nothing.
+        h.runner.finish(a);
+    }
+    a
+}
+
+fn ended_kept(why: KeptFor) {
+    let mut h = ordinary();
+    if why.attest_frees() {
+        // The attested form frees only a lock line in the run's holder form, as a take writes it.
+        h.slots.state.lock().unwrap().whole_lines = true;
+    }
+    // A process is left in the run's group; the child itself is gone.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let a = end_kept(&h, why);
+    let recorded = meta(&h, a);
+    assert_eq!(recorded.held, Some(why.held()), "{recorded:?}");
+    assert_eq!(group_kept(recorded.held.as_deref()), why.tick_frees());
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    if why.tick_frees() {
+        h.processes.state.lock().unwrap().groups.clear();
+        freed_by_the_tick(&h, a);
+    } else if why == KeptFor::ReleaseFailed {
+        let out = reconcile(&h, a);
+        assert!(
+            out.contains(&format!("{a}: released its lock and recorded it free")),
+            "{out}"
+        );
+    } else if why.attest_frees() {
+        attested_once_the_run_is_gone(&h, a, why);
+    } else {
+        panic!("{why:?}: no free is walked");
+    }
+    h.runner.finish(b);
+}
+
+/// Ended run `id`, kept for `why` with no recorded proof: a plain reconcile refuses and names the
+/// attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
+/// a member and while its child lives. Once both are gone, or at once when no spawn is recorded,
+/// it frees the run's exact lock line, and its slot admits.
+fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
+    let out = reconcile(h, id);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {id} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    let recorded = meta(h, id);
+    let spawned = recorded.child_pid.is_some();
+    let spawn_expected = !matches!(why, KeptFor::StartFailed | KeptFor::StartFailedDoubt);
+    assert_eq!(spawned, spawn_expected, "{recorded:?}");
+    if spawned {
+        let out = attest(h, id);
+        assert!(
+            out.contains(&format!(
+                "{id}: refused, nothing changed: process group {PGID} still lists members"
+            )),
+            "{out}"
+        );
+        child_lives(h);
+        let out = attest(h, id);
+        assert!(
+            out.contains(&format!(
+                "{id}: refused, nothing changed: the run's child, pid {PID} with its recorded \
+                 start time, still runs"
+            )),
+            "{out}"
+        );
+        child_gone(h);
+    }
+    assert!(meta(h, id).lock_released_at.is_none());
+    let line = h.slots.state.lock().unwrap().held[0]
+        .clone()
+        .expect("the run's slot is held");
+    let out = attest(h, id);
+    assert!(
+        out.contains(&format!(
+            "{id}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(h, id).lock_released_at.is_some());
+    assert!(
+        h.slots.state.lock().unwrap().releases.contains(&line),
+        "the attested free released the run's own line"
+    );
+    let c = admitted_at_once(h, "cy", "k1");
+    h.runner.finish(c);
+}
+
+fn all_slots_lost() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.restart_after_crash();
+    restart_ticking(&mut h);
+    start_line(&h, a);
+    start_line(&h, b);
+    // Nothing waits without end: every submit is refused at once.
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    assert_eq!(h.list_as("cy").hold.as_deref(), Some(ALL_SLOTS_LOST));
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    assert!(
+        held.iter().any(|line| line.contains("all 2 slots are lost")
+            && line.contains(&a.to_string())
+            && line.contains(&b.to_string())),
+        "{held:?}"
+    );
+    never_by_the_tick(&h, a);
+    never_by_the_tick(&h, b);
+    let out = attest(&h, a);
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    let c = admitted_at_once(&h, "cy", "k2");
+    h.runner.finish(c);
+}
+
+/// Ada's run ends, its lock released, but the record of that release fails.
+fn release_unrecorded() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.fail_next_mark_released();
+    h.runner.finish(a);
+    let end = h.wait("ada", a);
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    assert!(meta(&h, a).lock_open(), "the record keeps the claim");
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    // Its lock is free, so its slot admits at once.
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    h.runner.finish(b);
+}
+
+/// Ada's admission fails at its spawning write, after its slot was taken.
+fn admission_failed_taken() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.fail_next_write(FailWrite {
+        into: State::Spawning,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Cancelled,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    assert!(h.runner.starts().is_empty(), "it never started");
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.held.is_some() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    h.runner.finish(b);
+}
+
+/// Ada's slot take panics, so its record keeps a claim that names no slot.
+fn take_panicked() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().panic_take_once = true;
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.slot.is_none() && recorded.held.is_some() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    let held = recorded.held.clone().unwrap();
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.starts_with(&format!(
+            "heavy: {a} (ada) ended cancelled and keeps a claim whose slot is not known (slot \
+             unknown): "
+        )) && started.contains(&held)
+            && started.ends_with("; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    // The take took nothing, so no slot reads lost and both admit at once.
+    let b = admitted_at_once(&h, "bo", "k1");
+    let c = admitted_at_once(&h, "cy", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    // No slot lock carries a line of the run, so the attested form frees the record alone.
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let evidence = events(&h, "reconcile-evidence")
+        .into_iter()
+        .rfind(|line| line["id"] == a.to_string())
+        .unwrap_or_else(|| panic!("no reconcile-evidence line of {a}"));
+    assert_eq!(evidence["evidence"]["searched"], true, "{evidence}");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's run ended with its slot kept for its group, and after the restart its leader's pid has
+/// another start time while its group number lists that new process.
+fn ended_kept_group_reused() {
+    let mut h = ordinary();
+    // The attested form frees only a lock line in the run's holder form, as a take writes it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let a = end_kept(&h, KeptFor::GroupLive);
+    restart_ticking(&mut h);
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.insert(PGID, vec![PID]);
+        procs.starts.insert(PID, START + 1);
+    }
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("frees it: reconcile {a} attest, on your word")),
+        "{shown}"
+    );
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("the kernel gave the group's number to a new process")
+            && out.contains(&format!("then type reconcile {a} attest")),
+        "{out}"
+    );
+    let line = h.slots.state.lock().unwrap().held[0]
+        .clone()
+        .expect("the run's slot is held");
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's run takes slot 0, then the write of its slot and lock line panics on the scheduler's
+/// thread, so the scheduler stops with the run at the head and admitting, and the stop ends it
+/// cancelled with its claim kept and no slot named. Slot 1 carries another claim. Returns the run
+/// and its lock line.
+fn stopped_while_admitting(h: &Harness) -> (RunId, String) {
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.whole_lines = true;
+        slots.held = [Some(OTHER.into()), Some(OTHER.into())];
+    }
+    let a = h.submit("ada", "k1");
+    h.panic_next_write(AT_LOCK_LINE);
+    h.slots.state.lock().unwrap().held[0] = None;
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Cancelled,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = meta(h, a);
+    let stopped = format!("the scheduler stopped while {a} was admitting");
+    assert!(
+        recorded
+            .held
+            .as_deref()
+            .is_some_and(|held| held.starts_with(&stopped))
+            && recorded.slot.is_none()
+            && recorded.lock_line.is_none()
+            && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    assert!(h.runner.starts().is_empty(), "it never started");
+    let line = h.slots.state.lock().unwrap().held[0]
+        .clone()
+        .expect("the take took slot 0");
+    (a, line)
+}
+
+fn scheduler_stopped_admitting() {
+    let mut h = ordinary();
+    let (a, line) = stopped_while_admitting(&h);
+    let held = meta(&h, a).held.unwrap_or_default();
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.starts_with(&format!(
+            "heavy: {a} (ada) ended cancelled and keeps a claim whose slot is not known (slot \
+             unknown): "
+        )) && started.contains(&held),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    // Its lock holds slot 0, so only slot 1 admits.
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    // The attested form finds the run's own line by a search of the slot locks and frees it.
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's start says its spawn was not attempted, and the release of its slot then fails.
+fn release_failed_not_spawned() {
+    let mut h = ordinary();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.whole_lines = true;
+        slots.fail_release_once = true;
+    }
+    h.runner
+        .fail_next_start(StartError::SpawnNotAttempted("made-up refusal".into()));
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Failed,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = meta(&h, a);
+    assert!(
+        matches!(
+            recorded.evidence,
+            Some(SlotEvidence::SpawnNotAttempted { .. })
+        ) && recorded.held.as_deref() == Some(RELEASE_FAILED)
+            && recorded.child_pid.is_none()
+            && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains(&format!("{a}: released its lock and recorded it free")),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// Ada's run ends with its slot kept for its group, and ada leaves the config before the restart.
+fn holder_left_the_config() {
+    let mut h = ordinary();
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(PGID, vec![PID + 1]);
+    let a = end_kept(&h, KeptFor::GroupLive);
+    h.config.holders.remove("ada");
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("and keeps slot /fake-slot-0; held at the console says why"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    h.processes.state.lock().unwrap().groups.clear();
+    freed_by_the_tick(&h, a);
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+/// The claim [`stopped_while_admitting`] leaves, with no slot named, after ada left the config.
+/// The console reads such a claim as an operator job's (`operator_run`), and the restart keeps no
+/// job for it, so no act and no tick frees it: that free is not asserted here.
+fn holder_left_the_config_slotless() {
+    let mut h = ordinary();
+    let (a, _) = stopped_while_admitting(&h);
+    h.config.holders.remove("ada");
+    restart_ticking(&mut h);
+    named_in_held(&h, a);
+    free_second_slot(&h);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    h.runner.finish(b);
+}
+
+/// Takes on the production lock folders fail while set, leaving their folder.
+static FAIL_TAKES: AtomicBool = AtomicBool::new(false);
+/// The unix second the gate marker's clock reads now.
+static NOW: AtomicU64 = AtomicU64::new(0);
+/// The unix second the gate marker's clock reads as the marker's modified time.
+static MODIFIED: AtomicU64 = AtomicU64::new(0);
+/// The gate marker's modified time cannot be read while set.
+static MODIFIED_UNREADABLE: AtomicBool = AtomicBool::new(false);
+
+fn write_or_fail(path: &Path, text: &[u8]) -> io::Result<()> {
+    if FAIL_TAKES.load(Ordering::SeqCst) {
+        write_half_then_fail(path, text)
+    } else {
+        (LockOps::SYSTEM.write)(path, text)
+    }
+}
+
+fn remove_dir_or_fail(dir: &Path) -> io::Result<()> {
+    if FAIL_TAKES.load(Ordering::SeqCst) {
+        refuse_remove_dir(dir)
+    } else {
+        (LockOps::SYSTEM.remove_dir)(dir)
+    }
+}
+
+fn gate_now() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(NOW.load(Ordering::SeqCst))
+}
+
+fn gate_modified(_: &Path) -> io::Result<SystemTime> {
+    if MODIFIED_UNREADABLE.load(Ordering::SeqCst) {
+        return Err(io::Error::other("made-up stat failure"));
+    }
+    Ok(UNIX_EPOCH + Duration::from_secs(MODIFIED.load(Ordering::SeqCst)))
+}
+
+/// A service on the production lock folders, whose takes fail while [`FAIL_TAKES`] is set and
+/// whose gate marker's age reads [`NOW`] and [`MODIFIED`], unreadable while
+/// [`MODIFIED_UNREADABLE`] is set; with its lock folders in take order.
+fn real_slots() -> (Harness, Vec<PathBuf>) {
+    let (h, locks) = start_with(&["ada", "bo", "cy"], walk_ops(), walk_clock());
+    let dirs = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
+    (h, dirs)
+}
+
+/// The lock operations of [`real_slots`].
+fn walk_ops() -> LockOps {
+    LockOps {
+        write: write_or_fail,
+        remove_dir: remove_dir_or_fail,
+        ..LockOps::SYSTEM
+    }
+}
+
+/// The gate clock of [`real_slots`].
+fn walk_clock() -> GateClock {
+    GateClock {
+        now: gate_now,
+        modified: gate_modified,
+    }
+}
+
+/// Restarts the service on new production slots over the same `locks` root, as a new process
+/// builds them, so nothing the old slots kept in memory survives.
+fn restart_on_new_slots(h: &mut Harness, locks: &Path) {
+    let slots = LockSlots::new(&h.config, locks.to_path_buf())
+        .with_probe(Probe {
+            free_bytes: plenty,
+            device: mounted,
+        })
+        .with_lock_ops(walk_ops())
+        .with_gate_clock(walk_clock());
+    h.other_slots = Some(Arc::new(slots) as Arc<dyn Slots>);
+    h.restart();
+}
+
+fn admitting_tmp_only_folder() {
+    let (mut h, dirs) = real_slots();
+    h.panic_next_write(AT_LOCK_LINE);
+    h.fail_next_write(FailWrite {
+        into: State::Cancelled,
+        lock_line: false,
+        step: WriteStep::Meta,
+    });
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    assert_eq!(meta(&h, a).state, State::Admitting);
+    assert!(dirs[0].join(HOLDER_FILE).is_file());
+    h.restart_after_crash();
+    // As a take cut off before its rename leaves it: the line is in the temporary file only.
+    fs::remove_file(dirs[0].join(HOLDER_FILE)).unwrap();
+    fs::write(dirs[0].join(HOLDER_TEMP), "ada").unwrap();
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains("may keep a slot its record does not name"),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    assert!(
+        dirs[1].join(HOLDER_FILE).is_file(),
+        "bo takes the other slot"
+    );
+    never_by_the_tick(&h, a);
+    let failed = check_failures(&h, a);
+    assert_eq!(failed.len(), 1, "audited once: {failed:?}");
+    let error = failed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("stands with no holder file"), "{error}");
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    // Only a person's removal of the folder lets the tick free it.
+    fs::remove_file(dirs[0].join(HOLDER_TEMP)).unwrap();
+    fs::remove_dir(&dirs[0]).unwrap();
+    freed_by_the_tick(&h, a);
+    h.runner.finish(b);
+}
+
+fn admission_left_folder() {
+    let (mut h, dirs) = real_slots();
+    FAIL_TAKES.store(true, Ordering::SeqCst);
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    FAIL_TAKES.store(false, Ordering::SeqCst);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Cancelled,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = meta(&h, a);
+    assert_eq!(recorded.slot.as_ref(), Some(&dirs[0]), "{recorded:?}");
+    assert!(recorded.lock_line.is_none(), "{recorded:?}");
+    assert!(dirs[0].is_dir(), "the folder stays");
+    restart_ticking(&mut h);
+    let started = start_line(&h, a);
+    assert!(
+        started.contains(&format!(
+            "and keeps slot {}; held at the console says why",
+            dirs[0].display()
+        )),
+        "{started}"
+    );
+    named_in_held(&h, a);
+    let b = admitted_at_once(&h, "bo", "k1");
+    never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    // While the folder stands, the attested form names it and its removal by hand.
+    let out = attest(&h, a);
+    let stands = format!(
+        "the lock folder {} stands with no holder file",
+        dirs[0].display()
+    );
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&stands)
+            && out.contains("remove that folder by hand"),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+    fs::remove_dir(&dirs[0]).unwrap();
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+fn gate_marker(past: bool) {
+    /// The marker's modified time, in unix seconds.
+    const MADE: u64 = 1_000_000;
+    let (mut h, _) = real_slots();
+    let marker = h.config.gate_marker.clone();
+    let limit = h.config.gate_marker_limit_secs();
+    MODIFIED.store(MADE, Ordering::SeqCst);
+    let now = if past { MADE + limit } else { MADE + limit - 1 };
+    NOW.store(now, Ordering::SeqCst);
+    fs::write(&marker, "").unwrap();
+    h.restart();
+    if past {
+        let a = admitted_at_once(&h, "ada", "k1");
+        until("the audit line", || {
+            events(&h, GATE_PAST_LIMIT_EVENT).len() == 1
+        });
+        until("the list's note", || {
+            h.list().hold.as_deref() == Some(GATE_PAST_LIMIT)
+        });
+        h.runner.finish(a);
+    } else {
+        let a = h.submit("ada", "k1");
+        wait_for_hold(&h, GATE_ON);
+        assert!(h.runner.starts().is_empty(), "one second before the limit");
+        NOW.store(MADE + limit, Ordering::SeqCst);
+        assert_eq!(h.wait_starts(1), vec![a], "lifted at the limit");
+        h.runner.finish(a);
+    }
+    assert!(marker.exists(), "the marker stays");
+}
+
+/// Waits until every session's list shows a hold whose text has `part`.
+fn hold_reads(h: &Harness, part: &str) {
+    until(part, || {
+        h.list()
+            .hold
+            .as_deref()
+            .is_some_and(|hold| hold.contains(part))
+    });
+}
+
+/// The gate marker stands with an age that cannot be told: unreadable, or, when `future`, with a
+/// modified time far ahead. One service first sees it so and holds admission to one second before
+/// the limit from then. A restart on new slots counts from its own first sighting, so it still
+/// holds at the first count's limit; it holds to one second before the limit from the restart's
+/// sighting, lifts at it, and audits the lift once.
+fn gate_marker_untold(future: bool) {
+    /// When the first service first sees the marker, in unix seconds.
+    const SEEN: u64 = 3_000_000;
+    let (mut h, locks) = start_with(&["ada", "bo", "cy"], walk_ops(), walk_clock());
+    let marker = h.config.gate_marker.clone();
+    let limit = h.config.gate_marker_limit_secs();
+    let (part, clock) = if future {
+        MODIFIED.store(SEEN + 10 * limit, Ordering::SeqCst);
+        (
+            "modified time in the future",
+            "first-seen-modified-in-future",
+        )
+    } else {
+        MODIFIED_UNREADABLE.store(true, Ordering::SeqCst);
+        ("its age cannot be read", "first-seen-age-unreadable")
+    };
+    NOW.store(SEEN, Ordering::SeqCst);
+    fs::write(&marker, "").unwrap();
+    hold_reads(&h, part);
+    NOW.store(SEEN + limit - 1, Ordering::SeqCst);
+    hold_reads(&h, part);
+    let seen = SEEN + limit - 1;
+    restart_on_new_slots(&mut h, &locks);
+    let a = h.submit("ada", "k1");
+    hold_reads(&h, part);
+    NOW.store(SEEN + limit, Ordering::SeqCst);
+    hold_reads(&h, part);
+    NOW.store(seen + limit - 1, Ordering::SeqCst);
+    hold_reads(&h, part);
+    assert!(
+        h.runner.starts().is_empty(),
+        "one second before the limit from the restart's first sighting"
+    );
+    NOW.store(seen + limit, Ordering::SeqCst);
+    assert_eq!(h.wait_starts(1), vec![a], "lifted at the limit");
+    until("the list's note", || {
+        h.list().hold.as_deref() == Some(GATE_PAST_LIMIT)
+    });
+    until("the audit line", || {
+        !events(&h, GATE_PAST_LIMIT_EVENT).is_empty()
+    });
+    let past = events(&h, GATE_PAST_LIMIT_EVENT);
+    assert!(
+        past.len() == 1 && past[0]["clock"] == clock && past[0]["since"] == seen,
+        "{past:?}"
+    );
+    MODIFIED_UNREADABLE.store(false, Ordering::SeqCst);
+    h.runner.finish(a);
+    assert!(marker.exists(), "the marker stays");
+}
+
+fn job_walk(job: Job, form: JobForm) {
+    match job {
+        Job::Pending => job_pending(form),
+        Job::Admitting => job_admitting(form),
+        Job::LiveGroupRecorded => job_live_group_recorded(form),
+        Job::LiveGroupUnrecorded => job_live_group_unrecorded(form),
+        Job::LivePastMaxSecs => job_live_past_max_secs(form),
+        Job::HeldMarker => job_held_marker(form),
+        Job::HeldOutputOpen => job_held_output_open(form),
+        Job::HeldJobGone => job_held_job_gone(form),
+    }
+}
+
+/// The operator job tests' harness with its job running `argv`, with its marker, in `form`, as
+/// `edit` changes it further.
+fn job_harness(
+    argv: impl FnOnce(&Path) -> Vec<String>,
+    form: JobForm,
+    edit: impl FnOnce(&Path, &mut OperatorJob),
+) -> Harness {
+    harness_job(argv, true, |root, job| {
+        job.beside = form == JobForm::Beside;
+        job.held_limit_secs = JOB_HELD_LIMIT_SECS;
+        edit(root, job);
+    })
+}
+
+/// The walks' `held_limit_secs`, unlike [`DEFAULT_HELD_LIMIT_SECS`], so a hold that reads it
+/// shows which one it took.
+const JOB_HELD_LIMIT_SECS: u64 = 1800;
+
+/// The kept hold a restart left for job `id`: the start line names it with its way out, the audit
+/// line and the hold have its form, its limit is `limit_secs` from a start no earlier than
+/// `since_from` and no later than now, and its limit on ordinary admission is driven on the
+/// unix-second seam: as held as its form holds one second before the limit, lifted at it. An
+/// ordinary run then starts at once; returns it.
+fn kept_hold_bounded(
+    h: &Harness,
+    id: RunId,
+    beside: bool,
+    marker_stands: bool,
+    limit_secs: u64,
+    since_from: u64,
+) -> RunId {
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    let line = lines
+        .iter()
+        .find(|line| line.contains("a restart kept an operator job's hold"))
+        .unwrap_or_else(|| panic!("no start line names the kept hold: {lines:?}"));
+    let way = if marker_stands {
+        "remove its marker".to_string()
+    } else {
+        format!("clear-job {id} attest")
+    };
+    assert!(line.contains(&way), "{line}");
+    let word = if beside { "beside" } else { "strict" };
+    let leftover = events(h, "operator-job-leftover");
+    assert!(
+        leftover.iter().any(|entry| entry["id"] == id.to_string()
+            && entry["held"] == true
+            && entry["form"] == word),
+        "{leftover:?}"
+    );
+    assert_eq!(active(h).unwrap().form.word(), word);
+    let held = kept_hold(h);
+    assert_eq!(held.limit_secs, limit_secs, "{held:?}");
+    assert!(
+        since_from <= held.since && held.since <= unix_now(),
+        "{since_from}: {held:?}"
+    );
+    let limit = held.since + held.limit_secs;
+    let before = match (beside, marker_stands) {
+        (false, _) => Some(JOB_RUNS),
+        (true, true) => Some(JOB_MARKER_HOLDS),
+        (true, false) => None,
+    };
+    assert_eq!(hold_at(h, limit - 1).as_deref(), before);
+    assert_eq!(hold_at(h, limit), None);
+    admitted_at_once(h, "ada", "k1")
+}
+
+fn job_pending(form: JobForm) {
+    let beside = form == JobForm::Beside;
+    // A strict job waits on a live run; a beside one on a floor that never holds.
+    let mut h = job_harness(exits_3, form, |root, job| {
+        if beside {
+            job.floor_volume = Some(root.to_path_buf());
+            job.floor_gib = Some(u64::MAX);
+        }
+    });
+    if !beside {
+        let run = h.submit("ada", "k1");
+        assert_eq!(h.wait_starts(1), vec![run]);
+    }
+    let job = accepted(&h, "k1");
+    assert!(job_waits(&h));
+    h.restart_after_crash();
+    assert!(!job_holds(&h));
+    let recorded = meta(&h, job);
+    assert_eq!(recorded.state, State::Cancelled);
+    assert_eq!(recorded.reason.as_deref(), Some(RESTARTED));
+    assert!(!recorded.lock_open(), "{recorded:?}");
+    assert!(events(&h, "operator-job-leftover").is_empty());
+    let b = admitted_at_once(&h, "bo", "k1");
+    h.runner.finish(b);
+}
+
+fn job_admitting(form: JobForm) {
+    let mut h = job_harness(exits_3, form, |_, _| {});
+    let job = job_run_left_in(&h, &[State::Admitting], form == JobForm::Beside);
+    h.restart();
+    // It started no program, so the restart itself frees it.
+    assert!(!job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    let leftover = events(&h, "operator-job-leftover");
+    assert!(
+        leftover.iter().any(|line| line["id"] == job.to_string()
+            && line["freed"] == true
+            && line["held"] == false),
+        "{leftover:?}"
+    );
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    assert!(lines.is_empty(), "{lines:?}");
+    let b = admitted_at_once(&h, "bo", "k1");
+    h.runner.finish(b);
+}
+
+fn job_live_group_recorded(form: JobForm) {
+    let mut h = job_harness(gated, form, |_, _| {});
+    let made = unix_now();
+    let job = restarted_while_it_runs(&mut h);
+    let pgid = meta(&h, job).pgid.unwrap();
+    assert_eq!(kept_hold(&h).group, Group::Empty(pgid));
+    let beside = form == JobForm::Beside;
+    let run = kept_hold_bounded(&h, job, beside, false, JOB_HELD_LIMIT_SECS, made);
+    // Its group's end frees it by itself.
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+fn job_live_group_unrecorded(form: JobForm) {
+    let mut h = job_harness(exits_3, form, |_, _| {});
+    let made = unix_now();
+    let beside = form == JobForm::Beside;
+    // As the service writes it: the spawning write marks a beside job's start.
+    let job = job_run_left_in(&h, &[State::Admitting, State::Spawning], beside);
+    h.restart();
+    until("the job's hold", || job_holds(&h));
+    assert_eq!(kept_hold(&h).group, Group::Unknown);
+    let run = kept_hold_bounded(&h, job, beside, false, JOB_HELD_LIMIT_SECS, made);
+    let out = console(&h, &format!("clear-job {job} attest\n{job}\n"));
+    assert!(out.contains("cleared on your word"), "{out}");
+    assert!(!job_holds(&h));
+    h.runner.finish(run);
+}
+
+fn job_live_past_max_secs(form: JobForm) {
+    const MAX_SECS: u64 = 600;
+    let mut h = job_harness(gated, form, |_, job| job.max_secs = Some(MAX_SECS));
+    let (job, _) = start_job(&h, "k1");
+    until("the job's start record", || {
+        let recorded = meta(&h, job);
+        recorded.pgid.is_some() && recorded.started_at.is_some()
+    });
+    // Its record says it started long enough ago to be past its max_secs now.
+    let started = unix_now() - MAX_SECS - 100;
+    let mut record = meta(&h, job);
+    record.started_at = Some(started);
+    let service = h.service.as_ref().unwrap();
+    service.shared.lock().store.plant_meta(&record).unwrap();
+    h.restart();
+    until("the job's hold", || job_holds(&h));
+    assert_eq!(kept_hold(&h).since, started + MAX_SECS);
+    let beside = form == JobForm::Beside;
+    let since = started + MAX_SECS;
+    let run = kept_hold_bounded(&h, job, beside, false, JOB_HELD_LIMIT_SECS, since);
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    h.runner.finish(run);
+}
+
+/// Starts the job and waits for its end, which keeps its hold.
+fn job_ended_held(h: &Harness) -> RunId {
+    let (job, _) = start_job(h, "k1");
+    let end = h.wait(ORCH, job);
+    assert!(matches!(end, Reply::End { .. }), "{end:?}");
+    assert!(meta(h, job).held.is_some(), "the job's end keeps its hold");
+    job
+}
+
+fn job_held_marker(form: JobForm) {
+    let mut h = job_harness(leaves_its_marker, form, |_, _| {});
+    let made = unix_now();
+    let job = job_ended_held(&h);
+    thread_ended(&h);
+    let marker = root(&h).join("job-marker");
+    h.restart();
+    let beside = form == JobForm::Beside;
+    let run = kept_hold_bounded(&h, job, beside, true, JOB_HELD_LIMIT_SECS, made);
+    // The marker's removal frees it by itself.
+    fs::remove_file(&marker).unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+fn job_held_output_open(form: JobForm) {
+    let mut h = job_harness(leaves_its_output_open, form, |_, _| {});
+    let made = unix_now();
+    let job = job_ended_held(&h);
+    h.restart();
+    let held = kept_hold(&h);
+    assert!(!held.output_open, "{held:?}");
+    assert!(matches!(held.group, Group::Empty(_)), "{held:?}");
+    let beside = form == JobForm::Beside;
+    let run = kept_hold_bounded(&h, job, beside, false, JOB_HELD_LIMIT_SECS, made);
+    // The output's holder is in the job's group, so its end frees the hold by itself.
+    fs::write(root(&h).join("go"), "").unwrap();
+    until("the hold's lift", || !job_holds(&h));
+    assert!(meta(&h, job).lock_released_at.is_some());
+    h.runner.finish(run);
+}
+
+fn job_held_job_gone(form: JobForm) {
+    let mut h = job_harness(leaves_its_marker, form, |_, _| {});
+    let made = unix_now();
+    let job = job_ended_held(&h);
+    thread_ended(&h);
+    h.config.operator_jobs.clear();
+    h.restart();
+    let held = kept_hold(&h);
+    assert!(held.marker_unknown, "{held:?}");
+    // With its job gone, the default limit holds, and it holds strictly in either form.
+    let run = kept_hold_bounded(&h, job, false, false, DEFAULT_HELD_LIMIT_SECS, made);
+    let out = console(&h, &format!("clear-job {job} attest\n{job}\n"));
+    assert!(out.contains("cleared on your word"), "{out}");
+    assert!(!job_holds(&h));
+    h.runner.finish(run);
+}
+
+#[test]
+fn a_lock_folder_with_only_the_takes_temporary_file_is_found_by_the_real_find_in_as_unknown() {
+    let h = Harness::unstarted(&["ada"]);
+    let locks = root(&h).join("locks");
+    fs::create_dir(&locks).unwrap();
+    let slots = LockSlots::new(&h.config, locks).with_probe(Probe {
+        free_bytes: plenty,
+        device: mounted,
+    });
+    let dirs = slots.dirs();
+    fs::create_dir(&dirs[0]).unwrap();
+    fs::write(dirs[0].join(HOLDER_TEMP), "ada").unwrap();
+    let owns = |line: &str| heavy_run::is_holder_line_of(line, "ada run=r1");
+    // No lock carries the line, and one folder cannot be told: an admitting run whose lock went
+    // by hand is refused its free while that folder stands.
+    let err = slots.find_in(&dirs, &owns).unwrap_err();
+    let unknown = format!(
+        "the lock folder {} stands with no holder file",
+        dirs[0].display()
+    );
+    assert!(err.contains(&unknown), "{err}");
+    // A line in a later folder is still found.
+    let line = "ada run=r1 pid=1 token=0000000000000001\n";
+    fs::create_dir(&dirs[1]).unwrap();
+    fs::write(dirs[1].join(HOLDER_FILE), line).unwrap();
+    assert_eq!(
+        slots.find_in(&dirs, &owns).unwrap(),
+        Some((dirs[1].clone(), line.to_string()))
+    );
+}

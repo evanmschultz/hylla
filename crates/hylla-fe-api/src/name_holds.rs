@@ -32,16 +32,14 @@ pub enum NameHoldError {
         /// The name as given.
         name: String,
     },
-    /// A lock could not be taken: another process holds the name, or the
-    /// folder cannot be used.
+    /// A name could not be held: another process or an agent's record holds
+    /// it, the board's names were changing, or the folder or the store cannot
+    /// be used.
     #[error(transparent)]
     Claim(#[from] BoardNameClaimError),
     /// A name could not be bound.
     #[error(transparent)]
     Settings(#[from] SettingsError),
-    /// The thread taking the locks did not finish.
-    #[error("the board name locks were not taken: {0}")]
-    Join(#[from] tokio::task::JoinError),
 }
 
 impl NameHolds {
@@ -96,14 +94,12 @@ impl NameHolds {
                 .cloned()
                 .collect()
         };
-        // Each claim opens, locks and writes a file.
-        let dir = self.dir.clone();
-        let claims = tokio::task::spawn_blocking(move || {
-            new.iter()
-                .map(|name| hylla_settings::claim_board_name(&dir, name))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .await??;
+        let mut claims = Vec::with_capacity(new.len());
+        for name in &new {
+            claims.push(
+                hylla_settings::claim_living_board_name(settings, &self.dir, name, name).await?,
+            );
+        }
         for claim in &claims {
             let name = claim.name();
             settings
