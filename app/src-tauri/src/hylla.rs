@@ -673,6 +673,16 @@ async fn build_state_from(
     let settings = open_settings(cascade, &dirs.settings_db.path).await?;
     let (harness_ts_donor, kept_edits, skipped_column_colours) =
         seed_and_capture_donor(&settings).await?;
+    // An agent record whose host process is gone is marked lost before anything here starts
+    // an agent. A failure is logged and never stops the app.
+    match settings
+        .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
+        .await
+    {
+        Ok(pass) if pass.needs_a_look() => log::warn!("hylla: {pass}"),
+        Ok(pass) => log::info!("hylla: {pass}"),
+        Err(e) => log::warn!("hylla: agent records whose host is gone were not checked: {e}"),
+    }
     // This build's own root decides which phone app a question push opens:
     // Hylla's root seeds the stable scheme; a debug build's `-dev` root seeds
     // none, so its pushes never open the real phone app.

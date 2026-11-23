@@ -1733,6 +1733,7 @@ pub(crate) mod testing {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+            host: None,
         })
         .await
         .expect("saved");

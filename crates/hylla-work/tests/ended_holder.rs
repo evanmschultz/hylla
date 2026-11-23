@@ -486,6 +486,7 @@ async fn started(db: &SettingsDb, type_id: &str, short_id: &str, name: &str) -> 
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: at(1_800_000_000),
+        host: None,
     };
     db.agent_record_save(&agent).await.expect("saved");
     agent.short_id

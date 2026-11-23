@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext.
 
+mod agent_hosts;
 mod agent_name;
 mod agent_records;
 mod agent_types;
@@ -106,6 +107,9 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use agent_hosts::{
+    AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLostPass, HostLockIdentity,
+};
 pub use agent_name::{
     NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
     ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
@@ -921,7 +925,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 72);
+        assert_eq!(v, 74);
 
         for table in [
             "settings",

@@ -2835,6 +2835,7 @@ pub(crate) mod agent_hold {
                 hylla_made_start_folder: true,
                 working_folder: None,
                 started_at: std::time::SystemTime::now().into(),
+                host: None,
             })
             .await
             .expect("saved");
