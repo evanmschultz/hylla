@@ -10,11 +10,12 @@ use serde_json::json;
 use crate::db::Value;
 use crate::retry::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
 use crate::{
-    BodySeed, ComponentSeed, Description, ProfileName, ProfileSeed, SettingsDb, SettingsError,
+    AgentHost, BodySeed, ComponentSeed, Description, NewAgentRecord, ProfileName, ProfileSeed,
+    SettingsDb, SettingsError, ShortId,
 };
 
 /// Sets every start records keys in, from the shipped files and [`prompts`].
-const RECORDED_SETS: [&str; 12] = [
+const RECORDED_SETS: [&str; 14] = [
     "settings",
     "unit_kind_rules",
     "unit_language_rules",
@@ -27,6 +28,8 @@ const RECORDED_SETS: [&str; 12] = [
     "prompt_groups",
     "prompt_templates",
     "prompt_profiles",
+    "start_components",
+    "start_profiles",
 ];
 
 /// What one start's seeds reported, and how many rows they wrote.
@@ -68,9 +71,10 @@ fn prompts() -> (Vec<ComponentSeed>, Vec<ProfileSeed>) {
     )
 }
 
-/// Every seed `open_settings_db` and `hylla serve` run, in their order. The
-/// workflow crate's seed is stood in for by its three calls on fixture data;
-/// `composite` is the version of the one shipped composite.
+/// Every seed `open_settings_db` and `hylla serve` run, in their order, then the lost pass
+/// the hosts run after them, over an empty hosts folder of its own. The workflow crate's seed
+/// is stood in for by its three calls on fixture data; `composite` is the version of the one
+/// shipped composite.
 async fn start(db: &SettingsDb, composite: i64) -> Result<Start, SettingsError> {
     let mut written = 0;
     let mut reports = Vec::new();
@@ -125,12 +129,23 @@ async fn start(db: &SettingsDb, composite: i64) -> Result<Start, SettingsError> 
     let agent_types = db.seed_default_agent_types().await?;
     written += agent_types.written();
     reports.push(format!("{agent_types:?}"));
+    let start_rows = db.seed_default_start_rows().await?;
+    assert_eq!(
+        start_rows.held_back, None,
+        "the shipped start rows are not held back"
+    );
+    written += start_rows.report.written();
+    reports.push(format!("{start_rows:?}"));
     let counted = [
         db.seed_default_enrichment_claim_policy().await?,
         db.seed_default_notices().await?,
     ];
     written += counted.iter().sum::<usize>();
     reports.push(format!("{counted:?}"));
+    let hosts = tempfile::tempdir().expect("tempdir");
+    let lost = db.agent_records_lost_pass(hosts.path(), None).await?;
+    written += lost.marked_lost.len();
+    reports.push(lost.to_string());
     Ok(Start { written, reports })
 }
 
@@ -217,6 +232,82 @@ async fn a_warm_start_takes_no_write_lock() {
     );
     assert_eq!(dump(&contender, true).await, before, "and change no row");
     release_write_lock(&holder).await;
+}
+
+/// The lost pass over a record whose host lives takes no write lock: under the rival's held
+/// lock it reads, finds the host alive and returns. Its control: once the host is gone the
+/// same pass has a record to mark, so under the held lock it fails loud, and once the lock is
+/// gone it marks the record. Fails when the pass opens a write transaction before it has
+/// proven a host gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lost_pass_over_a_live_host_takes_no_write_lock() {
+    let (_dir, holder, contender) = open_contending_pair().await;
+    no_wait(&contender).await;
+    start(&contender, 1).await.expect("a cold start seeds");
+    let type_id: String = contender
+        .conn()
+        .query("SELECT uuid FROM agent_types ORDER BY name", ())
+        .await
+        .expect("read")
+        .next()
+        .expect("a shipped agent type")
+        .get(0)
+        .expect("uuid");
+    let hosts = tempfile::tempdir().expect("tempdir");
+    let host = AgentHost::claim(hosts.path()).expect("claim");
+    let short_id = ShortId::parse("aaaaaa").expect("a short id");
+    contender
+        .agent_record_save(&NewAgentRecord {
+            short_id: short_id.clone(),
+            name: "builder-1".to_owned(),
+            type_id,
+            terminal: None,
+            start_folder: "/agents/aaaaaa".into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+            host: host.mark(),
+        })
+        .await
+        .expect("saved");
+    let before = dump(&contender, true).await;
+
+    hold_write_lock_forever(&holder).await;
+    let live = tokio::time::timeout(
+        Duration::from_secs(5),
+        contender.agent_records_lost_pass(hosts.path(), None),
+    )
+    .await
+    .expect("must not hang")
+    .expect("a pass over a live host takes no write lock");
+    assert!(live.marked_lost.is_empty(), "{live}");
+    assert_eq!(live.hosts_live, usize::from(cfg!(unix)), "{live}");
+    assert_eq!(dump(&contender, true).await, before, "and changes no row");
+
+    drop(host);
+    if cfg!(unix) {
+        let refused = tokio::time::timeout(
+            Duration::from_secs(5),
+            contender.agent_records_lost_pass(hosts.path(), None),
+        )
+        .await
+        .expect("must not hang");
+        assert!(
+            matches!(refused, Err(SettingsError::LockRetryExhausted { .. })),
+            "a pass with a record to mark must take the lock, got {refused:?}"
+        );
+    }
+    release_write_lock(&holder).await;
+    let marked = contender
+        .agent_records_lost_pass(hosts.path(), None)
+        .await
+        .expect("the next pass writes");
+    let want = if cfg!(unix) {
+        vec![short_id]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(marked.marked_lost, want, "{marked}");
 }
 
 /// A fresh file seeds as before, and seeding it again changes nothing at all:

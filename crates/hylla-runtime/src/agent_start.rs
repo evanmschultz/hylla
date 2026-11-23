@@ -22,12 +22,12 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
 use hylla_settings::{
-    NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
+    AgentHost, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
     readable_name_from_stored, short_id as draw_short_id,
 };
 use hylla_work::queue_holder::{Admission, HolderObservation, HolderUnknown, admission_read};
@@ -36,7 +36,10 @@ use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelTok
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::agent_end::{AgentEndError, AgentEnded, EndPolicy, agent_has_ended, record_has_ended};
+use crate::agent_end::{
+    AgentEndError, AgentEnded, BoardStepError, EndPolicy, agent_has_ended, ended_board_step,
+    record_has_ended,
+};
 
 /// How the agent's end is recorded once its process is gone. Each part is the caller's choice.
 pub(crate) struct EndTerms<L, C> {
@@ -129,6 +132,10 @@ pub(crate) struct AgentStart<L, C> {
     pub(crate) cancel: CancelToken,
     /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
     pub(crate) admission: AdmissionRead,
+    /// The calling process's claim as a host of agents, as its slot keeps it. The record
+    /// stores it, and the supervisor holds a clone until its task ends, so the claim lives at
+    /// least as long as every agent that names it.
+    pub(crate) host: Arc<AgentHost>,
 }
 
 /// Why no agent was started. Each refusal comes before any process starts.
@@ -215,9 +222,11 @@ pub(crate) struct AgentRunReport {
     /// The record write that failed, if one did.
     pub(crate) fault: Option<RecordFault>,
     /// What the end step returned, when it ran. Under [`EndMode::MarkBoard`] it is what
-    /// [`agent_has_ended`] returned: when its marks say the name is held again, nothing was
-    /// marked, so call it again later. Under [`EndMode::RecordOnly`] its marks are empty, since
-    /// the board was not read.
+    /// [`agent_has_ended`] returned first, with the marks of its last board try: a board step
+    /// that failed was tried again, up to [`BOARD_TRIES`] in all, and a failure left in the
+    /// marks is the last one. The record is ended then all the same, and the run's own result
+    /// stands. When the marks say the name is held again, nothing was marked, so call it again
+    /// later. Under [`EndMode::RecordOnly`] its marks are empty, since the board was not read.
     pub(crate) ended: Option<Result<AgentEnded, AgentEndError>>,
 }
 
@@ -307,6 +316,7 @@ where
         end,
         cancel,
         admission,
+        host,
     } = start;
     let prepared = spawner
         .prepare_route(route, request)
@@ -329,6 +339,7 @@ where
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: started_at.into(),
+        host: host.mark(),
     };
     let declared = &agent_type.declaration;
     let naming = Naming {
@@ -343,6 +354,7 @@ where
         settings,
         work,
         end,
+        _host: host,
     };
     Ok(launch(
         book,
@@ -480,6 +492,7 @@ where
 
 /// Reads the serves' locks for every spelling of the saved `record`'s name through `admit`.
 /// Answers `true` when no serve holds it, and `false` when one does, once the record is removed.
+/// A name the board knows as an older name of another session answers `false` the same way.
 ///
 /// The record is committed before the locks are read, and a serve holds its lock before it reads
 /// the records, so of a start and a serve racing for one name at least one sees the other. Both
@@ -502,6 +515,10 @@ where
 {
     let refusal = match store.names_of(&record.name).await {
         Err(err) => Some(AgentStartError::Read(err)),
+        // The board's current name comes first. A drawn name that is an older name of another
+        // session resolves to that session and can never bind, so it is given up as a held
+        // name is, and no lock is read for it.
+        Ok(names) if names.first().is_some_and(|current| *current != record.name) => None,
         Ok(names) => match admit(names).await {
             Admission::Admitted => return Ok(true),
             Admission::Held { .. } => None,
@@ -537,18 +554,40 @@ trait AgentBook: Send + Sync {
         short_id: &ShortId,
     ) -> impl Future<Output = Result<(), SettingsError>> + Send;
 
-    /// Records the agent's end once its process is gone.
+    /// Records the agent's end once its process is gone. A second call finds the record ended
+    /// and does the board step alone.
     fn has_ended(
         &self,
         short_id: &ShortId,
     ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send;
+
+    /// Runs the board step alone again for `ended`, the record a call of
+    /// [`AgentBook::has_ended`] already ended. It reads and writes no record.
+    fn board_step_again(
+        &self,
+        ended: &AgentEnded,
+    ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send;
+
+    /// How long the supervisor waits before it tries a failed board step again.
+    fn board_retry_wait(&self) -> Duration {
+        BOARD_RETRY_WAIT
+    }
 }
 
-/// The stores the record and the board live in, with the caller's terms for the end.
+/// How many times the supervisor runs the end's board step at most, the first included.
+const BOARD_TRIES: u32 = 3;
+
+/// How long the supervisor waits between two tries of the end's board step.
+const BOARD_RETRY_WAIT: Duration = Duration::from_millis(500);
+
+/// The stores the record and the board live in, with the caller's terms for the end, and the
+/// host claim the record names.
 struct StoredBook<L, C> {
     settings: SettingsDb,
     work: Arc<WorkGraph>,
     end: EndTerms<L, C>,
+    // Held, never read: the supervisor task owns the book, so the host's lock outlives the run.
+    _host: Arc<AgentHost>,
 }
 
 impl<L, C> AgentBook for StoredBook<L, C>
@@ -589,9 +628,35 @@ where
                 Ok(AgentEnded {
                     record,
                     record_end,
-                    marks: EndedMarks::default(),
+                    marks: Ok(EndedMarks::default()),
                 })
             }
+        }
+    }
+
+    async fn board_step_again(&self, ended: &AgentEnded) -> Result<EndedMarks, BoardStepError> {
+        match &self.end.mode {
+            EndMode::MarkBoard {
+                lock,
+                writer,
+                also_developer,
+            } => {
+                let policy = EndPolicy {
+                    writer,
+                    also_developer: *also_developer,
+                };
+                let agent = &ended.record.agent;
+                ended_board_step(
+                    &self.settings,
+                    &self.work,
+                    &agent.name,
+                    &agent.short_id,
+                    lock,
+                    policy,
+                )
+                .await
+            }
+            EndMode::RecordOnly => Ok(EndedMarks::default()),
         }
     }
 }
@@ -685,7 +750,7 @@ where
                 fault = Some(RecordFault::RemoveFailedStart(err));
             }
         }
-        AtFate::End => ended = Some(book.has_ended(short_id).await),
+        AtFate::End => ended = Some(end_with_board_tries(book, short_id).await),
         AtFate::Leave => {}
     }
     AgentRunReport {
@@ -694,6 +759,29 @@ where
         fault,
         ended,
     }
+}
+
+/// Records the agent's end, then, while the board step fails, waits and runs the board step alone
+/// again for the record the first call ended, up to [`BOARD_TRIES`] board steps in all. The record
+/// and how it ended come from the first call, the marks from the last board step. It reads the
+/// record once and never starts the run again.
+///
+/// # Errors
+/// The first call's [`AgentEndError`]: the record step refused and nothing was written.
+async fn end_with_board_tries<B>(book: &B, short_id: &ShortId) -> Result<AgentEnded, AgentEndError>
+where
+    B: AgentBook,
+{
+    let mut ended = book.has_ended(short_id).await?;
+    for _ in 1..BOARD_TRIES {
+        if ended.marks.is_ok() {
+            break;
+        }
+        tokio::time::sleep(book.board_retry_wait()).await;
+        let marks = book.board_step_again(&ended).await;
+        ended.marks = marks;
+    }
+    Ok(ended)
 }
 
 /// Where the one living write stands.
@@ -823,6 +911,8 @@ mod tests {
         limits: WorkLimits,
         spawner: WorkflowAgentSpawner,
         type_id: String,
+        /// This test's host claim, under the temp root's agent hosts folder.
+        host: Arc<AgentHost>,
     }
 
     impl Stores {
@@ -905,6 +995,9 @@ mod tests {
             BTreeMap::new(),
             GateProgram::new(GATE).expect("absolute"),
         );
+        let host = Arc::new(
+            AgentHost::claim(dirs.agent_hosts().path.as_std_path()).expect("a host claim"),
+        );
         Stores {
             dir,
             dirs,
@@ -913,6 +1006,7 @@ mod tests {
             limits,
             spawner,
             type_id,
+            host,
         }
     }
 
@@ -957,8 +1051,9 @@ mod tests {
     /// most 15 s, then wait 15 s.
     fn heartbeat(beat: &str) -> String {
         format!(
-            "( i=0; while [ \"$i\" -lt 75 ]; do echo beat >> '{beat}'; i=$((i+1)); sleep 0.2; \
-             done ) &\nsleep 15\n"
+            "sleep 15 & sleeper=$!\necho \"$sleeper\" > '{beat}.pid'\n\
+             ( i=0; while [ \"$i\" -lt 75 ]; do echo beat >> '{beat}'; i=$((i+1)); sleep 0.2; \
+             done ) &\nwait \"$sleeper\"\n"
         )
     }
 
@@ -1121,6 +1216,7 @@ mod tests {
                 end,
                 cancel,
                 admission,
+                host: Arc::clone(&stores.host),
             },
         )
         .await
@@ -1178,12 +1274,25 @@ mod tests {
         }
     }
 
-    /// The heartbeat has beaten, and stays unchanged for 1 s: no process of the agent is left.
+    /// Check the heartbeat writer and the separate sleeper: a quiet file alone cannot see the sleeper.
     async fn assert_quiet(path: &str) {
         let first = lines_in(path);
         assert!(first > 0, "control: the background child beat");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(lines_in(path), first, "a process outlived the agent's end");
+        let pid: u32 = std::fs::read_to_string(format!("{path}.pid"))
+            .expect("fixture recorded the sleeper before its first beat")
+            .trim()
+            .parse()
+            .expect("numeric sleeper pid");
+        let lookup = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .expect("look up the fixture sleeper");
+        assert!(
+            lookup.status.code() == Some(1) && lookup.stdout.is_empty() && lookup.stderr.is_empty(),
+            "sleeper {pid} still exists or its lookup failed: {lookup:?}"
+        );
     }
 
     /// The run trees left under the spawner's base.
@@ -1205,8 +1314,9 @@ mod tests {
         }
     }
 
-    /// The record reads living while the child runs, and ended once it is gone. Fails when the
-    /// start saves no record, or marks it living only at the end.
+    /// The record reads living while the child runs, and ended once it is gone; it names the
+    /// caller's host claim by id and lock identity. Fails when the start saves no record,
+    /// marks it living only at the end, or saves it without its host.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_record_is_living_while_the_child_runs() {
         let stores = stores().await;
@@ -1220,6 +1330,8 @@ mod tests {
         let living = until_state(&stores, &id, AgentState::Living).await;
         assert!(living.holds_name, "{living:?}");
         assert_eq!(living.agent.name, handle.name());
+        assert_eq!(living.agent.host, stores.host.mark());
+        assert!(living.agent.host.is_some() || !cfg!(unix), "{living:?}");
 
         std::fs::write(release, "go").expect("release the child");
         let report = handle.finished().await.expect("a report");
@@ -1247,7 +1359,8 @@ mod tests {
         let ended = report.ended.expect("the end ran").expect("ended");
         assert_eq!(ended.record.agent.short_id, id);
         assert_eq!(ended.record_end, RecordEnd::EndedNow);
-        assert!(!ended.marks.held_again, "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert!(!marks.held_again, "{marks:?}");
 
         let stored = record(&stores, &id).await;
         assert_eq!(stored.state, AgentState::Ended);
@@ -1486,8 +1599,9 @@ mod tests {
         let id = handle.short_id().clone();
         let report = handle.finished().await.expect("a report");
         let ended = report.ended.expect("the end ran").expect("ended");
-        assert!(ended.marks.held_again, "{:?}", ended.marks);
-        assert!(ended.marks.cards.is_empty(), "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert!(marks.held_again, "{marks:?}");
+        assert!(marks.cards.is_empty(), "{marks:?}");
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
@@ -1656,7 +1770,12 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         let ended = report.ended.expect("the end ran").expect("ended");
         assert_eq!(ended.record_end, RecordEnd::EndedNow);
-        assert_eq!(ended.marks, EndedMarks::default());
+        assert_eq!(
+            ended.marks.as_ref().ok(),
+            Some(&EndedMarks::default()),
+            "{:?}",
+            ended.marks
+        );
 
         assert_eq!(
             duty_on(&stores, &card).await,
@@ -1706,7 +1825,8 @@ mod tests {
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         let ended = report.ended.expect("the end ran").expect("ended");
-        assert_eq!(ended.marks.cards.len(), 1, "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert_eq!(marks.cards.len(), 1, "{marks:?}");
 
         let mark = duty_on(&stores, &card)
             .await
@@ -1734,6 +1854,7 @@ mod tests {
                 clock: end_clock,
                 mode,
             },
+            _host: Arc::clone(&stores.host),
         }
     }
 
@@ -1748,6 +1869,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: started_at().into(),
+            host: None,
         };
         stores
             .settings
@@ -1801,6 +1923,81 @@ mod tests {
         }
     }
 
+    /// The supervisor holds the host claim while its run goes on: with the caller's own handle
+    /// to the claim dropped, a lost pass in this process still finds the host alive and marks
+    /// nothing, and the claim goes only once the supervisor has ended. Fails when `launch`
+    /// lets the book go before the supervisor ends. That `start_agent` puts its own claim in
+    /// the book is held by the book's field, not by this test.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_supervisor_keeps_the_host_claim_while_the_run_goes_on() {
+        let stores = stores().await;
+        let hosts = stores.dirs.agent_hosts().path.into_std_path_buf();
+        let host = Arc::new(AgentHost::claim(&hosts).expect("claim"));
+        let agent = NewAgentRecord {
+            short_id: fake_id(),
+            name: DRAWN.to_owned(),
+            type_id: stores.type_id.clone(),
+            terminal: None,
+            start_folder: stores.path("runs/run/workspace").into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: started_at().into(),
+            host: host.mark(),
+        };
+        stores
+            .settings
+            .agent_record_save(&agent)
+            .await
+            .expect("saved");
+        let book = StoredBook {
+            settings: stores.settings.clone(),
+            work: Arc::clone(&stores.work),
+            end: EndTerms {
+                clock: end_clock,
+                mode: EndMode::<Lock>::RecordOnly,
+            },
+            _host: Arc::clone(&host),
+        };
+        let (release, released) = oneshot::channel::<()>();
+        let handle = launch(
+            book,
+            fake_id(),
+            DRAWN.to_owned(),
+            CancelToken::new(),
+            |_, notice| async move {
+                notice
+                    .expect("a notice")
+                    .send(())
+                    .expect("the notice is heard");
+                // WHY ignored: a dropped sender lets the run end as a sent one does.
+                let _ = released.await;
+                run_end(ChildFate::Unconfirmed)
+            },
+        );
+        let claim = Arc::downgrade(&host);
+        drop(host);
+        assert!(claim.upgrade().is_some(), "the supervisor holds the claim");
+        let pass = stores
+            .settings
+            .agent_records_lost_pass(&hosts, None)
+            .await
+            .expect("pass");
+        assert!(pass.marked_lost.is_empty(), "{pass}");
+        assert_ne!(record(&stores, &fake_id()).await.state, AgentState::Lost);
+
+        release.send(()).expect("the run waits");
+        handle.finished().await.expect("a report");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while claim.upgrade().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "the claim outlived the supervisor"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        until_supervisor_gone(&stores).await;
+    }
+
     /// A start that never spawned has its record removed in either mode, and the board is not
     /// written. A control: the mode is read only inside the end, so this guards that the fate
     /// table still removes a failed start.
@@ -1842,16 +2039,20 @@ mod tests {
         Living,
         Removed,
         Ended,
+        BoardAgain,
     }
 
     /// A stand-in for the stores: it logs each call, tells the test of it, keeps the record's
-    /// state, and fails the first living write or the first removal when asked to.
+    /// state, fails the first living write or the first removal when asked to, and fails the
+    /// end's board step as many times as `board_fails` says. Each failure names its attempt.
     #[derive(Clone)]
     struct FakeBook {
         calls: Arc<Mutex<Vec<Call>>>,
         state: Arc<Mutex<Option<AgentState>>>,
         fail_living: Arc<AtomicBool>,
         fail_remove: Arc<AtomicBool>,
+        board_fails: Arc<AtomicUsize>,
+        board_attempts: Arc<AtomicUsize>,
         told: mpsc::UnboundedSender<Call>,
     }
 
@@ -1864,6 +2065,8 @@ mod tests {
                 state: Arc::new(Mutex::new(Some(AgentState::Starting))),
                 fail_living: Arc::new(AtomicBool::new(fail_living)),
                 fail_remove: Arc::new(AtomicBool::new(false)),
+                board_fails: Arc::new(AtomicUsize::new(0)),
+                board_attempts: Arc::new(AtomicUsize::new(0)),
                 told,
             };
             (book, hear)
@@ -1886,6 +2089,27 @@ mod tests {
 
         fn set(&self, state: Option<AgentState>) {
             *self.state.lock().expect("state") = state;
+        }
+
+        /// One board attempt: it fails while `board_fails` is above zero, naming its attempt.
+        fn board_attempt(&self) -> Result<EndedMarks, BoardStepError> {
+            let attempt = self.board_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let fails = self
+                .board_fails
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            if fails {
+                let why = format!("the stand-in queue does not read, attempt {attempt}");
+                Err(BoardStepError::Queue(SettingsError::CorruptRow(why)))
+            } else {
+                Ok(EndedMarks::default())
+            }
+        }
+
+        fn board_attempts(&self) -> usize {
+            self.board_attempts.load(Ordering::SeqCst)
         }
     }
 
@@ -1927,12 +2151,30 @@ mod tests {
             short_id: &ShortId,
         ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send {
             self.log(Call::Ended);
+            let record_end = if self.state() == Some(AgentState::Ended) {
+                RecordEnd::WasEnded
+            } else {
+                RecordEnd::EndedNow
+            };
             self.set(Some(AgentState::Ended));
+            let marks = self.board_attempt();
             std::future::ready(Ok(AgentEnded {
                 record: ended_record(short_id),
-                record_end: RecordEnd::EndedNow,
-                marks: EndedMarks::default(),
+                record_end,
+                marks,
             }))
+        }
+
+        fn board_step_again(
+            &self,
+            _ended: &AgentEnded,
+        ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send {
+            self.log(Call::BoardAgain);
+            std::future::ready(self.board_attempt())
+        }
+
+        fn board_retry_wait(&self) -> Duration {
+            Duration::from_millis(1)
         }
     }
 
@@ -1947,6 +2189,7 @@ mod tests {
                 hylla_made_start_folder: true,
                 working_folder: None,
                 started_at: OffsetDateTime::UNIX_EPOCH,
+                host: None,
             },
             state: AgentState::Ended,
             ended_at: Some(OffsetDateTime::UNIX_EPOCH),
@@ -2041,6 +2284,107 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+        assert_eq!(book.state(), Some(AgentState::Ended));
+    }
+
+    /// A board step that fails twice and then passes is tried three times, the record read once:
+    /// the report holds the first call's end and the passing marks. Fails when the supervisor does
+    /// not try the board step again, reads the record again for it, or keeps the first failure.
+    #[tokio::test]
+    async fn a_board_step_that_fails_twice_is_tried_again_until_it_passes() {
+        let (book, _told) = FakeBook::new(false);
+        book.board_fails.store(2, Ordering::SeqCst);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let handle = launch_fake(&book, move |_, notice| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(notice);
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the supervisor kept trying the board step")
+            .expect("a report");
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.result.is_ok(), "{:?}", report.result);
+        let ended = report.ended.expect("the end ran").expect("ended");
+        assert_eq!(
+            ended.record_end,
+            RecordEnd::EndedNow,
+            "the first call's end"
+        );
+        assert_eq!(
+            ended.marks.as_ref().ok(),
+            Some(&EndedMarks::default()),
+            "{:?}",
+            ended.marks
+        );
+        assert_eq!(
+            book.calls(),
+            [
+                Call::Living,
+                Call::Ended,
+                Call::BoardAgain,
+                Call::BoardAgain
+            ]
+        );
+        assert_eq!(book.board_attempts(), 3, "three board steps in all");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the run started once");
+        assert_eq!(book.state(), Some(AgentState::Ended));
+    }
+
+    /// A board step that always fails is tried three times and no more, the record read once: the
+    /// report holds the ended record and the third attempt's failure, the run's own result stands,
+    /// and the run is not started again. Fails when the supervisor tries without end, reads the
+    /// record again, turns the board failure into a failed run or a fault, or reports a failure
+    /// other than the last one.
+    #[tokio::test]
+    async fn a_board_step_that_always_fails_is_reported_after_three_tries() {
+        let (book, _told) = FakeBook::new(false);
+        book.board_fails.store(usize::MAX, Ordering::SeqCst);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let handle = launch_fake(&book, move |_, notice| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(notice);
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the supervisor kept trying the board step")
+            .expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.result.is_ok(), "{:?}", report.result);
+        let ended = report
+            .ended
+            .expect("the end ran")
+            .expect("the record step passed");
+        assert_eq!(ended.record_end, RecordEnd::EndedNow);
+        assert_eq!(ended.record.state, AgentState::Ended);
+        assert!(
+            matches!(
+                &ended.marks,
+                Err(BoardStepError::Queue(SettingsError::CorruptRow(why)))
+                    if why.ends_with("attempt 3")
+            ),
+            "the last attempt's failure: {:?}",
+            ended.marks
+        );
+        assert_eq!(
+            book.calls(),
+            [
+                Call::Living,
+                Call::Ended,
+                Call::BoardAgain,
+                Call::BoardAgain
+            ]
+        );
+        let calls = book.calls();
+        let reads = calls.iter().filter(|call| **call == Call::Ended).count();
+        assert_eq!(reads, 1, "the record was read once");
+        assert_eq!(book.board_attempts(), 3, "three board steps in all");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the run started once");
         assert_eq!(book.state(), Some(AgentState::Ended));
     }
 
@@ -2365,6 +2709,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: OffsetDateTime::UNIX_EPOCH,
+            host: None,
         }
     }
 
@@ -2693,6 +3038,80 @@ mod tests {
             *read.lock().expect("read"),
             [vec!["builder-1".to_owned(), "b-old".to_owned()]]
         );
+    }
+
+    /// The spellings the board gives for a drawn name that is an older name of `fable4`.
+    fn older_name_of_fable4<A>(store: &FakeStore<A>, drawn: &str) {
+        store.spellings.lock().expect("spellings").insert(
+            drawn.to_owned(),
+            vec!["fable4".to_owned(), drawn.to_owned()],
+        );
+    }
+
+    /// A counted name whose first number is an older name of another session: the saved record
+    /// is removed, no lock is read for it, and the next number is drawn. Fails when a start is
+    /// admitted under a name the board resolves to another session.
+    #[tokio::test]
+    async fn a_drawn_name_that_is_another_sessions_older_name_is_given_up() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder-1");
+        let read: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+        let admit = |names: &[String]| {
+            read.lock().expect("read").push(names.to_vec());
+            Admission::Admitted
+        };
+        let saved = draw_ruled(&store, "{type}-{n}", &admit)
+            .await
+            .expect("the next number");
+        assert_eq!(saved.name, "builder-2");
+        assert_eq!(store.names(), ["builder-1", "builder-2"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(*read.lock().expect("read"), [vec!["builder-2".to_owned()]]);
+    }
+
+    /// A rule with no counter whose one name is an older name of another session: one save, its
+    /// record removed, then the naming rule's own refusal. Fails when such a start loops or
+    /// keeps the name.
+    #[tokio::test]
+    async fn a_one_name_rule_that_is_another_sessions_older_name_is_refused() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder");
+        let refused = draw_ruled(&store, "{type}", &admit_all)
+            .await
+            .expect_err("the one name is another session's");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Name(StoredNameError::Name(hylla_settings::NameError::InUse {
+                    name
+                })) if name == "builder"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// The record of a name given up as another session's older name could not be removed: the
+    /// start stops there, with no second draw. Fails when the start draws again past a record
+    /// it could not remove.
+    #[tokio::test]
+    async fn an_older_name_whose_record_cannot_be_removed_stops_the_start() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder-1");
+        store.remove_fails.store(true, Ordering::SeqCst);
+        let refused = draw_ruled(&store, "{type}-{n}", &admit_all)
+            .await
+            .expect_err("the record stays");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::RemoveRefusedStart { name, refusal: None, .. }
+                    if name == "builder-1"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder-1"]);
     }
 
     /// A save refused because a record holds the name under another spelling, which the held
@@ -3052,6 +3471,39 @@ mod tests {
                 assert!(held(&real.db).await.is_empty(), "{serve} {rule}");
                 drop(lock);
             }
+        }
+
+        /// With the board's own alias resolution and every lock free: a rule that draws the
+        /// older name is refused and leaves no record, and a rule that draws the current name
+        /// of the same session is admitted. Fails when the older name is admitted, or when a
+        /// current name is refused only because it has an older one.
+        #[tokio::test]
+        async fn an_older_name_is_refused_and_its_current_name_is_admitted() {
+            let real = real().await;
+            real.db
+                .setting_set(
+                    hylla_settings::BOARD_ALIASES_KEY,
+                    &json!({"aliases": {"b-old": "b-new"}}),
+                )
+                .await
+                .expect("aliases");
+            let refused = draw_real(&real.db, &real, "b-old")
+                .await
+                .expect_err("an older name of another session");
+            assert!(
+                matches!(
+                    &refused,
+                    AgentStartError::Name(StoredNameError::Name(
+                        hylla_settings::NameError::InUse { name }
+                    )) if name == "b-old"
+                ),
+                "{refused:?}"
+            );
+            assert!(held(&real.db).await.is_empty());
+            let saved = draw_real(&real.db, &real, "b-new")
+                .await
+                .expect("the current name, every lock free");
+            assert_eq!(saved.name, "b-new");
         }
 
         /// A lock that cannot be read refuses the start and leaves no record. Fails when an

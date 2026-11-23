@@ -322,6 +322,8 @@ impl Place {
         // The config's first PATH folder must name Python 3.14. The stand-in starts only
         // /bin/sleep, so that folder need not exist.
         let python = base.join("python@3.14").join("bin");
+        // The real binary has no way to skip a sync, so a restart reads a state whose every write
+        // was synced to the drive.
         let text = format!(
             "disk = \"{volume}\"\n\
              floor_gib = 0\n\
