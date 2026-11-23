@@ -69,8 +69,8 @@ pub async fn names_offered(
 ///
 /// A session is offered when it is a bound board identity and an agent holds
 /// it now, under any of its names
-/// ([`hylla_settings::BoardNames::all_names_of`]): a starting or living
-/// agent's record holds one ([`hylla_settings::SettingsDb::agent_held_names`]),
+/// ([`hylla_settings::BoardNames::all_names_of`]): a starting, living or
+/// lost agent's record holds one ([`hylla_settings::SettingsDb::agent_held_names`]),
 /// or it connected within `board.sessions`' window and `lock`, given all its
 /// names, does not say that no live session holds it. A name a record holds
 /// that no session binds is not offered.

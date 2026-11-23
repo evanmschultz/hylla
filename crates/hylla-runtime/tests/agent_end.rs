@@ -235,6 +235,7 @@ async fn started(db: &SettingsDb, short_id: &str) -> ShortId {
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+        host: None,
     };
     db.agent_record_save(&agent).await.expect("saved");
     agent.short_id
