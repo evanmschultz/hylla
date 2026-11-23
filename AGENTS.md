@@ -6,7 +6,11 @@ product feature. This file holds what must be in view at every start.
 
 ## Standing order
 
-- Do not bump the version (v0.0.1) until release. Only the developer removes this line.
+- Each app update bumps the version by one patch step (0.0.2, 0.0.3, ...); orch does it as part of
+  the install duty. At release, when the repository moves to the hylla-up organisation, every
+  version goes back to 0.0.1. (Developer, 2026-11-23, on card
+  build-each-build-bumps-its-version-reset-to-0-0-1-at-release-2026-11-23: "We should bump the
+  version nums starting now. Each build gets its semver bumped.")
 
 ## Where things live
 
