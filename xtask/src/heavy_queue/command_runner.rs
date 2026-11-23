@@ -1433,8 +1433,8 @@ impl HeldOutput {
     /// Whether no descriptor of the locked description is open in any process: an exclusive lock
     /// on a new open of the same file is granted at once. A path that cannot be opened without
     /// following a symlink, that names no regular file (a FIFO there opens at once and is
-    /// refused), or that names another file, says held. The probe's own lock goes with its
-    /// descriptor on return.
+    /// refused), or that names another file, says held. The probe gives its own lock back before
+    /// it returns ([`exclusive_at_once`]).
     pub(super) fn is_free(&self) -> bool {
         let Ok(file) = open_regular(&self.path, File::options().read(true)) else {
             return false;
@@ -1442,9 +1442,7 @@ impl HeldOutput {
         let same = file
             .metadata()
             .is_ok_and(|meta| meta.dev() == self.dev && meta.ino() == self.ino);
-        // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
-        // call.
-        same && unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+        same && matches!(exclusive_at_once(&file), Ok(true))
     }
 
     /// The locked file's size now, read through this lock's own descriptor of it, so a moved or
@@ -1512,8 +1510,8 @@ const OUTPUT_ID_MAX: u64 = 64;
 /// inode is the child's file, and a reused inode means that file is gone. `Ok(false)` when a lock
 /// is held; `Err` when the path is gone, is a symlink or names no regular file, when the identity
 /// file is missing, unreadable or names another inode, or when the lock cannot be asked for. A
-/// gone file is not free: an unlinked file can still be held. The probe's own lock goes with its
-/// descriptor on return.
+/// gone file is not free: an unlinked file can still be held. The probe gives its own lock back
+/// before it returns ([`exclusive_at_once`]).
 pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     let file = open_regular(path, File::options().read(true))
         .map_err(|e| format!("cannot open the run's output file: {e}"))?;
@@ -1524,18 +1522,30 @@ pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     if meta.ino() != ino {
         return Err(OUTPUT_REPLACED.to_string());
     }
+    exclusive_at_once(&file)
+        .map_err(|e| format!("cannot ask for the lock on the run's output file: {e}"))
+}
+
+/// Whether an exclusive lock on `file` is granted at once, `Ok(false)` when another holds a lock.
+/// A granted lock is given back before the return. A lock belongs to the open file, and a child
+/// forked meanwhile holds a copy of its descriptor until its exec, so a close alone would leave
+/// the lock held through that copy and the next probe would read the file as held. A failed
+/// unlock leaves the close to free it.
+fn exclusive_at_once(file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    forked_copies::keep(file);
     // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
     // call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        // SAFETY: as above.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
         return Ok(true);
     }
     let e = io::Error::last_os_error();
     if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
         return Ok(false);
     }
-    Err(format!(
-        "cannot ask for the lock on the run's output file: {e}"
-    ))
+    Err(e)
 }
 
 /// The size now of the run output file at `path`, read through an open that follows no symlink
@@ -2765,6 +2775,43 @@ pub(super) mod counted_kills {
     }
 }
 
+/// A stand-in for a child forked during a probe: once a test arms it on its thread, each probe
+/// there leaves a duplicate of its descriptor open past its return. A duplicate shares the open
+/// file, as a forked copy does until its exec.
+#[cfg(test)]
+mod forked_copies {
+    use std::cell::RefCell;
+    use std::fs::File;
+
+    thread_local! {
+        static KEPT: RefCell<Option<Vec<File>>> = const { RefCell::new(None) };
+    }
+
+    /// Makes each probe on this thread keep a duplicate of its descriptor from now on.
+    pub(super) fn arm() {
+        KEPT.with_borrow_mut(|kept| *kept = Some(Vec::new()));
+    }
+
+    /// Keeps a duplicate of `file` when this thread is armed.
+    pub(super) fn keep(file: &File) {
+        KEPT.with_borrow_mut(|kept| {
+            if let Some(kept) = kept {
+                kept.push(file.try_clone().expect("a probe's descriptor duplicates"));
+            }
+        });
+    }
+
+    /// How many duplicates this thread keeps open.
+    pub(super) fn kept() -> usize {
+        KEPT.with_borrow(|kept| kept.as_ref().map_or(0, Vec::len))
+    }
+
+    /// Closes every duplicate this thread keeps and stops keeping them.
+    pub(super) fn release() {
+        KEPT.with_borrow_mut(|kept| *kept = None);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     //! Real harmless children (`/bin/sh -c`) in owned temp folders, reported to a stand-in for the
@@ -2786,8 +2833,8 @@ pub(crate) mod tests {
 
     /// [`output_free_at`] read again while it says held, for up to 10 s, and its last reading. A
     /// child that another test forks holds a copy of every open descriptor until its exec closes
-    /// it, so a lock on the output, the run's or a probe's own, can read held for a moment after
-    /// its holder dropped. Only a held reading is tried again.
+    /// it, so a lock on the output that a run or a test took and never gave back can read held for
+    /// a moment after its holder dropped. Only a held reading is tried again.
     pub(crate) fn output_free_once_copies_close(path: &Path) -> Result<bool, String> {
         let patience = Instant::now() + Duration::from_secs(10);
         loop {
@@ -5588,8 +5635,8 @@ pub(crate) mod tests {
         );
 
         let held = File::open(&output).unwrap();
-        // A child that another test forks holds a copy of the probe's locked descriptor until its
-        // exec closes it, so the shared lock is tried until that copy is gone.
+        // A child that another test forks holds a copy of every open descriptor until its exec
+        // closes it, so the shared lock is tried until no such copy holds a lock on the file.
         let patience = Instant::now() + Duration::from_secs(10);
         // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open.
         let shared = || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
@@ -5642,6 +5689,43 @@ pub(crate) mod tests {
             output_free_at(&gone).is_err(),
             "a gone file is not proven free"
         );
+    }
+
+    #[test]
+    fn an_output_probe_gives_its_lock_back_while_a_duplicate_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (output, held, _end) = held_file(&dir, 0);
+        // Each probe's descriptor stays open past its return, as in a child forked during it.
+        forked_copies::arm();
+        assert_eq!(output_free_at(&output), Ok(true), "a closed file is free");
+        assert_eq!(
+            forked_copies::kept(),
+            1,
+            "the output probe left its copy open"
+        );
+        let second = File::open(&output).unwrap();
+        assert!(
+            second.try_lock().is_ok(),
+            "a second open takes the lock at once"
+        );
+        second.unlock().unwrap();
+        drop(second);
+        assert_eq!(
+            output_free_at(&output),
+            Ok(true),
+            "a second probe reads it free"
+        );
+        assert!(held.is_free(), "and so does the held output's probe");
+        assert_eq!(
+            forked_copies::kept(),
+            3,
+            "the held output's probe left its copy open"
+        );
+        assert!(
+            held.is_free(),
+            "and so does its next probe, with every copy still open"
+        );
+        forked_copies::release();
     }
 
     #[test]

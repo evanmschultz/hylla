@@ -15,9 +15,11 @@
 //! in process, so that call is their way to skip the syncs; the `heavy` children they spawn are
 //! clients, or a `serve` that is refused before it opens any state, so none of them writes a
 //! store. No config key, environment variable, flag or feature reaches the switch: only the
-//! harness's own function in `service` names it, and neither the `heavy` binary, `serve` nor
-//! the other service modules do, which a test checks in their sources. Once set it holds for
-//! every store, outbox and run home of the process until it exits. The test build ignores it, so
+//! harness's own hidden function in `service` names it. A test reads every `.rs` file under
+//! `xtask/src` and checks that, besides this file, only `heavy_queue/service.rs` names it, and
+//! only in its hidden `skip_syncs_for_this_test_process`. It reads the sources only, so a call
+//! through a macro or a generated name is not seen. Once set it holds for every store, outbox and
+//! run home of the process until it exits. The test build ignores it, so
 //! its per-thread counts stay exact.
 //!
 //! The test build's switch and counts are per thread. A test reads only the syncs its own thread
@@ -253,38 +255,52 @@ mod tests {
     }
 
     #[test]
-    fn neither_the_heavy_binary_nor_serve_names_the_sync_skip() {
-        for (file, source) in [
-            ("xtask/src/bin/heavy.rs", include_str!("../bin/heavy.rs")),
-            ("xtask/src/heavy_queue/serve.rs", include_str!("serve.rs")),
-            ("xtask/src/heavy_queue/config.rs", include_str!("config.rs")),
-            ("xtask/src/heavy_queue/store.rs", include_str!("store.rs")),
-            ("xtask/src/heavy_queue/demo.rs", include_str!("demo.rs")),
-            (
-                "xtask/src/heavy_queue/service/console.rs",
-                include_str!("service/console.rs"),
-            ),
-            (
-                "xtask/src/heavy_queue/service/lost_slots.rs",
-                include_str!("service/lost_slots.rs"),
-            ),
-        ] {
-            assert!(
-                !source.contains("skip_syncs"),
-                "{file} names the sync skip, which only an in-process test harness may set"
-            );
+    fn only_the_harness_function_in_service_names_the_sync_skip_in_the_crate_sources() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sources = Vec::new();
+        let mut folders = vec![src.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    sources.push(path);
+                }
+            }
         }
-        let service = include_str!("service.rs");
+        let durable = src.join("heavy_queue").join("durable.rs");
+        let service = src.join("heavy_queue").join("service.rs");
+        assert!(
+            sources.contains(&durable) && sources.contains(&src.join("bin").join("heavy.rs")),
+            "the walk read the crate's sources: {sources:?}"
+        );
+        let naming: Vec<&std::path::PathBuf> = sources
+            .iter()
+            .filter(|path| **path != durable)
+            .filter(|path| {
+                std::fs::read_to_string(path)
+                    .unwrap()
+                    .contains("skip_syncs")
+            })
+            .collect();
         assert_eq!(
-            service.matches("skip_syncs").count(),
+            naming,
+            [&service],
+            "only service.rs names the sync skip, which only an in-process test harness may set"
+        );
+        let text = std::fs::read_to_string(&service).unwrap();
+        assert_eq!(
+            text.matches("skip_syncs").count(),
             2,
             "service.rs names the sync skip only in the harness's own function"
         );
         assert!(
-            service.contains(
-                "pub fn skip_syncs_for_this_test_process() {\n    durable::skip_syncs();\n}"
+            text.contains(
+                "#[doc(hidden)]\npub fn skip_syncs_for_this_test_process() {\n    \
+                 durable::skip_syncs();\n}"
             ),
-            "only the harness's own function in service.rs turns the syncs off"
+            "only the harness's own hidden function in service.rs turns the syncs off"
         );
     }
 

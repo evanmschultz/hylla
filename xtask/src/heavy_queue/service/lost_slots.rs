@@ -12,14 +12,18 @@
 //! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line that
 //! names a run number this store never gave out, one at or above its counter
 //! ([`Store::issued_below`]), is another holder's, such as another run service's on the same
-//! disk: it counts as busy only, and frees by itself. The start never raises the counter past a
-//! lock, since a line with no service id cannot say whose it is. A line that carries a service id
-//! (`<holder> run=r<N> svc=<id>`) is another service's whatever its number, since this service
-//! writes none ([`run_of_line`]): it counts as busy only, the start line and `held` do not name
-//! it, a strict operator job does not wait on it, and `reconcile <run id> attest` refuses it and
-//! says so. Another service's line with no id that names a number below the counter, once this
-//! store's own record of it is swept, reads as this store's lost claim, and its attested reconcile
-//! frees it: nothing in that line tells the two apart.
+//! disk: it counts as busy only, and frees when its holder ends. A holder that is a run service
+//! that no longer runs never ends, so the attested reconcile's refusal of such a lock names its
+//! folder for a person to remove by hand. The start never raises the counter past a lock, since a
+//! line with no service id cannot say whose it is; it starts past every number the store knows it
+//! gave out, so a lock of a run whose folder is gone still reads as this store's. A line that
+//! carries a service id (`<holder> run=r<N> svc=<id>`) is another service's whatever its number,
+//! since this service writes none ([`run_of_line`]): it counts as busy only, the start line and
+//! `held` do not name it, a strict operator job does not wait on it, and
+//! `reconcile <run id> attest` refuses it and says so, whatever its number. Another service's
+//! line with no id that names a number below the counter, once this store's own record of it is
+//! swept, reads as this store's lost claim, and its attested reconcile frees it: nothing in that
+//! line tells the two apart.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
@@ -386,12 +390,24 @@ pub(super) fn foreign_naming(slots: &dyn Slots, id: RunId) -> Option<(PathBuf, u
 }
 
 /// Why the attested reconcile refuses run `id` when the lock in `slot` names it with the id of
-/// another service, `service`.
+/// another service, `service`. Nothing ends a holder that no longer runs, so it names the way
+/// out by hand.
 pub(super) fn foreign_lock(slot: &Path, id: RunId, service: u32) -> String {
     format!(
         "{} names {id} but carries another run service's id (svc={service:08x}); this service \
          writes no id, so that lock is the other service's, holds a busy slot only and frees \
-         when that holder ends; no command here frees it",
+         when that holder ends, if it still runs; no command here frees it; {}",
+        slot.display(),
+        dead_holder_way_out(slot)
+    )
+}
+
+/// The way out of a slot lock in `slot` that another holder took, when that holder is another
+/// run service that no longer runs: nothing ends it, so a person frees it by hand.
+pub(super) fn dead_holder_way_out(slot: &Path) -> String {
+    format!(
+        "if that holder is another run service that no longer runs, nothing ends it: once you \
+         checked by hand that none of its processes remain, remove the lock folder {} by hand",
         slot.display()
     )
 }

@@ -355,9 +355,9 @@ pub struct Outbox {
     /// Each notices file whose last write or removal failed, with why. A later success clears it;
     /// a restart forgets it and reads the file afresh.
     failing: BTreeMap<PathBuf, String>,
-    /// The exclusive lock on `outbox.lock`; the kernel frees it when the outbox drops or the
-    /// process dies.
-    _lock: File,
+    /// The exclusive lock on `outbox.lock`, given back when the outbox drops; the kernel frees
+    /// it when the process dies.
+    _lock: OutboxLock,
 }
 
 impl Outbox {
@@ -383,6 +383,12 @@ impl Outbox {
     /// The store's current epoch, which the notices of every new run carry.
     pub fn epoch(&self) -> &str {
         &self.epoch
+    }
+
+    /// The lock's descriptor, so a test can hold an incidental duplicate of it.
+    #[cfg(test)]
+    fn lock_file(&self) -> &File {
+        &self._lock.0
     }
 
     fn path(&self, epoch: &str, run: RunId) -> PathBuf {
@@ -1266,8 +1272,20 @@ fn session_tag(session: &str) -> String {
         .collect()
 }
 
+/// The held `outbox.lock`, made only once its lock is taken, so only the owner unlocks it.
+struct OutboxLock(File);
+
+impl Drop for OutboxLock {
+    /// Unlocks before the close. A copy of the descriptor a child is still holding (inherited
+    /// between its fork and its exec) shares this lock, so a close alone would leave the lock held
+    /// until that copy closes; the unlock frees it now. A failed unlock leaves the close to free it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Opens `<state_dir>/outbox.lock` and takes an exclusive lock on it without waiting.
-fn take_lock(state_dir: &Path) -> Result<File> {
+fn take_lock(state_dir: &Path) -> Result<OutboxLock> {
     let path = state_dir.join(OUTBOX_LOCK_FILE);
     let file = OpenOptions::new()
         .write(true)
@@ -1277,7 +1295,7 @@ fn take_lock(state_dir: &Path) -> Result<File> {
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(OutboxLock(file)),
         Err(TryLockError::WouldBlock) => bail!(
             "another heavy queue service holds {}; this one opens nothing",
             path.display()
@@ -2589,9 +2607,9 @@ mod tests {
         assert_eq!(outbox.prune(T0 + HOUR, 3600, &[]).unwrap(), [first.id]);
         drop(store);
         drop(outbox);
-        // The counter is lost and the old run is gone: run numbers start over.
-        fs::remove_file(state_dir(&dir).join("state").join("next_id")).unwrap();
-        fs::remove_dir_all(state_dir(&dir).join("runs").join(first.id.to_string())).unwrap();
+        // Every mark is lost, its pruned notices file too, and the old run is gone: run numbers
+        // start over.
+        lose_every_mark(&dir, first.id);
 
         let Owned {
             mut store,
@@ -2749,16 +2767,25 @@ mod tests {
         assert!(outbox.broken().unwrap().is_empty());
     }
 
+    /// Removes the counter, the epoch file and the run folder of `id` under `dir`: every mark the
+    /// store keeps of the numbers it gave out but the notices files, whatever their epoch.
+    fn lose_every_mark(dir: &TempDir, id: RunId) {
+        let state = state_dir(dir).join("state");
+        fs::remove_file(state.join("next_id")).unwrap();
+        fs::remove_file(state.join("epoch")).unwrap();
+        fs::remove_dir_all(state_dir(dir).join("runs").join(id.to_string())).unwrap();
+    }
+
     #[test]
-    fn an_old_runs_owed_notices_do_not_block_a_new_run_of_the_same_number() {
+    fn an_old_runs_owed_notices_alone_number_a_new_run_past_them_and_stay_owed() {
         let (dir, mut store, mut outbox) = fresh();
         let first = run(&mut store, "ada", "k1");
         let first_id = submitted(&mut outbox, &first);
         drop(store);
         drop(outbox);
-        // The counter is lost and the old run is gone, but its notice is still owed.
-        fs::remove_file(state_dir(&dir).join("state").join("next_id")).unwrap();
-        fs::remove_dir_all(state_dir(&dir).join("runs").join(first.id.to_string())).unwrap();
+        // Every mark but the old run's owed notices is lost. Those notices still name its number,
+        // so the number does not come back: a new run of the same number cannot meet them.
+        lose_every_mark(&dir, first.id);
 
         let Owned {
             mut store,
@@ -2766,7 +2793,7 @@ mod tests {
             ..
         } = reopen_owned(&dir, T0 + HOUR);
         let again = run(&mut store, "ada", "k2");
-        assert_eq!(again.id, first.id);
+        assert!(again.id > first.id, "{} is not past {}", again.id, first.id);
         let runs = store.runs().unwrap();
         let done = outbox.reconcile(&config(), &runs, T0 + HOUR).unwrap();
         assert!(done.failed.is_empty(), "{done:?}");
@@ -2782,6 +2809,70 @@ mod tests {
         assert!(
             owed.contains(&first_id) && owed.contains(&again_id),
             "{owed:?}"
+        );
+        let handed: Vec<EventId> = outbox
+            .hand_out("ada", "ada-requester", None, T0 + HOUR)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.event.id)
+            .collect();
+        assert!(
+            handed.contains(&first_id) && handed.contains(&again_id),
+            "the old run's notice is still handed out: {handed:?}"
+        );
+        assert!(outbox.broken().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_lost_counter_numbers_a_new_run_past_an_old_runs_owed_notices_which_stay_owed() {
+        let (dir, mut store, mut outbox) = fresh();
+        let first = run(&mut store, "ada", "k1");
+        let first_id = submitted(&mut outbox, &first);
+        drop(store);
+        drop(outbox);
+        // The counter is lost and the old run is gone, but the epoch file's mark and the old
+        // run's notices file still name its number.
+        fs::remove_file(state_dir(&dir).join("state").join("next_id")).unwrap();
+        fs::remove_dir_all(state_dir(&dir).join("runs").join(first.id.to_string())).unwrap();
+
+        let Owned {
+            mut store,
+            mut outbox,
+            ..
+        } = reopen_owned(&dir, T0 + HOUR);
+        assert!(
+            store.issued_below() > first.id.0,
+            "{}",
+            store.issued_below()
+        );
+        let again = run(&mut store, "ada", "k2");
+        assert!(again.id > first.id, "{} is not past {}", again.id, first.id);
+        let runs = store.runs().unwrap();
+        let done = outbox.reconcile(&config(), &runs, T0 + HOUR).unwrap();
+        assert!(done.failed.is_empty(), "{done:?}");
+        let again_id = EventId::of(store.epoch(), again.id, EventKind::Submitted);
+        assert_eq!(done.added, std::slice::from_ref(&again_id));
+        let owed: Vec<EventId> = outbox
+            .owed("ada", "ada-requester", None, T0 + HOUR)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.event.id)
+            .collect();
+        assert_eq!(owed.len(), 2, "{owed:?}");
+        assert!(
+            owed.contains(&first_id) && owed.contains(&again_id),
+            "{owed:?}"
+        );
+        let handed: Vec<EventId> = outbox
+            .hand_out("ada", "ada-requester", None, T0 + HOUR)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.event.id)
+            .collect();
+        assert_eq!(handed.len(), 2, "{handed:?}");
+        assert!(
+            handed.contains(&first_id) && handed.contains(&again_id),
+            "the old run's notice is still handed out: {handed:?}"
         );
         assert!(outbox.broken().unwrap().is_empty());
     }
@@ -3161,6 +3252,26 @@ mod tests {
             delivery(&outbox, &ada),
             Delivery::Delivered { .. }
         ));
+    }
+
+    #[test]
+    fn a_dropped_outbox_frees_its_lock_at_once_while_a_duplicate_stays_open() {
+        let (_dir, store, outbox) = fresh();
+        // A duplicate shares the open file, as a child forked before its exec does.
+        let duplicate = outbox.lock_file().try_clone().unwrap();
+        drop(outbox);
+        let successor =
+            Outbox::open(store.held(), T0).expect("a reopen after the drop, the duplicate open");
+        drop(duplicate);
+        let Err(err) = Outbox::open(store.held(), T0) else {
+            panic!("a second open succeeded while the successor lives");
+        };
+        assert!(
+            err.to_string()
+                .contains("another heavy queue service holds"),
+            "{err:#}"
+        );
+        drop(successor);
     }
 
     #[test]

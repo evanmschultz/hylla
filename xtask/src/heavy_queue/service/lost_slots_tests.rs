@@ -58,31 +58,38 @@
 //! from the sweep each end makes, however often it sweeps, beside the one the start wrote for a
 //! record already set aside.
 //!
-//! After a restart, the attested reconcile of a set-aside run, or of one with no record, reads
-//! the child and group its `spawned` audit line under its lock's holder names: it refuses while
-//! the child runs and while the group lists members, and frees the slot once they are gone, its
+//! After a restart, the attested reconcile of a set-aside run, or of one with no record, reads the
+//! child and group its `spawned` audit line under its lock's holder names: it refuses while the
+//! child runs and while the group lists members, and frees the slot once they are gone, its
 //! evidence naming the spawn line; with no spawn line read it says so before it asks for the id
 //! again, frees on the word alone, answers that no record was written and that none of its
 //! processes can be checked, and audits the reason `no-spawn-line`. A spawn line of another
 //! holder's run of the same number is never read, nor one of another epoch; one that names no
 //! holder is read when its holder has none, refuses while its child runs, and its free audits the
-//! reason `unmatched-spawn-line`, and the console says, before it asks for the id again and in
-//! its answer, that the checks ran on a line that cannot be tied to the run. It refuses while a line that may be the run's spawn line cannot
-//! be read, and frees on the word alone once the person moves the audit file aside; it refuses a
-//! lock whose run's spawn line is followed by that run's end with its slot released. It refuses a
-//! lock that names the set-aside run under another holder than its owner, and two locks that
-//! name it; with its owner unknown it frees the one lock that names it and its evidence says so.
-//! A restart that lost the counter and a run's folder raises the counter past no lock, since a
-//! line names no service. Lines that name run numbers this store never gave out, at or above its
-//! counter, are another holder's: they keep their slots busy, so a submit queues behind them,
-//! they start no episode, `held` does not name them, and the attested reconcile refuses them.
-//! Lines that carry another service's id are another holder's the same way, even
-//! when their numbers are below this store's counter and have no record, and the start line names
-//! none; the attested reconcile says they carry another service's id. The same number with no id
-//! reads as this store's claim with no record, and a name with `r01` names no run 1. In memory, the attested reconcile refuses a claim kept for its group while the
-//! group lists members. A kept end whose record was removed is not recorded, so a record put back
-//! by hand is not trusted and the claim keeps its way out. A start that cannot read every slot
-//! lock sweeps no run's folders, and says so once in the audit.
+//! reason `unmatched-spawn-line`, and the console says, before it asks for the id again and in its
+//! answer, that the checks ran on a line that cannot be tied to the run. It refuses while a line
+//! that may be the run's spawn line cannot be read, and frees on the word alone once the person
+//! moves the audit file aside; it refuses a lock whose run's spawn line is followed by that run's
+//! end with its slot released. It refuses a lock that names the set-aside run under another holder
+//! than its owner, and two locks that name it; with its owner unknown it frees the one lock that
+//! names it and its evidence says so. A restart that lost the counter and a run's folder starts at
+//! the epoch file's mark and raises the counter past no lock, since a line names no service: a lock
+//! above every mark is another holder's, and the run's own lock, at a number the mark covers, is
+//! this store's claim with no record. With the counter and the two newest runs' folders lost while
+//! their locks stand, the counter starts past both, the start names each with the attest advice,
+//! both count as lost claims, and once a person removes one lock a new run gets a number past both.
+//! Lines that name run numbers this store never gave out, at or above its counter, are another
+//! holder's: they keep their slots busy, so a submit queues behind them, they start no episode,
+//! `held` does not name them, and the attested reconcile refuses them and names the lock folder a
+//! person removes by hand if that holder is a run service that no longer runs. Lines that carry
+//! another service's id are another holder's the same way, even when their numbers are below this
+//! store's counter and have no record, and the start line names none; the attested reconcile says
+//! they carry another service's id, at or above the counter too, and names the same way out. The
+//! same number with no id reads as this store's claim with no record, and a name with `r01` names
+//! no run 1. In memory, the attested reconcile refuses a claim kept for its group while the group
+//! lists members. A kept end whose record was removed is not recorded, so a record put back by hand
+//! is not trusted and the claim keeps its way out. A start that cannot read every slot lock sweeps
+//! no run's folders, and says so once in the audit.
 //!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
@@ -2783,6 +2790,21 @@ fn the_attested_reconcile_of_a_set_aside_run_needs_one_lock_naming_it_and_names_
     assert_eq!(evidence["owner_check"], "owner-unknown", "{evidence}");
 }
 
+/// What the start line and `held` say of run `id` of `holder`, whose lock stands with no record.
+fn no_record(id: RunId, holder: &str) -> String {
+    format!("naming {id} ({holder}), which has no record: reconcile {id} attest frees it")
+}
+
+/// The way out a refusal names for the lock in slot `i` when its holder is another run service
+/// that no longer runs.
+fn way_out(i: usize) -> String {
+    format!(
+        "if that holder is another run service that no longer runs, nothing ends it: once you \
+         checked by hand that none of its processes remain, remove the lock folder {} by hand",
+        super::admission_tests::slot_path(i).display()
+    )
+}
+
 #[test]
 fn a_renewed_start_leaves_a_lock_at_or_above_its_counter_another_holders() {
     let mut h = counted_whole();
@@ -2795,20 +2817,28 @@ fn a_renewed_start_leaves_a_lock_at_or_above_its_counter_another_holders() {
         (shared.store.run_dir(a), shared.store.issued_below())
     };
     h.service.take().unwrap().stop();
-    // The counter and the run's folder are lost, and a lock names a number past every one given
-    // out.
+    // The counter and the run's folder are lost while its lock stands, and another lock names a
+    // number past every one given out.
     std::fs::remove_file(h.config.state_dir.join("state").join("next_id")).unwrap();
     std::fs::remove_dir_all(&run_dir).unwrap();
     let x = RunId(before + 100);
     let foreign = whole_line(x, "ada");
-    h.slots.state.lock().unwrap().held[1] = Some(foreign.clone());
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(whole_line(a, "ada"));
+        slots.held[1] = Some(foreign.clone());
+    }
     h.serve();
 
     let issued_below = {
         let shared = &h.service.as_ref().unwrap().shared;
         shared.lock().store.issued_below()
     };
-    assert!(issued_below <= x.0, "{issued_below} is not raised past {x}");
+    assert_eq!(
+        issued_below, before,
+        "the epoch file's mark keeps every number given out, and no lock raises it"
+    );
+    // The lock above every mark is another holder's.
     let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
     assert!(
         !started.iter().any(|l| l.contains(&format!("{x} attest"))),
@@ -2818,10 +2848,75 @@ fn a_renewed_start_leaves_a_lock_at_or_above_its_counter_another_holders() {
     assert!(!shown.contains(&format!("naming {x}")), "{shown}");
     let out = reconcile_attest(&h, x);
     assert!(
-        out.contains(&format!("{x}: refused, nothing changed")) && out.contains("never gave out"),
+        out.contains(&format!("{x}: refused, nothing changed"))
+            && out.contains("never gave out")
+            && out.contains(&way_out(1)),
         "{out}"
     );
+    assert!(!out.contains("frees when that holder ends;"), "{out}");
     assert!(!h.slots.state.lock().unwrap().releases.contains(&foreign));
+    // The lock at a number the marks cover is this store's claim with no record.
+    assert!(
+        started.iter().any(|l| l.contains(&no_record(a, "ada"))),
+        "{started:?}"
+    );
+    assert!(shown.contains(&no_record(a, "ada")), "{shown}");
+}
+
+#[test]
+fn a_lost_counter_and_the_newest_run_folders_leave_their_locks_this_stores_lost_claims() {
+    let mut h = counted_whole();
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish(id);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+    let dirs = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let inner = shared.lock();
+        [inner.store.run_dir(a), inner.store.run_dir(b)]
+    };
+    h.service.take().unwrap().stop();
+    // The counter and the two newest runs' folders are lost while their locks stand whole.
+    std::fs::remove_file(h.config.state_dir.join("state").join("next_id")).unwrap();
+    for dir in &dirs {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(whole_line(a, "ada"));
+        slots.held[1] = Some(whole_line(b, "bo"));
+    }
+    h.serve();
+
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    assert!(a.0 < issued_below && b.0 < issued_below, "{issued_below}");
+    // The start names each with the attest advice, and both count as lost claims.
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    for (id, holder) in [(a, "ada"), (b, "bo")] {
+        assert!(
+            started.iter().any(|l| l.contains(&no_record(id, holder))),
+            "{id}: {started:?}"
+        );
+    }
+    let lost = lost_at(&h, unix_now()).expect("both locks count as lost claims");
+    assert!(
+        lost.ids.contains(&a) && lost.ids.contains(&b),
+        "{:?}",
+        lost.ids
+    );
+    assert_eq!(refusal_at(&h, unix_now()), Some(ALL_SLOTS_LOST));
+    assert_eq!(denied(&h, "cy", "k0"), ALL_SLOTS_LOST);
+
+    // A person removes one lock by hand: the next run gets a number past both.
+    h.slots.state.lock().unwrap().held[0] = None;
+    let c = h.submit("cy", "k1");
+    assert!(c.0 > b.0 && c.0 >= issued_below, "{c} is not past {b}");
+    until("the new run's start", || h.runner.starts().contains(&c));
+    h.runner.finish(c);
 }
 
 #[test]
@@ -2846,9 +2941,12 @@ fn a_restart_with_its_counter_kept_leaves_a_lock_above_it_another_holders() {
     assert!(!shown.contains("which has no record"), "{shown}");
     let out = reconcile_attest(&h, x);
     assert!(
-        out.contains(&format!("{x}: refused, nothing changed")) && out.contains("never gave out"),
+        out.contains(&format!("{x}: refused, nothing changed"))
+            && out.contains("never gave out")
+            && out.contains(&way_out(0)),
         "{out}"
     );
+    assert!(!out.contains("frees when that holder ends;"), "{out}");
     assert!(!h.slots.state.lock().unwrap().releases.contains(&foreign));
 }
 
@@ -2916,14 +3014,38 @@ fn lines_that_name_run_numbers_this_store_never_gave_out_are_another_holders() {
     let shown = console(&h, "held\n");
     assert!(!shown.contains("which has no record"), "{shown}");
 
-    // The attested reconcile refuses each, and frees nothing.
-    for id in [x, y] {
+    // The attested reconcile refuses each, names the way out by hand, and frees nothing.
+    for (slot, id) in [(0, x), (1, y)] {
         let out = reconcile_attest(&h, id);
         assert!(
             out.contains(&format!("{id}: refused, nothing changed"))
-                && out.contains("never gave out"),
+                && out.contains("never gave out")
+                && out.contains(&way_out(slot)),
             "{out}"
         );
+        assert!(!out.contains("frees when that holder ends;"), "{out}");
+    }
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+#[test]
+fn a_line_with_a_service_id_at_or_above_the_counter_is_named_as_another_services() {
+    let h = counted_whole();
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    for (slot, id) in [(0, RunId(issued_below)), (1, RunId(issued_below + 100))] {
+        h.slots.state.lock().unwrap().held[slot] = Some(foreign_line(id, "ada"));
+        let out = reconcile_attest(&h, id);
+        assert!(
+            out.contains(&format!("{id}: refused, nothing changed"))
+                && out.contains("carries another run service's id (svc=0a1b2c3d)")
+                && out.contains(&way_out(slot)),
+            "{out}"
+        );
+        assert!(!out.contains("frees when that holder ends;"), "{out}");
+        assert!(!out.contains("never gave out"), "{out}");
     }
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
 }
@@ -3006,14 +3128,17 @@ fn lines_with_another_services_id_are_another_holders_even_below_this_stores_cou
     let shown = console(&h, "held\n");
     assert!(!shown.contains("which has no record"), "{shown}");
 
-    // The attested reconcile refuses each, says why, gives no advice, and frees nothing.
-    for id in [a, b] {
+    // The attested reconcile refuses each, says why, names only the way out by hand, and frees
+    // nothing.
+    for (slot, id) in [(0, a), (1, b)] {
         let out = reconcile_attest(&h, id);
         assert!(
             out.contains(&format!("{id}: refused, nothing changed"))
-                && out.contains("carries another run service's id (svc=0a1b2c3d)"),
+                && out.contains("carries another run service's id (svc=0a1b2c3d)")
+                && out.contains(&way_out(slot)),
             "{out}"
         );
+        assert!(!out.contains("frees when that holder ends;"), "{out}");
         assert!(!out.contains(NO_SPAWN_READ), "{out}");
         assert!(!out.contains(UNTIED), "{out}");
     }
