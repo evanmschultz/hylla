@@ -1011,7 +1011,7 @@ fn free_half(slot: &Path, name: &str, text: &str, folder: heavy_run::FolderId) -
 
 /// Removes the lock folder `slot` while it is still the folder `folder` and empty, after `removed`,
 /// its one file, when a half-made folder held one. Once that file is gone the folder stays
-/// only on a failure, which says so.
+/// only on a failure, which says so; a folder another remover took first is gone, as freed.
 fn free_empty(slot: &Path, folder: heavy_run::FolderId, removed: Option<&Path>) -> LockFreed {
     let after = |why: String| match removed {
         Some(file) => LockFreed::Failed(format!(
@@ -1021,6 +1021,11 @@ fn free_empty(slot: &Path, folder: heavy_run::FolderId, removed: Option<&Path>) 
         None => LockFreed::Changed,
     };
     if heavy_run::folder_id(slot) != Some(folder) {
+        // Another remover took the folder after its one file was removed here: the lock is gone.
+        let taken = matches!(fs::symlink_metadata(slot), Err(e) if e.kind() == ErrorKind::NotFound);
+        if removed.is_some() && taken {
+            return LockFreed::Removed;
+        }
         return after(format!(
             "{} is no longer the folder that was read",
             slot.display()
@@ -1031,10 +1036,11 @@ fn free_empty(slot: &Path, folder: heavy_run::FolderId, removed: Option<&Path>) 
             heavy_run::sync_root_after_removal(slot, heavy_run::sync_dir);
             LockFreed::Removed
         }
-        // Another free removed it first.
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            after(format!("{} was gone before its removal", slot.display()))
-        }
+        // Another free removed it first: with its one file removed here, the lock is gone.
+        Err(e) if e.kind() == ErrorKind::NotFound => match removed {
+            Some(_) => LockFreed::Removed,
+            None => LockFreed::Changed,
+        },
         Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => after(format!(
             "{} holds something written since the look",
             slot.display()
@@ -2396,5 +2402,21 @@ mod tests {
         s.release(&a, &a_line).unwrap();
         s.release(&b, &b_line).unwrap();
         assert!(!a.exists() && !b.exists());
+    }
+
+    #[test]
+    fn a_half_made_folder_another_remover_took_after_its_file_went_is_reported_gone() {
+        let p = place();
+        let slot = p.locks.join("slot-1");
+        fs::create_dir(&slot).unwrap();
+        let folder = heavy_run::folder_id(&slot).unwrap();
+        let file = slot.join(HOLDER_TEMP);
+        fs::remove_dir(&slot).unwrap();
+        assert_eq!(free_empty(&slot, folder, Some(&file)), LockFreed::Removed);
+        assert_eq!(
+            free_empty(&slot, folder, None),
+            LockFreed::Changed,
+            "an empty folder gone before this free removed nothing here"
+        );
     }
 }

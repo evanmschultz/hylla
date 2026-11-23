@@ -134,6 +134,9 @@
 //!   folder. The next start names no run for it; `held` gives it a clock from this start's first
 //!   sighting, since it shows no holder file, and names `free-lock` as its way out; a submit
 //!   queues behind it within the limit; `free-lock` finishes the free, and the queued run starts.
+//! - A lock with this service's id that names a run more than [`PASS_MAX`] above the counter, as
+//!   any process of this user can write, moves no counter: the start line names it, a take never
+//!   gives out its number, the other slot admits at once, and `reconcile <run> attest` frees it.
 //!
 //! States this code cannot leave, so they have no variant:
 //!
@@ -175,7 +178,9 @@ use crate::heavy_queue::lock_slots::{
 use crate::heavy_queue::operator_job::{
     DEFAULT_HELD_LIMIT_SECS, Group, JOB_MARKER_HOLDS, JOB_RUNS, OperatorJob,
 };
-use crate::heavy_queue::store::{FailWrite, RESTARTED, SERVICE_ID_FILE, ServiceId, WriteStep};
+use crate::heavy_queue::store::{
+    FailWrite, PASS_MAX, RESTARTED, SERVICE_ID_FILE, ServiceId, WriteStep,
+};
 use crate::heavy_run::{self, HOLDER_FILE, HOLDER_TEMP, LOCK_DIRS, LockOps};
 
 /// Every state this service's code can leave at a restart.
@@ -264,6 +269,9 @@ enum Left {
     /// On the production lock folders, this service's `free-lock` of another run service's lock
     /// cut off midway, leaving only the holder file it moved aside.
     FreeLockCutOff,
+    /// A lock with this service's id naming a run far above the counter, as any process of this
+    /// user can write one.
+    OwnIdFarAbove,
     /// An operator job's run, started strict or beside.
     Job(Job, JobForm),
 }
@@ -343,7 +351,7 @@ impl Left {
     /// The index of the first state after the kept ends.
     const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
     /// The index of the first operator job state.
-    const JOBS: usize = Self::AFTER_KEPT + 29;
+    const JOBS: usize = Self::AFTER_KEPT + 30;
     /// How many states the table lists.
     const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
 
@@ -390,6 +398,7 @@ impl Left {
             Self::AdmittingOwnNoIdLine => Self::AFTER_KEPT + 26,
             Self::OtherPastLimitBesideWaiting => Self::AFTER_KEPT + 27,
             Self::FreeLockCutOff => Self::AFTER_KEPT + 28,
+            Self::OwnIdFarAbove => Self::AFTER_KEPT + 29,
             Self::Job(job, form) => {
                 let form = match form {
                     JobForm::Strict => 0,
@@ -445,7 +454,8 @@ impl Left {
             Self::OtherHalfTake => Self::AdmittingOwnNoIdLine,
             Self::AdmittingOwnNoIdLine => Self::OtherPastLimitBesideWaiting,
             Self::OtherPastLimitBesideWaiting => Self::FreeLockCutOff,
-            Self::FreeLockCutOff => Self::Job(Job::Pending, JobForm::Strict),
+            Self::FreeLockCutOff => Self::OwnIdFarAbove,
+            Self::OwnIdFarAbove => Self::Job(Job::Pending, JobForm::Strict),
             Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
             Self::Job(job, JobForm::Beside) => match job.next() {
                 Some(job) => Self::Job(job, JobForm::Strict),
@@ -705,7 +715,8 @@ impl Left {
             | Self::OtherHalfTake
             | Self::AdmittingOwnNoIdLine
             | Self::OtherPastLimitBesideWaiting
-            | Self::FreeLockCutOff => Family::Slots,
+            | Self::FreeLockCutOff
+            | Self::OwnIdFarAbove => Family::Slots,
             Self::EndedKeptGroupReused
             | Self::SchedulerStoppedAdmitting
             | Self::ReleaseFailedNotSpawned
@@ -982,6 +993,7 @@ fn walk(state: Left) {
         Left::AdmittingOwnNoIdLine => admitting_own_no_id_line(),
         Left::OtherPastLimitBesideWaiting => other_past_limit_beside_waiting(),
         Left::FreeLockCutOff => free_lock_cut_off(),
+        Left::OwnIdFarAbove => own_id_far_above(),
         Left::Job(job, form) => job_walk(job, form),
     }
 }
@@ -2508,6 +2520,70 @@ fn other_past_limit_beside_waiting() {
     h.runner.finish(b);
 }
 
+/// A lock with this service's id naming run `u64::MAX`, the end of the counter: the restart keeps
+/// the counter and names the lock on its start line; the tick frees nothing; the other slot
+/// admits at once with a number of its own; the attested reconcile frees the lock, and its slot
+/// admits at once.
+fn own_id_far_above() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let before = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .issued_below();
+    let x = RunId(u64::MAX);
+    let line = format!(
+        "{} pid=1 token=0000000000000001\n",
+        x.service_lock_holder("ada", service_id(&h))
+    );
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    restart_ticking(&mut h);
+    let issued_below = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .issued_below();
+    assert_eq!(issued_below, before, "the counter stays");
+    let started = start_line(&h, x);
+    assert!(
+        started.contains(&format!(
+            "which has no record: reconcile {x} attest frees it"
+        )),
+        "{started}"
+    );
+    let far = format!("more than {PASS_MAX} above the counter {before}");
+    let lines = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(lines.iter().any(|l| l.contains(&far)), "{lines:?}");
+    named_in_held(&h, x);
+    for _ in 0..3 {
+        tick(&h);
+    }
+    let held = h.slots.state.lock().unwrap().held[0].clone();
+    assert_eq!(
+        held.as_deref(),
+        Some(line.as_str()),
+        "the tick frees nothing"
+    );
+    let b = admitted_at_once(&h, "bo", "k1");
+    assert!(b.0 >= before && b != x, "{b}");
+    let out = attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    let c = admitted_at_once(&h, "cy", "k1");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
 /// Takes on the production lock folders fail while set, leaving their folder.
 static FAIL_TAKES: AtomicBool = AtomicBool::new(false);
 /// The unix second the gate marker's clock reads now.
@@ -2724,21 +2800,26 @@ fn admission_left_folder() {
     never_by_the_tick(&h, a);
     let out = reconcile(&h, a);
     assert!(out.contains("refused, nothing changed"), "{out}");
-    // While the folder stands, the attested form names it and its removal by hand.
+    // While the folder stands, the attested form names it, `free-lock` of it first, and its
+    // removal by hand at a shell.
+    let name = dirs[0].file_name().unwrap().to_string_lossy().into_owned();
     let out = attest(&h, a);
     let stands = format!(
         "the lock folder {} stands with no holder file",
         dirs[0].display()
     );
+    let free_lock = format!(
+        "`free-lock {name} attest` at this service's console frees it on your word after the \
+         checks it can make; at a shell with no console, remove that folder by hand"
+    );
     assert!(
         out.contains("refused, nothing changed")
             && out.contains(&stands)
-            && out.contains("remove that folder by hand"),
+            && out.contains(&free_lock),
         "{out}"
     );
     assert!(meta(&h, a).lock_released_at.is_none());
     // The attested free-lock removes the empty folder of that claim, which no reconcile frees.
-    let name = dirs[0].file_name().unwrap().to_string_lossy().into_owned();
     let out = console(&h, &format!("free-lock {name} attest\n{name}\n"));
     assert!(
         out.contains("holds nothing")

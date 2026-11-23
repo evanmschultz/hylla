@@ -140,7 +140,7 @@
 
 use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe, slot_path};
-use super::console::FreeLocked;
+use super::console::{FreeLocked, IN_FLIGHT, MAYBE_OWN};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lock_slots_tests::start_with;
 use super::lost_slots::{
@@ -155,7 +155,7 @@ use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
 use crate::heavy_queue::lock_slots::{GateClock, all_busy};
-use crate::heavy_queue::store::{FailWrite, Mine, ServiceId, WriteStep};
+use crate::heavy_queue::store::{FailWrite, Mine, PASS_MAX, ServiceId, WriteStep};
 use crate::heavy_run::{HOLDER_FILE, HOLDER_TEMP, LOCK_DIRS, LockOps};
 
 /// The harness with its two slots counted.
@@ -3632,6 +3632,64 @@ fn a_start_moves_the_counter_past_a_lock_carrying_this_services_id() {
 }
 
 #[test]
+fn a_start_keeps_its_counter_below_a_lock_of_this_services_id_far_above_it() {
+    let mut h = counted_whole();
+    let service = mine_of(&h).service;
+    let mut last = None;
+    for (round, far) in [Some(u64::MAX), Some(u64::MAX - 1), None]
+        .into_iter()
+        .enumerate()
+    {
+        let before = mine_of(&h).issued_below;
+        let x = RunId(far.unwrap_or(before + PASS_MAX + 1));
+        h.service.take().unwrap().stop();
+        h.slots.state.lock().unwrap().held[0] = Some(own_line(x, "ada", service));
+        h.serve();
+        assert_eq!(mine_of(&h).issued_below, before, "{x}: the counter stays");
+        let slot = super::admission_tests::slot_path(0);
+        let named = format!(
+            "heavy: the lock {} carries this service's id and names run {x}, more than {PASS_MAX} \
+             above the counter {before}",
+            slot.display()
+        );
+        let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+        assert!(
+            started.iter().any(|line| line.starts_with(&named)),
+            "{started:?}"
+        );
+        let no_record = format!("which has no record: reconcile {x} attest frees it");
+        assert!(
+            started.iter().any(|line| line.contains(&no_record)),
+            "{started:?}"
+        );
+        let audited = events(&h, "own-lock-far-above");
+        assert!(
+            audited.iter().any(|row| row["id"] == x.to_string()
+                && row["issued_below"] == before
+                && row["path"] == slot.display().to_string()),
+            "{audited:?}"
+        );
+        // A submit still gets a number and runs in the other slot. The store's own test proves
+        // the take passes over the lock's number.
+        let b = h.submit("bo", &format!("k{round}"));
+        assert!(b.0 >= before, "{b}");
+        until("bo's start", || h.runner.starts().contains(&b));
+        h.runner.finish(b);
+        assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+        last = Some((x, own_line(x, "ada", service)));
+    }
+    // The lock stays this service's claim with no record, which the attested reconcile frees.
+    let (x, line) = last.unwrap();
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+}
+
+#[test]
 fn a_strict_job_waits_on_a_lock_with_this_services_id_and_no_record_until_it_is_freed() {
     let h = job_harness(exits_3, false);
     let mine = mine_of(&h);
@@ -4745,4 +4803,161 @@ fn free_lock_and_heavy_runs_own_free_of_one_folder_remove_it_exactly_once() {
         }
         assert!(!dir.exists(), "round {round}");
     }
+}
+
+/// The next write of a take on production slots whose ops write by [`write_or_panic`] panics
+/// while set.
+static PANIC_WRITE: AtomicBool = AtomicBool::new(false);
+
+fn write_or_panic(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    if PANIC_WRITE.swap(false, Ordering::SeqCst) {
+        panic!("a made-up panic in the take's write");
+    }
+    (LockOps::SYSTEM.write)(path, text)
+}
+
+/// The holder files of these production slots have no modified time that can be read.
+fn no_time(_: &Path) -> std::io::Result<SystemTime> {
+    Err(std::io::Error::other("a made-up stat error"))
+}
+
+#[test]
+fn free_lock_previews_an_empty_folder_as_a_take_in_flight_that_may_be_a_claims_lock() {
+    let ops = LockOps {
+        write: write_or_panic,
+        ..LockOps::SYSTEM
+    };
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: ancient,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], ops, clock);
+    let dirs: Vec<PathBuf> = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
+    // Ada's take panics, so her claim names neither slot nor line.
+    PANIC_WRITE.store(true, Ordering::SeqCst);
+    let a = h.submit("ada", "k1");
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    // Whatever the take left, the folder now holds nothing, as a take cut off before its file.
+    for dir in &dirs {
+        if dir.is_dir() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
+    plant_lock(&dirs[0], None, "");
+    let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains(IN_FLIGHT)
+            && out.contains(MAYBE_OWN)
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    let evidence = free_lock_lines(&h, "evidence");
+    let readings = &evidence.last().expect("an evidence line")["readings"];
+    assert_eq!(readings["class"], "other", "{readings}");
+    assert_eq!(readings["maybe_own"], true, "{readings}");
+    assert!(readings["writer"]["pid"].is_null(), "{readings}");
+
+    // A line that names a pid is no take in flight, and no claim of no line is its.
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &other_service_lock(RunId(900)));
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        !out.contains(IN_FLIGHT)
+            && !out.contains(MAYBE_OWN)
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dirs[0].exists());
+}
+
+#[test]
+fn free_lock_audits_a_claims_folder_left_with_only_its_temporary_file_as_claim_half_made() {
+    let (h, dirs) = free_lock_slots();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish_held(a, WATCH_UNCERTAIN);
+    until("the kept end", || meta(&h, a).state.is_finished());
+    // As a take cut off before its rename, found after the service that wrote it is gone: the
+    // run's line is in the temporary file only, and no process has the pid it names. While that
+    // writer runs, heavy-run's rule reads the line live and the command refuses.
+    let line = std::fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
+    let own = format!(" pid={} ", std::process::id());
+    assert!(line.contains(&own), "{line}");
+    let gone = line.replace(&own, &format!(" pid={OTHER_PID} "));
+    std::fs::write(dirs[0].join(HOLDER_TEMP), gone).unwrap();
+    std::fs::remove_file(dirs[0].join(HOLDER_FILE)).unwrap();
+    let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains(&format!("it is the lock of the claim of run {a}"))
+            && !out.contains(IN_FLIGHT)
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    let evidence = free_lock_lines(&h, "evidence");
+    let readings = &evidence.last().expect("an evidence line")["readings"];
+    assert_eq!(readings["class"], "claim-half-made", "{readings}");
+    assert_eq!(readings["claim_run"], a.to_string(), "{readings}");
+    assert_eq!(readings["maybe_own"], false, "{readings}");
+    assert!(!dirs[0].exists());
+}
+
+#[test]
+fn free_lock_refuses_while_the_lines_pid_runs_and_its_files_time_cannot_be_read() {
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: no_time,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], LockOps::SYSTEM, clock);
+    let dir = locks.join(LOCK_DIRS[0]);
+    let name = folder_name(&dir);
+    plant_lock(&dir, Some(HOLDER_FILE), &other_service_lock(RunId(900)));
+    // A process has the pid the line names; with no file time, it may be the line's writer.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .starts
+        .insert(OTHER_PID, 1_001_000_000);
+    let out = free_lock(&h, &dir);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "process {OTHER_PID}, which the line in holder names, runs, and that file's \
+                 modified time cannot be read, so it may be the line's writer"
+            ))
+            && out.contains(&format!("type free-lock {name} attest again")),
+        "{out}"
+    );
+    assert!(dir.join(HOLDER_FILE).is_file());
+    h.processes.state.lock().unwrap().starts.remove(&OTHER_PID);
+    let out = free_lock(&h, &dir);
+    assert!(
+        out.contains("no process has the pid its line names")
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dir.exists());
+
+    // A pid word past what a pid can be names no process this machine can have.
+    let huge = format!(
+        "{} svc=0a1b2c3d pid=3000000000 token=00000000000000ab\n",
+        RunId(901).lock_holder("cy")
+    );
+    plant_lock(&dir, Some(HOLDER_FILE), &huge);
+    let out = free_lock(&h, &dir);
+    assert!(
+        out.contains("its line names a pid no process on this machine can have")
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dir.exists());
 }

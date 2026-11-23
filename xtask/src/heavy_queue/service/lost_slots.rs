@@ -35,12 +35,14 @@
 //! recorded line compares those bytes, so a lock taken before lines carried an id still matches
 //! its record and frees as before. A recorded line is this store's own take's bytes, so its check
 //! asks only for the run's holder form, whatever id it carries ([`RunId::is_line_of`]); only a
-//! line found by a search of the locks needs [`Mine::owns`]. The start raises the counter past
-//! every lock with this service's id ([`LockNames::highest_own`]), so a number such a lock names
-//! is never given out again and a new run never takes that stale lock for its own. It raises it
-//! past no lock with no id, since such a line cannot say whose it is; it starts past every number
-//! the store knows it gave out, so a lock of a run whose folder is gone still reads as this
-//! store's. Another service's line with no id that names a number below the counter, once
+//! line found by a search of the locks needs [`Mine::owns`]. The start keeps every number a lock
+//! with this service's id names from being given out again ([`LockNames::own_runs`]), so a new
+//! run never takes that stale lock for its own: it raises the counter past one within
+//! [`PASS_MAX`] of it, and a take passes over one further above, which the start line and the
+//! audit name ([`far_own_line`]), since any process of this user can write such a line. It
+//! raises it past no lock with no id, since such a line cannot say whose it is; it starts past
+//! every number the store knows it gave out, so a lock of a run whose folder is gone still reads
+//! as this store's. Another service's line with no id that names a number below the counter, once
 //! this store's own record of it is swept, reads as this store's lost claim, and its attested
 //! reconcile frees it: nothing in that line tells the two apart. When the id file cannot be read
 //! or holds no id, the store makes a new id and the start line says so
@@ -197,7 +199,7 @@ use super::console::output_kept;
 use super::leftovers::{Proof, proof_of};
 use super::*;
 use crate::heavy_queue::lock_slots::is_all_busy;
-use crate::heavy_queue::store::{Mine, ServiceId};
+use crate::heavy_queue::store::{Mine, PASS_MAX, ServiceId};
 
 /// What every session's hold says of the claims the tick frees by itself.
 pub(super) const SLOTS_COME_BACK: &str = "their slots come back by themselves when they end";
@@ -779,14 +781,15 @@ impl LockNames {
             .count()
     }
 
-    /// The highest run a lock names in a line with `service`'s id, whatever its number.
-    pub(super) fn highest_own(&self, service: ServiceId) -> Option<RunId> {
+    /// Every run a lock names in a line with `service`'s id, whatever its number. A search that
+    /// did not read every lock gives the lines it read.
+    pub(super) fn own_runs(&self, service: ServiceId) -> BTreeSet<RunId> {
         self.lines
             .iter()
             .filter_map(|line| line_run(line))
             .filter(|&(_, _, svc)| svc == Some(service.0))
             .map(|(run, _, _)| run)
-            .max()
+            .collect()
     }
 }
 
@@ -966,6 +969,22 @@ pub(super) fn recordless_line(slots: &dyn Slots, id: RunId, mine: Mine) -> Strin
         }
         None => format!("a slot's lock names {id}, {free}"),
     }
+}
+
+/// What the start line says of run `id`, which the lock in `slot` (or a lock, when no search
+/// names it now) names with this service's id more than [`PASS_MAX`] above the counter
+/// `issued_below`: the counter does not move to it, and no new run is given that number.
+pub(super) fn far_own_line(slot: Option<&Path>, id: RunId, issued_below: u64) -> String {
+    let lock = slot.map_or_else(
+        || "a slot's lock".to_string(),
+        |slot| format!("the lock {}", slot.display()),
+    );
+    format!(
+        "heavy: {lock} carries this service's id and names run {id}, more than {PASS_MAX} above \
+         the counter {issued_below}, more than this store can have given out: the counter does \
+         not move to it and no new run is given that number; the lock stays this service's claim \
+         with no record"
+    )
 }
 
 /// The runs of `ids` not in `past_limit`: those lost outright.

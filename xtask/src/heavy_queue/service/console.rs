@@ -94,8 +94,9 @@
 //! cannot be read, or a group that cannot be read whole, still refuses. It releases only a lock
 //! that still carries the run's recorded line. When the record names no line, the slot locks are
 //! searched for one in the run's holder form, and none found frees only the record; a lock folder
-//! with no holder file stops the search, and once a person removed that folder the same command
-//! frees the record. An operator job's run is not freed here, since `clear-job` owns its hold.
+//! with no holder file stops the search, and the refusal names `free-lock` of that folder, or its
+//! removal by hand at a shell; once it is gone the same command frees the record. An operator
+//! job's run is not freed here, since `clear-job` owns its hold.
 //!
 //! An operator job ([`crate::heavy_queue::operator_job`]) holds admission with no slot, so
 //! `held` lists it first, with its form, and two commands reach it, each confirmed by typing the
@@ -1634,14 +1635,15 @@ const SINGLE_HOST: &str = "every pid and time here is read on this host only, si
                            that uses this lock is not seen";
 /// What the `free-lock` preview adds for a folder that may be the lock of a claim of this
 /// service that no search can tie to a folder.
-const MAYBE_OWN: &str = "it shows no readable line while this service keeps a claim that no \
-                         search ties to a folder, so it may be that claim's lock; `held` names \
-                         that claim, whose reconcile is its way out";
+pub(super) const MAYBE_OWN: &str = "it shows no readable line while this service keeps a claim \
+                                    that no search ties to a folder, so it may be that claim's \
+                                    lock; `held` names that claim, whose reconcile is its way out";
 
 /// What the `free-lock` preview adds for a folder whose writer no line names.
-const IN_FLIGHT: &str = "no line here names a writer, and another process's take in progress \
-                         looks the same between making the folder and writing its line: if one \
-                         may be running, wait and type the command again";
+pub(super) const IN_FLIGHT: &str = "no line here names a writer, and another process's take in \
+                                    progress looks the same between making the folder and \
+                                    writing its line: if one may be running, wait and type the \
+                                    command again";
 
 /// What a `free-lock` preview read: the look a confirmed free frees by, and what the console
 /// shows before it asks for the folder name again.
@@ -1779,9 +1781,14 @@ impl Shared {
                 "reading": "the folder holds no file, so no line names a writer",
             }));
         };
-        let named = crate::heavy_run::old_format_pid(text).and_then(|pid| i32::try_from(pid).ok());
-        let Some(pid) = named else {
+        let Some(word) = crate::heavy_run::old_format_pid(text) else {
             return Ok(json!({ "pid": null, "reading": "its line names no process" }));
+        };
+        let Ok(pid) = i32::try_from(word) else {
+            return Ok(json!({
+                "pid": word,
+                "reading": "its line names a pid no process on this machine can have",
+            }));
         };
         let again = format!("type free-lock {name} attest again");
         match self.processes.start_time(pid) {
@@ -2419,12 +2426,18 @@ fn assess_attested(
         _ => match search_own_line(shared, meta, mine) {
             Ok(found) => (found, true),
             Err(e) => {
+                let folder = meta.slot.as_deref().and_then(Path::file_name).map_or_else(
+                    || "<that folder's name>".to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
                 return Err(format!(
                     "the run's record names no lock line, and the slot locks cannot be searched \
                      for one in its holder form: {e}; if a lock folder named there stands with no \
-                     holder file, remove that folder by hand once you checked that no run is \
-                     taking it, then type reconcile {id} attest again, which then frees the \
-                     record; otherwise type it again once the locks can be read"
+                     holder file, once you checked that no run is taking it, `free-lock {folder} \
+                     attest` at this service's console frees it on your word after the checks it \
+                     can make; at a shell with no console, remove that folder by hand; then type \
+                     reconcile {id} attest again, which then frees the record; otherwise type it \
+                     again once the locks can be read"
                 ));
             }
         },

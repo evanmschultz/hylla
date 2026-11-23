@@ -728,6 +728,14 @@ pub struct Swept {
     pub keys: Vec<(String, String)>,
 }
 
+/// How far above the counter a slot lock with this service's id may name a run and still move
+/// the counter there ([`Store::pass`]). The counter is written before a number is used, so such a
+/// lock names a number above it only when the counter, the epoch file, the run's folder and its
+/// notices were all lost, and then by at most the submits since the last of those marks. A million
+/// submits is years of every session's runs on one machine. A line further above was not written
+/// by this store's take, and moving the counter to it could use up every number left.
+pub const PASS_MAX: u64 = 1_000_000;
+
 pub struct Store {
     root: PathBuf,
     epoch: String,
@@ -738,6 +746,10 @@ pub struct Store {
     service: ServiceId,
     /// Why the service id file was replaced with a new id at open, when it could not be read.
     replaced_service_id: Option<String>,
+    /// Numbers at or above the counter a take passes over: a lock with this service's id names
+    /// each, too far above the counter for [`Store::pass`] to move it there. A run given one could
+    /// take that stale lock for its own. Held in memory only; each start reads the locks again.
+    skip: BTreeSet<u64>,
     /// The exclusive lock on `serve.lock`, unlocked when the store drops (an orderly release). A
     /// crash leaves it to the kernel, which frees it when the last copy of the descriptor closes.
     _serve_lock: ServeLock,
@@ -858,6 +870,7 @@ impl Store {
                 floor: settled.floor,
                 service,
                 replaced_service_id,
+                skip: BTreeSet::new(),
                 _serve_lock: serve_lock,
                 reported_set_aside: BTreeSet::new(),
                 #[cfg(test)]
@@ -918,25 +931,30 @@ impl Store {
         self.replaced_service_id.as_deref()
     }
 
-    /// Moves the counter past run `id` when it is not past it yet, so the store never gives that
-    /// number out again. A slot lock with this service's id names a number this store gave out,
-    /// even when a lost counter and lost run folders no longer show it; a run given that number
-    /// again could take that stale lock for its own. The epoch file is written first, as a take
-    /// writes it.
-    pub fn pass(&mut self, id: RunId) -> Result<()> {
-        if id.0 < self.floor {
-            return Ok(());
+    /// Keeps every number of `ids` from being given out again. Each is a run a slot lock with
+    /// this service's id names, which this store gave out even when a lost counter and lost run
+    /// folders no longer show it; a run given that number again could take that stale lock for its
+    /// own. A number within [`PASS_MAX`] of the counter moves the counter past it, the epoch file
+    /// written first, as a take writes it. A number further above moves nothing: a take passes
+    /// over it instead, so a line any process can write never uses up the counter; so does the
+    /// counter's last number. Those numbers are given back, so the start can name each. No line
+    /// fails this: only a failed write does.
+    pub fn pass(&mut self, ids: &BTreeSet<RunId>) -> Result<Vec<RunId>> {
+        let base = self.floor;
+        let above: Vec<u64> = ids.iter().map(|id| id.0).filter(|&n| n >= base).collect();
+        let (near, far): (Vec<u64>, Vec<u64>) = above
+            .into_iter()
+            .partition(|&n| n - base <= PASS_MAX && n < u64::MAX);
+        self.skip.extend(far.iter().copied());
+        if let Some(after) = near.into_iter().max().map(|n| n + 1) {
+            write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, after)?;
+            write_atomic(
+                &self.state_dir().join(NEXT_ID_FILE),
+                format!("{after}\n").as_bytes(),
+            )?;
+            self.floor = after;
         }
-        let after =
-            id.0.checked_add(1)
-                .ok_or_else(|| anyhow!("run number {id} leaves the counter no number to give"))?;
-        write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, after)?;
-        write_atomic(
-            &self.state_dir().join(NEXT_ID_FILE),
-            format!("{after}\n").as_bytes(),
-        )?;
-        self.floor = after;
-        Ok(())
+        Ok(far.into_iter().map(RunId).collect())
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -1080,15 +1098,22 @@ impl Store {
             )));
         }
         // No restore or restart helps here, so this refusal names no remedy.
-        let after = next.checked_add(1).ok_or_else(|| {
+        let at_limit = || {
             SubmitError::Numbering(format!(
                 "{} is at its limit; the store has no run number left to give",
                 path.display()
             ))
-        })?;
+        };
+        let mut next = next;
+        // At most one step per skipped number, and `pass` adds one per slot lock.
+        while self.skip.contains(&next) {
+            next = next.checked_add(1).ok_or_else(at_limit)?;
+        }
+        let after = next.checked_add(1).ok_or_else(at_limit)?;
         write_epoch(&epoch_path, &self.epoch, after)?;
         write_atomic(&path, format!("{after}\n").as_bytes())?;
         self.floor = after;
+        self.skip.retain(|&skipped| skipped >= after);
         Ok(RunId(next))
     }
 
@@ -2206,6 +2231,49 @@ mod tests {
         assert!(matches!(err, SubmitError::KeyReused), "{err:?}");
         assert_eq!(err.to_string(), "key reused with a different request");
         assert_eq!(counter(&dir).as_deref(), Some("2\n"));
+    }
+
+    #[test]
+    fn a_pass_far_above_the_counter_keeps_it_and_the_take_passes_over_that_number() {
+        let (dir, mut store) = fresh();
+        let base = store.issued_below();
+        let far = [u64::MAX, u64::MAX - 1, base + PASS_MAX + 1];
+        let ids: BTreeSet<RunId> = far.iter().copied().map(RunId).collect();
+        let mut passed = store.pass(&ids).unwrap();
+        passed.sort();
+        let mut want: Vec<RunId> = far.iter().copied().map(RunId).collect();
+        want.sort();
+        assert_eq!(passed, want, "every far number is given back");
+        assert_eq!(store.issued_below(), base, "the counter stays");
+        assert_eq!(counter(&dir), Some(format!("{base}\n")));
+        let first = new_run(&mut store, "ada", "k1");
+        assert_eq!(first, RunId(base), "a submit still gets a number");
+
+        // Within the bound the counter moves past the number.
+        let near = RunId(store.issued_below() + PASS_MAX);
+        assert_eq!(store.pass(&BTreeSet::from([near])).unwrap(), Vec::new());
+        assert_eq!(store.issued_below(), near.0 + 1);
+
+        // Once the counter reaches a far number, the take passes over it.
+        let skipped = base + PASS_MAX + 1;
+        let (dir, mut store) = fresh();
+        assert_eq!(
+            store.pass(&BTreeSet::from([RunId(skipped)])).unwrap(),
+            vec![RunId(skipped)]
+        );
+        fs::write(
+            root(&dir).join("state").join(NEXT_ID_FILE),
+            format!("{skipped}\n"),
+        )
+        .unwrap();
+        let id = new_run(&mut store, "ada", "k1");
+        assert_eq!(
+            id,
+            RunId(skipped + 1),
+            "the number a standing lock names is never given"
+        );
+        assert_eq!(counter(&dir), Some(format!("{}\n", skipped + 2)));
+        assert_eq!(new_run(&mut store, "bo", "k1"), RunId(skipped + 2));
     }
 
     #[test]

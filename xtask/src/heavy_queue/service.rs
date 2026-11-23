@@ -1159,11 +1159,23 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
     // A lock with this service's id names a number it gave out, so that number is never given
-    // out again, even when the counter lost it.
-    if let Some(own) = names.highest_own(store.service_id()) {
-        store.pass(own)?;
-    }
+    // out again, even when the counter lost it. A number too far above the counter to move it
+    // there is named, and a take passes over it.
+    let counter = store.issued_below();
+    let far = store.pass(&names.own_runs(store.service_id()))?;
     let mine = store.mine();
+    for id in far {
+        let slot = lost_slots::slot_naming(&*slots, id, mine).map(|(slot, _)| slot);
+        audit.write(
+            "own-lock-far-above",
+            json!({
+                "id": id.to_string(),
+                "issued_below": counter,
+                "path": slot.as_ref().map(|s| cut_to(&s.display().to_string(), AUDIT_DETAIL_MAX)),
+            }),
+        );
+        leftover_lines.push(lost_slots::far_own_line(slot.as_deref(), id, counter));
+    }
     let recordless = lost_slots::recordless(&runs, &names, mine);
     leftover_lines.extend(
         recordless
