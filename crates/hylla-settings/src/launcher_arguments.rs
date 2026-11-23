@@ -64,10 +64,10 @@ macro_rules! slots {
 }
 
 slots! {
-    agent_name => "agent_name", short_id => "short_id", agent_type => "type",
+    name => "name", id => "id", agent_type => "type", type_id => "type_id",
     start_folder => "start_folder", working_folder => "working_folder", model => "model",
-    settings_file => "settings_file", board_connection_file => "board_connection_file",
-    first_prompt => "first_prompt",
+    settings_file => "settings_file", board_config => "board_config",
+    prompt => "prompt",
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,10 +217,7 @@ fn literal_separator(word: Argument<'_>) -> bool {
 }
 
 fn needs_separator(word: Argument<'_>) -> bool {
-    if !word
-        .iter()
-        .any(|part| matches!(part, Part::Slot("first_prompt")))
-    {
+    if !word.iter().any(|part| matches!(part, Part::Slot("prompt"))) {
         return false;
     }
     let mut bytes = leading_literal_bytes(word);

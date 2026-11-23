@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Sets every start records keys in, from the shipped files and [`prompts`].
-const RECORDED_SETS: [&str; 12] = [
+const RECORDED_SETS: [&str; 14] = [
     "settings",
     "unit_kind_rules",
     "unit_language_rules",
@@ -27,6 +27,8 @@ const RECORDED_SETS: [&str; 12] = [
     "prompt_groups",
     "prompt_templates",
     "prompt_profiles",
+    "start_components",
+    "start_profiles",
 ];
 
 /// What one start's seeds reported, and how many rows they wrote.
@@ -125,6 +127,13 @@ async fn start(db: &SettingsDb, composite: i64) -> Result<Start, SettingsError> 
     let agent_types = db.seed_default_agent_types().await?;
     written += agent_types.written();
     reports.push(format!("{agent_types:?}"));
+    let start_rows = db.seed_default_start_rows().await?;
+    assert_eq!(
+        start_rows.held_back, None,
+        "the shipped start rows are not held back"
+    );
+    written += start_rows.report.written();
+    reports.push(format!("{start_rows:?}"));
     let counted = [
         db.seed_default_enrichment_claim_policy().await?,
         db.seed_default_notices().await?,

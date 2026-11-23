@@ -21,7 +21,8 @@
 //! reconcile, across a restart too; one under the bound changes nothing. A run held as no-eof
 //! names in its `ended` line and in `held` who the runner's reading found holding its output, or
 //! why that reading failed. A stop the runner could not enforce is audited once, with its run,
-//! which stop, and its count of tries.
+//! which stop, and its count of tries, and named in `held` and on the run's `list` row while
+//! the run lives, until a later try of that stop sends its SIGTERM.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ use super::admission_tests::{Harness, OutputProbe, closed_pipe, kept_pipes};
 use super::console::{OUTPUT_HELD, PIPE_GONE, PIPE_HELD};
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
-use crate::heavy_queue::command_runner::{KeptPipe, OUTPUT_REPLACED, RunReport, Unenforced};
+use crate::heavy_queue::command_runner::{KeptPipe, OUTPUT_REPLACED, Unenforced};
 use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 
 /// The child the runner records for ada's run, in its own process group.
@@ -1215,16 +1216,9 @@ fn a_stop_the_runner_could_not_enforce_is_audited_once_with_its_run_its_stop_and
     let h = bounded(false);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    // The runner keeps the run's own completion; this one for the same run is already reported,
-    // so it writes only the audit line and its drop ends nothing.
-    let done = Completion {
-        shared: Arc::clone(&h.service.as_ref().unwrap().shared),
-        id: a,
-        reported: true,
-    };
-    // The runner calls it through the report trait, so the test does too.
-    RunReport::unenforced(&done, Unenforced::OutputBound, 6);
-    RunReport::unenforced(&done, Unenforced::RunLimit, 7);
+    // The run's own completion hears it through the report trait, as the runner calls it.
+    h.runner.unenforced(a, Unenforced::OutputBound, 6);
+    h.runner.unenforced(a, Unenforced::RunLimit, 7);
     let lines = events(&h, "stop-unenforced");
     assert_eq!(lines.len(), 2, "one line per stop: {lines:?}");
     for (line, (stop, tries)) in lines.iter().zip([("output-bound", 6), ("max_run_secs", 7)]) {
@@ -1234,4 +1228,43 @@ fn a_stop_the_runner_could_not_enforce_is_audited_once_with_its_run_its_stop_and
     }
     assert_eq!(h.audit_events("stop-unenforced", a), 2);
     assert!(h.runner.is_live(a), "the run goes on");
+    // The console and the requester's list name both stops while the run lives.
+    let bound = "output-bound not enforced after 6 unread tries; still tried every 60s";
+    let limit = "max_run_secs not enforced after 7 unread tries; still tried every 60s";
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("{a} running: {bound}; {limit}")),
+        "{shown}"
+    );
+    let view = h.list_as("ada");
+    let row = view
+        .running
+        .iter()
+        .find(|row| row.id == a)
+        .expect("ada's run is running");
+    let reason = row.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains(&format!("{bound}; {limit}")), "{row:?}");
+    // A later try that ends the bound with no send clears that stop's note, and only that one.
+    h.runner.output_passed(a, 100, 10, false);
+    let shown = console(&h, "held\n");
+    assert!(shown.contains(&format!("{a} running: {limit}")), "{shown}");
+    assert!(!shown.contains(bound), "{shown}");
+    let view = h.list_as("ada");
+    let row = view
+        .running
+        .iter()
+        .find(|row| row.id == a)
+        .expect("ada's run is running");
+    let reason = row.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains(limit) && !reason.contains(bound), "{row:?}");
+    // A try that sends the run's SIGTERM clears every note: neither stop is tried after it.
+    h.runner.unenforced(a, Unenforced::OutputBound, 6);
+    h.runner.output_passed(a, 100, 10, true);
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("not enforced"), "{shown}");
+    // Once the run ends, neither names it.
+    h.runner.finish(a);
+    h.wait("ada", a);
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("not enforced"), "{shown}");
 }

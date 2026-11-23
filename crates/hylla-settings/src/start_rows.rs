@@ -36,6 +36,11 @@ use crate::retry::{begin_with_lock_retry, commit_with_lock_retry, count_returned
 use crate::util::{self, Listing, list_drained};
 use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 
+mod shipped;
+
+pub(crate) use shipped::{START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET};
+pub use shipped::{StartRowsHeldBack, StartRowsSeed};
+
 /// One part of a stored word: literal text, or the name of a slot.
 ///
 /// Stored as exactly one of `{"text": ...}` or `{"slot": ...}`. Anything else
@@ -410,6 +415,41 @@ pub enum StartRowsError {
         profile: ProfileName,
         /// What would be wrong with that profile.
         fault: ProfileFault,
+    },
+    /// A reset found a component of the shipped name that Hylla did not write:
+    /// it is the user's own, and a reset would overwrite it.
+    #[error(
+        "start component {:?} is your own, not the one Hylla ships; remove it first to take \
+         the shipped one",
+        .name.as_str()
+    )]
+    ComponentIsYours {
+        /// The shipped name.
+        name: ProfileName,
+    },
+    /// A reset found a profile of the shipped name that Hylla did not write.
+    #[error(
+        "start profile {:?} is your own, not the one Hylla ships; remove it first to take \
+         the shipped one",
+        .name.as_str()
+    )]
+    ProfileIsYours {
+        /// The shipped name.
+        name: ProfileName,
+    },
+    /// A reset of a shipped profile names a component that is deleted or is
+    /// the user's own. A reset never brings back a component on its own.
+    #[error(
+        "start profile {:?} names start component {:?}, which is deleted or is not the one \
+         Hylla ships; reset that component first",
+        .profile.as_str(),
+        .component.as_str()
+    )]
+    ResetNeedsComponent {
+        /// The profile being reset.
+        profile: ProfileName,
+        /// The first component it names that is not ready.
+        component: ProfileName,
     },
     /// Storage, reconstruction or contention failure.
     #[error(transparent)]
@@ -886,6 +926,165 @@ fn stored_names_missing(profile: &ProfileName, missing: &[ProfileName]) -> Start
     .into()
 }
 
+/// Writes a new component row in the caller's transaction. The caller has
+/// checked it.
+fn insert_component(
+    tx: &Transaction,
+    name: &ProfileName,
+    words: &[StartWord],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "INSERT INTO start_components (name, words, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3)",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(words_json(words)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Replaces a stored component's words in the caller's transaction, keeping
+/// its uuid and `created_at`.
+fn replace_component(
+    tx: &Transaction,
+    name: &ProfileName,
+    words: &[StartWord],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "UPDATE start_components SET words = ?2, updated_at = ?3 WHERE name = ?1",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(words_json(words)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Removes a component row in the caller's transaction.
+fn remove_component(tx: &Transaction, name: &ProfileName) -> Result<(), SettingsError> {
+    tx.execute(
+        "DELETE FROM start_components WHERE name = ?1",
+        [Value::Text(name.as_str().to_owned())],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Writes a new profile row in the caller's transaction. The caller has
+/// checked it.
+fn insert_profile(
+    tx: &Transaction,
+    name: &ProfileName,
+    before: String,
+    components: &[StartEntry],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "INSERT INTO start_profiles
+             (name, before_text, components, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(before),
+            Value::Text(entries_json(components)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Replaces a stored profile's before text and places in the caller's
+/// transaction, keeping its uuid and `created_at`.
+fn replace_profile(
+    tx: &Transaction,
+    name: &ProfileName,
+    before: String,
+    components: &[StartEntry],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "UPDATE start_profiles
+            SET before_text = ?2, components = ?3, updated_at = ?4
+          WHERE name = ?1",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(before),
+            Value::Text(entries_json(components)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Removes a profile row in the caller's transaction.
+fn remove_profile(tx: &Transaction, name: &ProfileName) -> Result<(), SettingsError> {
+    tx.execute(
+        "DELETE FROM start_profiles WHERE name = ?1",
+        [Value::Text(name.as_str().to_owned())],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// What would be wrong with a stored profile, with `changed` read in place of
+/// that component's stored row. `None` means it can start.
+fn naming_profile_fault(
+    tx: &Transaction,
+    changed: Option<(&ProfileName, &[StartWord])>,
+    profile: &ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<Option<ProfileFault>, StartRowsError> {
+    let loaded = load_words(tx, entries, changed)?
+        .map_err(|missing| stored_names_missing(profile, &missing))?;
+    Ok(profile_fault(before, entries, &loaded)?)
+}
+
+/// The refusal of a change to `component` that would leave `profile` unable
+/// to start. A stored name it would show that looks like a key value is not
+/// shown.
+fn breaks_profile(
+    component: &ProfileName,
+    profile: ProfileName,
+    fault: ProfileFault,
+) -> StartRowsError {
+    if let Err(refusal) = screen_stored(std::iter::once(profile.as_str()).chain(fault.texts())) {
+        return refusal;
+    }
+    StartRowsError::BreaksProfile {
+        component: component.clone(),
+        profile,
+        fault,
+    }
+}
+
+/// Refuses a change to `component` that leaves `profile`, which names it,
+/// unable to start. `words` stands in for the component's stored row when the
+/// change is not written yet.
+fn check_naming_profile(
+    tx: &Transaction,
+    component: &ProfileName,
+    words: Option<&[StartWord]>,
+    profile: ProfileName,
+    before: &str,
+    entries: &[StartEntry],
+) -> Result<(), StartRowsError> {
+    let changed = words.map(|words| (component, words));
+    match naming_profile_fault(tx, changed, &profile, before, entries)? {
+        None => Ok(()),
+        Some(fault) => Err(breaks_profile(component, profile, fault)),
+    }
+}
+
 /// Refuses a profile that names a missing component or cannot start.
 fn check_profile(
     tx: &Transaction,
@@ -930,16 +1129,7 @@ impl SettingsDb {
                     return Err(StartRowsError::ComponentExists { name: name.clone() });
                 }
                 check_component(name, &words)?;
-                tx.execute(
-                    "INSERT INTO start_components (name, words, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?3)",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(words_json(&words)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                insert_component(&tx, name, &words, now)?;
                 let row = component_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1012,27 +1202,10 @@ impl SettingsDb {
                 }
                 check_component(name, &words)?;
                 for (profile, before, entries) in profiles_naming(&tx, name)? {
-                    let changed = Some((name, words.as_slice()));
-                    let loaded = load_words(&tx, &entries, changed)?
-                        .map_err(|missing| stored_names_missing(&profile, &missing))?;
-                    if let Some(fault) = profile_fault(&before, &entries, &loaded)? {
-                        screen_stored(std::iter::once(profile.as_str()).chain(fault.texts()))?;
-                        return Err(StartRowsError::BreaksProfile {
-                            component: name.clone(),
-                            profile,
-                            fault,
-                        });
-                    }
+                    let changed = Some(words.as_slice());
+                    check_naming_profile(&tx, name, changed, profile, &before, &entries)?;
                 }
-                tx.execute(
-                    "UPDATE start_components SET words = ?2, updated_at = ?3 WHERE name = ?1",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(words_json(&words)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                replace_component(&tx, name, &words, now)?;
                 let row = component_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1065,11 +1238,7 @@ impl SettingsDb {
                         profiles,
                     });
                 }
-                tx.execute(
-                    "DELETE FROM start_components WHERE name = ?1",
-                    [Value::Text(name.as_str().to_owned())],
-                )
-                .seal()?;
+                remove_component(&tx, &name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(true)
             })
@@ -1099,18 +1268,7 @@ impl SettingsDb {
                     return Err(StartRowsError::ProfileExists { name: name.clone() });
                 }
                 check_profile(&tx, name, &before, &components)?;
-                tx.execute(
-                    "INSERT INTO start_profiles
-                         (name, before_text, components, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?4)",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(before),
-                        Value::Text(entries_json(&components)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                insert_profile(&tx, name, before, &components, now)?;
                 let row = profile_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1182,18 +1340,7 @@ impl SettingsDb {
                     return Err(profile_not_found(name));
                 }
                 check_profile(&tx, name, &before, &components)?;
-                tx.execute(
-                    "UPDATE start_profiles
-                        SET before_text = ?2, components = ?3, updated_at = ?4
-                      WHERE name = ?1",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(before),
-                        Value::Text(entries_json(&components)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                replace_profile(&tx, name, before, &components, now)?;
                 let row = profile_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1445,7 +1592,7 @@ mod tests {
     async fn a_lone_component_need_not_form_a_command() {
         let (_dir, _path, db) = store().await;
         component(&db, "flag", &[vec![text("-v")]]).await;
-        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")]]).await;
         component(&db, "empty", &[]).await;
         assert_eq!(
             db.start_component_list(None)
@@ -1542,10 +1689,10 @@ mod tests {
 
     /// The first prompt needs a literal `--` before it or a `--flag=` word.
     #[tokio::test]
-    async fn profile_with_first_prompt_outside_a_guard_is_refused() {
+    async fn profile_with_prompt_outside_a_guard_is_refused() {
         let (_dir, _path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
-        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")]]).await;
         component(&db, "guard", &[vec![text("--")]]).await;
         let refused = db
             .start_profile_create(
@@ -1670,7 +1817,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        let unguarded = [vec![text("tool")], vec![slot("first_prompt")]];
+        let unguarded = [vec![text("tool")], vec![slot("prompt")]];
         let refused = db.start_component_update(&name("tool"), &unguarded).await;
         assert!(
             matches!(
@@ -1688,11 +1835,7 @@ mod tests {
             tool
         );
 
-        let guarded = vec![
-            vec![text("tool2")],
-            vec![text("--")],
-            vec![slot("first_prompt")],
-        ];
+        let guarded = vec![vec![text("tool2")], vec![text("--")], vec![slot("prompt")]];
         let changed = db
             .start_component_update(&name("tool"), &guarded)
             .await
@@ -1731,7 +1874,7 @@ mod tests {
             .expect("b");
 
         let refused = db
-            .start_component_update(&name("shared"), &[vec![slot("first_prompt")]])
+            .start_component_update(&name("shared"), &[vec![slot("prompt")]])
             .await;
         assert!(
             matches!(
@@ -2260,7 +2403,7 @@ mod tests {
         let (_dir, path, db) = store().await;
         component(&db, "tool", &[vec![text("tool")]]).await;
         let guard = component(&db, "guard", &[vec![text("--")]]).await;
-        component(&db, "prompt", &[vec![slot("first_prompt")]]).await;
+        component(&db, "prompt", &[vec![slot("prompt")]]).await;
         db.start_profile_create(
             &name("p"),
             "",

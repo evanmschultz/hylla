@@ -42,7 +42,10 @@
 //! see its own text. No request can make a job beside, and a job started strict holds strictly
 //! after a restart whose config made it beside.
 //! A strict job behind a run whose record does not parse and that no slot names waits on it only
-//! within the waiting limit from its first sighting, and starts from the limit on.
+//! within the waiting limit from its first sighting, and starts from the limit on. A strict job
+//! behind a live run whose record does not parse waits on it as on any live run that drains and
+//! names it, past the waiting limit, until its `max_drain_secs`; once that run ends cleanly its
+//! slot is freed, so the job waits on it only within the waiting limit.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -2834,4 +2837,130 @@ fn a_strict_job_behind_a_run_whose_record_does_not_parse_names_it_and_gives_up_a
         "{reason}"
     );
     assert_eq!(starts(&root(&h)), 0);
+}
+
+/// Whether run `id` is a live run of the service.
+fn is_live(h: &Harness, id: RunId) -> bool {
+    h.service.as_ref().unwrap().shared.lock().live.contains(&id)
+}
+
+/// Run `id`'s first sighting as a set-aside run, if one is taken.
+fn first_sighting(h: &Harness, id: RunId) -> Option<u64> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    shared.lock().claims_seen.get(&id).copied()
+}
+
+/// A live run of ada's, its slot lock in heavy-run's whole form, whose record no longer parses.
+fn live_set_aside_run(h: &Harness) -> RunId {
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the run recorded running", || {
+        meta(h, a).state == State::Running
+    });
+    let inner = h.service.as_ref().unwrap().shared.lock();
+    fs::write(
+        inner.store.run_dir(a).join("meta.json"),
+        b"{ \"id\": cut off",
+    )
+    .unwrap();
+    a
+}
+
+/// A live run whose record does not parse is a child of this service, so a strict job waits until
+/// it ends and names it, however long since its first sighting. Its clean end frees its slot
+/// though its record cannot be written, so no slot names it: the job then waits on it only within
+/// the waiting limit from the first sighting after that end.
+#[test]
+fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_waits_until_it_ends() {
+    let h = harness(exits_3, false);
+    let a = live_set_aside_run(&h);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let limit = h.service.as_ref().unwrap().shared.config.waiting_limit_secs;
+    let live = format!("runs {a} are live and their records do not parse");
+    let may_hold = format!("runs {a} have records that do not parse and may hold a slot");
+
+    look_at(&h, unix_now() + 10 * limit);
+    assert!(
+        job_waits(&h),
+        "past the waiting limit the live run still holds the job"
+    );
+    let detail = active(&h).unwrap().detail();
+    assert!(detail.contains(&live), "{detail}");
+    assert!(!detail.contains("may hold a slot"), "{detail}");
+    assert_eq!(
+        first_sighting(&h, a),
+        None,
+        "a live run's wait has no waiting limit"
+    );
+    look_after(&h, DEFAULT_MAX_WAIT_SECS);
+    assert!(
+        job_waits(&h),
+        "it drains, so the job's max_wait_secs does not count"
+    );
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    assert_eq!(starts(&root(&h)), 0);
+
+    h.runner.finish(a);
+    until("the run's end", || !is_live(&h, a));
+    look_at(&h, unix_now());
+    let seen = first_sighting(&h, a).expect("the job's wait took the first sighting");
+    look_at(&h, seen + limit - 1);
+    assert!(job_waits(&h), "within the waiting limit it still counts");
+    let detail = active(&h).unwrap().detail();
+    assert!(detail.contains(&may_hold), "{detail}");
+    assert!(!detail.contains(&live), "{detail}");
+    look_at(&h, seen + limit);
+    assert!(
+        matches!(h.wait(ORCH, job), Reply::End { code: Some(3), .. }),
+        "at the limit the job starts and runs to its own exit"
+    );
+    assert_eq!(starts(&root(&h)), 1);
+    assert!(audit_lines(&h, "operator-job-wait-expired").is_empty());
+    assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
+}
+
+/// A live run whose record does not parse drains: the job waits on it only until its
+/// `max_drain_secs`, and the audit names it.
+#[test]
+fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_drains_until_its_max_drain_secs() {
+    const LIMIT: u64 = 900;
+    let h = harness_job(exits_3, false, |_, job| job.max_drain_secs = LIMIT);
+    let a = live_set_aside_run(&h);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let second = h.submit("bo", "k1");
+    until("the drain hold", || {
+        h.list_as("bo").hold == Some(drain_hold(1))
+    });
+    look_after(&h, LIMIT - 1);
+    assert!(
+        job_waits(&h),
+        "short of its max_drain_secs, the job still waits"
+    );
+    assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
+    assert_eq!(
+        h.runner.starts(),
+        vec![a],
+        "nothing new is admitted while the drain lasts"
+    );
+    assert_eq!(h.list_as("bo").hold, Some(drain_hold(1)));
+
+    look_after(&h, LIMIT);
+    assert!(!job_holds(&h));
+    // Ordinary admission reopens while the live run still runs.
+    assert_eq!(h.wait_starts(2), vec![a, second]);
+    let reason = cancelled_with(&h, job);
+    assert!(
+        reason.starts_with(JOB_DRAINED_TOO_LONG) && reason.ends_with('1'),
+        "{reason}"
+    );
+    let expired = audit_lines(&h, "operator-job-drain-expired");
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["runs"], serde_json::json!([a.to_string()]));
+    assert_eq!(expired[0]["drained_s"], LIMIT);
+    assert_eq!(starts(&root(&h)), 0);
+    h.runner.finish(a);
+    h.runner.finish(second);
 }

@@ -31,12 +31,14 @@
 //! own end. The bound acts once per run. A try whose checks could not read the process table or
 //! the `SIGCHLD` setting sends nothing and is tried again every [`GROUP_POLL`], until one is
 //! sent, a check refuses for a cause a later try cannot change, or the run ends; the run limit
-//! does the same. A bound or a limit gets at most [`UNREAD_TRIES`] such tries, about 30 s: at
+//! does the same. A bound or a limit gets [`UNREAD_TRIES`] such tries at that pace, about 30 s: at
 //! the cap the run's output gets one line that says it could not be enforced because the process
-//! table could not be read, and the run goes on as if it had none. The audit hears the first try,
-//! and a later one only when it has news: it sends, a check refuses, `killpg` fails, it finds the
-//! run's SIGTERM sent by another cause, or it reaches the cap, which the audit hears once with its
-//! count of tries.
+//! table could not be read, the console's `held` and the requester's `list` say so while the run
+//! lives, and the bound or the limit is tried again every [`UNENFORCED_RETRY`] for as long as the
+//! run lives, so a table read that clears later still sends the SIGTERM. The audit hears the first
+//! try, and a later one only when it has news: it sends, a check refuses, `killpg` fails, it finds
+//! the run's SIGTERM sent by another cause, or it reaches the cap, which the audit hears once with
+//! its count of tries as the `stop-unenforced` note.
 //!
 //! The file can still pass the bound by what the child writes between two reads and after the
 //! signal, and the child may write after the last line.
@@ -224,6 +226,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::durable;
 use super::fixture_runner::{
     Decision, Event, Final, HeldReason, Identity, Kqueue, ProcInfo, RealSys, Report, Sys, Wait,
     Watch, cancelled_reason, check_children_kept,
@@ -258,8 +261,12 @@ pub const RUN_LIMITED: &str = "stopped by one SIGTERM at its max_run_secs; it en
 pub const RUN_LIMIT_KILLED: &str = "stopped at its max_run_secs; it outlived its SIGTERM, so its \
                                     group got one SIGKILL; it ended cancelled";
 /// How many tries of the output bound or the run limit that could not read the process table a
-/// run gets, [`GROUP_POLL`] apart: about 30 s. Past them the bound or the limit is not enforced.
+/// run gets, [`GROUP_POLL`] apart: about 30 s. Past them the bound or the limit is tried only
+/// every [`UNENFORCED_RETRY`].
 const UNREAD_TRIES: u32 = 1500;
+/// How often the output bound or the run limit is tried again past [`UNREAD_TRIES`], for as long
+/// as the run lives, so a table read that clears later still stops the run.
+pub const UNENFORCED_RETRY: Duration = Duration::from_secs(60);
 /// How many pids the first group listing holds; a full buffer is read again four times larger.
 const SCAN_START: usize = 64;
 const SCAN_RETRIES: usize = 3;
@@ -325,13 +332,22 @@ pub fn bound_line(max: u64) -> String {
 }
 
 /// The line the service appends to a run's output once `stop` read nothing of the process table
-/// for [`UNREAD_TRIES`] tries and stopped trying.
-fn unenforced_line(stop: Unenforced) -> String {
+/// for [`UNREAD_TRIES`] tries, naming `pace`, the wait before each later try.
+fn unenforced_line(stop: Unenforced, pace: Duration) -> String {
     let what = stop.named();
+    let every = pace.as_secs();
     format!(
         "[heavy queue: the {what} could not be enforced because the process table could not be \
-         read; the run goes on without it]\n"
+         read; the run goes on, and it is tried again every {every}s]\n"
     )
+}
+
+/// How the operator's views name `stop` once `tries` tries of it read nothing of the process
+/// table: it is not enforced now, and is still tried every [`UNENFORCED_RETRY`]. The service holds
+/// no [`Limits`], so the text names the production pace.
+pub fn unenforced_text(stop: Unenforced, tries: u32) -> String {
+    let (word, every) = (stop.word(), UNENFORCED_RETRY.as_secs());
+    format!("{word} not enforced after {tries} unread tries; still tried every {every}s")
 }
 
 /// The end reason of a run the output bound stopped: [`OUTPUT_STOPPED_KILLED`] when it got its
@@ -373,7 +389,8 @@ impl KillCause {
     }
 }
 
-/// Which of a run's two stops stopped trying because the process table could not be read.
+/// Which of a run's two stops reached its cap of tries because the process table could not be
+/// read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unenforced {
     /// The output bound, which the config's output limit sets.
@@ -438,8 +455,8 @@ pub(crate) trait RunReport: Report {
     /// The owner's one try at the run's SIGKILL for `cause`: the proof it was sent on, or why its
     /// checks sent nothing. Heard at most once per run.
     fn killed(&self, cause: KillCause, tried: Result<KillProof, String>);
-    /// `stop` read nothing of the process table for `tries` tries and stopped trying, so the run
-    /// goes on without it. Heard at most once per stop.
+    /// `stop` read nothing of the process table for `tries` tries, so the run goes on, and the
+    /// stop is tried only every [`UNENFORCED_RETRY`] from then on. Heard at most once per stop.
     fn unenforced(&self, stop: Unenforced, tries: u32);
     /// Reports the end of a run the run limit stopped: cancelled with `code`, `killed` when it
     /// got its SIGKILL; `held` as [`Report::finish`] has it.
@@ -807,6 +824,7 @@ impl CommandRunner {
                 kill: kill_group_now,
                 retry: GROUP_POLL,
                 tries: UNREAD_TRIES,
+                unenforced_retry: UNENFORCED_RETRY,
             },
             read_holders: self.read_holders,
             live: Arc::clone(&self.live),
@@ -1577,7 +1595,7 @@ fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
     file.write_all(format!("{} {}\n", meta.dev(), meta.ino()).as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     match output.parent() {
         Some(dir) => store::sync_dir(dir).map_err(|e| format!("{e:#}")),
@@ -1763,8 +1781,9 @@ struct Ended {
 
 /// How long an owner waits for the group after the reap, its run's output bound, its run limit
 /// (`None` for none), the grace before a SIGKILL, the call that sends that SIGKILL, how soon a
-/// SIGTERM of the bound or the limit that a later try may still send is tried again, and how many
-/// tries that read nothing of the process table each of them gets.
+/// SIGTERM of the bound or the limit that a later try may still send is tried again, how many
+/// tries that read nothing of the process table each of them gets at that pace, and how soon it is
+/// tried again past them.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     group: Duration,
@@ -1774,6 +1793,7 @@ struct Limits {
     kill: SendKill,
     retry: Duration,
     tries: u32,
+    unenforced_retry: Duration,
 }
 
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
@@ -1910,7 +1930,7 @@ fn tell(report: &dyn RunReport, max: u64, limit: Duration, noted: &Cell<Option<i
 
 /// What an owner hears besides the end: the reap's exit code, the output bound's act with its
 /// size, the run limit's act, and the try at the run's SIGKILL, each at most once per run; and
-/// each stop that stopped trying with its count of tries, at most once per stop.
+/// each stop that reached its cap of unread tries with that count, at most once per stop.
 enum Note {
     Reaped(Option<i32>),
     OutputPassed(u64, Signal),
@@ -2139,10 +2159,10 @@ fn poll_exit(
 
 /// Takes each of the owner's timed acts that is due, in order: the output's size read against the
 /// bound, the run limit, and the SIGKILL after the grace. A try of the bound or the limit that may
-/// still send its SIGTERM is due again `limits.retry` later, until the run ends or `limits.tries`
-/// tries of it read nothing of the process table ([`try_again`]). After the run's
-/// SIGTERM, an operator's stop accepted since arms its SIGKILL here too, so one whose post to this
-/// owner failed is not lost. It is called only before the reap.
+/// still send its SIGTERM is due again `limits.retry` later, and past `limits.tries` tries that
+/// read nothing of the process table `limits.unenforced_retry` later, until the run ends
+/// ([`try_again`]). After the run's SIGTERM, an operator's stop accepted since arms its SIGKILL
+/// here too, so one whose post to this owner failed is not lost. It is called only before the reap.
 fn act_when_due(
     sys: &mut dyn Sys,
     w: &Watch,
@@ -2164,15 +2184,18 @@ fn act_when_due(
             };
             due.bound_tried = true;
             due.bounded |= act == Act::Stopped;
-            let again = act == Act::Again
-                && try_again(
-                    &mut due.bound_unread,
-                    limits.tries,
+            due.next_read = if act == Act::Again {
+                let unread = &mut due.bound_unread;
+                now.checked_add(try_again(
+                    unread,
+                    limits,
                     output,
                     Unenforced::OutputBound,
                     note,
-                );
-            due.next_read = now.checked_add(limits.retry).filter(|_| again);
+                ))
+            } else {
+                None
+            };
         }
     }
     if !seen.exit && due.term_at.is_some_and(|at| now >= at) {
@@ -2182,15 +2205,18 @@ fn act_when_due(
         };
         due.limit_tried = true;
         due.limited |= act == Act::Stopped;
-        let again = act == Act::Again
-            && try_again(
-                &mut due.limit_unread,
-                limits.tries,
+        due.term_at = if act == Act::Again {
+            let unread = &mut due.limit_unread;
+            now.checked_add(try_again(
+                unread,
+                limits,
                 output,
                 Unenforced::RunLimit,
                 note,
-            );
-        due.term_at = now.checked_add(limits.retry).filter(|_| again);
+            ))
+        } else {
+            None
+        };
     }
     if seen.signals > 0 && !seen.exit && seen.stop_run.load(Ordering::SeqCst) {
         arm_kill(seen, KillCause::StopRun, limits.grace);
@@ -2210,24 +2236,27 @@ fn act_when_due(
 }
 
 /// Counts one more try of `stop` that read nothing of the process table, in `unread`, and says
-/// whether a later try may still be made. At the `cap`th it appends [`unenforced_line`] to the
-/// run's output and `note` hears [`Note::Unenforced`], once each, since no later try is made, and
-/// says no.
+/// how soon the next try is due: `limits.retry` below `limits.tries` such tries,
+/// `limits.unenforced_retry` from the cap on, for as long as the run lives. At the cap it appends
+/// [`unenforced_line`] to the run's output and `note` hears [`Note::Unenforced`], once each.
 fn try_again(
     unread: &mut u32,
-    cap: u32,
+    limits: Limits,
     output: &HeldOutput,
     stop: Unenforced,
     note: &mut dyn FnMut(Note),
-) -> bool {
+) -> Duration {
     *unread = unread.saturating_add(1);
-    if *unread < cap {
-        return true;
+    match (*unread).cmp(&limits.tries) {
+        std::cmp::Ordering::Less => limits.retry,
+        std::cmp::Ordering::Equal => {
+            // The run goes on either way; a line that cannot be written leaves the file.
+            let _ = output.append(&unenforced_line(stop, limits.unenforced_retry));
+            note(Note::Unenforced(stop, *unread));
+            limits.unenforced_retry
+        }
+        std::cmp::Ordering::Greater => limits.unenforced_retry,
     }
-    // The run goes on either way; a line that cannot be written leaves the file.
-    let _ = output.append(&unenforced_line(stop));
-    note(Note::Unenforced(stop, *unread));
-    false
 }
 
 /// One try of the output bound's act, once the file's `size` passed `limits.output.max`: the
@@ -2774,7 +2803,7 @@ mod tests {
         limits: Vec<(bool, bool)>,
         /// Each try at the SIGKILL.
         kills: Vec<(KillCause, Result<KillProof, String>)>,
-        /// Each stop that stopped trying, with its count of tries.
+        /// Each stop that reached its cap of unread tries, with that count.
         unenforced: Vec<(Unenforced, u32)>,
         /// The end reason of a run the limit stopped, as the service would record it.
         limited_end: Option<&'static str>,
@@ -4202,6 +4231,7 @@ mod tests {
             kill: counted_kills::send,
             retry: GROUP_POLL,
             tries: UNREAD_TRIES,
+            unenforced_retry: UNENFORCED_RETRY,
         };
         let mut heard = Vec::new();
         let mut hear = |note: Note| {
@@ -4444,6 +4474,7 @@ mod tests {
         kill: counted_kills::send,
         retry: GROUP_POLL,
         tries: UNREAD_TRIES,
+        unenforced_retry: UNENFORCED_RETRY,
     };
 
     /// An owner's timed acts with only the armed SIGKILL left.
@@ -4596,6 +4627,7 @@ mod tests {
             kill: counted_kills::send,
             retry: GROUP_POLL,
             tries: UNREAD_TRIES,
+            unenforced_retry: UNENFORCED_RETRY,
         };
         let mut due = Due {
             bounded: true,
@@ -5022,13 +5054,19 @@ mod tests {
     }
 
     #[test]
-    fn a_table_read_that_never_clears_stops_the_retries_at_the_cap_with_one_line_and_no_signal() {
+    fn a_table_read_that_never_clears_slows_the_retries_at_the_cap_with_one_line_and_no_signal() {
         assert_eq!(
             GROUP_POLL * UNREAD_TRIES,
             Duration::from_secs(30),
             "the cap is reached in about 30 s in production"
         );
+        assert_eq!(
+            UNENFORCED_RETRY,
+            Duration::from_secs(60),
+            "tried every minute past the cap"
+        );
         const CAP: u32 = 3;
+        const SLOW: Duration = Duration::from_secs(3600);
         for by_limit in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let (path, output, _) = held_file(&dir, 100);
@@ -5039,6 +5077,8 @@ mod tests {
                 },
                 run: by_limit.then_some(Duration::ZERO),
                 tries: CAP,
+                // So slow that no try past the cap is due again within the test.
+                unenforced_retry: SLOW,
                 ..RETRY_NOW
             };
             let now = Instant::now();
@@ -5092,9 +5132,13 @@ mod tests {
             };
             assert_eq!(
                 unread, CAP,
-                "by_limit {by_limit}: tried up to the cap, and no more"
+                "by_limit {by_limit}: tried up to the cap, then not again before the slow pace"
             );
-            assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+            let next = if by_limit { due.term_at } else { due.next_read };
+            assert!(
+                next.is_some_and(|at| at >= now + SLOW),
+                "by_limit {by_limit}: still due, at the slow pace: {due:?}"
+            );
             assert!(!due.bounded && !due.limited, "{due:?}");
             assert_eq!(seen.signals, 0, "no SIGTERM");
             assert!(seen.kill_at.is_none() && !seen.kill_tried, "{seen:?}");
@@ -5109,7 +5153,7 @@ mod tests {
                 [(stop, CAP)],
                 "by_limit {by_limit}: the report hears the cap once, with its tries"
             );
-            let line = unenforced_line(stop);
+            let line = unenforced_line(stop, limits.unenforced_retry);
             assert!(line.contains(if by_limit {
                 "the run limit (max_run_secs) could not"
             } else {
@@ -5122,6 +5166,127 @@ mod tests {
             );
             assert_eq!(text.matches(line.as_str()).count(), 1, "the line once");
             assert!(!text.contains(&bound_line(10)), "nothing was stopped");
+        }
+    }
+
+    #[test]
+    fn a_table_read_that_clears_past_the_cap_still_sends_the_sigterm_on_a_slow_try() {
+        use std::os::unix::process::ExitStatusExt;
+
+        const CAP: u32 = 3;
+        for by_limit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, output, _) = held_file(&dir, 100);
+            let (mut child, w) = sleeper();
+            let limits = Limits {
+                output: OutputBound {
+                    max: if by_limit { u64::MAX } else { 10 },
+                    poll: Duration::ZERO,
+                },
+                run: by_limit.then_some(Duration::ZERO),
+                tries: CAP,
+                // Past the cap each try is due again at once, so the test chooses when it comes.
+                unenforced_retry: Duration::ZERO,
+                ..RETRY_NOW
+            };
+            let now = Instant::now();
+            let mut due = Due {
+                next_read: (!by_limit).then_some(now),
+                term_at: by_limit.then_some(now),
+                ..kill_due_only()
+            };
+            let mut sys = Kernel::new(&[]);
+            sys.table = Err(libc::EIO);
+            let mut seen = Seen::default();
+            let bounded = Bounded::default();
+            let notes = Notes::default();
+            let (ended, _) = mpsc::channel();
+            let probe = Probe {
+                spawned: Record::default(),
+                refuse: false,
+                ended,
+                bounded: Arc::clone(&bounded),
+                notes: Arc::clone(&notes),
+                pipe: Kept::default(),
+            };
+            let noted = Cell::new(None);
+            {
+                let max = limits.output.max;
+                let mut hear = |note: Note| tell(&probe, max, Duration::ZERO, &noted, note);
+                // Every read fails up to the cap and two tries past it.
+                for _ in 0..CAP + 2 {
+                    act_when_due(
+                        &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+                    );
+                }
+                assert_eq!(
+                    seen.signals, 0,
+                    "by_limit {by_limit}: nothing sent while unread"
+                );
+                let unread = if by_limit {
+                    due.limit_unread
+                } else {
+                    due.bound_unread
+                };
+                assert_eq!(unread, CAP + 2, "by_limit {by_limit}: tried past the cap");
+                let next = if by_limit { due.term_at } else { due.next_read };
+                assert!(next.is_some(), "by_limit {by_limit}: still due: {due:?}");
+                // Then the table reads again, and the next slow try proves the leader.
+                if let Identity::Proven(info) = w.identity {
+                    sys.table = Ok(info);
+                }
+                for _ in 0..2 {
+                    act_when_due(
+                        &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+                    );
+                }
+            }
+            assert_eq!(seen.signals, 1, "by_limit {by_limit}: one SIGTERM");
+            assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+            let stop = if by_limit {
+                Unenforced::RunLimit
+            } else {
+                Unenforced::OutputBound
+            };
+            let heard = notes.lock().unwrap();
+            assert_eq!(
+                heard.unenforced,
+                [(stop, CAP)],
+                "by_limit {by_limit}: the report hears the cap once"
+            );
+            if by_limit {
+                assert!(due.limited && due.term_at.is_none(), "{due:?}");
+                assert!(
+                    matches!(seen.kill_at, Some((_, KillCause::RunLimit))),
+                    "the late send arms the limit's SIGKILL: {:?}",
+                    seen.kill_at
+                );
+                assert!(!seen.kill_tried, "no SIGKILL was tried within the grace");
+                assert_eq!(
+                    heard.limits,
+                    [(false, false), (true, false)],
+                    "the first unread try, then the send, once each"
+                );
+            } else {
+                assert!(due.bounded && due.next_read.is_none(), "{due:?}");
+                // The send reads the size again, and by then the output holds the cap's line.
+                let heard_bound = bounded.lock().unwrap().0.clone();
+                assert_eq!(
+                    heard_bound.len(),
+                    2,
+                    "one unread try, one send: {heard_bound:?}"
+                );
+                assert_eq!(heard_bound[0], (100, false), "the first unread try");
+                assert!(
+                    heard_bound[1].0 > 100 && heard_bound[1].1,
+                    "the send: {heard_bound:?}"
+                );
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            let line = unenforced_line(stop, limits.unenforced_retry);
+            let once = text.matches(line.as_str()).count();
+            assert_eq!(once, 1, "by_limit {by_limit}: the line once");
+            assert!(counted_kills::sent().is_empty(), "no SIGKILL was sent");
         }
     }
 
@@ -5391,10 +5556,19 @@ mod tests {
         );
 
         let held = File::open(&output).unwrap();
+        // A child that another test forks holds a copy of the probe's locked descriptor until its
+        // exec closes it, so the shared lock is tried until that copy is gone.
+        let patience = Instant::now() + Duration::from_secs(10);
         // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open.
+        let shared = || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        let mut locked = shared();
+        while locked != 0 && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(5));
+            locked = shared();
+        }
         assert_eq!(
-            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
-            0
+            locked, 0,
+            "the shared lock is taken once no copy holds the file"
         );
         assert_eq!(
             output_free_at(&output),

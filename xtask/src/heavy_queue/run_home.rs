@@ -16,6 +16,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::durable;
 use super::request::{RUN_HOMES_DIR, RunHome};
 
 /// The mode of the run's folder, its `CARGO_HOME` and its `TMPDIR`: the service's user only.
@@ -176,7 +177,7 @@ fn write_owner(root: &Path, owner: &str) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
     file.write_all(owner.as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 

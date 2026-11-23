@@ -229,8 +229,10 @@ impl Shared {
     /// what it still waits on, or gives up on it once its `max_wait_secs` have counted or its
     /// `max_drain_secs` have drained. The wait limit counts only while nothing it waits on is a
     /// live ordinary run: a run that drains is no hang of the job's, and a hung one is ended by the
-    /// operator's `stop-run`. The drain limit counts only while it waits on a live run, so a drain
-    /// that never ends does not hold every session for good. The scheduler calls it
+    /// operator's `stop-run`, except one whose record does not parse, which `stop-run` refuses
+    /// since it reads the record. The drain limit counts only while it waits on a live run, so a
+    /// drain that never ends, that one's too, does not hold every session for good. The scheduler
+    /// calls it
     /// under the service's lock on every tick. Nothing starts once a stop has begun or the
     /// scheduler has stopped.
     pub(super) fn start_pending_job(self: &Arc<Self>, inner: &mut Inner) {
@@ -386,8 +388,9 @@ impl Shared {
 
     /// What the operator job run `id`, which waits to start, still waits on at unix second `now`,
     /// or `None` when nothing: its marker, then, for a strict job only, a run's start in flight,
-    /// every other run that is live or holds a slot claim and every set-aside run the slot claims
-    /// count, and last its floor; with the live ordinary runs among them, which drain.
+    /// every other run that is live or holds a slot claim, every live run of this service whose
+    /// record does not parse and every other set-aside run the slot claims count, and last its
+    /// floor; with the live runs among them, which drain.
     fn job_waits(
         &self,
         inner: &mut Inner,
@@ -413,9 +416,9 @@ impl Shared {
 
     /// Adds to `waits` what keeps a strict job, run `id`, from starting beside ordinary runs at
     /// unix second `now`: a run's start in flight, every other run that is live, every one that
-    /// holds a slot claim with no live process of its own, and every set-aside run that is not a
-    /// live run of this service while [`Shared::set_aside_may_hold`] counts it. Returns the ones
-    /// recorded running, which drain.
+    /// holds a slot claim with no live process of its own, every live run of this service whose
+    /// record does not parse, every other set-aside run while [`Shared::set_aside_may_hold`]
+    /// counts it, and every run a slot lock names that has no record. Returns the ones recorded running and the live set-aside ones, which drain.
     fn ordinary_waits(
         &self,
         inner: &mut Inner,
@@ -439,14 +442,27 @@ impl Shared {
                 return Vec::new();
             }
         };
-        // A run whose record does not parse is waited on as the slot claims count it. Its first
-        // sighting is taken here too, so its waiting limit runs even when no claims read does.
-        let set_aside: Vec<RunId> = runs
+        // A live run of this service whose record does not parse has a live child whatever its
+        // record says, and no meta lists it below, so the job waits until it ends; it drains as a
+        // live run does. Any other run whose record does not parse is waited on as the slot claims
+        // count it. Its first sighting is taken here too, so its waiting limit runs even when no
+        // claims read does.
+        let (live_set_aside, set_aside): (Vec<RunId>, Vec<RunId>) = runs
             .unreadable
             .iter()
             .map(|bad| bad.id)
-            .filter(|bad| !inner.live.contains(bad))
-            .collect();
+            .filter(|&bad| bad != id)
+            .partition(|bad| inner.live.contains(bad));
+        if !live_set_aside.is_empty() {
+            let ids: Vec<String> = live_set_aside.iter().map(RunId::to_string).collect();
+            waits.push(format!(
+                "runs {} are live and their records do not parse: the job waits until they end; \
+                 the wait limit does not count meanwhile, and the drain limit does; stop-run \
+                 refuses them, since it reads the record, so the drain limit \
+                 (`max_drain_secs`) is the way out if they hang",
+                ids.join(", ")
+            ));
+        }
         for &bad in &set_aside {
             inner.claims_seen.entry(bad).or_insert(now);
         }
@@ -455,9 +471,26 @@ impl Shared {
             let ids: Vec<String> = held.iter().map(RunId::to_string).collect();
             waits.push(format!(
                 "runs {} have records that do not parse and may hold a slot; a person repairs or \
-                 removes those records by hand, and one no slot names stops counting at the \
-                 waiting limit (`waiting_limit_secs`) from its first sighting",
+                 removes those records by hand, a slot lock that still names a removed one is \
+                 freed only by reconcile <run id> attest, and one no slot names stops counting at \
+                 the waiting limit (`waiting_limit_secs`) from its first sighting",
                 ids.join(", ")
+            ));
+        }
+        // A lock that names a run with no record is a claim this service lost: its processes may
+        // still run, and only the attested reconcile frees it.
+        let names = super::lost_slots::lock_names(&*self.slots);
+        let gone: Vec<String> = self
+            .recordless_claims(inner, &runs, &names)
+            .into_iter()
+            .filter(|&gone| gone != id)
+            .map(|gone| gone.to_string())
+            .collect();
+        if !gone.is_empty() {
+            waits.push(format!(
+                "slot locks name runs {} that have no record; reconcile <run id> attest frees \
+                 each, on your word",
+                gone.join(", ")
             ));
         }
         let inner: &Inner = inner;
@@ -483,7 +516,10 @@ impl Shared {
                 named(&claimed)
             ));
         }
-        live.iter().map(|meta| meta.id).collect()
+        live.iter()
+            .map(|meta| meta.id)
+            .chain(live_set_aside)
+            .collect()
     }
 
     /// Ends the operator job run `id`, which waits to start, cancelled with `reason`, and lifts its
@@ -1524,7 +1560,8 @@ impl Shared {
             );
             lines.push(format!(
                 "  drains: {} live runs: {}; {limit}; nothing new is admitted and the wait limit \
-                 does not count until they end; the operator's stop-run ends a hung one",
+                 does not count until they end; the operator's stop-run ends a hung one whose record \
+                 parses, and the drain limit ends the wait on any other",
                 drains.len(),
                 ids.join(", ")
             ));

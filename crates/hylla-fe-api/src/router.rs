@@ -2418,6 +2418,10 @@ impl IntoResponse for SettingsHttpError {
                     // A reset of a shipped agent type the user renamed:
                     // cleared by renaming it back or removing it first.
                     | SettingsError::AgentTypeRenamed { .. }
+                    // A reset of a shipped start row the stored rows refuse:
+                    // the user's own row, a missing component, or a profile the
+                    // shipped body would break. Cleared by changing those first.
+                    | SettingsError::StartRowRefused(_)
                     // Another declared run holds the name: the same remedy.
                     | SettingsError::DeclaredRunNameTaken { .. }
                     // A short id given before, or a name or terminal another

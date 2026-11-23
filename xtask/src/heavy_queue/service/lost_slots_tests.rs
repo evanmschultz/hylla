@@ -42,6 +42,22 @@
 //! counts with no limit, so set-aside runs in every slot still deny far past the limit, and from
 //! the first search that reads every lock they count by the limit again.
 //!
+//! A live run whose record stops parsing and that then ends: a clean end frees its slot by its
+//! exact line on the runner's word, one audit line says so, another holder's run takes the slot,
+//! and the set-aside record, which no lock names, counts only within the waiting limit; a kept end
+//! keeps the slot, its audit line says why, and the record counts past the limit while its line
+//! stands. With the tick on and the child recorded, a kept end for its group whose record does not
+//! parse is kept while its group lives, and the tick frees its slot by its exact line once the
+//! group empties, audited as the scheduler's free of a record that does not parse, and another
+//! holder's run takes the slot; a kept end only an attest frees is never freed by the tick, the
+//! plain reconcile refuses and names the attested one, which refuses while the child lives and
+//! then frees it with its intent, evidence and outcome lines. After a restart, with nothing in
+//! memory, the attested reconcile refuses while the slot locks cannot be searched, frees the slot
+//! a lock names for the set-aside run, and then refuses, since no lock names it.
+//! A record that stops parsing while the service runs gets one `record-unreadable` line
+//! from the sweep each end makes, however often it sweeps, beside the one the start wrote for a
+//! record already set aside.
+//!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
 //! `held` gives one line with since when and the limit, and the stretch is audited once with its
@@ -56,15 +72,15 @@
 
 use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe};
-use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives};
+use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lost_slots::{
     AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, names_run,
-    set_aside_counts,
+    run_of_line, set_aside_counts,
 };
 use super::operator_job_tests::until;
-use super::reconcile_tests::{self, events, meta, reconcile};
+use super::reconcile_tests::{self, OTHER, console, events, meta, outcomes, reconcile};
 use super::*;
-use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF};
+use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
 use crate::heavy_queue::lock_slots::all_busy;
 use crate::heavy_queue::store::{FailWrite, WriteStep};
 
@@ -1469,8 +1485,15 @@ fn a_record_that_does_not_parse_is_named_at_start_and_counts_as_a_lost_slot() {
     );
     assert!(line.contains("is not valid"), "{line}");
     assert!(
+        line.contains(&format!(
+            "reconcile {c} attest at the console frees the slot a lock names for it, on your word"
+        )),
+        "{line}"
+    );
+    assert!(
         line.ends_with(&format!(
-            "no command frees it: repair or remove {} by hand, then restart the service",
+            "; to clear the record, repair or remove {} by hand, with no restart; once it is \
+             removed, a slot lock that still names {c} is freed only by reconcile {c} attest",
             path.display()
         )),
         "{line}"
@@ -1681,6 +1704,28 @@ fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
 }
 
 #[test]
+fn a_whole_holder_line_gives_its_run_and_holder_and_no_other_line_gives_one() {
+    assert_eq!(
+        run_of_line(&whole_line(RunId(2), "ada")),
+        Some((RunId(2), "ada"))
+    );
+    assert_eq!(
+        run_of_line(&whole_line(RunId(21), "bo")),
+        Some((RunId(21), "bo"))
+    );
+    for line in [
+        "ada run=r2 pid=1",
+        "ada pid=1 token=0000000000000001\n",
+        "ada run=r02 pid=1 token=0000000000000001\n",
+        "ada run=2 pid=1 token=0000000000000001\n",
+        "ada run=r1 run=r2 pid=1 token=0000000000000001\n",
+        OTHER,
+    ] {
+        assert_eq!(run_of_line(line), None, "{line:?}");
+    }
+}
+
+#[test]
 fn a_set_aside_run_counts_with_no_limit_while_the_slot_locks_cannot_be_read_whole() {
     let unread: std::thread::Result<Found> = Ok(Err("cannot read a lock".to_string()));
     let panicked: std::thread::Result<Found> =
@@ -1711,4 +1756,594 @@ fn a_set_aside_run_counts_with_no_limit_while_the_slot_locks_cannot_be_read_whol
         none_named(Some(far + 5), far),
         "a sighting later than now counts as now"
     );
+}
+
+/// The path of run `id`'s record.
+pub(super) fn record_path(h: &Harness, id: RunId) -> PathBuf {
+    let shared = &h.service.as_ref().unwrap().shared;
+    shared.lock().store.run_dir(id).join("meta.json")
+}
+
+/// Cuts run `id`'s record off in place, as damage from outside the service leaves it.
+pub(super) fn spoil_record(h: &Harness, id: RunId) {
+    std::fs::write(record_path(h, id), b"{ \"id\": cut off").unwrap();
+}
+
+/// The `end-unreadable-slot` lines of run `id`.
+pub(super) fn unreadable_end_lines(h: &Harness, id: RunId) -> Vec<Value> {
+    events(h, "end-unreadable-slot")
+        .into_iter()
+        .filter(|line| line["id"] == id.to_string())
+        .collect()
+}
+
+/// The set-aside runs of `ids` that may hold a slot at unix second `now`.
+fn may_hold_at(h: &Harness, ids: &[RunId], now: u64) -> Vec<RunId> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let inner = shared.lock();
+    shared.set_aside_may_hold(&inner, ids, now)
+}
+
+#[test]
+fn a_live_run_whose_record_stops_parsing_frees_its_slot_at_a_clean_end_and_another_is_admitted() {
+    let h = counted_whole();
+    let (a, b) = two_running(&h);
+    let line = whole_line(a, "ada");
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0].as_deref(),
+        Some(line.as_str())
+    );
+    spoil_record(&h, a);
+    h.runner.finish(a);
+
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.held[0], None, "the runner's clean end frees the slot");
+        assert_eq!(
+            slots.releases,
+            vec![line.clone()],
+            "by its exact line, once"
+        );
+    }
+    let told = unreadable_end_lines(&h, a);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["slot"], "released");
+    assert_eq!(told[0]["path"], "/fake-slot-0");
+    assert_eq!(told[0]["lock_line"], line);
+    let why = told[0]["why"].as_str().unwrap();
+    assert!(
+        why.contains("could not be updated") && why.contains("released on the runner's end"),
+        "{why}"
+    );
+    let unrecorded = events(&h, "end-unrecorded");
+    assert_eq!(unrecorded.len(), 1, "{unrecorded:?}");
+    assert_eq!(unrecorded[0]["id"], a.to_string());
+
+    // The freed slot admits another holder's run.
+    let c = h.submit("cy", "k1");
+    assert_eq!(h.wait_starts(3), vec![a, b, c], "cy's run takes ada's slot");
+
+    // The record stays set aside and no lock names it, so it counts only within the limit.
+    let t0 = unix_now();
+    seen_at(&h, &[a], t0);
+    assert_eq!(may_hold_at(&h, &[a], t0 + LIMIT - 1), vec![a]);
+    assert_eq!(may_hold_at(&h, &[a], t0 + LIMIT), Vec::<RunId>::new());
+    assert!(
+        std::fs::read(record_path(&h, a))
+            .unwrap()
+            .starts_with(b"{ \"id\": cut off"),
+        "the record is left as it was found"
+    );
+    let home = RunHome::of(&h.config.state_dir, "ada", "k1");
+    assert!(!home.root.exists(), "{}", home.root.display());
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+#[test]
+fn a_live_run_whose_record_is_removed_frees_its_slot_at_a_clean_end() {
+    let h = counted_whole();
+    let (a, b) = two_running(&h);
+    let line = whole_line(a, "ada");
+    std::fs::remove_file(record_path(&h, a)).unwrap();
+    h.runner.finish(a);
+
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.held[0], None, "the runner's clean end frees the slot");
+        assert_eq!(
+            slots.releases,
+            vec![line.clone()],
+            "by its exact line, once"
+        );
+    }
+    let told = unreadable_end_lines(&h, a);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["slot"], "released");
+    assert_eq!(told[0]["lock_line"], line);
+    let c = h.submit("cy", "k1");
+    assert_eq!(h.wait_starts(3), vec![a, b, c], "cy's run takes ada's slot");
+    h.runner.finish(b);
+    h.runner.finish(c);
+}
+
+#[test]
+fn a_live_run_whose_record_stops_parsing_keeps_its_slot_when_the_release_fails() {
+    let h = counted_whole();
+    let (a, b) = two_running(&h);
+    let line = whole_line(a, "ada");
+    spoil_record(&h, a);
+    h.slots.state.lock().unwrap().fail_release_once = true;
+    h.runner.finish(a);
+
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0].as_deref(),
+        Some(line.as_str()),
+        "the slot stays"
+    );
+    let failed: Vec<Value> = events(&h, "release-failed")
+        .into_iter()
+        .filter(|l| l["id"] == a.to_string())
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let told = unreadable_end_lines(&h, a);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["slot"], "kept");
+    assert_eq!(told[0]["lock_line"], line);
+    let why = told[0]["why"].as_str().unwrap();
+    assert!(why.contains("release-failed"), "{why}");
+    let home = RunHome::of(&h.config.state_dir, "ada", "k1");
+    assert!(home.root.exists(), "the folders stay with the kept slot");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_live_run_whose_record_stops_parsing_keeps_its_slot_at_a_kept_end() {
+    let h = counted_whole();
+    let (a, b) = two_running(&h);
+    let line = whole_line(a, "ada");
+    spoil_record(&h, a);
+    h.runner.finish_held(a, GROUP_LIVE);
+
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(
+            slots.held[0].as_deref(),
+            Some(line.as_str()),
+            "the slot stays"
+        );
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    }
+    let told = unreadable_end_lines(&h, a);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["slot"], "kept");
+    assert_eq!(told[0]["lock_line"], line);
+    let why = told[0]["why"].as_str().unwrap();
+    assert!(
+        why.contains(GROUP_LIVE)
+            && why.contains(&format!("reconcile {a} attest at the console frees it")),
+        "{why}"
+    );
+
+    // Cy's run waits for a slot: it takes bo's once bo's run ends, never ada's.
+    let c = h.submit("cy", "k1");
+    h.runner.finish(b);
+    assert_eq!(h.wait_starts(3), vec![a, b, c]);
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0].as_deref(),
+        Some(line.as_str()),
+        "ada's slot is still held"
+    );
+
+    // A slot's holder line names the set-aside run, so it counts past the waiting limit.
+    let t0 = unix_now();
+    seen_at(&h, &[a], t0);
+    assert_eq!(may_hold_at(&h, &[a], t0 + 10 * LIMIT), vec![a]);
+    h.runner.finish(c);
+}
+
+/// The harness with the scheduler's own free on, takes writing whole holder lines, and each start
+/// recording ada's child ([`PID`], [`PGID`], [`START`]).
+fn ticking_with_child() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.leftover_tick = true;
+    h.slots.state.lock().unwrap().whole_lines = true;
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.serve();
+    h
+}
+
+/// Ada's run in slot 0 with its child alive and slot 1 held by another claim; its record is cut
+/// off, and then it ends with its slot kept for `held`. Returns the run and its lock line.
+fn kept_unparsed(h: &Harness, held: &str) -> (RunId, String) {
+    child_lives(h);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = whole_line(a, "ada");
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    spoil_record(h, a);
+    h.runner.finish_held(a, held);
+    let told = unreadable_end_lines(h, a);
+    assert!(told.len() == 1 && told[0]["slot"] == "kept", "{told:?}");
+    (a, line)
+}
+
+/// The console's attested reconcile of `id`, confirmed by typing the id again.
+fn reconcile_attest(h: &Harness, id: RunId) -> String {
+    console(h, &format!("reconcile {id} attest\n{id}\n"))
+}
+
+/// The last `event` line of run `id`.
+fn last_of(h: &Harness, event: &str, id: RunId) -> Value {
+    events(h, event)
+        .into_iter()
+        .rfind(|line| line["id"] == id.to_string())
+        .unwrap_or_else(|| panic!("no {event} line of {id}"))
+}
+
+#[test]
+fn a_kept_end_whose_record_does_not_parse_is_freed_by_the_tick_once_its_group_empties() {
+    let h = ticking_with_child();
+    let (a, line) = kept_unparsed(&h, GROUP_LIVE);
+    let why = unreadable_end_lines(&h, a)[0]["why"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        why.contains(GROUP_LIVE) && why.contains("the scheduler's tick frees it"),
+        "{why}"
+    );
+    let b = h.submit("bo", "k1");
+    tick(&h);
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(
+            slots.held[0].as_deref(),
+            Some(line.as_str()),
+            "the group lives, so the slot stays"
+        );
+        assert!(slots.releases.is_empty(), "{:?}", slots.releases);
+    }
+    assert_eq!(h.runner.starts(), vec![a], "bo's run waits for a slot");
+    let shown = console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("{a} set aside"))
+            && shown.contains("the scheduler frees it on its own"),
+        "{shown}"
+    );
+
+    // The child and its group end; its pid now names another process. Nobody acts.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    tick(&h);
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "the freed slot admits bo's run"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(
+            slots.releases,
+            vec![line.clone()],
+            "by its exact line, once"
+        );
+        assert_eq!(
+            slots.held[1].as_deref(),
+            Some(OTHER),
+            "another claim is untouched"
+        );
+    }
+    let freed: Vec<Value> = events(&h, "leftover-freed")
+        .into_iter()
+        .filter(|freed| freed["id"] == a.to_string())
+        .collect();
+    assert_eq!(freed.len(), 1, "{freed:?}");
+    assert_eq!(freed[0]["by"], "scheduler");
+    assert_eq!(freed[0]["record"], "does not parse");
+    assert_eq!(freed[0]["kind"], "held-group-ended");
+    assert_eq!(freed[0]["slot"], "/fake-slot-0");
+    assert_eq!(freed[0]["lock_line"], line);
+    assert_eq!(freed[0]["freed_now"], true);
+    assert_eq!(freed[0]["evidence"]["pid_start_now"], START + 1);
+    assert!(outcomes(&h, a).is_empty(), "no console act");
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(!shared.lock().unparsed_kept.contains_key(&a));
+    let home = RunHome::of(&h.config.state_dir, "ada", "k1");
+    assert!(!home.root.exists(), "{}", home.root.display());
+    h.runner.finish(b);
+}
+
+#[test]
+fn an_attest_only_kept_end_is_never_freed_by_the_tick_and_the_attested_reconcile_frees_it() {
+    let h = ticking_with_child();
+    let (a, line) = kept_unparsed(&h, WATCH_UNCERTAIN);
+    let why = unreadable_end_lines(&h, a)[0]["why"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        why.contains(&format!("reconcile {a} attest at the console frees it")),
+        "{why}"
+    );
+    assert!(!why.contains("the scheduler's tick frees it"), "{why}");
+
+    // Its child and group are gone, yet no tick frees a claim only an attest frees.
+    children_gone(&h);
+    for _ in 0..3 {
+        tick(&h);
+    }
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+    let freed = events(&h, "leftover-freed");
+    assert!(
+        freed.iter().all(|line| line["id"] != a.to_string()),
+        "{freed:?}"
+    );
+
+    // The plain form refuses and names the attested one.
+    let plain = reconcile(&h, a);
+    assert!(
+        plain.contains(&format!("{a}: refused, nothing changed"))
+            && plain.contains(&format!("reconcile {a} attest")),
+        "{plain}"
+    );
+    // While the child lives, the attested form refuses too.
+    child_lives(&h);
+    let early = reconcile_attest(&h, a);
+    assert!(early.contains("still runs"), "{early}");
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+
+    children_gone(&h);
+    let b = h.submit("bo", "k1");
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![line.clone()]);
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "the freed slot admits bo's run"
+    );
+    assert_eq!(outcomes(&h, a), ["refused", "refused", "released"]);
+    let intent = last_of(&h, "reconcile-intent", a);
+    assert_eq!(intent["attest"], true);
+    assert_eq!(intent["by"], "console");
+    let evidence = last_of(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["record"], "does not parse");
+    assert_eq!(evidence["in_memory"], true);
+    assert_eq!(evidence["slot"], "/fake-slot-0");
+    assert_eq!(evidence["lock_line"], line);
+    assert_eq!(evidence["held"], WATCH_UNCERTAIN);
+    assert_eq!(evidence["evidence"]["kind"], "attested");
+    assert_eq!(evidence["evidence"]["overrode"], WATCH_UNCERTAIN);
+    let outcome = last_of(&h, "reconcile-outcome", a);
+    assert_eq!(outcome["attested"], true);
+    assert_eq!(outcome["freed_now"], true);
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(!shared.lock().unparsed_kept.contains_key(&a));
+    h.runner.finish(b);
+}
+
+#[test]
+fn kept_ends_whose_records_are_gone_and_only_an_attest_frees_refuse_a_full_set_at_once() {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.leftover_tick = true;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.counted = true;
+        slots.whole_lines = true;
+    }
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.serve();
+    child_lives(&h);
+    let (a, b) = two_running(&h);
+    for id in [a, b] {
+        std::fs::remove_file(record_path(&h, id)).unwrap();
+        h.runner.finish_held(id, WATCH_UNCERTAIN);
+        let told = unreadable_end_lines(&h, id);
+        assert!(told.len() == 1 && told[0]["slot"] == "kept", "{told:?}");
+    }
+
+    // Held in memory only, each is lost: no tick frees it, so a full set is refused at once.
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    let lost = episodes(&h);
+    assert!(
+        lost.iter().any(|episode| episode["ids"] == ids(&[a, b])),
+        "{lost:?}"
+    );
+
+    // The attested reconcile frees one, and a run is admitted.
+    children_gone(&h);
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    let c = h.submit("cy", "k2");
+    assert_eq!(
+        h.wait_starts(3),
+        vec![a, b, c],
+        "the freed slot admits cy's run"
+    );
+    h.runner.finish(c);
+}
+
+#[test]
+fn a_kept_unparsed_claim_whose_record_is_repaired_by_hand_keeps_its_way_out() {
+    let h = ticking_with_child();
+    child_lives(&h);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = whole_line(a, "ada");
+    h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
+    let good = std::fs::read(record_path(&h, a)).unwrap();
+    spoil_record(&h, a);
+    h.runner.finish_held(a, GROUP_LIVE);
+    assert_eq!(unreadable_end_lines(&h, a)[0]["slot"], "kept");
+
+    // The record parses again, but it holds no end the service recorded.
+    std::fs::write(record_path(&h, a), good).unwrap();
+    tick(&h);
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(
+        shared.lock().unparsed_kept.contains_key(&a),
+        "the claim keeps its way out"
+    );
+    assert!(
+        h.slots.state.lock().unwrap().releases.is_empty(),
+        "the group lives"
+    );
+    let plain = reconcile(&h, a);
+    assert!(
+        plain.contains(&format!("{a}: refused, nothing changed"))
+            && !plain.contains("could not record this run's end"),
+        "{plain}"
+    );
+
+    // The group ends and its pid names another process: the tick frees the slot.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.groups.clear();
+        procs.starts.insert(PID, START + 1);
+    }
+    let b = h.submit("bo", "k1");
+    tick(&h);
+    assert_eq!(
+        h.wait_starts(2),
+        vec![a, b],
+        "the freed slot admits bo's run"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases, vec![line.clone()]);
+    let freed = last_of(&h, "leftover-freed", a);
+    assert_eq!(freed["by"], "scheduler");
+    assert_eq!(
+        freed["record"],
+        "parses but holds no end the service recorded"
+    );
+    assert_eq!(freed["lock_line"], line);
+    assert!(!shared.lock().unparsed_kept.contains_key(&a));
+    h.runner.finish(b);
+}
+
+#[test]
+fn after_a_restart_the_attested_reconcile_frees_the_slot_a_lock_names_for_a_set_aside_run() {
+    let mut h = counted_whole();
+    let (a, b) = two_running(&h);
+    let line = whole_line(a, "ada");
+    spoil_record(&h, a);
+    h.runner.finish_held(a, GROUP_LIVE);
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+    h.restart();
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().unparsed_kept.is_empty(), "nothing in memory");
+    let lines = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    let started = lines
+        .iter()
+        .find(|started| {
+            started.starts_with(&format!("heavy: {a} (ada): its record does not parse"))
+        })
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        started.contains(&format!(
+            "reconcile {a} attest at the console frees the slot"
+        )),
+        "{started}"
+    );
+
+    // With nothing in memory the plain form refuses and names the attested one.
+    let plain = reconcile(&h, a);
+    assert!(
+        plain.contains(&format!("no command frees it but reconcile {a} attest")),
+        "{plain}"
+    );
+    // A search that cannot read every lock refuses.
+    h.slots.state.lock().unwrap().find_fails = true;
+    let unread = reconcile_attest(&h, a);
+    assert!(unread.contains("cannot be searched"), "{unread}");
+    h.slots.state.lock().unwrap().find_fails = false;
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0].as_deref(),
+        Some(line.as_str())
+    );
+
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.held[0], None);
+        assert_eq!(slots.releases.last(), Some(&line), "{:?}", slots.releases);
+        assert_eq!(slots.releases.iter().filter(|l| **l == line).count(), 1);
+    }
+    let evidence = last_of(&h, "reconcile-evidence", a);
+    assert_eq!(evidence["record"], "does not parse");
+    assert_eq!(evidence["in_memory"], false);
+    assert_eq!(evidence["lock_line"], line);
+    assert_eq!(evidence["evidence"]["kind"], "attested");
+    assert_eq!(evidence["evidence"]["searched"], true);
+    assert_eq!(last_of(&h, "reconcile-outcome", a)["attested"], true);
+    assert!(
+        std::fs::read(record_path(&h, a))
+            .unwrap()
+            .starts_with(b"{ \"id\": cut off"),
+        "the record is left as it was found"
+    );
+
+    // No lock names it now: the attested form refuses and frees nothing.
+    let again = reconcile_attest(&h, a);
+    assert!(again.contains("no slot's lock names it now"), "{again}");
+    assert_eq!(
+        outcomes(&h, a),
+        ["refused", "refused", "released", "refused"]
+    );
+
+    // Past the waiting limit from its first sighting it counts for nothing, and a run is admitted.
+    seen_at(&h, &[a], unix_now() - LIMIT);
+    let c = h.submit("cy", "k1");
+    assert_eq!(h.wait_starts(3), vec![a, b, c]);
+    h.runner.finish(c);
+}
+
+/// One sweep of the store, under the service's lock, as each recorded end makes it.
+fn sweep(h: &Harness) {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.sweep(&mut inner, unix_now());
+}
+
+#[test]
+fn a_record_that_stops_parsing_while_the_service_runs_is_audited_once_by_the_sweep() {
+    let mut h = Harness::start(&["ada", "bo", "cy"]);
+    let (a, b) = two_running(&h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish(id);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+    let first = record_path(&h, a);
+    h.service.take().unwrap().stop();
+    std::fs::write(&first, b"{ \"id\": cut off").unwrap();
+    h.serve();
+    let at_start = events(&h, "record-unreadable");
+    assert_eq!(at_start.len(), 1, "{at_start:?}");
+    assert_eq!(at_start[0]["id"], a.to_string());
+
+    spoil_record(&h, b);
+    sweep(&h);
+    sweep(&h);
+
+    let audited = events(&h, "record-unreadable");
+    assert_eq!(audited.len(), 2, "one line per record: {audited:?}");
+    assert_eq!(audited[0]["id"], a.to_string());
+    assert_eq!(audited[1]["id"], b.to_string());
+    assert_eq!(audited[1]["holder"], "bo");
+    assert_eq!(audited[1]["key"], "k1");
 }

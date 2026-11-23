@@ -12,6 +12,7 @@ use crate::harness::PROFILE_SEED_SET;
 use crate::lsp::LSP_SEED_SET;
 use crate::routes::ROUTE_SEED_SET;
 use crate::seed::ShippedDifference;
+use crate::start_rows::{START_COMPONENT_SEED_SET, START_PROFILE_SEED_SET};
 use crate::unit_rules::UNIT_RULES_SEED_SET;
 use crate::{SettingsDb, SettingsError};
 
@@ -26,17 +27,21 @@ enum SeededSet {
     ArtifactTypes,
     UnitRules,
     AgentTypes,
+    StartComponents,
+    StartProfiles,
 }
 
 impl SeededSet {
     /// In the order a review lists them.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::LanguageServers,
         Self::HarnessProfiles,
         Self::AgentRoutes,
         Self::ArtifactTypes,
         Self::UnitRules,
         Self::AgentTypes,
+        Self::StartComponents,
+        Self::StartProfiles,
     ];
 
     /// The `<set>` half of a row's id.
@@ -48,6 +53,8 @@ impl SeededSet {
             Self::ArtifactTypes => ARTIFACT_TYPE_SEED_SET,
             Self::UnitRules => UNIT_RULES_SEED_SET,
             Self::AgentTypes => AGENT_TYPE_SEED_SET,
+            Self::StartComponents => START_COMPONENT_SEED_SET,
+            Self::StartProfiles => START_PROFILE_SEED_SET,
         }
     }
 
@@ -63,6 +70,8 @@ impl SeededSet {
             Self::ArtifactTypes => db.artifact_types_shipped_differences().await,
             Self::UnitRules => db.unit_rules_shipped_differences().await,
             Self::AgentTypes => db.agent_types_shipped_differences().await,
+            Self::StartComponents => db.start_components_shipped_differences().await,
+            Self::StartProfiles => db.start_profiles_shipped_differences().await,
         }
     }
 
@@ -74,14 +83,17 @@ impl SeededSet {
             Self::ArtifactTypes => db.artifact_type_reset_to_shipped(key).await,
             Self::UnitRules => db.unit_rules_reset_to_shipped(key).await,
             Self::AgentTypes => db.agent_type_reset_to_shipped(key).await,
+            Self::StartComponents => db.start_component_reset_to_shipped(key).await,
+            Self::StartProfiles => db.start_profile_reset_to_shipped(key).await,
         }
     }
 }
 
 impl SettingsDb {
     /// Every language server, harness profile, agent route, artifact type, language's unit
-    /// rules and agent type whose stored row is not what this release ships. Composites are
-    /// added by the workflow crate, which owns their shipped bodies.
+    /// rules, agent type, start component and start profile whose stored row is not what this
+    /// release ships. Composites are added by the workflow crate, which owns their shipped
+    /// bodies.
     ///
     /// # Errors
     /// A malformed shipped seed, or driver failures.
