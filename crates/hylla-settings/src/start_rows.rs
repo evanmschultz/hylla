@@ -855,7 +855,9 @@ fn profile_names<'a>(
 /// A stored profile that names a component no row holds: the delete guard
 /// keeps this from happening through the store.
 fn stored_names_missing(profile: &ProfileName, missing: &[ProfileName]) -> StartRowsError {
-    let names = std::iter::once(profile).chain(missing).map(ProfileName::as_str);
+    let names = std::iter::once(profile)
+        .chain(missing)
+        .map(ProfileName::as_str);
     if let Err(refusal) = screen_stored(names) {
         return refusal;
     }
