@@ -464,7 +464,7 @@ impl Author {
 
 /// The author the desktop and the phone write as: the person the board
 /// notifies.
-pub const DEVELOPER: &str = "developer";
+pub const DEVELOPER: &str = hylla_config::BOARD_PERSON;
 
 /// The characters a caller-given author name may hold, in words.
 pub const AUTHOR_NAME_CHARS: &str = "lowercase ASCII letters, digits, '-', '_' and '.'";

@@ -91,6 +91,74 @@ test-group = 'timing'
 filter = 'package(=hylla-work) & binary(=board_search_narrow) & test(=a_keyword_search_costs_what_its_hits_name_on_any_board_size)'
 test-group = 'timing'
 
+# Big-board cost measures: each seeds a board of hundreds or thousands of cards in SQLite and then
+# measures a read. Two seeds beside each other on a full gate run take the seed alone past the 90 s
+# kill (88 s measured, against 13 s alone); card
+# slow-three-board-channel-measure-tests-time-out-at-90-s-when-the-machine-is-at-its-edge-2026-11-22.
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(=board_channel::tests::answered_question_event_batch_cost_is_measured)
+    | test(=board_channel::tests::question_words_measure::interleaved_question_words_refresh_sample)
+    | test(=board_channel::tests::recipient_first_poll_is_bounded_on_large_sqlite_board)
+    | test(=tools::card::queue_tests::the_queue_tools_read_what_they_name_on_a_big_board)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & test(=work_board::scale::phone_check_measure::a_board_check_and_a_card_open_read_only_what_changed)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & binary(=notice_cost) & test(=the_bell_list_reads_live_rows_only)'
+test-group = 'timing'
+
+# Cursor cost at growing history: it seeds several long histories and reached the 90 s kill beside
+# the board-size budgets on a full gate run.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=head::cursor::tests::one_new_item_costs_the_same_however_many_were_sent_before)'
+test-group = 'timing'
+
+# COST AND MEASURE TESTS, by where they live, not one by one: each seeds a large board or a long
+# history and measures a read or a write. On a full gate run beside the sessions' own builds, one
+# after another of them reached the 90 s kill (seven in one day, a different one each round), so the
+# whole family runs one at a time. A new test in one of these modules or files joins by its place.
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & kind(lib) & (
+    test(/read_cost_tests::/) | test(/measure/)
+    | test(=board_channel::tests::cursor_poll::one_new_item_costs_the_same_however_many_were_sent_before)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-storage-sqlite) & kind(lib) & test(/write_cost_tests::/)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-fe-api) & kind(lib) & (test(/cost_tests::/) | test(/phone_check_measure::/))'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = 'package(=hylla-audit) & kind(lib) & test(/cost_measure::/)'
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-work) & (
+    binary(=history_cost) | binary(=index_write_cost) | binary(=notice_cost)
+    | binary(=queue_move_cost) | binary(=write_cost_growth)
+)'''
+test-group = 'timing'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-cli) & (
+    binary(=ingest_mcp_measure) | binary(=ingest_row_measure) | binary(=serve_start_measure)
+)'''
+test-group = 'timing'
+
+# Land-forward retry: it counts rebuilds inside a declared wait, so its verdict is wall-clock time.
+[[profile.default.overrides]]
+filter = 'package(=hylla-work) & kind(lib) & test(=tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared)'
+test-group = 'timing'
+
 # Session daemon timing: the daemon must close a silent or trickling first frame inside a window
 # of its 500 ms open timeout (under 3 s), and a client of a killed daemon must get its typed error
 # within 5 s.

@@ -29,6 +29,9 @@ pub mod agent_end;
 
 /// Agent start: one agent program started headless for one prompt, recorded, and ended.
 mod agent_start;
+
+/// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
+pub mod board_connection;
 pub mod command_run;
 
 /// Core host: the functions the core calls at its start and on each tick, and a host for tests.

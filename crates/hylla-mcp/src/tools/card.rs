@@ -11305,11 +11305,14 @@ mod tests {
             .await
             .expect("delivery policy");
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("old-reader".into(), "reader".into())]
-                    .into_iter()
-                    .collect(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("old-reader".into(), "reader".into())]
+                        .into_iter()
+                        .collect(),
+                },
+            )
             .await
             .expect("alias");
         hylla_work::board_columns(&settings).await.expect("columns");
@@ -11429,11 +11432,14 @@ mod tests {
             .await
             .expect("delivery policy");
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("old-reader".into(), "reader".into())]
-                    .into_iter()
-                    .collect(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("old-reader".into(), "reader".into())]
+                        .into_iter()
+                        .collect(),
+                },
+            )
             .await
             .expect("alias");
         hylla_work::board_columns(&settings).await.expect("columns");
@@ -11563,11 +11569,14 @@ mod tests {
             .await
             .expect("delivery policy");
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("old-reader".into(), "reader".into())]
-                    .into_iter()
-                    .collect(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("old-reader".into(), "reader".into())]
+                        .into_iter()
+                        .collect(),
+                },
+            )
             .await
             .expect("alias");
         hylla_work::board_columns(&settings).await.expect("columns");
@@ -14344,6 +14353,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("a time"),
+            host: None,
         };
         settings.agent_record_save(&agent).await.expect("saved");
         settings

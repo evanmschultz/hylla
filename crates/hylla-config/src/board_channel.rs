@@ -76,6 +76,9 @@ pub fn validate_board_channel_author(value: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// The board name of the person the board notifies. It is never a session's name.
+pub const BOARD_PERSON: &str = "developer";
+
 /// Whether `c` may stand in a board name: an agent's, a person's, or an alias
 /// of either. One set everywhere, so no name can imitate another with
 /// look-alike or invisible characters.

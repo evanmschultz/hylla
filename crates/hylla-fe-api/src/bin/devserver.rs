@@ -637,8 +637,13 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     hylla_workflow::seed_shipped_defaults(settings).await?;
     let routes = settings.seed_default_agent_routes().await?;
     let agent_types = settings.seed_default_agent_types().await?;
+    let start_rows = settings.seed_default_start_rows().await?;
+    if let Some(held_back) = start_rows.held_back {
+        tracing::warn!("{}", held_back.warning());
+    }
     let ingest = settings.seed_default_ingest_declarations().await?;
     let kept = routes.edited_kept.iter().chain(&agent_types.edited_kept);
+    let kept = kept.chain(&start_rows.report.edited_kept);
     for row in kept.chain(&ingest.edited_kept) {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
@@ -751,6 +756,21 @@ async fn main() -> Result<(), BoxError> {
     // and the router state has its `updated_at` donor.
     let settings = open_settings(dirs.as_ref(), &cascade).await?;
     seed_shipped(&settings).await?;
+    // An agent record whose host process is gone is marked lost before this host starts an
+    // agent. A failure is logged and never stops the devserver.
+    match &dirs {
+        Some(dirs) => match settings
+            .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
+            .await
+        {
+            Ok(pass) if pass.needs_a_look() => tracing::warn!("{pass}"),
+            Ok(pass) => tracing::info!("{pass}"),
+            Err(e) => {
+                tracing::warn!(error = %e, "agent records whose host is gone were not checked");
+            }
+        },
+        None => tracing::info!("no data folder is declared, so no agent record's host is checked"),
+    }
 
     // ONE lock over the ONE settings connection, shared by the router's settings
     // writes and the rows an ingest records.

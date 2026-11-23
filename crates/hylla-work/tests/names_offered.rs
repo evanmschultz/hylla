@@ -58,6 +58,7 @@ async fn started(db: &SettingsDb, type_id: &str, short_id: &str, name: &str) -> 
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: at(1_800_000_000),
+        host: None,
     };
     db.agent_record_save(&agent).await.expect("saved");
     agent.short_id
@@ -277,15 +278,19 @@ async fn names_offered_a_held_default_once_in_the_sessions_place() {
 async fn names_offered_under_another_name_of_the_same_session() {
     let (db, type_id) = settings_with_type().await;
     bound(&db, &["builder-new", "reviewer-new"]).await;
-    db.board_aliases_set(&BoardAliases {
-        aliases: [
-            ("builder-old", "builder-new"),
-            ("reviewer-old", "reviewer-new"),
-        ]
-        .into_iter()
-        .map(|(old, new)| (old.to_owned(), new.to_owned()))
-        .collect(),
-    })
+    let sessions = tempfile::tempdir().expect("sessions");
+    db.board_aliases_set(
+        sessions.path(),
+        &BoardAliases {
+            aliases: [
+                ("builder-old", "builder-new"),
+                ("reviewer-old", "reviewer-new"),
+            ]
+            .into_iter()
+            .map(|(old, new)| (old.to_owned(), new.to_owned()))
+            .collect(),
+        },
+    )
     .await
     .expect("aliases");
     defaults(&db, &["reviewer-old"]).await;

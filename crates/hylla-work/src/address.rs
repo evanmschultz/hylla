@@ -109,8 +109,8 @@ pub fn board_locks(dir: Option<&Path>) -> impl Fn(&[String]) -> HolderObservatio
 /// The names among `names` that are held now, in the order given.
 ///
 /// A name is held under any of its names
-/// ([`hylla_settings::BoardNames::all_names_of`]): when a starting or living
-/// agent's record holds one
+/// ([`hylla_settings::BoardNames::all_names_of`]): when a starting, living
+/// or lost agent's record holds one
 /// ([`hylla_settings::SettingsDb::agent_held_names`]), or when `lock`, given
 /// them all, does not read the session's board-name lock as free. `lock` is
 /// [`crate::board_locks`] in production. It answers only on macOS; an unknown

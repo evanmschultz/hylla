@@ -163,6 +163,21 @@ impl RunDir {
                 });
             }
         }
+        self.finish_seed().await
+    }
+
+    async fn finish_seed(self) -> Result<SeededRunDir, RunDirError> {
+        if let Err(error) = self.populate().await {
+            remove_or_warn(self.root(), std::io::stderr().lock());
+            return Err(error);
+        }
+        Ok(SeededRunDir {
+            inner: self,
+            keep: false,
+        })
+    }
+
+    async fn populate(&self) -> Result<(), RunDirError> {
         for dir in self.dirs() {
             tokio::fs::create_dir_all(&dir)
                 .await
@@ -189,11 +204,7 @@ impl RunDir {
             path: transcript.clone(),
             source,
         })?;
-        fsync_dir(&self.root)?;
-        Ok(SeededRunDir {
-            inner: self,
-            keep: false,
-        })
+        fsync_dir(&self.root)
     }
 }
 
@@ -360,17 +371,16 @@ impl Drop for SeededRunDir {
         if self.keep {
             return;
         }
-        // Best-effort fallback GC: Drop is sync/infallible-by-contract, so this can't return
-        // the typed error `gc()` gives callers who invoke it explicitly. Swallow intentional —
-        // this crate carries no logging dep (H2 scope); `NotFound` just means an earlier
-        // explicit `gc()` already removed the tree, which is the common, non-error case.
-        let result = std::fs::remove_dir_all(self.inner.root().as_std_path());
-        if let Err(err) = result {
-            debug_assert!(
-                err.kind() == ErrorKind::NotFound,
-                "SeededRunDir drop-GC failed for a reason other than already-removed: {err}"
-            );
-        }
+        remove_or_warn(self.inner.root(), std::io::stderr().lock());
+    }
+}
+
+fn remove_or_warn(root: &Utf8Path, mut warnings: impl std::io::Write) {
+    if let Err(err) = std::fs::remove_dir_all(root)
+        && err.kind() != ErrorKind::NotFound
+    {
+        // Drop may run during unwinding; even a closed stderr must not cause a second panic.
+        let _ = writeln!(warnings, "warning: cannot remove run tree {root}: {err}");
     }
 }
 
@@ -610,6 +620,35 @@ mod tests {
         assert_eq!(dir.root(), base.join("runs").join("run-h2-002"));
         let seeded = dir.seed().await.expect("seed");
         assert_eq!(seeded.root(), base.join("runs").join("run-h2-002"));
+    }
+
+    #[tokio::test]
+    async fn a_transcript_creation_failure_removes_the_partial_tree() {
+        let (_tmp, base) = base();
+        let dir = RunDir::new(&base, "partial");
+        let root = dir.root().to_owned();
+        std::fs::create_dir_all(&root).expect("claimed fixture root");
+        std::fs::write(dir.transcript(), b"occupied").expect("force create_new failure");
+        let err = dir
+            .finish_seed()
+            .await
+            .expect_err("transcript already exists");
+        assert!(matches!(err, RunDirError::CreateTranscript { .. }));
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn a_failed_removal_warns_with_the_path_but_an_absent_root_is_quiet() {
+        let (_tmp, base) = base();
+        let path = base.join("not-a-directory");
+        std::fs::write(&path, b"fixture").expect("fixture file");
+        let mut warnings = Vec::new();
+        remove_or_warn(&path, &mut warnings);
+        let warning = String::from_utf8(warnings).expect("warning text");
+        assert!(warning.contains(&format!("warning: cannot remove run tree {path}:")));
+        let mut warnings = Vec::new();
+        remove_or_warn(&base.join("absent"), &mut warnings);
+        assert!(warnings.is_empty());
     }
 
     #[tokio::test]
