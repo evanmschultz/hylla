@@ -51,9 +51,6 @@ pub(crate) const START_PROFILE_SEED_SET: &str = "start_profiles";
 struct SeedComponent {
     name: String,
     declaration: ComponentDeclaration,
-    /// What earlier releases shipped under this name, so a row still holding one is known
-    /// unedited.
-    previously_shipped: Vec<ComponentDeclaration>,
 }
 
 /// The body of one component, exactly as its hash covers it.
@@ -69,8 +66,6 @@ struct ComponentDeclaration {
 struct SeedProfile {
     name: String,
     declaration: ProfileDeclaration,
-    /// What earlier releases shipped under this name.
-    previously_shipped: Vec<ProfileDeclaration>,
 }
 
 /// The body of one profile, exactly as its hash covers it.
@@ -81,22 +76,19 @@ struct ProfileDeclaration {
     components: Vec<StoredEntry>,
 }
 
-/// A shipped component, parsed and checked, with the hash of its body and of what earlier
-/// releases shipped under its name.
+/// A shipped component, parsed and checked, with the hash of its body.
 struct ShippedComponent {
     name: ProfileName,
     words: Vec<StartWord>,
     hash: String,
-    previously_shipped: Vec<String>,
 }
 
-/// A shipped profile, parsed and screened, with its hashes.
+/// A shipped profile, parsed and screened, with the hash of its body.
 struct ShippedProfile {
     name: ProfileName,
     before: String,
     entries: Vec<StartEntry>,
     hash: String,
-    previously_shipped: Vec<String>,
 }
 
 /// Both shipped sets of one release.
@@ -167,16 +159,10 @@ fn parse_components(text: &str) -> Result<Vec<ShippedComponent>, StartRowsError>
         named_once(START_COMPONENT_SEED_SET, &mut seen, &name)?;
         let words = seed.declaration.words;
         check_component(&name, &words)?;
-        let previously_shipped = seed
-            .previously_shipped
-            .iter()
-            .map(|d| canonical_hash(&component_body(&d.words)))
-            .collect::<Result<Vec<_>, _>>()?;
         out.push(ShippedComponent {
             hash: canonical_hash(&component_body(&words))?,
             name,
             words,
-            previously_shipped,
         });
     }
     Ok(out)
@@ -208,23 +194,11 @@ fn parse_profiles(text: &str) -> Result<Vec<ShippedProfile>, StartRowsError> {
                 fault: ProfileFault::BeforeKeyLike { rule },
             });
         }
-        let previously_shipped = seed
-            .previously_shipped
-            .iter()
-            .map(|d| {
-                let places = d
-                    .components
-                    .iter()
-                    .map(|e| (e.component.as_str(), e.optional));
-                canonical_hash(&profile_body(&d.before_text, places))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         out.push(ShippedProfile {
             hash: canonical_hash(&profile_body(&before, entry_places(&entries)))?,
             name,
             before,
             entries,
-            previously_shipped,
         });
     }
     Ok(out)
@@ -275,14 +249,10 @@ enum Verdict {
 }
 
 /// Decides one shipped key. Ownership comes first: without a record a row is the user's,
-/// even when it holds the shipped body. With one, a row is unedited when it holds the
-/// recorded hash or a body an earlier release shipped.
-fn verdict(
-    record: Option<Option<&str>>,
-    current: Option<Option<&str>>,
-    shipped: &str,
-    previously_shipped: &[String],
-) -> Verdict {
+/// even when it holds the shipped body. With one, the recorded hash is the only baseline: a
+/// row is unedited when it still holds it. A row the user set back to a body some earlier
+/// release shipped differs from its record, so it is an edit and is kept.
+fn verdict(record: Option<Option<&str>>, current: Option<Option<&str>>, shipped: &str) -> Verdict {
     match (record, current) {
         (None, None) => Verdict::Insert,
         (None, Some(_)) => Verdict::Users,
@@ -294,11 +264,7 @@ fn verdict(
                 Verdict::Stale
             }
         }
-        (Some(recorded), Some(Some(cur)))
-            if recorded == Some(cur) || previously_shipped.iter().any(|p| p == cur) =>
-        {
-            Verdict::Replace
-        }
+        (Some(recorded), Some(Some(cur))) if recorded == Some(cur) => Verdict::Replace,
         (Some(_), Some(_)) => Verdict::EditedKept,
     }
 }
@@ -431,12 +397,7 @@ fn seed_component(
     let record = seed_record(tx, set, key)?;
     let current = component_hash(tx, &c.name)?;
     let id = shipped_row_id(set, key);
-    match verdict(
-        borrowed(&record),
-        borrowed(&current),
-        &c.hash,
-        &c.previously_shipped,
-    ) {
+    match verdict(borrowed(&record), borrowed(&current), &c.hash) {
         Verdict::Insert => {
             insert_component(tx, &c.name, &c.words, now.to_owned())?;
             insert_record(tx, set, key, Some(c.hash.as_str()), now)?;
@@ -469,12 +430,7 @@ fn seed_profile<'a>(
     let record = seed_record(tx, set, key)?;
     let current = profile_hash(tx, &p.name)?;
     let id = shipped_row_id(set, key);
-    let decided = verdict(
-        borrowed(&record),
-        borrowed(&current),
-        &p.hash,
-        &p.previously_shipped,
-    );
+    let decided = verdict(borrowed(&record), borrowed(&current), &p.hash);
     let due = matches!(decided, Verdict::Insert | Verdict::Replace);
     if due && first_unready(tx, &p.entries)?.is_some() {
         return Ok(());
@@ -671,6 +627,11 @@ fn reset_profile_in(tx: &Transaction, p: &ShippedProfile, now: &str) -> Result<(
     Ok(())
 }
 
+/// What a review shows for a shipped row the user deleted.
+fn deleted() -> Json {
+    serde_json::json!({ "deleted": true })
+}
+
 /// Carries a start-row refusal through a call that answers [`SettingsError`].
 fn settings_refusal(e: StartRowsError) -> SettingsError {
     match e {
@@ -736,7 +697,8 @@ impl SettingsDb {
     }
 
     /// Every shipped start component Hylla recorded whose stored row is not this release's
-    /// body. A deleted row and a row of the user's own are not listed.
+    /// body. One the user deleted is listed as `{"deleted": true}`, so the review can offer
+    /// its reset; a seed never brings it back. A row of the user's own is not listed.
     pub(crate) async fn start_components_shipped_differences(
         &self,
     ) -> Result<Vec<ShippedDifference>, SettingsError> {
@@ -758,12 +720,10 @@ impl SettingsDb {
                     if !recorded(&tx, START_COMPONENT_SEED_SET, key)? {
                         continue;
                     }
-                    let Some(stored) = stored_component(&tx, &c.name)? else {
-                        continue;
-                    };
-                    let yours = match stored {
-                        Ok(words) => component_body(&words),
-                        Err(e) => unreadable(&e),
+                    let yours = match stored_component(&tx, &c.name)? {
+                        None => deleted(),
+                        Some(Ok(words)) => component_body(&words),
+                        Some(Err(e)) => unreadable(&e),
                     };
                     if canonical_hash(&yours)? != c.hash {
                         let shipped = component_body(&c.words);
@@ -782,7 +742,8 @@ impl SettingsDb {
     }
 
     /// Every shipped start profile Hylla recorded whose stored row is not this release's body.
-    /// A deleted row and a row of the user's own are not listed.
+    /// One the user deleted is listed as `{"deleted": true}`; a row of the user's own is not
+    /// listed.
     pub(crate) async fn start_profiles_shipped_differences(
         &self,
     ) -> Result<Vec<ShippedDifference>, SettingsError> {
@@ -803,12 +764,12 @@ impl SettingsDb {
                     if !recorded(&tx, START_PROFILE_SEED_SET, key)? {
                         continue;
                     }
-                    let Some(stored) = stored_profile(&tx, &p.name)? else {
-                        continue;
-                    };
-                    let yours = match stored {
-                        Ok((before, entries)) => profile_body(&before, entry_places(&entries)),
-                        Err(e) => unreadable(&e),
+                    let yours = match stored_profile(&tx, &p.name)? {
+                        None => deleted(),
+                        Some(Ok((before, entries))) => {
+                            profile_body(&before, entry_places(&entries))
+                        }
+                        Some(Err(e)) => unreadable(&e),
                     };
                     if canonical_hash(&yours)? != p.hash {
                         let shipped = profile_body(&p.before, entry_places(&p.entries));
@@ -976,7 +937,7 @@ mod tests {
     }
 
     fn component_json(name: &str, words: &[StartWord]) -> Json {
-        json!({ "name": name, "declaration": { "words": words }, "previously_shipped": [] })
+        json!({ "name": name, "declaration": { "words": words } })
     }
 
     fn places_json(list: &[(&str, bool)]) -> Json {
@@ -994,7 +955,6 @@ mod tests {
         json!({
             "name": name,
             "declaration": { "before_text": before, "components": components },
-            "previously_shipped": [],
         })
     }
 
@@ -1371,6 +1331,35 @@ mod tests {
         }
     }
 
+    /// The recorded hash is the only baseline. A row the user set back to what an earlier
+    /// release shipped is an edit: the next release keeps it and reports it. Its twin, still
+    /// at the recorded body, moves. Fails when a body some release once shipped counts as
+    /// unedited.
+    #[tokio::test]
+    async fn an_edit_back_to_an_earlier_shipped_body_is_kept() {
+        let c_name = vec![vec![text("--called="), slot("name")]];
+        let c = Release::b().words("fx-name", &c_name);
+
+        let edited = memory().await;
+        seed(&edited, &Release::a()).await.expect("seed A");
+        seed(&edited, &Release::b()).await.expect("seed B");
+        edited
+            .start_component_update(&name("fx-name"), &a_words("fx-name"))
+            .await
+            .expect("the user's edit back to A's words");
+        let report = seed(&edited, &c).await.expect("seed C");
+        assert_eq!(words(&edited, "fx-name").await, a_words("fx-name"));
+        assert_eq!(report.edited_kept, ids(CS, &["fx-name"]));
+        assert_eq!(report.updated, Vec::<String>::new());
+
+        let untouched = memory().await;
+        seed(&untouched, &Release::a()).await.expect("seed A");
+        seed(&untouched, &Release::b()).await.expect("seed B");
+        let report = seed(&untouched, &c).await.expect("seed C");
+        assert_eq!(words(&untouched, "fx-name").await, c_name);
+        assert_eq!(report.updated, ids(CS, &["fx-name"]));
+    }
+
     /// A shipped profile and a shipped component the user deleted stay deleted when the same
     /// release seeds again, and the other rows stay as they are. Fails when a seed brings a
     /// deleted row back.
@@ -1711,10 +1700,22 @@ mod tests {
             .start_profile_differences(&a_profiles)
             .await
             .expect("review");
-        assert_eq!(review, []);
+        assert_eq!(
+            review
+                .iter()
+                .map(|d| (d.id.as_str(), &d.yours))
+                .collect::<Vec<_>>(),
+            [("start_profiles/fx-line", &json!({ "deleted": true }))],
+            "the review lists the deleted row, so its reset can be offered"
+        );
         db.start_profile_reset(&a_profiles, "fx-line")
             .await
             .expect("reset brings it back");
+        let review = db
+            .start_profile_differences(&a_profiles)
+            .await
+            .expect("review");
+        assert_eq!(review, []);
         assert_eq!(
             profile(&db, "fx-line").await.expect("back").before,
             A_BEFORE
@@ -1752,6 +1753,18 @@ mod tests {
             "the refusal names the deleted component"
         );
         assert_eq!(profile(&db, "fx-line").await, None);
+        let review = db
+            .start_component_differences(&a_components)
+            .await
+            .expect("review");
+        assert_eq!(
+            review
+                .iter()
+                .map(|d| (d.id.as_str(), &d.yours))
+                .collect::<Vec<_>>(),
+            [("start_components/fx-model", &json!({ "deleted": true }))],
+            "the review lists the deleted component"
+        );
         db.start_component_reset(&a_components, "fx-model")
             .await
             .expect("reset the component");
