@@ -6,8 +6,10 @@
 //! directly. A production entry stays blocked until it can establish a workflow's authority.
 //!
 //! The record keeps the caller contract of the settings repo for agent records: the short id is
-//! used outside the database only after its save has committed. One supervisor task owns the
-//! run and drives it to its fate. Each start runs its agent under a cancel token of its own. A
+//! used outside the database only after its save has committed. One owner task per start owns
+//! every save, the admission and the hand-over of the handle, so a caller that goes away
+//! mid-start leaves no save unsettled; that task then supervises the run and drives it to its
+//! fate. Each start runs its agent under a cancel token of its own. A
 //! stop through the handle, a dropped handle, a dropped pending wait for the report, or the
 //! caller's cancel fires that token. That is a request to stop: the engine then tries to end the
 //! agent's process group, a program can still spawn when the request comes just after the gate,
@@ -132,9 +134,12 @@ pub(crate) struct AgentStart<L, C> {
     pub(crate) started_at: SystemTime,
     /// How the agent's end is recorded.
     pub(crate) end: EndTerms<L, C>,
-    /// The caller's cancel token. Cancelling it fires the agent's own token: a request to stop,
-    /// as a stop through the handle is. The start never fires it, so a stop or a dropped handle
-    /// leaves other work under it running.
+    /// The caller's cancel token. Cancelled before the owner's last check before the hand-over,
+    /// it refuses the start with [`AgentStartError::Cancelled`]; cancelled just after that
+    /// check, the handle comes back but its run is never called, and its report says the program
+    /// never spawned. Cancelled once the run is called, it fires the agent's own token: a
+    /// request to stop, as a stop through the handle is. The start never fires it, so a
+    /// stop or a dropped handle leaves other work under it running.
     pub(crate) cancel: CancelToken,
     /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
     pub(crate) admission: AdmissionRead,
@@ -147,6 +152,18 @@ pub(crate) struct AgentStart<L, C> {
 /// Why no agent was started. Each refusal comes before any process starts.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AgentStartError {
+    /// The caller's token fired before the owner's last check before the hand-over. No save was
+    /// begun once the cancel was seen, and nothing was spawned. A record that a save already in
+    /// flight committed was removed before this was sent; when its removal failed, the caller
+    /// gets [`AgentStartError::RemoveRefusedStart`] in place of this. The start also stops this
+    /// way before its next read or save when its caller has gone away; nobody receives the
+    /// refusal then.
+    #[error("the start was cancelled before its agent was handed over")]
+    Cancelled,
+    /// The task that owned the start ended before it answered, as a runtime shutting down ends
+    /// it. A record it had saved is left as it stood.
+    #[error("the start's owner task ended before it answered")]
+    OwnerLost,
     /// The spawner could not make the run ready. No record exists and no short id was drawn.
     #[error("the run could not be made ready")]
     Prepare(#[source] AgentSpawnError),
@@ -190,14 +207,15 @@ pub(crate) enum AgentStartError {
         /// Why.
         why: HolderUnknown,
     },
-    /// A saved record whose name was not admitted could not be removed. Nothing was spawned and
-    /// nothing drawn again; the record may still read as starting. The prepared run was
-    /// dropped, and its tree with it.
+    /// The saved record of a refused start could not be removed: its name was not admitted, or
+    /// its caller cancelled. Nothing was spawned and nothing drawn again; the record may still
+    /// read as starting. The prepared run was dropped, and its tree with it. Sent when nobody
+    /// receives it, it is logged.
     #[error("the record of a start not admitted to the name {name:?} could not be removed")]
     RemoveRefusedStart {
         /// The drawn name.
         name: String,
-        /// Why the name was not admitted: `None` when a serve held a spelling of it.
+        /// Why the start was refused: `None` when a serve held a spelling of the name.
         refusal: Option<Box<AgentStartError>>,
         /// Why the removal failed.
         #[source]
@@ -320,22 +338,31 @@ impl AgentHandle {
 }
 
 /// Starts the agent program of `start.route` headless for its one prompt, records the agent, and
-/// returns at once with a handle.
+/// returns with a handle once the record is saved and its name admitted.
 ///
-/// The run is prepared first; a failure there leaves no record and draws no short id. Then the
-/// stored type gives the name, a short id is drawn against every id given, and the record is
-/// saved as starting and admitted against the serves' locks, as [`draw_and_save`] says. Its
-/// start folder is the prepared run's own workspace, which Hylla made for this run. The run's end
-/// removes or keeps that tree, so the stored path may name a folder that is gone.
+/// The run is prepared and the stored type read in the caller's future; a failure in the
+/// prepare leaves no record and draws no short id. One owner task, spawned here, then owns the
+/// start, as [`own_start`] says: it draws a name and a short id, saves the record as starting
+/// and admits it against the serves' locks, as [`draw_and_save`] says, and hands the handle
+/// over. A save it began runs to its end inside that task, so a caller that goes away or
+/// cancels mid-start never leaves a saved record unsettled. The record's start folder is the
+/// prepared run's own workspace, which Hylla made for this run. The run's end removes or keeps
+/// that tree, so the stored path may name a folder that is gone.
 ///
-/// One supervisor task then owns the run, under a cancel token of the agent's own that the
-/// handle's guard fires on a stop or a drop. It marks the record living once the program spawned,
-/// and once the process is gone it records the agent's end as `start.end.mode` says. A start
-/// whose program never spawned has its record removed instead.
+/// The same task then supervises the run, under a cancel token of the agent's own that the
+/// handle's guard fires on a stop or a drop. It marks the record living once the program
+/// spawned, and once the process is gone it records the agent's end as `start.end.mode` says. A
+/// start whose program never spawned has its record removed instead.
 ///
 /// # Errors
 /// [`AgentStartError`]: each refusal comes before any process starts, and one after the prepare
-/// drops the prepared run, which removes its tree.
+/// drops the prepared run, which removes its tree. [`AgentStartError::Cancelled`] when the
+/// caller's token fired before the owner's last check before the hand-over; a cancel just after
+/// that check gives a handle whose run is never called. [`AgentStartError::OwnerLost`] when the
+/// owner task ended before it answered.
+///
+/// # Panics
+/// When the owner task panicked before it answered: its panic is passed on.
 pub(crate) async fn start_agent<L, C>(
     spawner: &WorkflowAgentSpawner,
     start: AgentStart<L, C>,
@@ -368,39 +395,170 @@ where
         return Err(AgentStartError::UnknownAgentType { type_id });
     };
     let start_folder = prepared.workspace().to_path_buf();
-    let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
+    let record_type = type_id.clone();
+    let marked = Arc::clone(&host);
+    let fill = move |short_id: &ShortId, name: &str| NewAgentRecord {
         short_id: short_id.clone(),
         name: name.to_owned(),
-        type_id: type_id.clone(),
+        type_id: record_type.clone(),
         terminal: None,
         start_folder: start_folder.clone(),
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: started_at.into(),
-        host: host.mark(),
+        host: marked.mark(),
     };
-    let declared = &agent_type.declaration;
-    let naming = Naming {
-        type_id: &type_id,
-        rule: &declared.naming_rule,
-        type_name: &declared.name,
-    };
-    let mut draw = || Uuid::new_v4().as_fields().0;
-    let NewAgentRecord { short_id, name, .. } =
-        draw_and_save(&settings, &naming, fill, &mut draw, &*admission).await?;
+    let declared = agent_type.declaration;
     let book = StoredBook {
-        settings,
+        settings: settings.clone(),
         work,
         end,
         _host: host,
     };
-    Ok(launch(
+    let owned = OwnedStart {
+        store: settings,
+        type_id,
+        rule: declared.naming_rule,
+        type_name: declared.name,
+        fill,
+        admission,
         book,
-        short_id,
-        name,
-        cancel,
-        move |token, spawned| prepared.run(token, spawned),
-    ))
+        run: move |token: CancelToken, spawned: Option<oneshot::Sender<()>>| {
+            prepared.run(token, spawned)
+        },
+        caller: cancel,
+    };
+    let (reply, answer) = oneshot::channel();
+    let owner = tokio::spawn(own_start(owned, reply));
+    match answer.await {
+        Ok(answer) => {
+            // Dropping the join handle detaches the task; it does not stop it.
+            drop(owner);
+            answer
+        }
+        // The owner answers on every path that returns, so a closed reply means it ended early.
+        Err(_closed) => match owner.await {
+            Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+            Err(_) | Ok(_) => Err(AgentStartError::OwnerLost),
+        },
+    }
+}
+
+/// What one start's owner task owns: the store the record is saved in, the stored type's naming
+/// facts, what fills the record, the admission read, the book the supervision writes in, the
+/// run, and the caller's token.
+struct OwnedStart<S, B, F, R> {
+    store: S,
+    /// The id of the stored type, which a refusal names.
+    type_id: String,
+    /// The type's naming rule, as stored.
+    rule: String,
+    /// The type's name, which fills the rule's `{type}` slot.
+    type_name: String,
+    /// Makes the record of a drawn short id and name.
+    fill: F,
+    admission: AdmissionRead,
+    book: B,
+    run: R,
+    caller: CancelToken,
+}
+
+/// Owns one start from its first save to its run's report, and answers the caller through
+/// `reply`. Returns the report when nobody received it.
+///
+/// Each save try checks that the start is still wanted, before its read and again before its
+/// save: `reply` still has its receiver and the caller's token has not fired. A save already
+/// begun is settled first. A refusal from the draw is sent as it is, and the run is dropped
+/// unrun. Once a record is saved and admitted:
+/// - when the caller's token has fired, the run is dropped unrun, this start's own starting
+///   record is removed, since nothing spawned, and then the caller gets
+///   [`AgentStartError::Cancelled`], or [`AgentStartError::RemoveRefusedStart`] when the
+///   removal failed;
+/// - otherwise the handle is sent. When the send fails, nobody holds the handle, so [`drive`]
+///   drops the run unrun and the record goes the never-spawned way. The handle the failed send
+///   gives back lives until [`drive`] ends, so the failed send alone decides the gate, not that
+///   handle's guard.
+///
+/// Every path that returns has sent its answer, or found nobody to send it to.
+async fn own_start<S, B, F, R, RF>(
+    start: OwnedStart<S, B, F, R>,
+    reply: oneshot::Sender<Result<AgentHandle, AgentStartError>>,
+) -> Option<AgentRunReport>
+where
+    S: RecordStore,
+    B: AgentBook,
+    F: Fn(&ShortId, &str) -> NewAgentRecord,
+    R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> RF,
+    RF: Future<Output = AgentRunEnd>,
+{
+    let OwnedStart {
+        store,
+        type_id,
+        rule,
+        type_name,
+        fill,
+        admission,
+        book,
+        run,
+        caller,
+    } = start;
+    let saved = {
+        let naming = Naming {
+            type_id: &type_id,
+            rule: &rule,
+            type_name: &type_name,
+        };
+        let mut draw = || Uuid::new_v4().as_fields().0;
+        let wanted = || !reply.is_closed() && !caller.is_cancelled();
+        draw_and_save(&store, &naming, fill, &mut draw, &wanted, &*admission).await
+    };
+    let NewAgentRecord { short_id, name, .. } = match saved {
+        Ok(record) => record,
+        Err(refusal) => {
+            // The prepared run, and its tree with it, is gone before the caller hears why.
+            drop(run);
+            refuse(reply, refusal);
+            return None;
+        }
+    };
+    if caller.is_cancelled() {
+        // The caller cancelled while the last save was in flight. Nothing spawned, so this
+        // start's own starting record is removed, and then the caller hears the refusal.
+        drop(run);
+        let refusal = match book.remove_failed_start(&short_id).await {
+            Ok(()) => AgentStartError::Cancelled,
+            Err(source) => AgentStartError::RemoveRefusedStart {
+                name,
+                refusal: Some(Box::new(AgentStartError::Cancelled)),
+                source: Box::new(source),
+            },
+        };
+        refuse(reply, refusal);
+        return None;
+    }
+    let (handle, armed) = arm(caller.clone(), short_id, name);
+    let back = reply.send(Ok(handle));
+    let gone = back.is_err();
+    let unread = drive(&book, armed, run, gone).await;
+    // The handle a failed send gave back dies only now, so `gone` alone decided the gate.
+    drop(back);
+    unread
+}
+
+/// Sends `refusal` to the caller. A refusal that left a record starting is logged when nobody
+/// receives it, so that record is never read as cleaned up: it stays starting and holds its
+/// name.
+fn refuse(reply: oneshot::Sender<Result<AgentHandle, AgentStartError>>, refusal: AgentStartError) {
+    // A caller that went away needs no answer; only a record left behind is logged.
+    let sent = reply.send(Err(refusal));
+    if let Err(Err(AgentStartError::RemoveRefusedStart { name, source, .. })) = sent {
+        tracing::warn!(
+            agent = %name,
+            fault = ?source,
+            "no caller hears this start's refusal, and its record could not be removed; the \
+             record stays starting and holds its name"
+        );
+    }
 }
 
 /// How many saves one start makes at most. A save refused because a start that saved first
@@ -465,10 +623,12 @@ struct Naming<'a> {
 /// Draws a short id and a name, saves the record `fill` makes of them, and admits the name
 /// through `admit`. Returns the saved record.
 ///
-/// Each try reads what is taken again first. A save refused because the drawn name or short id
-/// was taken by a start that saved first is tried again, at most [`SAVE_TRIES`] saves in all.
-/// Any other refusal returns at once. The caller starts nothing before this returns a saved
-/// record.
+/// Each try asks `wanted` before its read and again before its save; when it answers false,
+/// the start stops with [`AgentStartError::Cancelled`] there. A save already begun is never cut
+/// short by it. Each try then reads what is taken again. A save refused because the
+/// drawn name or short id was taken by a start that saved first is tried again, at most
+/// [`SAVE_TRIES`] saves in all. Any other refusal returns at once. The caller starts nothing
+/// before this returns a saved record.
 ///
 /// Once a save commits, the serves' locks are read for every spelling of the name, as
 /// [`admitted`] says. A name a serve holds is drawn again, as a taken name is; any other answer
@@ -485,27 +645,36 @@ struct Naming<'a> {
 /// read or a draw fails; [`AgentStartError::Save`] for a save refused for any other reason than a
 /// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
-/// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held.
-async fn draw_and_save<S, F, A, R>(
+/// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held;
+/// [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
+async fn draw_and_save<S, F, W, A, R>(
     store: &S,
     naming: &Naming<'_>,
     fill: F,
     draw: &mut impl FnMut() -> u32,
+    wanted: &W,
     admit: &A,
 ) -> Result<NewAgentRecord, AgentStartError>
 where
     S: RecordStore,
     F: Fn(&ShortId, &str) -> NewAgentRecord,
+    W: Fn() -> bool,
     A: Fn(Vec<String>) -> R + ?Sized,
     R: Future<Output = Admission>,
 {
     let mut refused = BTreeSet::new();
     for _ in 0..SAVE_TRIES {
+        if !wanted() {
+            return Err(AgentStartError::Cancelled);
+        }
         let mut taken = store.taken().await.map_err(AgentStartError::Read)?;
         taken.held.extend(refused.iter().cloned());
         let short_id = draw_short_id(&taken.given, draw)?;
         let name = readable_name_from_stored(naming.rule, naming.type_name, &taken.held)?;
         let record = fill(&short_id, &name);
+        if !wanted() {
+            return Err(AgentStartError::Cancelled);
+        }
         match store.save(&record).await {
             Ok(()) => {}
             Err(SettingsError::AgentRecordTaken { field: "name", .. }) => {
@@ -759,7 +928,7 @@ fn arm(caller: CancelToken, short_id: ShortId, name: String) -> (AgentHandle, Ar
     (handle, armed)
 }
 
-/// Drives one armed start to its report, and sends the report.
+/// Drives one armed start to its report, and sends the report to the handle.
 ///
 /// The gate comes first. When `gone` says the handle never reached its caller, or the agent's
 /// token or the caller's token has already fired, `run` is dropped unrun and the start takes
@@ -767,7 +936,11 @@ fn arm(caller: CancelToken, short_id: ShortId, name: String) -> (AgentHandle, Ar
 /// never called just because a token fired, since a run called under a fired token can still
 /// spawn its program before it ends it. Otherwise [`supervise`] drives `run` under the agent's
 /// token.
-async fn drive<B, R, F>(book: &B, armed: Armed, run: R, gone: bool)
+///
+/// Returns the report when nobody receives it: the handle never reached its caller, or it was
+/// dropped before the report came. A record fault in such a report is logged here, since no
+/// caller sees it; the record it names stays as it stood and holds its name.
+async fn drive<B, R, F>(book: &B, armed: Armed, run: R, gone: bool) -> Option<AgentRunReport>
 where
     B: AgentBook,
     R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F,
@@ -793,12 +966,25 @@ where
         }
     };
     let ran = supervise(book, &short_id, start, agent, &caller).await;
-    // WHY ignored: a handle dropped before the report leaves no receiver; the run has reached
-    // its fate anyway.
-    let _ = report.send(ran);
+    let unread = if gone {
+        Some(ran)
+    } else {
+        report.send(ran).err()
+    };
+    if let Some(fault) = unread.as_ref().and_then(|left| left.fault.as_ref()) {
+        tracing::warn!(
+            short_id = %short_id,
+            fault = ?fault,
+            "no caller reads this agent's report, and a record write in it failed; the record \
+             stays as it stood and holds its name"
+        );
+    }
+    unread
 }
 
-/// The end of a run the gate dropped unrun: no program was spawned.
+/// The end of a run the gate dropped unrun: no program was spawned. The engine reads
+/// [`AgentSpawnError::Failed`] as worth another try, so a caller that turns this report into an
+/// engine result must not retry it: the start was stopped on purpose.
 fn never_ran() -> AgentRunEnd {
     let why = "stopped before the program started".to_owned();
     AgentRunEnd {
@@ -2171,11 +2357,13 @@ mod tests {
     }
 
     /// A stand-in for the stores: it logs each call, tells the test of it, keeps the record's
-    /// state, fails the first living write or the first removal when asked to, and fails the
-    /// end's board step as many times as `board_fails` says. Each failure names its attempt.
+    /// state and every short id it was asked to remove, fails the first living write or the
+    /// first removal when asked to, and fails the end's board step as many times as
+    /// `board_fails` says. Each failure names its attempt.
     #[derive(Clone)]
     struct FakeBook {
         calls: Arc<Mutex<Vec<Call>>>,
+        removed: Arc<Mutex<Vec<ShortId>>>,
         state: Arc<Mutex<Option<AgentState>>>,
         fail_living: Arc<AtomicBool>,
         fail_remove: Arc<AtomicBool>,
@@ -2190,6 +2378,7 @@ mod tests {
             let (told, hear) = mpsc::unbounded_channel();
             let book = Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
+                removed: Arc::new(Mutex::new(Vec::new())),
                 state: Arc::new(Mutex::new(Some(AgentState::Starting))),
                 fail_living: Arc::new(AtomicBool::new(fail_living)),
                 fail_remove: Arc::new(AtomicBool::new(false)),
@@ -2202,6 +2391,11 @@ mod tests {
 
         fn calls(&self) -> Vec<Call> {
             self.calls.lock().expect("calls").clone()
+        }
+
+        /// The short ids the book was asked to remove, in order.
+        fn removed_ids(&self) -> Vec<ShortId> {
+            self.removed.lock().expect("removed").clone()
         }
 
         /// The record's state; `None` once removed.
@@ -2263,6 +2457,7 @@ mod tests {
             short_id: &ShortId,
         ) -> impl Future<Output = Result<(), SettingsError>> + Send {
             self.log(Call::Removed);
+            self.removed.lock().expect("removed").push(short_id.clone());
             let result = if self.fail_remove.swap(false, Ordering::SeqCst) {
                 Err(SettingsError::AgentRecordNotFound {
                     short_id: short_id.as_str().to_owned(),
@@ -2905,6 +3100,7 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         assert!(report.ended.is_none());
         assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.removed_ids(), [fake_id()]);
         assert_eq!(book.state(), None);
     }
 
@@ -2934,6 +3130,7 @@ mod tests {
         assert_eq!(report.fate, ChildFate::NeverSpawned);
         assert!(report.result.is_err(), "{:?}", report.result);
         assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.removed_ids(), [fake_id()]);
         assert_eq!(book.state(), None);
     }
 
@@ -2967,11 +3164,41 @@ mod tests {
         panic!("the run panics before it ends");
     }
 
+    /// One hold point of a start: the start tells the test it got there, and waits until
+    /// the test lets it go on.
+    type Hook = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+    /// A hold point, and the test's ends of it: where it hears the start got there, and
+    /// where it lets the start go on.
+    fn hook() -> (Hook, (oneshot::Receiver<()>, oneshot::Sender<()>)) {
+        let (reached, heard) = oneshot::channel();
+        let (go, gone) = oneshot::channel();
+        ((reached, gone), (heard, go))
+    }
+
+    /// Waits at most 10 s for `signal`.
+    async fn wait(signal: oneshot::Receiver<()>) {
+        tokio::time::timeout(Duration::from_secs(10), signal)
+            .await
+            .expect("the other side never got there")
+            .expect("the other side went away");
+    }
+
+    async fn hold(slot: &Mutex<Option<Hook>>) {
+        let hook = slot.lock().expect("hook").take();
+        if let Some((reached, go_on)) = hook {
+            reached.send(()).expect("the test listens");
+            wait(go_on).await;
+        }
+    }
+
     /// A stand-in store for the draw. It answers the reads from its own sets, answers each save
     /// as `answer` says for that save's number, and keeps every record it was asked to save and
     /// every short id it was asked to remove. A refused name or short id is added to its sets,
     /// as a rival's save would add it, unless `other_spelling` says a rival holds the name under
-    /// another spelling, which the held names do not show.
+    /// another spelling, which the held names do not show. It holds the start at its hooks:
+    /// `before_taken` before what is taken is read, `after_save` once a save has its answer,
+    /// `before_names` before the board's names are read. Each hook holds once.
     struct FakeStore<A> {
         taken: Mutex<Taken>,
         answer: A,
@@ -2982,6 +3209,9 @@ mod tests {
         names_fail: AtomicBool,
         removed: Mutex<Vec<ShortId>>,
         remove_fails: AtomicBool,
+        before_taken: Mutex<Option<Hook>>,
+        after_save: Mutex<Option<Hook>>,
+        before_names: Mutex<Option<Hook>>,
     }
 
     impl<A> FakeStore<A>
@@ -2999,6 +3229,9 @@ mod tests {
                 names_fail: AtomicBool::new(false),
                 removed: Mutex::new(Vec::new()),
                 remove_fails: AtomicBool::new(false),
+                before_taken: Mutex::new(None),
+                after_save: Mutex::new(None),
+                before_names: Mutex::new(None),
             }
         }
 
@@ -3025,6 +3258,7 @@ mod tests {
     {
         async fn taken(&self) -> Result<Taken, SettingsError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            hold(&self.before_taken).await;
             Ok(self.taken.lock().expect("taken").clone())
         }
 
@@ -3036,6 +3270,7 @@ mod tests {
                 refusal
             };
             let Some(err) = refusal else {
+                hold(&self.after_save).await;
                 return Ok(());
             };
             if let SettingsError::AgentRecordTaken { field, .. } = &err {
@@ -3051,10 +3286,12 @@ mod tests {
                     _ => {}
                 }
             }
+            hold(&self.after_save).await;
             Err(err)
         }
 
         async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+            hold(&self.before_names).await;
             if self.names_fail.load(Ordering::SeqCst) {
                 return Err(SettingsError::CorruptRow("board.aliases".to_owned()));
             }
@@ -3073,6 +3310,25 @@ mod tests {
                 });
             }
             Ok(())
+        }
+    }
+
+    /// Lets a test keep a clone of a stand-in store that an owner task owns.
+    impl<S: RecordStore> RecordStore for Arc<S> {
+        async fn taken(&self) -> Result<Taken, SettingsError> {
+            S::taken(self).await
+        }
+
+        async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
+            S::save(self, record).await
+        }
+
+        async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+            S::names_of(self, name).await
+        }
+
+        async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
+            S::remove_failed_start(self, short_id).await
         }
     }
 
@@ -3150,7 +3406,7 @@ mod tests {
             n += 1;
             n
         };
-        draw_and_save(store, &naming, fill, &mut draw, admit).await
+        draw_and_save(store, &naming, fill, &mut draw, &|| true, admit).await
     }
 
     /// The save answers that the name is taken twice, then saves: three saves, each after a new
@@ -3260,7 +3516,7 @@ mod tests {
             n
         };
         let admit = |_: Vec<String>| std::future::ready(Admission::Admitted);
-        let refused = draw_and_save(&store, &naming, fill_fake, &mut draw, &admit)
+        let refused = draw_and_save(&store, &naming, fill_fake, &mut draw, &|| true, &admit)
             .await
             .expect_err("the one name is taken");
         assert!(
@@ -3631,6 +3887,388 @@ mod tests {
         );
     }
 
+    /// Saves every record.
+    fn saves_all(_: usize, _: &NewAgentRecord) -> Option<SettingsError> {
+        None
+    }
+
+    /// Refuses the first save, as a start that saved the name first would, and saves the rest.
+    fn first_name_taken(at: usize, record: &NewAgentRecord) -> Option<SettingsError> {
+        (at == 0).then(|| taken_field("name", &record.name))
+    }
+
+    /// What fills the record of an owner test's start.
+    type Fill = fn(&ShortId, &str) -> NewAgentRecord;
+
+    /// The start an owner test hands its owner task: `store` saves, every name is admitted,
+    /// `book` keeps the record, and `run` is the run, under the caller's `caller`.
+    fn owned<A, R>(
+        store: &Arc<FakeStore<A>>,
+        book: &FakeBook,
+        caller: CancelToken,
+        run: R,
+    ) -> OwnedStart<Arc<FakeStore<A>>, FakeBook, Fill, R> {
+        OwnedStart {
+            store: Arc::clone(store),
+            type_id: "type".to_owned(),
+            rule: "{type}-{n}".to_owned(),
+            type_name: "builder".to_owned(),
+            fill: fill_fake,
+            admission: admit_sync(admit_all),
+            book: book.clone(),
+            run,
+            caller,
+        }
+    }
+
+    /// A run that says through `called` that it was called; dropped unrun, it closes `called`.
+    fn says_called(
+        called: oneshot::Sender<()>,
+    ) -> impl FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> std::future::Ready<AgentRunEnd>
+    {
+        move |_, notice| {
+            drop(notice);
+            assert!(called.send(()).is_ok(), "the test listens");
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        }
+    }
+
+    /// Whether the run was called: `true` once it said so, `false` once it was dropped unrun,
+    /// waited for at most 5 s.
+    async fn was_called(heard: oneshot::Receiver<()>) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), heard)
+            .await
+            .expect("the run was neither called nor dropped")
+            .is_ok()
+    }
+
+    /// The owner's answer, waited for at most 5 s.
+    async fn answered(
+        answer: oneshot::Receiver<Result<AgentHandle, AgentStartError>>,
+    ) -> Result<AgentHandle, AgentStartError> {
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("the owner never answered")
+            .expect("the owner went away with no answer")
+    }
+
+    /// The owner task's end, waited for at most 5 s: the report nobody received, if any.
+    async fn owner_end(
+        owner: tokio::task::JoinHandle<Option<AgentRunReport>>,
+    ) -> Option<AgentRunReport> {
+        tokio::time::timeout(Duration::from_secs(5), owner)
+            .await
+            .expect("the owner never ended")
+            .expect("the owner ended by a panic")
+    }
+
+    /// The caller goes away while a save is in flight: the save settles and its name is still
+    /// admitted, the run is never called, and only the record that save committed is removed.
+    /// Control: make the owner return at a failed hand-over in place of calling `drive`; the
+    /// saved record is then never removed.
+    #[tokio::test]
+    async fn a_caller_gone_during_a_save_runs_nothing_and_removes_the_saved_record() {
+        let (at_save, (saved, go)) = hook();
+        let store = Arc::new(FakeStore::new(saves_all));
+        *store.after_save.lock().expect("hook") = Some(at_save);
+        let (book, _told) = FakeBook::new(false);
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, CancelToken::new(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(saved).await;
+        assert_eq!(store.saves().len(), 1, "control: the save has its answer");
+        drop(answer);
+        go.send(()).expect("the save waits");
+        assert!(!was_called(heard).await, "the run ran with no caller");
+        owner_end(owner).await;
+        assert_eq!(book.removed_ids(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(book.state(), None);
+    }
+
+    /// The caller goes away while a save that is refused as taken is in flight: no further save
+    /// is tried, no run is called and no record is written. Control: delete the `if !wanted()`
+    /// check in `draw_and_save`; a second save is then tried.
+    #[tokio::test]
+    async fn a_caller_gone_during_a_refused_save_tries_no_further_save() {
+        let (at_save, (saved, go)) = hook();
+        let store = Arc::new(FakeStore::new(first_name_taken));
+        *store.after_save.lock().expect("hook") = Some(at_save);
+        let (book, _told) = FakeBook::new(false);
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, CancelToken::new(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(saved).await;
+        drop(answer);
+        go.send(()).expect("the save waits");
+        assert!(!was_called(heard).await, "the run ran with no caller");
+        let unread = owner_end(owner).await;
+        assert!(unread.is_none(), "{unread:?}");
+        assert_eq!(store.saves().len(), 1, "a save was tried with no caller");
+        assert!(book.calls().is_empty(), "{:?}", book.calls());
+    }
+
+    /// The caller's token fires while a save that is refused as taken is in flight, and the
+    /// caller still waits: no further save is tried, no run is called, no record is written,
+    /// and the caller gets the refusal. Control: make `wanted` in `own_start` read only the
+    /// receiver; a second save is then tried and its record removed.
+    #[tokio::test]
+    async fn a_cancel_during_a_refused_save_tries_no_further_save_and_refuses_the_caller() {
+        let (at_save, (saved, go)) = hook();
+        let store = Arc::new(FakeStore::new(first_name_taken));
+        *store.after_save.lock().expect("hook") = Some(at_save);
+        let (book, _told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, caller.clone(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(saved).await;
+        caller.cancel();
+        go.send(()).expect("the save waits");
+        let refused = answered(answer).await;
+        assert!(
+            matches!(&refused, Err(AgentStartError::Cancelled)),
+            "{refused:?}"
+        );
+        assert!(!was_called(heard).await, "the run ran after the cancel");
+        owner_end(owner).await;
+        assert_eq!(store.saves().len(), 1, "a save was tried after the cancel");
+        assert!(book.calls().is_empty(), "{:?}", book.calls());
+    }
+
+    /// The caller's token fires while a save is in flight, and the caller still waits: the
+    /// save settles, the run is never called, the record that save committed is removed, and
+    /// then the caller gets the refusal. Control: delete the owner's `if caller.is_cancelled()`
+    /// branch after the draw; the caller then gets a handle.
+    #[tokio::test]
+    async fn a_cancel_during_a_save_removes_the_saved_record_and_refuses_the_caller() {
+        let (at_save, (saved, go)) = hook();
+        let store = Arc::new(FakeStore::new(saves_all));
+        *store.after_save.lock().expect("hook") = Some(at_save);
+        let (book, _told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, caller.clone(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(saved).await;
+        caller.cancel();
+        go.send(()).expect("the save waits");
+        let refused = answered(answer).await;
+        assert!(
+            matches!(&refused, Err(AgentStartError::Cancelled)),
+            "{refused:?}"
+        );
+        assert!(!was_called(heard).await, "the run ran after the cancel");
+        assert_eq!(store.saves().len(), 1, "a save was tried after the cancel");
+        assert_eq!(book.removed_ids(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(book.state(), None);
+        let unread = owner_end(owner).await;
+        assert!(unread.is_none(), "{unread:?}");
+    }
+
+    /// As the test above, with a removal that fails: it is tried once, the record stays
+    /// starting, and the caller gets the failed removal with the cancel as its refusal, not a
+    /// plain cancel. Control: answer `Cancelled` in the owner's cancel branch whatever the
+    /// removal says; the caller then cannot tell that the record stays.
+    #[tokio::test]
+    async fn a_cancel_during_a_save_whose_removal_fails_tells_the_caller() {
+        let (at_save, (saved, go)) = hook();
+        let store = Arc::new(FakeStore::new(saves_all));
+        *store.after_save.lock().expect("hook") = Some(at_save);
+        let (book, _told) = FakeBook::new(false);
+        book.fail_remove.store(true, Ordering::SeqCst);
+        let caller = CancelToken::new();
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, caller.clone(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(saved).await;
+        caller.cancel();
+        go.send(()).expect("the save waits");
+        let refused = answered(answer).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(AgentStartError::RemoveRefusedStart { refusal: Some(why), .. })
+                    if matches!(**why, AgentStartError::Cancelled)
+            ),
+            "{refused:?}"
+        );
+        assert!(!was_called(heard).await, "the run ran after the cancel");
+        assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.state(), Some(AgentState::Starting));
+        let unread = owner_end(owner).await;
+        assert!(unread.is_none(), "{unread:?}");
+    }
+
+    /// The caller's token fires while what is taken is read, and the caller still waits: no
+    /// save is tried, no run is called, no record is written, and the caller gets the refusal.
+    /// Control: delete the `if !wanted()` check just before the save in `draw_and_save`; a
+    /// save is then made.
+    #[tokio::test]
+    async fn a_cancel_during_the_read_before_a_save_tries_no_save() {
+        let (at_read, (reading, go)) = hook();
+        let store = Arc::new(FakeStore::new(saves_all));
+        *store.before_taken.lock().expect("hook") = Some(at_read);
+        let (book, _told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, caller.clone(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(reading).await;
+        caller.cancel();
+        go.send(()).expect("the read waits");
+        let refused = answered(answer).await;
+        assert!(
+            matches!(&refused, Err(AgentStartError::Cancelled)),
+            "{refused:?}"
+        );
+        assert!(!was_called(heard).await, "the run ran after the cancel");
+        let unread = owner_end(owner).await;
+        assert!(unread.is_none(), "{unread:?}");
+        assert!(
+            store.saves().is_empty(),
+            "a save was tried after the cancel"
+        );
+        assert!(book.calls().is_empty(), "{:?}", book.calls());
+    }
+
+    /// The caller goes away while the saved name is admitted: the handle finds no receiver, so
+    /// the run is never called and this start's own record is removed, once. Control: delete
+    /// `gone ||` from the gate in `drive`; the handle the failed send gave back keeps the
+    /// agent's token unfired, so the run is called.
+    #[tokio::test]
+    async fn a_caller_gone_during_the_admission_runs_nothing_and_removes_its_record() {
+        let (at_names, (reading, go)) = hook();
+        let store = Arc::new(FakeStore::new(saves_all));
+        *store.before_names.lock().expect("hook") = Some(at_names);
+        let (book, _told) = FakeBook::new(false);
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, CancelToken::new(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(reading).await;
+        drop(answer);
+        go.send(()).expect("the admission waits");
+        assert!(!was_called(heard).await, "the run ran with no caller");
+        owner_end(owner).await;
+        assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.removed_ids(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(book.state(), None);
+    }
+
+    /// As the test above, with a removal that fails: it is tried once, the record stays
+    /// starting, the owner still ends, and the report it made, which nobody reads, carries the
+    /// fault. Control: try the removal again when it fails; a second removal is then made.
+    #[tokio::test]
+    async fn a_failed_removal_after_the_caller_went_keeps_the_record_and_the_fault() {
+        let (at_names, (reading, go)) = hook();
+        let store = Arc::new(FakeStore::new(saves_all));
+        *store.before_names.lock().expect("hook") = Some(at_names);
+        let (book, _told) = FakeBook::new(false);
+        book.fail_remove.store(true, Ordering::SeqCst);
+        let (called, heard) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let start = owned(&store, &book, CancelToken::new(), says_called(called));
+        let owner = tokio::spawn(own_start(start, reply));
+        wait(reading).await;
+        drop(answer);
+        go.send(()).expect("the admission waits");
+        assert!(!was_called(heard).await, "the run ran with no caller");
+        let unread = owner_end(owner).await.expect("nobody reads the report");
+        assert!(
+            matches!(unread.fault, Some(RecordFault::RemoveFailedStart(_))),
+            "{:?}",
+            unread.fault
+        );
+        assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.state(), Some(AgentState::Starting));
+    }
+
+    /// The handle is sent, and the caller drops its receiver without reading it: the handle is
+    /// dropped with it, its guard fires the agent's token, and the record is ended. Control:
+    /// delete the `cancel()` in `StopOnDrop::drop`; the run's token then never fires.
+    #[tokio::test]
+    async fn a_handle_sent_and_dropped_unread_stops_its_agent() {
+        let store = Arc::new(FakeStore::new(saves_all));
+        let (book, mut told) = FakeBook::new(false);
+        let (hand, taken) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        let run = move |token: CancelToken, notice: Option<oneshot::Sender<()>>| {
+            until_stopped(token, notice, hand)
+        };
+        let start = owned(&store, &book, CancelToken::new(), run);
+        let owner = tokio::spawn(own_start(start, reply));
+        // The run is called only once the handle was sent.
+        let token = the_runs_token(taken).await;
+        assert_eq!(next_call(&mut told).await, Some(Call::Living));
+        assert!(
+            !token.is_cancelled(),
+            "control: nothing stopped the run yet"
+        );
+        drop(answer);
+        fires(&token, "the unread handle did not stop the run").await;
+        assert_eq!(next_call(&mut told).await, Some(Call::Ended));
+        owner_end(owner).await;
+    }
+
+    /// The caller drops a real start while its saved name is admitted: the owner still settles
+    /// the start, so the starting record is removed, the program never runs, and the prepared
+    /// tree is gone. Control: make the owner return at a failed hand-over in place of calling
+    /// `drive`; the starting record then stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_dropped_during_its_admission_spawns_nothing_and_leaves_no_record() {
+        let stores = stores().await;
+        let marker = stores.path("ran");
+        let body = format!(": > '{marker}'\n{}", answer());
+        let program = script(&stores, "agent.sh", &body);
+        let (at_admission, (reached, go)) = hook();
+        let slot = Arc::new(Mutex::new(Some(at_admission)));
+        let admission: AdmissionRead = Box::new(move |_names: Vec<String>| -> AdmissionAnswer {
+            let slot = Arc::clone(&slot);
+            Box::pin(async move {
+                hold(&slot).await;
+                Admission::Admitted
+            })
+        });
+        let started = Box::pin(start_admitted(
+            &stores,
+            route(&program, 30_000),
+            &stores.type_id,
+            all_free,
+            CancelToken::new(),
+            admission,
+        ));
+        let raced = tokio::time::timeout(
+            Duration::from_secs(10),
+            futures::future::select(started, reached),
+        )
+        .await
+        .expect("the admission was never read");
+        let Either::Right((heard, started)) = raced else {
+            panic!("the start answered before its admission was read");
+        };
+        heard.expect("the admission read went away");
+        let rows = records(&stores).await;
+        assert_eq!(rows.len(), 1, "control: the record was saved: {rows:?}");
+        assert_eq!(rows[0].state, AgentState::Starting, "{rows:?}");
+        drop(started);
+        go.send(()).expect("the admission read waits");
+        until_supervisor_gone(&stores).await;
+        let left = records(&stores).await;
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert_eq!(
+            run_trees(&stores),
+            0,
+            "the prepared tree outlived the start"
+        );
+    }
+
     /// With no lock answer on this platform, the real read over a start's data root refuses
     /// every name. Fails when a platform with no answer is read as free.
     #[cfg(not(target_os = "macos"))]
@@ -3704,40 +4342,12 @@ mod tests {
             drop(claim_board_name(&real.sessions, name).expect("no lock is held"));
         }
 
-        /// One hold point of a start: the start tells the test it got there, and waits until
-        /// the test lets it go on.
-        type Hook = (oneshot::Sender<()>, oneshot::Receiver<()>);
-
-        /// A hold point, and the test's ends of it: where it hears the start got there, and
-        /// where it lets the start go on.
-        fn hook() -> (Hook, (oneshot::Receiver<()>, oneshot::Sender<()>)) {
-            let (reached, heard) = oneshot::channel();
-            let (go, gone) = oneshot::channel();
-            ((reached, gone), (heard, go))
-        }
-
-        /// Waits at most 10 s for `signal`.
-        async fn wait(signal: oneshot::Receiver<()>) {
-            tokio::time::timeout(Duration::from_secs(10), signal)
-                .await
-                .expect("the other side never got there")
-                .expect("the other side went away");
-        }
-
         /// The real store, holding the start at its hooks: once its save committed and before
         /// it reads the locks, and before it removes a refused record. Each hook holds once.
         struct Paused<'a> {
             db: &'a SettingsDb,
             before_read: Mutex<Option<Hook>>,
             before_remove: Mutex<Option<Hook>>,
-        }
-
-        async fn hold(slot: &Mutex<Option<Hook>>) {
-            let hook = slot.lock().expect("hook").take();
-            if let Some((reached, go_on)) = hook {
-                reached.send(()).expect("the test listens");
-                wait(go_on).await;
-            }
         }
 
         impl RecordStore for Paused<'_> {
