@@ -9,9 +9,11 @@
 //! used outside the database only after its save has committed. One supervisor task owns the
 //! run and drives it to its fate. Each start runs its agent under a cancel token of its own. A
 //! stop through the handle, a dropped handle, a dropped pending wait for the report, or the
-//! caller's cancel fires that token, and the engine ends the agent's process group. Nothing
-//! fires the caller's token, so other work under it goes on. Nothing ends the supervisor task:
-//! not a stop, not a dropped handle, not a lost receiver, not a failed record write.
+//! caller's cancel fires that token. That is a request to stop: the engine then tries to end the
+//! agent's process group, a program can still spawn when the request comes just after the gate,
+//! and a fate the engine could not confirm leaves the record held. Nothing fires the caller's
+//! token, so other work under it goes on. Nothing ends the supervisor task: not a stop, not a
+//! dropped handle, not a lost receiver, not a failed record write.
 #![cfg_attr(
     not(test),
     expect(
@@ -130,9 +132,9 @@ pub(crate) struct AgentStart<L, C> {
     pub(crate) started_at: SystemTime,
     /// How the agent's end is recorded.
     pub(crate) end: EndTerms<L, C>,
-    /// The caller's cancel token. Cancelling it fires the agent's own token, which asks the
-    /// engine to end the agent's process group, as a stop through the handle does. The start
-    /// never fires it, so a stop or a dropped handle leaves other work under it running.
+    /// The caller's cancel token. Cancelling it fires the agent's own token: a request to stop,
+    /// as a stop through the handle is. The start never fires it, so a stop or a dropped handle
+    /// leaves other work under it running.
     pub(crate) cancel: CancelToken,
     /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
     pub(crate) admission: AdmissionRead,
@@ -242,8 +244,8 @@ pub(crate) struct AgentRunReport {
 pub(crate) struct SupervisorLost;
 
 /// A started agent: its short id and name, the guard over the agent's own token, and the
-/// receiver of its report. Dropping the handle fires that token and stops the agent; the run
-/// still goes on to its fate, and the supervisor records it.
+/// receiver of its report. Dropping the handle fires that token, which asks the agent to stop;
+/// the run still goes on to its fate, and the supervisor records it.
 pub(crate) struct AgentHandle {
     short_id: ShortId,
     name: String,
@@ -295,15 +297,16 @@ impl AgentHandle {
         &self.name
     }
 
-    /// Asks the run to stop through the agent's own token. The engine ends the agent's process
-    /// group, and the run still reaches its fate and its report. The caller's token, and every
-    /// other agent, is left as it is.
+    /// Asks the run to stop through the agent's own token. It is a request: the engine then
+    /// tries to end the agent's process group, and the run still reaches its fate and its
+    /// report, which says whether the end was confirmed. The caller's token, and every other
+    /// agent, is left as it is.
     pub(crate) fn stop(&self) {
         self.stop.stop();
     }
 
-    /// Waits for the run's report. Dropping this wait before the report comes stops the agent,
-    /// as dropping the handle does.
+    /// Waits for the run's report. Dropping this wait before the report comes asks the agent to
+    /// stop, as dropping the handle does.
     ///
     /// # Errors
     /// [`SupervisorLost`] when the supervisor stopped before it sent the report. The agent's
