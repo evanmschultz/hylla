@@ -353,7 +353,7 @@ fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// The names agents that are starting or living hold, read in `tx`.
+/// The names agents that are starting, living or lost hold, read in `tx`.
 fn held_names_in(tx: &Transaction) -> Result<BTreeSet<String>, SettingsError> {
     tx.query("SELECT name FROM agent_records WHERE holds_name = 1", ())
         .seal()?

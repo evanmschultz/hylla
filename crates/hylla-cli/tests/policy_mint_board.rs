@@ -1108,6 +1108,7 @@ async fn a_name_an_agent_record_holds_cannot_be_minted() {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: time::OffsetDateTime::now_utc(),
+            host: None,
         })
         .await
         .expect("an agent holds orch");
