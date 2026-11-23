@@ -348,6 +348,16 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Where each process that starts agents holds a lock on a folder of its own for its
+    /// whole life (`agent-hosts/` beneath [`DataDirs::root`]), so a later start can prove that
+    /// the host of an agent record is gone. Beside `settings.db`, whose records it proves for.
+    pub fn agent_hosts(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("agent-hosts"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// The file name of [`DataDirs::terminal_sessions_socket`] beneath a root.

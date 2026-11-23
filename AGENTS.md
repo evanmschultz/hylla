@@ -152,6 +152,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
   correct or extend a question by a comment: he cannot read comments beside a question.
   (Developer, 2026-11-21.)
+- If orch has not answered within 30 minutes of your addressed line on a thing only orch can do (a
+  gate round, a branch, a landing, a merge of main into your lane), write one line on the progress
+  card, addressed to both orch and the developer, with a link to the card that holds your ask. This
+  is the one exception to the notify rule above. Write it once, and go on with your other work
+  meanwhile. (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23: "Yes. I need
+  to be contacted!")
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -228,6 +234,10 @@ keys and his data folder.
 - We do not build telemetry into Hylla.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
+- Library source (a crate's or a package's) is read from a public download of the version the lock
+  file names, unpacked in your scratch folder and removed when the work is done; never from
+  `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
+  (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23.)
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
 
@@ -275,11 +285,13 @@ Every agreed step, finding or promise becomes a card with a named owner in the s
 
 No agent sits idle behind a block. Tell orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
 
+An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: orch dispatches nothing for it.
+
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
 Archive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.
 
-Source: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”.
+Source: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”; developer’s “Yes” on card q-retro-fable4-two-proposals-2026-11-22 (an agent stopped by his hand says so).
 
 ## shared: ask once with a clear decision
 

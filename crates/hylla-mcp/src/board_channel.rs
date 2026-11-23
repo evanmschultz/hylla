@@ -176,8 +176,9 @@ pub async fn board_name(
 }
 
 /// Records that a session bound `name`, so anyone on the board can address
-/// it from then on; a name bound before keeps its first id. Called once the client has asked to start, so a serve that never
-/// starts leaves no name behind.
+/// it from then on; a name bound before keeps its first id. Called once the
+/// client has asked to start, so a serve that never starts leaves no name
+/// behind.
 ///
 /// # Errors
 /// [`hylla_settings::SettingsError`] for a refused name or a failed write.
@@ -2544,7 +2545,10 @@ mod tests {
             assert_eq!(watcher.eligibility_completed, eligibility_completed);
         }
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases::default())
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases::default(),
+            )
             .await
             .expect("repair");
         assert_eq!(watcher.poll().await.expect("retry after repair").len(), 1);
@@ -2572,9 +2576,12 @@ mod tests {
                 settings.clone()
             };
             writer
-                .board_aliases_set(&hylla_settings::BoardAliases {
-                    aliases: [("new-alias".to_owned(), "orchestrator".to_owned())].into(),
-                })
+                .board_aliases_set(
+                    &dir.path().join("board-sessions"),
+                    &hylla_settings::BoardAliases {
+                        aliases: [("new-alias".to_owned(), "orchestrator".to_owned())].into(),
+                    },
+                )
                 .await
                 .expect("alias write");
             assert_eq!(work.high_water().await.expect("after"), written);
@@ -2614,9 +2621,12 @@ mod tests {
         assert!(!first[0].replay, "{first:?}");
 
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("b-old".to_owned(), "b-new".to_owned())].into(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("b-old".to_owned(), "b-new".to_owned())].into(),
+                },
+            )
             .await
             .expect("alias write");
         let second = take(&mut older).await;
@@ -3709,9 +3719,8 @@ mod tests {
 
     /// A recipient added to a card later is told exactly once, by the card
     /// itself, naming who added them, and is not sent the change line too.
-    /// Removed, they hear nothing more: not the line, not
-    /// the card again. One added and removed before the next
-    /// look is told nothing.
+    /// Removed, they hear nothing more: not the line, not the card again. One
+    /// added and removed before the next look is told nothing.
     #[tokio::test]
     async fn an_added_recipient_is_told_once_and_a_removed_one_hears_nothing_more() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4630,9 +4639,12 @@ mod tests {
         let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
         assert!(!ids(&both.settle("to a name not yet the reader's").await).contains(&by_old.id));
         settings
-            .board_aliases_set(&hylla_settings::BoardAliases {
-                aliases: [("old-orch".to_owned(), me.to_owned())].into(),
-            })
+            .board_aliases_set(
+                &dir.path().join("board-sessions"),
+                &hylla_settings::BoardAliases {
+                    aliases: [("old-orch".to_owned(), me.to_owned())].into(),
+                },
+            )
             .await
             .expect("alias");
         assert!(ids(&both.settle("an alias").await).contains(&by_old.id));
@@ -6174,8 +6186,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person replaced while the card was in the person's own
-    /// column: the words the person sent are the current ones, and
+    /// text the person replaced while the card was in the person's own column:
+    /// the words the person sent are the current ones, and
     /// the reply must be the one an id that never existed gets.
     #[tokio::test]
     async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
@@ -6311,8 +6323,8 @@ mod tests {
     }
 
     /// An agent must not read, in an answered automatic question's words, card
-    /// text the person wrote while the card was in the person's own
-    /// column, even though the version the answer found was written by
+    /// text the person wrote while the card was in the person's own column,
+    /// even though the version the answer found was written by
     /// a later write that changed no text — a pin here. The write that produced
     /// that version carries no text mark, so the mark that decides is the one
     /// the text's own private write left.

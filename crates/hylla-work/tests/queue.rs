@@ -4943,7 +4943,7 @@ async fn a_queue_its_aliases_make_deaf_says_so_on_every_push_however_it_landed()
                 .expect("the row, as no alias write would take it");
         } else {
             settings
-                .board_aliases_set(&collapse)
+                .board_aliases_set(&dir.path().join("board-sessions"), &collapse)
                 .await
                 .expect("nothing to collapse yet");
             settings.seed_default_board_queue().await.expect("seeded");

@@ -7,7 +7,8 @@
 //! holder whose run ended ok is queued fresh and runs. A run whose admitted
 //! request the service lost ends cancelled, with an audit line and an ended notice. A scheduler
 //! thread that panics mid-admission, outside every guarded slot call, ends every waiter, keeps the
-//! head's claim and denies later submits. A run whose jobs cap or environment changes between its
+//! head's claim and denies later submits. A slot take that panics leaves a claim with no slot,
+//! which the next start names once. A run whose jobs cap or environment changes between its
 //! submit and its turn is refused at dispatch with no slot taken, with one ended notice. A dispatch
 //! read that blocks lets other sessions list and read results, and a head that leaves the queue
 //! or a stop that comes while its read blocks starts nothing. A fact the reader cannot read, at
@@ -17,17 +18,20 @@
 //! text. The reconcile and spawn-not-attempted tests share this harness.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::heavy_queue::command_runner::KeptPipe;
 use crate::heavy_queue::config::RunEnv;
 use crate::heavy_queue::facts::GitFactsReader;
 use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::identity::{GrantRef, Refused};
 use crate::heavy_queue::outbox::NOTICES_DIR;
+use crate::heavy_queue::owned::tests::once_free;
 use crate::heavy_queue::protocol::{CAPACITY_HELD, Client};
 use crate::heavy_queue::request::{
     CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS, own_build_folder,
@@ -166,16 +170,70 @@ impl KeepRunner {
     pub(super) fn finish_output_stopped(&self, id: RunId) {
         let held = crate::heavy_queue::fixture_runner::cancelled_reason(None);
         self.take(id)
-            .output_stopped_held(Some(128 + libc::SIGTERM), held);
+            .output_stopped_held(Some(128 + libc::SIGTERM), false, held);
     }
 
-    /// Has a live run's completion hear that its output passed `bound` at `size` bytes.
-    pub(super) fn output_passed(&self, id: RunId, size: u64, bound: u64, signalled: bool) {
+    /// Ends a live run as the run limit's stop, `killed` when it outlived its SIGTERM and got its
+    /// SIGKILL, as the command runner reports it.
+    pub(super) fn finish_run_limited(&self, id: RunId, killed: bool) {
+        let held = crate::heavy_queue::fixture_runner::cancelled_reason(None);
+        let signal = if killed { libc::SIGKILL } else { libc::SIGTERM };
+        self.take(id)
+            .run_limited_held(Some(128 + signal), killed, held);
+    }
+
+    /// Has a live run's completion hear the runner's try at its SIGKILL for `cause`.
+    pub(super) fn killed(
+        &self,
+        id: RunId,
+        cause: crate::heavy_queue::command_runner::KillCause,
+        tried: &std::result::Result<crate::heavy_queue::command_runner::KillProof, String>,
+    ) {
         let live = self.live.lock().unwrap();
         let done = live
             .get(&id)
             .unwrap_or_else(|| panic!("run {id} is not live"));
+        done.killed(cause, tried);
+    }
+
+    /// Has a live run's completion hear that its output passed `bound` at `size` bytes.
+    pub(super) fn output_passed(&self, id: RunId, size: u64, bound: u64, signalled: bool) {
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
         done.output_passed(size, bound, signalled, None);
+        self.live.lock().unwrap().insert(id, done);
+    }
+
+    /// Has a live run's completion hear, through the runner's report trait, that `stop` read
+    /// nothing of the process table for `tries` tries.
+    pub(super) fn unenforced(
+        &self,
+        id: RunId,
+        stop: crate::heavy_queue::command_runner::Unenforced,
+        tries: u32,
+    ) {
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
+        crate::heavy_queue::command_runner::RunReport::unenforced(&done, stop, tries);
+        self.live.lock().unwrap().insert(id, done);
+    }
+
+    /// Has a live run's completion keep `pipe` as the read end of its held pipe, as the command
+    /// runner hands it over before it ends a run kept for `no-eof`. A run ended kept for `no-eof`
+    /// with no pipe kept stands for one whose watch failed at its end.
+    pub(super) fn keep_pipe(&self, id: RunId, pipe: KeptPipe) {
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
+        done.keep_held_pipe(pipe);
+        self.live.lock().unwrap().insert(id, done);
+    }
+
+    /// Lets go of a live run's completion with no end reported, as a runner that drops it does.
+    pub(super) fn drop_live(&self, id: RunId) {
+        drop(self.take(id));
     }
 
     /// Records a child for a live run after its start returned.
@@ -186,6 +244,28 @@ impl KeepRunner {
             .unwrap_or_else(|| panic!("run {id} is not live"));
         done.spawned(7, 7, 1)
     }
+}
+
+/// The read end of a new pipe whose only write end is already closed, so it reads end of file at
+/// once, as a run's held pipe does once nothing keeps it.
+/// It is made under the runner's spawn lock, so no run's child inherits its write end before
+/// close-on-exec is set on it.
+pub(super) fn closed_pipe() -> KeptPipe {
+    let spawning = crate::heavy_queue::command_runner::SPAWNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (read, write) = std::io::pipe().unwrap();
+    drop(write);
+    drop(spawning);
+    KeptPipe::new(OwnedFd::from(read)).unwrap()
+}
+
+/// The runs whose held pipe the service keeps a read end of.
+pub(super) fn kept_pipes(h: &Harness) -> Vec<RunId> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut kept: Vec<RunId> = shared.lock().held_pipes.keys().copied().collect();
+    kept.sort();
+    kept
 }
 
 /// Two slots that are only names, with every take and release recorded.
@@ -210,6 +290,28 @@ pub(super) struct SlotState {
     pub(super) hold: Option<String>,
     /// Takes write a whole holder line in heavy-run's form, as a restart's reconcile checks.
     pub(super) whole_lines: bool,
+    /// The slots say their count, 2, so every slot held by a lost claim refuses new runs. Off
+    /// unless a test turns it on, so a test of another rule keeps two lost claims queued.
+    pub(super) counted: bool,
+    /// The next take panics before it takes anything.
+    pub(super) panic_take_once: bool,
+    /// Every search of the locks fails, as one over a lock that cannot be read, until a test
+    /// clears it.
+    pub(super) find_fails: bool,
+    /// The slots list their standing folders ([`Slots::standing`]): each held slot with its
+    /// modified time and heavy-run's verdict, then each of `extra`. Off unless a test turns it on.
+    pub(super) listed: bool,
+    /// Each held slot's holder file modified time, in unix seconds, as a listing reads it.
+    pub(super) modified: [Option<u64>; 2],
+    /// What heavy-run's rule reads of each held slot, as a listing gives it.
+    pub(super) old_route: [Option<OldRouteVerdict>; 2],
+    /// Folders a listing finds standing beside the held slots.
+    pub(super) extra: Vec<Standing>,
+    /// Every listing fails to read every name and finds no folder, until a test clears it.
+    pub(super) list_fails: bool,
+    /// Every check of a slot's line fails, as one of a lock folder left with no holder file,
+    /// until a test clears it.
+    pub(super) holds_fails: bool,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -231,6 +333,11 @@ impl Slots for TwoSlots {
 
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
         let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.panic_take_once) {
+            // Let go of the lock first, so the panic leaves it usable.
+            drop(state);
+            panic!("made-up take panic");
+        }
         if std::mem::take(&mut state.none_once) {
             return Ok(None);
         }
@@ -276,6 +383,12 @@ impl Slots for TwoSlots {
 
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String> {
         let state = self.state.lock().unwrap();
+        if state.holds_fails {
+            return Err(format!(
+                "the lock folder {} stands with no holder file",
+                slot.display()
+            ));
+        }
         Ok((0..state.held.len())
             .any(|i| slot == slot_path(i) && state.held[i].as_deref() == Some(line)))
     }
@@ -285,16 +398,55 @@ impl Slots for TwoSlots {
         owns: &dyn Fn(&str) -> bool,
     ) -> std::result::Result<Option<(PathBuf, String)>, String> {
         let state = self.state.lock().unwrap();
+        if state.find_fails {
+            return Err("cannot read /fake-slot-0: made-up read error".to_string());
+        }
         let found = state.held.iter().enumerate().find_map(|(i, held)| {
             let line = held.as_deref().filter(|line| owns(line))?;
             Some((slot_path(i), line.to_string()))
         });
         Ok(found)
     }
+
+    fn count(&self) -> Option<usize> {
+        self.state.lock().unwrap().counted.then_some(2)
+    }
+
+    fn standing(&self) -> Option<StandingRead> {
+        let state = self.state.lock().unwrap();
+        if !state.listed {
+            return None;
+        }
+        if state.list_fails {
+            return Some(StandingRead {
+                folders: Vec::new(),
+                whole: Err("cannot read /fake-slot-0: made-up read error".to_string()),
+            });
+        }
+        let mut folders: Vec<Standing> = state
+            .held
+            .iter()
+            .enumerate()
+            .filter_map(|(i, held)| {
+                Some(Standing {
+                    slot: slot_path(i),
+                    holder: HolderRead::Line(held.clone()?),
+                    modified: state.modified[i],
+                    old_route: state.old_route[i].clone(),
+                })
+            })
+            .collect();
+        folders.extend(state.extra.iter().cloned());
+        Some(StandingRead {
+            folders,
+            whole: Ok(()),
+        })
+    }
 }
 
 /// A process table that is only a map: every group not listed reads empty, every pid not listed
-/// is gone, and a group in `unreadable` cannot be read whole.
+/// is gone, a pid in `start_errnos` cannot be read, and a group in `unreadable` cannot be read
+/// whole. A SIGTERM is noted in `terms` and reaches a real group only when it is in `own`.
 #[derive(Default)]
 pub(super) struct FakeProcesses {
     pub(super) state: Mutex<ProcState>,
@@ -308,6 +460,24 @@ pub(super) struct ProcState {
     pub(super) starts: HashMap<i32, u64>,
     /// The groups whose listing cannot be read whole.
     pub(super) unreadable: Vec<i32>,
+    /// Each pid whose start time cannot be read, with the errno its reading gives.
+    pub(super) start_errnos: HashMap<i32, i32>,
+    /// Every group a SIGTERM went to, in order.
+    pub(super) terms: Vec<i32>,
+    /// The groups of the test's own children: only these get a real SIGTERM.
+    pub(super) own: Vec<i32>,
+    /// How a run's output file reads.
+    pub(super) outputs: OutputProbe,
+}
+
+/// How the stand-in table reads a run's output file.
+#[derive(Default, Clone, Copy)]
+pub(super) enum OutputProbe {
+    /// Every output file reads free, so a test that makes no output file keeps its proof.
+    #[default]
+    Free,
+    /// The real probe of the file's lock.
+    Real,
 }
 
 impl Processes for FakeProcesses {
@@ -320,7 +490,29 @@ impl Processes for FakeProcesses {
     }
 
     fn start_time(&self, pid: i32) -> std::result::Result<Option<u64>, i32> {
-        Ok(self.state.lock().unwrap().starts.get(&pid).copied())
+        let state = self.state.lock().unwrap();
+        match state.start_errnos.get(&pid) {
+            Some(&errno) => Err(errno),
+            None => Ok(state.starts.get(&pid).copied()),
+        }
+    }
+
+    fn output_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        let outputs = self.state.lock().unwrap().outputs;
+        match outputs {
+            OutputProbe::Free => Ok(true),
+            OutputProbe::Real => crate::heavy_queue::command_runner::output_free_at(path),
+        }
+    }
+
+    fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32> {
+        let mut state = self.state.lock().unwrap();
+        state.terms.push(pgid);
+        if state.own.contains(&pgid) {
+            crate::heavy_queue::command_runner::terminate_group(pgid)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -467,7 +659,7 @@ pub(super) struct Harness {
     /// The process table the console reads.
     pub(super) processes: Arc<FakeProcesses>,
     /// The slots the service uses in place of [`TwoSlots`], when a test gives its own.
-    other_slots: Option<Arc<dyn Slots>>,
+    pub(super) other_slots: Option<Arc<dyn Slots>>,
     /// The facts reader the service uses in place of [`LaneFacts`], when a test gives its own.
     other_facts: Option<Arc<dyn FactsReader>>,
     issuer: Arc<TestIssuer>,
@@ -487,6 +679,11 @@ pub(super) struct Harness {
     /// Whether the scheduler frees a leftover claim on its own. Off unless a test turns it on
     /// before the service starts, so a test of the console's reconcile drives every free itself.
     pub(super) leftover_tick: bool,
+    /// The bound of an output no owner reads, [`command_runner::OUTPUT_MAX`] unless a test makes
+    /// it small before the service starts.
+    ///
+    /// [`command_runner::OUTPUT_MAX`]: crate::heavy_queue::command_runner::OUTPUT_MAX
+    pub(super) output_max: u64,
     _tmp: TempDir,
 }
 
@@ -632,6 +829,7 @@ impl Harness {
             gate: Arc::new(ReadGate::default()),
             status_every: protocol::STATUS_EVERY,
             leftover_tick: false,
+            output_max: crate::heavy_queue::command_runner::OUTPUT_MAX,
             _tmp: tmp,
         }
     }
@@ -665,27 +863,19 @@ impl Harness {
     }
 
     pub(super) fn serve(&mut self) {
-        // A stopped service's connection threads may hold its store for a moment after the stop.
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            match start_reading(
+        // A stopped service's connection threads may hold its store or its outbox for a moment
+        // after the stop.
+        let service = once_free("the service never started", || {
+            start_reading(
                 self.parts(),
                 Arc::clone(&self.processes) as Arc<dyn Processes>,
-                self.leftover_tick,
-            ) {
-                Ok(service) => {
-                    self.service = Some(service);
-                    return;
-                }
-                Err(e) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the service never started: {e:#}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
-        }
+                Tick {
+                    frees_leftovers: self.leftover_tick,
+                    output_max: self.output_max,
+                },
+            )
+        });
+        self.service = Some(service);
     }
 
     pub(super) fn restart(&mut self) {
@@ -2616,4 +2806,64 @@ fn a_head_cancelled_while_its_read_blocks_starts_nothing_and_the_next_run_starts
             ..
         }
     ));
+}
+
+#[test]
+fn a_claim_whose_take_panicked_is_named_once_by_the_next_start() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().panic_take_once = true;
+    let a = h.submit("ada", "k1");
+    let end = h.wait("ada", a);
+    assert!(
+        matches!(
+            end,
+            Reply::End {
+                state: State::Cancelled,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    let recorded = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .meta(a)
+        .unwrap()
+        .unwrap();
+    assert!(
+        recorded.slot.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    let held = recorded.held.clone().expect("the claim keeps a reason");
+
+    h.restart();
+    let lines = h.service.as_ref().unwrap().leftover_lines();
+    let named = format!("{a} ");
+    let naming: Vec<&String> = lines.iter().filter(|line| line.contains(&named)).collect();
+    assert_eq!(naming.len(), 1, "{lines:?}");
+    let line = naming[0];
+    assert!(
+        line.starts_with(&format!(
+            "heavy: {a} (ada) ended cancelled and keeps a claim whose slot is not known (slot \
+             unknown): "
+        )),
+        "{line}"
+    );
+    assert!(line.contains(&held), "{line}");
+    assert!(
+        line.ends_with(&format!(
+            "; reconcile {a} attest at the console frees its record once no lock of its own stands; \
+             held at the console says why"
+        )),
+        "{line}"
+    );
+    let shown = super::reconcile_tests::console(&h, "held\n");
+    assert!(
+        shown.contains(&format!("{a} ada cancelled slot unknown")),
+        "{shown}"
+    );
 }

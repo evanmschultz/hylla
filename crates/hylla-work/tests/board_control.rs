@@ -2454,12 +2454,16 @@ async fn a_cards_recipients_change_with_a_line_naming_who() {
 #[tokio::test]
 async fn names_held_a_change_names_only_the_names_it_adds() {
     let s = stores().await;
+    let sessions = tempfile::tempdir().expect("sessions");
     s.settings
-        .board_aliases_set(&BoardAliases {
-            aliases: [("planner-old".to_owned(), "planner".to_owned())]
-                .into_iter()
-                .collect(),
-        })
+        .board_aliases_set(
+            sessions.path(),
+            &BoardAliases {
+                aliases: [("planner-old".to_owned(), "planner".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+        )
         .await
         .expect("aliases");
     let board = Board::new(&s.work, &s.settings);

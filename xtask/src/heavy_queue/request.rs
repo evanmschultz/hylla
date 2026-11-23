@@ -994,6 +994,8 @@ fn check_cargo(config: &Config, args: &[&str]) -> Result<(), Denied> {
             | "--release" => false,
             "--no-fail-fast" | "--no-run" if testing => false,
             "-p" | "--package" | "--bin" | "--test" | "--features" => true,
+            // It only widens which tests run past the profile's default filter.
+            "--ignore-default-filter" if sub == Sub::Nextest => false,
             "-E" | "--filterset" | "--filter-expr" if sub == Sub::Nextest => true,
             _ => return deny(format!("cargo flag {} is not allowed", echo(name))),
         };
@@ -1298,6 +1300,55 @@ mod tests {
             "some_test",
         ];
         assert!(check(&config(), &request(&argv), &facts()).is_ok());
+    }
+
+    #[test]
+    fn cargo_nextest_run_that_ignores_the_default_filter_is_admitted() {
+        let argv = [
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "-p",
+            "xtask",
+            "--ignore-default-filter",
+            "-E",
+            "test(foo)",
+        ];
+        let admitted = match check(&config(), &request(&argv), &facts()) {
+            Ok(admitted) => admitted,
+            Err(denied) => panic!("{denied:?}"),
+        };
+        assert_eq!(admitted.args, strings(&argv[1..]));
+    }
+
+    #[test]
+    fn the_default_filter_flag_is_nextest_only_takes_no_value_and_admits_no_neighbour() {
+        let why = denied_argv(&["cargo", "test", "--locked", "--ignore-default-filter"]);
+        assert!(
+            why.contains(r#"flag "--ignore-default-filter" is not allowed"#),
+            "{why}"
+        );
+        let why = denied_argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--ignore-default-filter=x",
+        ]);
+        assert!(why.contains("takes no value"), "{why}");
+        let why = denied_argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--run-ignored",
+            "all",
+        ]);
+        assert!(
+            why.contains(r#"flag "--run-ignored" is not allowed"#),
+            "{why}"
+        );
     }
 
     #[test]
