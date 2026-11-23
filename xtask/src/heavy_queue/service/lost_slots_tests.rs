@@ -96,6 +96,14 @@
 //! is not trusted and the claim keeps its way out. A start that cannot read every slot lock sweeps
 //! no run's folders, and says so once in the audit.
 //!
+//! One start with a lock of this service's id [`PASS_MAX`] above the counter and one a number
+//! further moves the counter past the first, names the second on its start line, and a later take
+//! passes over the second's number. A lock of this service's id written after the start never
+//! gives its number to a new run, and stays a claim with no record. While the slot locks cannot be
+//! searched, the attested reconcile of a run with no recorded line names `free-lock` of the folder
+//! the search error names, not the folder its record names, and with no folder named it says that
+//! `held` lists them.
+//!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
 //! `held` gives one line with since when and the limit, and the stretch is audited once with its
@@ -142,7 +150,7 @@ use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe, slot_path};
 use super::console::{FreeLocked, IN_FLIGHT, MAYBE_OWN};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
-use super::lock_slots_tests::start_with;
+use super::lock_slots_tests::{refuse_remove_dir, start_with, write_half_then_fail};
 use super::lost_slots::{
     AllLost, CLAIMS_UNREAD, Found, OTHERS_PAST_LIMIT, OTHERS_PAST_LIMIT_HELD, SLOTS_COME_BACK,
     SetAsideEvidence, SlotsWait, line_run, names_run, run_of_line, set_aside_counts,
@@ -3690,6 +3698,182 @@ fn a_start_keeps_its_counter_below_a_lock_of_this_services_id_far_above_it() {
 }
 
 #[test]
+fn one_start_moves_the_counter_past_a_near_lock_of_its_id_and_not_to_a_far_one() {
+    let mut h = counted_whole();
+    let mine = mine_of(&h);
+    let base = mine.issued_below;
+    let near = RunId(base + PASS_MAX);
+    let far = RunId(base + PASS_MAX + 1);
+    h.service.take().unwrap().stop();
+    h.slots.state.lock().unwrap().held = [
+        Some(own_line(near, "ada", mine.service)),
+        Some(own_line(far, "bo", mine.service)),
+    ];
+    h.serve();
+    assert_eq!(
+        mine_of(&h).issued_below,
+        near.0 + 1,
+        "the near lock moves the counter past it, and the far one moves it no further"
+    );
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    let far_named = format!(
+        "heavy: the lock {} carries this service's id and names run {far}, more than {PASS_MAX} \
+         above the counter {base}, more than this store can have given out: the counter does not \
+         move to it and no new run is given that number",
+        slot_path(1).display()
+    );
+    assert!(
+        started.iter().any(|line| line.starts_with(&far_named)),
+        "{started:?}"
+    );
+    let near_far = format!("names run {near}, more than {PASS_MAX} above");
+    assert!(
+        !started.iter().any(|line| line.contains(&near_far)),
+        "{started:?}"
+    );
+
+    // With the near lock freed, a new run takes its slot and passes over the far lock's number,
+    // which is the counter's now.
+    let out = reconcile_attest(&h, near);
+    assert!(
+        out.contains(&format!("{near}: released its lock on your word")),
+        "{out}"
+    );
+    let c = h.submit("cy", "k1");
+    assert_eq!(c, RunId(far.0 + 1));
+    assert_eq!(h.wait_starts(1), vec![c]);
+    h.runner.finish(c);
+    assert!(matches!(h.wait("cy", c), Reply::End { .. }));
+    assert_eq!(mine_of(&h).issued_below, far.0 + 2);
+}
+
+#[test]
+fn a_lock_of_this_services_id_written_after_the_start_never_shares_its_number_with_a_new_run() {
+    let h = counted_whole();
+    let mine = mine_of(&h);
+    // The number the next take would give, named by a line no take of this service wrote.
+    let x = RunId(mine.issued_below);
+    let line = own_line(x, "ada", mine.service);
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    let b = h.submit("bo", "k1");
+    assert_eq!(b, RunId(x.0 + 1), "the take passes over the lock's number");
+    assert_eq!(h.wait_starts(1), vec![b], "bo's run takes the other slot");
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+
+    // The lock stays this service's claim with no record, and only it names its run.
+    let held = console(&h, "held\n");
+    let no_record = format!("which has no record: reconcile {x} attest frees it");
+    assert!(held.contains(&no_record), "{held}");
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert!(!out.contains("slot locks name it"), "{out}");
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held, [None, None]);
+    assert!(slots.releases.contains(&line), "{:?}", slots.releases);
+}
+
+#[test]
+fn the_attested_reconciles_refusal_names_the_folder_that_stopped_the_search() {
+    // Every take fails part way and its cleanup cannot remove the folder it made.
+    let ops = LockOps {
+        write: write_half_then_fail,
+        remove_dir: refuse_remove_dir,
+        ..LockOps::SYSTEM
+    };
+    let (h, locks) = start_with(&["ada", "bo"], ops, GateClock::SYSTEM);
+    let recorded_dir = locks.join(LOCK_DIRS[0]);
+    let other = locks.join(LOCK_DIRS[1]);
+    let a = h.submit("ada", "k1");
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    let recorded = meta(&h, a);
+    assert_eq!(recorded.slot.as_ref(), Some(&recorded_dir), "{recorded:?}");
+    assert!(recorded.lock_line.is_none(), "{recorded:?}");
+    // The recorded folder goes by hand, and another folder stands with no holder file.
+    std::fs::remove_dir(&recorded_dir).unwrap();
+    std::fs::create_dir(&other).unwrap();
+
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains("refused, nothing changed"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "the lock folder {} stands with no holder file",
+            other.display()
+        )),
+        "{out}"
+    );
+    let other_name = folder_name(&other);
+    assert!(
+        out.contains(&format!(
+            "`free-lock {other_name} attest` at this service's console frees it on your word"
+        )),
+        "{out}"
+    );
+    let recorded_name = folder_name(&recorded_dir);
+    assert!(
+        !out.contains(&format!("free-lock {recorded_name} ")),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    std::fs::remove_dir(&other).unwrap();
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_attested_reconciles_refusal_points_to_held_when_the_search_names_no_folder() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    h.slots.state.lock().unwrap().panic_take_once = true;
+    let a = h.submit("ada", "k1");
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let recorded = meta(&h, a);
+    assert!(
+        recorded.slot.is_none() && recorded.lock_line.is_none() && recorded.lock_open(),
+        "{recorded:?}"
+    );
+    h.config.holders.remove("ada");
+    h.restart();
+
+    h.slots.state.lock().unwrap().find_fails = true;
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains("cannot read /fake-slot-0: made-up read error")
+            && out.contains(
+                "that error names no lock folder, and `held` at this service's console lists \
+                 every lock folder that stands"
+            )
+            && !out.contains("<that folder's name>"),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+
+    h.slots.state.lock().unwrap().find_fails = false;
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: its lock no longer carried the run's line; recorded free on your word"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_strict_job_waits_on_a_lock_with_this_services_id_and_no_record_until_it_is_freed() {
     let h = job_harness(exits_3, false);
     let mine = mine_of(&h);
@@ -4885,16 +5069,29 @@ fn free_lock_audits_a_claims_folder_left_with_only_its_temporary_file_as_claim_h
     assert_eq!(h.wait_starts(1), vec![a]);
     h.runner.finish_held(a, WATCH_UNCERTAIN);
     until("the kept end", || meta(&h, a).state.is_finished());
-    // As a take cut off before its rename, found after the service that wrote it is gone: the
-    // run's line is in the temporary file only, and no process has the pid it names. While that
-    // writer runs, heavy-run's rule reads the line live and the command refuses.
+    // As a take cut off before its rename: the run's line is in the temporary file only. While
+    // its writer, this process, runs, heavy-run's rule reads the line live and the command
+    // refuses.
     let line = std::fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap();
     let own = format!(" pid={} ", std::process::id());
     assert!(line.contains(&own), "{line}");
-    let gone = line.replace(&own, &format!(" pid={OTHER_PID} "));
-    std::fs::write(dirs[0].join(HOLDER_TEMP), gone).unwrap();
+    std::fs::write(dirs[0].join(HOLDER_TEMP), &line).unwrap();
     std::fs::remove_file(dirs[0].join(HOLDER_FILE)).unwrap();
     let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains(&format!("free-lock {name}: refused, nothing changed: "))
+            && out.contains("heavy-run's rule reads its holder live")
+            && !out.contains("again to free it"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirs[0].join(HOLDER_TEMP)).unwrap(),
+        line
+    );
+    // Found after the service that wrote it is gone: no process has the pid it names.
+    let gone = line.replace(&own, &format!(" pid={OTHER_PID} "));
+    std::fs::write(dirs[0].join(HOLDER_TEMP), gone).unwrap();
     let out = free_lock(&h, &dirs[0]);
     assert!(
         out.contains(&format!("it is the lock of the claim of run {a}"))
@@ -4960,4 +5157,25 @@ fn free_lock_refuses_while_the_lines_pid_runs_and_its_files_time_cannot_be_read(
         "{out}"
     );
     assert!(!dir.exists());
+
+    // So does a pid word of digits that is no pid at all: 0, or one past the u32 range, whose
+    // word the evidence keeps.
+    for word in ["0", "4294967296"] {
+        let text = format!(
+            "{} svc=0a1b2c3d pid={word} token=00000000000000ab\n",
+            RunId(902).lock_holder("cy")
+        );
+        plant_lock(&dir, Some(HOLDER_FILE), &text);
+        let out = free_lock(&h, &dir);
+        assert!(
+            out.contains("its line names a pid no process on this machine can have")
+                && !out.contains("its line names no process")
+                && out.contains(&format!("free-lock {name}: freed")),
+            "{word}: {out}"
+        );
+        let evidence = free_lock_lines(&h, "evidence");
+        let writer = &evidence.last().expect("an evidence line")["readings"]["writer"];
+        assert_eq!(writer["pid"], word, "{writer}");
+        assert!(!dir.exists());
+    }
 }

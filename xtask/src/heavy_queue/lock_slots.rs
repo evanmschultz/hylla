@@ -82,8 +82,8 @@ use crate::heavy_run::{
 
 use super::config::Config;
 use super::service::{
-    Hold, HolderRead, LockContent, LockFreed, LockLook, LockLookRead, OldRouteVerdict, Slots,
-    Standing, StandingRead, TakeError,
+    Hold, HolderRead, LockContent, LockFreed, LockLook, LockLookRead, OldRouteVerdict, SearchError,
+    Slots, Standing, StandingRead, TakeError,
 };
 
 /// Bytes in one GiB, as the floor and the free-space detail count them.
@@ -621,6 +621,13 @@ impl Slots for LockSlots {
         self.find_in(&self.dirs(), owns)
     }
 
+    fn search_line(
+        &self,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(PathBuf, String)>, SearchError> {
+        self.search_in(&self.dirs(), owns)
+    }
+
     fn gate_past_limit(&self) -> Option<GatePastLimit> {
         self.gate_note()
     }
@@ -656,34 +663,53 @@ impl LockSlots {
         dirs: &[PathBuf],
         owns: &dyn Fn(&str) -> bool,
     ) -> Result<Option<(PathBuf, String)>, String> {
-        self.volume_ready().map_err(|doubt| doubt.named())?;
+        self.search_in(dirs, owns).map_err(|e| e.why)
+    }
+
+    /// [`LockSlots::find_in`], whose error names every lock folder that stopped the search; a
+    /// volume that is not ready names none.
+    pub(super) fn search_in(
+        &self,
+        dirs: &[PathBuf],
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(PathBuf, String)>, SearchError> {
+        let not_ready = |doubt: Doubt| SearchError::unnamed(doubt.named());
+        self.volume_ready().map_err(not_ready)?;
         let mut unknown = Vec::new();
+        let mut folders = Vec::new();
         for slot in dirs {
             let holder = slot.join(HOLDER_FILE);
-            match fs::read_to_string(&holder) {
+            let stopped = match fs::read_to_string(&holder) {
                 Ok(found) if owns(&found) => return Ok(Some((slot.clone(), found))),
-                Ok(_) => {}
+                Ok(_) => None,
                 Err(e) if e.kind() == ErrorKind::NotFound => match fs::symlink_metadata(slot) {
                     // A take cut off before its holder file may be the one sought.
-                    Ok(_) => unknown.push(format!(
+                    Ok(_) => Some(format!(
                         "the lock folder {} stands with no holder file, so whose it is cannot be \
                          told",
                         slot.display()
                     )),
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => unknown.push(format!("cannot read {}: {e}", slot.display())),
+                    Err(e) if e.kind() == ErrorKind::NotFound => None,
+                    Err(e) => Some(format!("cannot read {}: {e}", slot.display())),
                 },
-                Err(e) => unknown.push(format!("cannot read {}: {e}", holder.display())),
+                Err(e) => Some(format!("cannot read {}: {e}", holder.display())),
+            };
+            if let Some(why) = stopped {
+                unknown.push(why);
+                folders.push(slot.clone());
             }
         }
         if !unknown.is_empty() {
-            return Err(format!(
-                "no readable lock carries the line, and the search is not complete: {}",
-                unknown.join("; ")
-            ));
+            return Err(SearchError {
+                why: format!(
+                    "no readable lock carries the line, and the search is not complete: {}",
+                    unknown.join("; ")
+                ),
+                folders,
+            });
         }
         // A volume that went away during the reads also reads as no lock.
-        self.volume_ready().map_err(|doubt| doubt.named())?;
+        self.volume_ready().map_err(not_ready)?;
         Ok(None)
     }
 
@@ -868,9 +894,11 @@ impl LockSlots {
                 Freed::Changed => LockFreed::Changed,
                 Freed::Failed(why) => LockFreed::Failed(why),
             },
-            LockContent::Part(text) => free_half(slot, HOLDER_TEMP, text, look.folder),
-            LockContent::Freeing { name, text } => free_half(slot, name, text, look.folder),
-            LockContent::Empty => free_empty(slot, look.folder, None),
+            LockContent::Part(text) => free_half(slot, HOLDER_TEMP, text, look.folder, &self.ops),
+            LockContent::Freeing { name, text } => {
+                free_half(slot, name, text, look.folder, &self.ops)
+            }
+            LockContent::Empty => free_empty(slot, look.folder, None, &self.ops),
         }
     }
 
@@ -980,8 +1008,15 @@ fn names_in(dir: &Path) -> io::Result<Vec<String>> {
 }
 
 /// Frees the half-made lock folder `slot`, still the folder `folder`, whose one file `name` still
-/// reads exactly `text`: that file, then the folder. Anything changed removes nothing.
-fn free_half(slot: &Path, name: &str, text: &str, folder: heavy_run::FolderId) -> LockFreed {
+/// reads exactly `text`: that file, then the folder through `ops`. Anything changed removes
+/// nothing.
+fn free_half(
+    slot: &Path,
+    name: &str,
+    text: &str,
+    folder: heavy_run::FolderId,
+    ops: &LockOps,
+) -> LockFreed {
     if heavy_run::folder_id(slot) != Some(folder) {
         return LockFreed::Changed;
     }
@@ -1006,13 +1041,19 @@ fn free_half(slot: &Path, name: &str, text: &str, folder: heavy_run::FolderId) -
         Err(e) if e.kind() == ErrorKind::NotFound => return LockFreed::Changed,
         Err(e) => return LockFreed::Failed(format!("removing {}: {e}", file.display())),
     }
-    free_empty(slot, folder, Some(&file))
+    free_empty(slot, folder, Some(&file), ops)
 }
 
 /// Removes the lock folder `slot` while it is still the folder `folder` and empty, after `removed`,
-/// its one file, when a half-made folder held one. Once that file is gone the folder stays
-/// only on a failure, which says so; a folder another remover took first is gone, as freed.
-fn free_empty(slot: &Path, folder: heavy_run::FolderId, removed: Option<&Path>) -> LockFreed {
+/// its one file, when a half-made folder held one, through `ops`' folder remove. Once that file
+/// is gone the folder stays only on a failure, which says so; a folder another remover took first
+/// is gone, as freed.
+fn free_empty(
+    slot: &Path,
+    folder: heavy_run::FolderId,
+    removed: Option<&Path>,
+    ops: &LockOps,
+) -> LockFreed {
     let after = |why: String| match removed {
         Some(file) => LockFreed::Failed(format!(
             "{} was removed, but {why}, so the folder stays",
@@ -1031,7 +1072,7 @@ fn free_empty(slot: &Path, folder: heavy_run::FolderId, removed: Option<&Path>) 
             slot.display()
         ));
     }
-    match fs::remove_dir(slot) {
+    match (ops.remove_dir)(slot) {
         Ok(()) => {
             heavy_run::sync_root_after_removal(slot, heavy_run::sync_dir);
             LockFreed::Removed
@@ -2412,11 +2453,51 @@ mod tests {
         let folder = heavy_run::folder_id(&slot).unwrap();
         let file = slot.join(HOLDER_TEMP);
         fs::remove_dir(&slot).unwrap();
-        assert_eq!(free_empty(&slot, folder, Some(&file)), LockFreed::Removed);
+        let ops = LockOps::SYSTEM;
         assert_eq!(
-            free_empty(&slot, folder, None),
+            free_empty(&slot, folder, Some(&file), &ops),
+            LockFreed::Removed
+        );
+        assert_eq!(
+            free_empty(&slot, folder, None, &ops),
             LockFreed::Changed,
             "an empty folder gone before this free removed nothing here"
         );
+    }
+
+    /// Removes the folder, then answers that it is gone, as a remove does when another free took
+    /// the folder between this free's last check and its own remove.
+    fn removed_by_another(dir: &Path) -> io::Result<()> {
+        fs::remove_dir(dir)?;
+        Err(io::Error::from(ErrorKind::NotFound))
+    }
+
+    #[test]
+    fn a_half_made_folder_whose_remove_finds_it_gone_after_its_file_went_is_reported_removed() {
+        let p = place();
+        let ops = LockOps {
+            remove_dir: removed_by_another,
+            ..LockOps::SYSTEM
+        };
+        let slot = p.locks.join("slot-1");
+        fs::create_dir(&slot).unwrap();
+        let text = "bo run=r2 pid=1 token=0000000000000001\n";
+        fs::write(slot.join(HOLDER_TEMP), text).unwrap();
+        let folder = heavy_run::folder_id(&slot).unwrap();
+        assert_eq!(
+            free_half(&slot, HOLDER_TEMP, text, folder, &ops),
+            LockFreed::Removed,
+            "its one file was removed here, so the lock is gone"
+        );
+        assert!(!slot.exists());
+
+        fs::create_dir(&slot).unwrap();
+        let folder = heavy_run::folder_id(&slot).unwrap();
+        assert_eq!(
+            free_empty(&slot, folder, None, &ops),
+            LockFreed::Changed,
+            "an empty folder another free removed was not removed here"
+        );
+        assert!(!slot.exists());
     }
 }

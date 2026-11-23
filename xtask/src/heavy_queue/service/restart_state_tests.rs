@@ -2572,7 +2572,11 @@ fn own_id_far_above() {
         "the tick frees nothing"
     );
     let b = admitted_at_once(&h, "bo", "k1");
-    assert!(b.0 >= before && b != x, "{b}");
+    assert_eq!(
+        b,
+        RunId(before),
+        "the next run takes the counter's own number"
+    );
     let out = attest(&h, x);
     assert!(
         out.contains(&format!("{x}: released its lock on your word")),

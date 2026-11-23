@@ -54,7 +54,9 @@ use crate::heavy_run::{self, LOCK_DIRS, LockOps, RealProcTable};
 
 use super::config::Config;
 use super::lock_slots::{self, GIB, GateClock, GatePastLimit, LockSlots, Probe, UNREADABLE};
-use super::service::{Hold, LockFreed, LockLook, LockLookRead, Slots, StandingRead, TakeError};
+use super::service::{
+    Hold, LockFreed, LockLook, LockLookRead, SearchError, Slots, StandingRead, TakeError,
+};
 
 /// How long after an admission nothing more is admitted, so the load can show the new run.
 pub const SETTLE: Duration = Duration::from_secs(30);
@@ -547,6 +549,13 @@ impl Slots for MeasuredSlots {
 
     fn find_line(&self, owns: &dyn Fn(&str) -> bool) -> Result<Option<(PathBuf, String)>, String> {
         self.base.find_in(&self.known_dirs(), owns)
+    }
+
+    fn search_line(
+        &self,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(PathBuf, String)>, SearchError> {
+        self.base.search_in(&self.known_dirs(), owns)
     }
 
     fn gate_past_limit(&self) -> Option<GatePastLimit> {
@@ -1067,6 +1076,19 @@ mod tests {
         assert!(manual.exists());
         fs::remove_dir(&manual).unwrap();
         assert!(s.hold().is_none());
+    }
+
+    #[test]
+    fn a_search_a_folder_with_no_holder_file_stops_names_that_folder() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        let half = p.locks.join(slot_name(1));
+        fs::create_dir(&half).unwrap();
+        let stopped = s
+            .search_line(&|_| false)
+            .expect_err("a folder with no holder file stops the search");
+        assert_eq!(stopped.folders, [half], "{stopped}");
     }
 
     #[test]

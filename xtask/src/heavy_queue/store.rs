@@ -988,6 +988,19 @@ impl Store {
     /// Answers a resubmit from its key record, or makes a new run in the fixed write order:
     /// counter, run folder, meta, key record. The caller queues the run and replies after.
     pub fn submit(&mut self, spec: &RunSpec, now: u64) -> Result<Submitted, SubmitError> {
+        self.submit_past(spec, now, &BTreeSet::new())
+    }
+
+    /// [`Store::submit`], whose take also passes over every number of `named`: the runs a
+    /// standing slot lock with this service's id names now. A run given such a number would share
+    /// it with that lock, which a line written after the start can name, so the caller reads the
+    /// locks just before. The set serves this take only, so it holds one number per lock.
+    pub fn submit_past(
+        &mut self,
+        spec: &RunSpec,
+        now: u64,
+        named: &BTreeSet<RunId>,
+    ) -> Result<Submitted, SubmitError> {
         if !valid_holder(&spec.holder) {
             return Err(SubmitError::Invalid(format!(
                 "holder {} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
@@ -1010,7 +1023,7 @@ impl Store {
                 code: record.code,
             });
         }
-        let id = self.take_id()?;
+        let id = self.take_id(named)?;
         #[cfg(test)]
         self.crash_here(CrashPoint::Counter)?;
         self.create_run_dir(id)?;
@@ -1058,8 +1071,8 @@ impl Store {
     /// counter below it, which renews the epoch at the next open. While the store is open, a
     /// counter that is missing, unreadable or below the epoch's mark (or below what this store
     /// already gave out) gives out nothing: only an open may renew the epoch, so numbering never
-    /// starts over inside one epoch.
-    fn take_id(&mut self) -> Result<RunId, SubmitError> {
+    /// starts over inside one epoch. A number in `skip` or in `named` is passed over.
+    fn take_id(&mut self, named: &BTreeSet<RunId>) -> Result<RunId, SubmitError> {
         let path = self.state_dir().join(NEXT_ID_FILE);
         let refuse = |why: String| {
             SubmitError::Numbering(format!(
@@ -1105,8 +1118,9 @@ impl Store {
             ))
         };
         let mut next = next;
-        // At most one step per skipped number, and `pass` adds one per slot lock.
-        while self.skip.contains(&next) {
+        // At most one step per passed number: `pass` adds one per slot lock, and `named` holds
+        // one per slot lock.
+        while self.skip.contains(&next) || named.contains(&RunId(next)) {
             next = next.checked_add(1).ok_or_else(at_limit)?;
         }
         let after = next.checked_add(1).ok_or_else(at_limit)?;

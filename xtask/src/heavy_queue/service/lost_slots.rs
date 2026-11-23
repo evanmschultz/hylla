@@ -39,13 +39,16 @@
 //! with this service's id names from being given out again ([`LockNames::own_runs`]), so a new
 //! run never takes that stale lock for its own: it raises the counter past one within
 //! [`PASS_MAX`] of it, and a take passes over one further above, which the start line and the
-//! audit name ([`far_own_line`]), since any process of this user can write such a line. It
-//! raises it past no lock with no id, since such a line cannot say whose it is; it starts past
-//! every number the store knows it gave out, so a lock of a run whose folder is gone still reads
-//! as this store's. Another service's line with no id that names a number below the counter, once
-//! this store's own record of it is swept, reads as this store's lost claim, and its attested
-//! reconcile frees it: nothing in that line tells the two apart. When the id file cannot be read
-//! or holds no id, the store makes a new id and the start line says so
+//! audit name ([`far_own_line`]), since any process of this user can write such a line. Each
+//! submit searches the locks once more, and its take passes over every number a lock with this
+//! service's id names then, so a line written since the start never shares its number with a new
+//! run. A line written after a run's submit and before its admission can still name that run's
+//! number: the number is taken at submit. The start raises the counter past no lock with no id, since such a line cannot say whose it is; it
+//! starts past every number the store knows it gave out, so a lock of a run whose folder is gone
+//! still reads as this store's. Another service's line with no id that names a number below the
+//! counter, once this store's own record of it is swept, reads as this store's lost claim, and its
+//! attested reconcile frees it: nothing in that line tells the two apart. When the id file cannot
+//! be read or holds no id, the store makes a new id and the start line says so
 //! ([`service_id_replaced_line`]). A run whose record names its lock line keeps its own claim and
 //! its way out, since its recorded line is checked by holder form only, and `held` does not also
 //! call that lock another holder's ([`recorded_lines`]). Every other standing lock with the old id

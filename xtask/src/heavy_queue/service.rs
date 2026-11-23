@@ -482,6 +482,33 @@ pub enum LockFreed {
     Failed(String),
 }
 
+/// Why a search of the slot locks is not complete: its text, and every lock folder that text
+/// names, when the slots can tell them. A folder named here is the one whose state stopped the
+/// search, so a refusal points the operator at it and at no other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchError {
+    /// What stopped the search, as the operator reads it.
+    pub why: String,
+    /// The lock folders that text names, in search order; empty when it names none.
+    pub folders: Vec<PathBuf>,
+}
+
+impl SearchError {
+    /// An error whose text names no folder the slots can tell.
+    pub fn unnamed(why: String) -> Self {
+        Self {
+            why,
+            folders: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
@@ -507,6 +534,14 @@ pub trait Slots: Send + Sync {
         _owns: &dyn Fn(&str) -> bool,
     ) -> std::result::Result<Option<(PathBuf, String)>, String> {
         Err("these slots cannot be searched for a lock line".to_string())
+    }
+    /// As [`Slots::find_line`], with the lock folders that stopped a search that is not complete;
+    /// slots that cannot tell them give the error with none.
+    fn search_line(
+        &self,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> std::result::Result<Option<(PathBuf, String)>, SearchError> {
+        self.find_line(owns).map_err(SearchError::unnamed)
     }
     /// What the slots measured when they admitted the run whose lock carries `lock_line`, for the
     /// `admitted` audit line; `None` from slots that measure nothing.
@@ -2470,7 +2505,12 @@ impl Shared {
             principal.grant.clone(),
             hash,
         );
-        let id = match inner.store.submit(&spec, now) {
+        // A lock with this service's id written since the start names a number the start did not
+        // pass over; a new run given it would share that number, so the take passes over every
+        // number such a lock names now. It costs one search of the slot locks per submit: one
+        // read of each lock folder's holder file.
+        let named = lost_slots::lock_names(&*self.slots).own_runs(inner.store.service_id());
+        let id = match inner.store.submit_past(&spec, now, &named) {
             Ok(Submitted::New(id)) => id,
             Ok(Submitted::Existing { id, state, .. }) => {
                 if let Err(reply) = self.run_of(&inner, "submit", id, &principal) {

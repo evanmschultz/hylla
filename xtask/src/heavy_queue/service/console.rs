@@ -1639,6 +1639,17 @@ pub(super) const MAYBE_OWN: &str = "it shows no readable line while this service
                                     that no search ties to a folder, so it may be that claim's \
                                     lock; `held` names that claim, whose reconcile is its way out";
 
+/// What `free-lock` reads of a line whose `pid=` word no process on this machine can have.
+const NO_SUCH_PID: &str = "its line names a pid no process on this machine can have";
+
+/// The last `pid=` word of `text` made of digits only, whatever number it is.
+fn digits_pid_word(text: &str) -> Option<&str> {
+    text.split_whitespace().rev().find_map(|word| {
+        word.strip_prefix("pid=")
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 /// What the `free-lock` preview adds for a folder whose writer no line names.
 pub(super) const IN_FLIGHT: &str = "no line here names a writer, and another process's take in \
                                     progress looks the same between making the folder and \
@@ -1782,13 +1793,14 @@ impl Shared {
             }));
         };
         let Some(word) = crate::heavy_run::old_format_pid(text) else {
+            // A `pid=` word of digits that no pid can be, such as 0 or one past the u32 range.
+            if let Some(word) = digits_pid_word(text) {
+                return Ok(json!({ "pid": word, "reading": NO_SUCH_PID }));
+            }
             return Ok(json!({ "pid": null, "reading": "its line names no process" }));
         };
         let Ok(pid) = i32::try_from(word) else {
-            return Ok(json!({
-                "pid": word,
-                "reading": "its line names a pid no process on this machine can have",
-            }));
+            return Ok(json!({ "pid": word.to_string(), "reading": NO_SUCH_PID }));
         };
         let again = format!("type free-lock {name} attest again");
         match self.processes.start_time(pid) {
@@ -2425,21 +2437,7 @@ fn assess_attested(
         (Some(slot), Some(line)) => (Some((slot.clone(), line.clone())), false),
         _ => match search_own_line(shared, meta, mine) {
             Ok(found) => (found, true),
-            Err(e) => {
-                let folder = meta.slot.as_deref().and_then(Path::file_name).map_or_else(
-                    || "<that folder's name>".to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                return Err(format!(
-                    "the run's record names no lock line, and the slot locks cannot be searched \
-                     for one in its holder form: {e}; if a lock folder named there stands with no \
-                     holder file, once you checked that no run is taking it, `free-lock {folder} \
-                     attest` at this service's console frees it on your word after the checks it \
-                     can make; at a shell with no console, remove that folder by hand; then type \
-                     reconcile {id} attest again, which then frees the record; otherwise type it \
-                     again once the locks can be read"
-                ));
-            }
+            Err(e) => return Err(unsearched_refusal(id, &e)),
         },
     };
     let output_free = spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time)
@@ -2655,10 +2653,50 @@ fn search_own_line(
     shared: &Shared,
     meta: &Meta,
     mine: Mine,
-) -> std::result::Result<Option<(PathBuf, String)>, String> {
+) -> std::result::Result<Option<(PathBuf, String)>, SearchError> {
     let owns = |line: &str| meta.id.owns_line(line, &meta.holder, mine);
-    panic::catch_unwind(AssertUnwindSafe(|| shared.slots.find_line(&owns)))
-        .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()))
+    let panicked = || SearchError::unnamed("searching the slot locks panicked".to_string());
+    panic::catch_unwind(AssertUnwindSafe(|| shared.slots.search_line(&owns)))
+        .unwrap_or_else(|_| Err(panicked()))
+}
+
+/// The attested reconcile's refusal of run `id`, whose record names no lock line, when the slot
+/// locks cannot be searched for one: the search's error, and `free-lock` of each folder that
+/// error names. With none named, it says that `held` lists the folders that stand.
+fn unsearched_refusal(id: RunId, e: &SearchError) -> String {
+    let head = format!(
+        "the run's record names no lock line, and the slot locks cannot be searched for one in \
+         its holder form: {e}"
+    );
+    let tail = format!(
+        "at a shell with no console, remove that folder by hand; then type reconcile {id} attest \
+         again, which then frees the record; otherwise type it again once the locks can be read"
+    );
+    let frees: Vec<String> = e
+        .folders
+        .iter()
+        .map(|folder| {
+            let name = folder.file_name().map_or_else(
+                || folder.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            format!("`free-lock {name} attest`")
+        })
+        .collect();
+    if frees.is_empty() {
+        return format!(
+            "{head}; that error names no lock folder, and `held` at this service's console lists \
+             every lock folder that stands: if one stands with no holder file, once you checked \
+             that no run is taking it, free-lock with that folder's name and attest frees it on \
+             your word after the checks it can make; {tail}"
+        );
+    }
+    format!(
+        "{head}; if a lock folder named there stands with no holder file, once you checked that no \
+         run is taking it, {} at this service's console frees it on your word after the checks it \
+         can make; {tail}",
+        frees.join(" or ")
+    )
 }
 
 /// The start time the process table gives the pid of run `meta`'s recorded child now, or why a
