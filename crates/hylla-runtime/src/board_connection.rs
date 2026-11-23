@@ -168,10 +168,11 @@ impl From<GateError> for BoardConnectionError {
 /// folder of that name already there), nothing was written but the name's lock file, whose hold
 /// ends when this returns. From the run folder on (probe, a corpus type, compile, mint, verify,
 /// entry write, identity bind), no identity is bound, since the bind is the last step and stores
-/// its row in one transaction, and the run folder this call made is dropped, which removes it as
-/// best effort only: the harness does not report a removal that fails (a debug build asserts),
-/// and a seed that fails part way leaves the root it made. A run folder or an identity that
-/// existed before the call is never removed.
+/// its row in one transaction. If seeding returns an error after claiming a new folder, the
+/// harness attempts to remove that folder and returns the original error. After seeding succeeds,
+/// dropping the unkept folder also attempts removal. An absent folder is harmless; other removal
+/// errors trigger a best-effort warning with the path and error. Cancellation during seeding may
+/// leave a partial folder. This call does not remove a pre-existing run folder or identity.
 ///
 /// # Errors
 /// [`BoardConnectionError::BlankServerName`], [`BoardConnectionError::UnknownAgentType`],
