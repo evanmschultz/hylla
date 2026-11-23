@@ -637,8 +637,13 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     hylla_workflow::seed_shipped_defaults(settings).await?;
     let routes = settings.seed_default_agent_routes().await?;
     let agent_types = settings.seed_default_agent_types().await?;
+    let start_rows = settings.seed_default_start_rows().await?;
+    if let Some(held_back) = start_rows.held_back {
+        tracing::warn!("{}", held_back.warning());
+    }
     let ingest = settings.seed_default_ingest_declarations().await?;
     let kept = routes.edited_kept.iter().chain(&agent_types.edited_kept);
+    let kept = kept.chain(&start_rows.report.edited_kept);
     for row in kept.chain(&ingest.edited_kept) {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }

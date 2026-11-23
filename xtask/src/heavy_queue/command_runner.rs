@@ -226,6 +226,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::durable;
 use super::fixture_runner::{
     Decision, Event, Final, HeldReason, Identity, Kqueue, ProcInfo, RealSys, Report, Sys, Wait,
     Watch, cancelled_reason, check_children_kept,
@@ -1594,7 +1595,7 @@ fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
     file.write_all(format!("{} {}\n", meta.dev(), meta.ino()).as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     match output.parent() {
         Some(dir) => store::sync_dir(dir).map_err(|e| format!("{e:#}")),
@@ -5255,6 +5256,12 @@ mod tests {
             );
             if by_limit {
                 assert!(due.limited && due.term_at.is_none(), "{due:?}");
+                assert!(
+                    matches!(seen.kill_at, Some((_, KillCause::RunLimit))),
+                    "the late send arms the limit's SIGKILL: {:?}",
+                    seen.kill_at
+                );
+                assert!(!seen.kill_tried, "no SIGKILL was tried within the grace");
                 assert_eq!(
                     heard.limits,
                     [(false, false), (true, false)],
@@ -5549,10 +5556,19 @@ mod tests {
         );
 
         let held = File::open(&output).unwrap();
+        // A child that another test forks holds a copy of the probe's locked descriptor until its
+        // exec closes it, so the shared lock is tried until that copy is gone.
+        let patience = Instant::now() + Duration::from_secs(10);
         // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open.
+        let shared = || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        let mut locked = shared();
+        while locked != 0 && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(5));
+            locked = shared();
+        }
         assert_eq!(
-            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
-            0
+            locked, 0,
+            "the shared lock is taken once no copy holds the file"
         );
         assert_eq!(
             output_free_at(&output),

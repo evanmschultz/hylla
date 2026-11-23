@@ -2930,15 +2930,27 @@ fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_drains_until_its_m
     let a = live_set_aside_run(&h);
     let job = accepted(&h, "k1");
     until("the job's wait", || job_waits(&h));
+    let second = h.submit("bo", "k1");
+    until("the drain hold", || {
+        h.list_as("bo").hold == Some(drain_hold(1))
+    });
     look_after(&h, LIMIT - 1);
     assert!(
         job_waits(&h),
         "short of its max_drain_secs, the job still waits"
     );
     assert!(audit_lines(&h, "operator-job-drain-expired").is_empty());
+    assert_eq!(
+        h.runner.starts(),
+        vec![a],
+        "nothing new is admitted while the drain lasts"
+    );
+    assert_eq!(h.list_as("bo").hold, Some(drain_hold(1)));
 
     look_after(&h, LIMIT);
     assert!(!job_holds(&h));
+    // Ordinary admission reopens while the live run still runs.
+    assert_eq!(h.wait_starts(2), vec![a, second]);
     let reason = cancelled_with(&h, job);
     assert!(
         reason.starts_with(JOB_DRAINED_TOO_LONG) && reason.ends_with('1'),
@@ -2950,4 +2962,5 @@ fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_drains_until_its_m
     assert_eq!(expired[0]["drained_s"], LIMIT);
     assert_eq!(starts(&root(&h)), 0);
     h.runner.finish(a);
+    h.runner.finish(second);
 }

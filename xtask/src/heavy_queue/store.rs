@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::durable;
 use super::identity::{GrantRef, grants_match};
 use super::outbox::NOTICES_DIR;
 use super::owned::OpenKey;
@@ -1700,7 +1701,7 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .open(&temp)
         .with_context(|| format!("cannot write {}", temp.display()))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .with_context(|| format!("cannot write {}", temp.display()))?;
     fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))?;
     sync_dir(dir)
@@ -1741,9 +1742,7 @@ fn take_serve_lock(root: &Path) -> Result<ServeLock> {
 }
 
 pub(super) fn sync_dir(dir: &Path) -> Result<()> {
-    File::open(dir)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("cannot sync {}", dir.display()))
+    durable::sync_dir(dir).with_context(|| format!("cannot sync {}", dir.display()))
 }
 
 /// Temp files a crash left mid-write; the real file beside each holds the last whole write.
