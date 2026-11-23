@@ -298,6 +298,20 @@ pub(super) struct SlotState {
     /// Every search of the locks fails, as one over a lock that cannot be read, until a test
     /// clears it.
     pub(super) find_fails: bool,
+    /// The slots list their standing folders ([`Slots::standing`]): each held slot with its
+    /// modified time and heavy-run's verdict, then each of `extra`. Off unless a test turns it on.
+    pub(super) listed: bool,
+    /// Each held slot's holder file modified time, in unix seconds, as a listing reads it.
+    pub(super) modified: [Option<u64>; 2],
+    /// What heavy-run's rule reads of each held slot, as a listing gives it.
+    pub(super) old_route: [Option<OldRouteVerdict>; 2],
+    /// Folders a listing finds standing beside the held slots.
+    pub(super) extra: Vec<Standing>,
+    /// Every listing fails to read every name and finds no folder, until a test clears it.
+    pub(super) list_fails: bool,
+    /// Every check of a slot's line fails, as one of a lock folder left with no holder file,
+    /// until a test clears it.
+    pub(super) holds_fails: bool,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -369,6 +383,12 @@ impl Slots for TwoSlots {
 
     fn holds(&self, slot: &Path, line: &str) -> std::result::Result<bool, String> {
         let state = self.state.lock().unwrap();
+        if state.holds_fails {
+            return Err(format!(
+                "the lock folder {} stands with no holder file",
+                slot.display()
+            ));
+        }
         Ok((0..state.held.len())
             .any(|i| slot == slot_path(i) && state.held[i].as_deref() == Some(line)))
     }
@@ -390,6 +410,37 @@ impl Slots for TwoSlots {
 
     fn count(&self) -> Option<usize> {
         self.state.lock().unwrap().counted.then_some(2)
+    }
+
+    fn standing(&self) -> Option<StandingRead> {
+        let state = self.state.lock().unwrap();
+        if !state.listed {
+            return None;
+        }
+        if state.list_fails {
+            return Some(StandingRead {
+                folders: Vec::new(),
+                whole: Err("cannot read /fake-slot-0: made-up read error".to_string()),
+            });
+        }
+        let mut folders: Vec<Standing> = state
+            .held
+            .iter()
+            .enumerate()
+            .filter_map(|(i, held)| {
+                Some(Standing {
+                    slot: slot_path(i),
+                    holder: HolderRead::Line(held.clone()?),
+                    modified: state.modified[i],
+                    old_route: state.old_route[i].clone(),
+                })
+            })
+            .collect();
+        folders.extend(state.extra.iter().cloned());
+        Some(StandingRead {
+            folders,
+            whole: Ok(()),
+        })
     }
 }
 

@@ -2,22 +2,22 @@
 //! record keeps it after the run ended for its client and its lock may stand: its slot still
 //! carries its line, or a search finds its holder's line, or the locks cannot be read. A record
 //! whose lock the slots read as free (a release whose record failed, a take that left nothing)
-//! refuses no run. A slot a live run this service started holds is not counted, since that run
-//! will end. An operator job's run takes no slot, and its kept hold has its own limit. A lock
-//! folder no run of this service claims (the old locks' own holders) is not counted: it frees by
-//! itself. A lock whose whole holder line names a run of this service that has no record, read or
-//! set aside, and that this service neither runs nor keeps a claim of in memory, is this service's
-//! own claim whose record a person removed by hand while its lock stood. Nothing frees it by
-//! itself, so it counts as lost while that line stands ([`recordless`]), and
-//! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line with
-//! no service id that names a run number this store never gave out, one at or above its counter
-//! ([`Store::issued_below`]), is another holder's, such as another run service's on the same
-//! disk: it counts as busy only, and frees when its holder ends. A holder that is a run service
-//! that no longer runs never ends, so the attested reconcile's refusal of such a lock names its
-//! folder for a person to remove by hand, and `held` names it unasked: its folder, the run and
-//! holder its line names, its service id when it has one, that it counts as busy only, and that
-//! way out ([`others_held_lines`]). While every slot is busy, the hold every queued run hears
-//! adds how many busy slots are another holder's and points to `held` for their way out
+//! refuses no run. A slot a live run this service started holds is not counted, since that run will
+//! end. An operator job's run takes no slot, and its kept hold has its own limit. A lock folder no
+//! run of this service claims (the old locks' own holders) counts as busy only within the waiting
+//! limit, as below. A lock whose whole holder line names a run of this service that has no record,
+//! read or set aside, and that this service neither runs nor keeps a claim of in memory, is this
+//! service's own claim whose record a person removed by hand while its lock stood. Nothing frees it
+//! by itself, so it counts as lost while that line stands ([`recordless`]), and `reconcile <run id>
+//! attest` frees it on the operator's word (`super::console`). A line with no service id that names
+//! a run number this store never gave out, one at or above its counter ([`Store::issued_below`]),
+//! is another holder's, such as another run service's on the same disk: it counts as busy only
+//! within the waiting limit, and frees when its holder ends. A holder that is a run service that no
+//! longer runs never ends, so the attested reconcile's refusal of such a lock names its folder for
+//! a person to remove by hand, and `held` names it unasked: its folder, the run and holder its line
+//! names, its service id when it has one, that it counts as busy only, and that way out
+//! ([`others_held_lines`]). While every slot is busy, the hold every queued run hears adds how many
+//! busy slots are another holder's and points to `held` for their way out
 //! ([`Shared::with_slots_wait`]); with none, it keeps the slots' own words.
 //!
 //! Every lock line this service takes carries its id (`<holder> run=r<N> svc=<id>`,
@@ -136,6 +136,54 @@
 //! waiting limit, one line on the serving console's output, and one
 //! `all-slots-lost-ended` audit line when it ends. Every session's list shows the same text as
 //! its hold, and `held` at the console names the runs.
+//!
+//! A standing lock folder this service cannot end has a time limit too, the same
+//! `waiting_limit_secs`: a wait that can stop every session's work has a limit. Every standing
+//! folder among the names the slots count as busy ([`Slots::standing`]) falls in one class, by
+//! exclusion. The folder a live run of this service holds is not counted, since that run ends.
+//! The folder of a claim this service keeps, counted or not, is counted as that claim, never
+//! twice: its record names its exact line, or that line's slot while the folder there shows no
+//! readable line (a release cut off half way leaves no holder file), or its slot when no line
+//! was recorded and no other holder's line stands there, or its holder's
+//! form when neither was, or its whole line is this service's own ([`Mine::owns`]) for a run with
+//! no readable record ([`OwnHolds`]). Every other standing folder takes a clock
+//! ([`Shared::other_clocks`]): another service's line, a line with no id this store does not own,
+//! one with no id whose number a record of this store names with other bytes, a folder with no
+//! holder file and one whose holder file cannot be read. A folder with no readable line may be
+//! the lock of a claim of this service that no search can tie to a folder (a run cut off
+//! admitting before its line was recorded, a set-aside run while the locks cannot be read whole),
+//! so one such folder per such claim is not counted. In heavy-run's own lock folders a line takes
+//! the clock only when heavy-run's rule ([`judge`](crate::heavy_run::judge)) does not read it as
+//! live: a live one is never counted, and an ended one is left to heavy-run, which frees it at
+//! its next try; one it reads idle or unsure takes the clock. A lock orch takes by hand, such as
+//! the reservation `heavy accept` reads, reads as its line does: unsure when the line names no
+//! process, live while the process its last `pid=` word names runs, idle once that process is
+//! gone. So it takes the clock unless the process it names lives.
+//!
+//! A folder's clock starts at the earlier of its holder file's modified time and the first second
+//! this service saw that folder with that line. A time later than now counts as now, so a time in
+//! the future, an unreadable time and a folder with no holder file count from the first sighting.
+//! The sighting is keyed by the folder and its exact line, or no line: a new take writes a new
+//! token, so it starts a new clock, and a touched file does not move one. A sighting goes only when
+//! a read of every name finds its folder gone or its line changed; a read that fails keeps it,
+//! and a holder file that cannot be read keeps the clock of the newest line seen there. The
+//! sightings live in memory only; across a restart the holder file's own time carries the clock.
+//! A folder at or past the limit counts as lost for admission. When the lost claims and such
+//! folders together reach the number of slots while the slots say every slot is busy, each submit
+//! and each queued head is refused with [`OTHERS_PAST_LIMIT`], or with [`OTHERS_PAST_LIMIT_HELD`]
+//! when one of heavy-run's own lock folders is among them, since heavy-run's own wait has no limit
+//! on such a folder. It is read at each submit, at each look at a head that every busy slot holds,
+//! whatever this service runs, and at `held`, which names each such folder: its line, where its
+//! clock started, how long it stood, the limit, whether it is past it, and its way out. Each
+//! episode gets one `other-locks-past-limit` audit line and one line on the serving console's
+//! output, and it lifts at the first read of every lock after one folder goes or one claim is
+//! freed; a read that misses a lock keeps it. The limit
+//! removes, rewrites and signals nothing: a slot frees only on proof or on an operator's word.
+//!
+//! Every pid and time read here assumes one machine: the services and tools that share the lock
+//! root run on the host that reads it, so a lock written by another host would read as gone or
+//! old. A forward step of the clock, or a machine that slept, makes every folder look old at once;
+//! the cost is refusals only, since the limit frees nothing, and they lift as the folders go.
 
 use super::console::output_kept;
 use super::leftovers::{Proof, proof_of};
@@ -156,6 +204,215 @@ pub(super) const CLAIMS_UNREAD: &str = "the service could not read its slot clai
      and no run it waits for was within that limit, so it cannot tell whether ended runs or \
      holders of the old locks hold them; orch looks at the console (`held`). Until the claims \
      read again, the old locks (`cargo xtask heavy-run`) are the route";
+
+/// The denial of a submit, and the end reason of a queued run at the head, while the slots say
+/// every slot is busy and other holders' locks that stood past the config's `waiting_limit_secs`,
+/// with the lost claims, reach the number of slots, and none of those locks is one of heavy-run's
+/// own lock folders. It names no lock; `held` names each one. It lifts at the first read after
+/// one of them goes or one claim is freed.
+pub(super) const OTHERS_PAST_LIMIT: &str = "every slot is busy, and other holders' locks that \
+     stood unchanged past the service's waiting limit (`waiting_limit_secs`), with runs whose end \
+     was not proven, hold them all; orch reads `held` at the console, which names each lock and \
+     its way out. Until one goes, the old locks (`cargo xtask heavy-run`) are the route";
+
+/// [`OTHERS_PAST_LIMIT`] when one of those locks is one of heavy-run's own lock folders: the old
+/// locks' own wait has no limit on that folder, so it names no route but `held`.
+pub(super) const OTHERS_PAST_LIMIT_HELD: &str = "every slot is busy, and other holders' locks \
+     that stood unchanged past the service's waiting limit (`waiting_limit_secs`), with runs \
+     whose end was not proven, hold them all; orch reads `held` at the console, which names each \
+     lock and its way out";
+
+/// A standing lock folder's sighting key: the folder and its exact line, or none when no line was
+/// read.
+pub(super) type FolderKey = (PathBuf, Option<String>);
+
+/// An episode in which other holders' locks past the waiting limit, with the lost claims, hold
+/// every slot: those folders, the lost runs, the number of slots, the limit, and whether one of
+/// the folders is one of heavy-run's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OthersLost {
+    pub(super) folders: Vec<PathBuf>,
+    pub(super) lost: Vec<RunId>,
+    pub(super) slots: usize,
+    pub(super) limit_secs: u64,
+    pub(super) old_route: bool,
+}
+
+impl OthersLost {
+    /// The fixed refusal of this episode.
+    pub(super) fn reason(&self) -> &'static str {
+        if self.old_route {
+            OTHERS_PAST_LIMIT_HELD
+        } else {
+            OTHERS_PAST_LIMIT
+        }
+    }
+
+    /// The console's line for this episode.
+    pub(super) fn line(&self) -> String {
+        let folders = self
+            .folders
+            .iter()
+            .map(|folder| folder.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let lost = if self.lost.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " beside runs {} whose end was not proven",
+                join_ids(&self.lost)
+            )
+        };
+        format!(
+            "heavy: all {} slots are busy and other holders' locks {folders} stood past the {}s \
+             waiting limit{lost}; every session's runs are denied until one goes; `held` names \
+             each lock and its way out",
+            self.slots, self.limit_secs
+        )
+    }
+}
+
+/// Where a standing lock folder's clock started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClockFrom {
+    /// Its holder file's modified time.
+    Modified,
+    /// The first second this service saw the folder with that line.
+    Sighting,
+}
+
+/// A standing lock folder no live run or claim of this service holds, with its clock read at one
+/// moment: the unix second it started, where from, how long it stood, whether it is at or past
+/// the limit, and whether it is left uncounted because it may be the lock of a claim of this
+/// service that no search can tie to a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OtherClock {
+    pub(super) folder: Standing,
+    pub(super) since: u64,
+    pub(super) from: ClockFrom,
+    pub(super) age: u64,
+    pub(super) past: bool,
+    pub(super) maybe_own: bool,
+}
+
+impl OtherClock {
+    /// Whether it counts as lost for admission now.
+    pub(super) fn counted(&self) -> bool {
+        self.past && !self.maybe_own
+    }
+
+    /// The `held` line of this folder, with the waiting limit `limit`.
+    fn line(&self, limit: u64) -> String {
+        let slot = &self.folder.slot;
+        let what = match &self.folder.holder {
+            HolderRead::Line(line) => match line_run(line) {
+                Some((id, holder, Some(service))) => format!(
+                    "with a line that names {id} ({holder}) with the run service id \
+                     svc={service:08x}"
+                ),
+                Some((id, holder, None)) => {
+                    format!("with a line that names {id} ({holder}) with no service id")
+                }
+                None => format!("with the line {:?}", line.trim_end()),
+            },
+            HolderRead::NoHolder => "with no holder file".to_string(),
+            HolderRead::Unreadable(why) => {
+                format!("with a holder file that cannot be read ({why})")
+            }
+        };
+        let from = match self.from {
+            ClockFrom::Modified => "its holder file's modified time",
+            ClockFrom::Sighting => "this service's first sighting of it",
+        };
+        let judged = match &self.folder.old_route {
+            Some(OldRouteVerdict::Unproven(why)) => format!(
+                "; it is one of heavy-run's own lock folders, and heavy-run's rule reads it so: \
+                 {why}"
+            ),
+            Some(OldRouteVerdict::Live | OldRouteVerdict::Ended) | None => String::new(),
+        };
+        let counts = if self.maybe_own {
+            "it is not counted, since it may be the lock of a claim of this service that no search \
+             can tie to a folder"
+        } else if self.past {
+            "past the limit, so it counts as lost for admission"
+        } else {
+            "within the limit, so it counts as a busy slot only"
+        };
+        format!(
+            "{} stands {what}, and no run or claim of this service holds it: its clock started at \
+             unix second {}, from {from}; it has stood {}s of the {limit}s waiting limit, {counts}\
+             {judged}; {}",
+            slot.display(),
+            self.since,
+            self.age,
+            dead_holder_way_out(slot)
+        )
+    }
+}
+
+/// What of the standing locks this service's own runs and claims hold, read with the claims: the
+/// exact lines its live runs and open records name, with their slots when they name one, the
+/// slots of open records that name no line with each one's run and holder, the holder forms of
+/// open records that name neither, the runs with a readable record, and how many counted claims
+/// no search ties to a folder.
+#[derive(Debug, Default)]
+pub(super) struct OwnHolds {
+    lines: BTreeSet<String>,
+    pairs: BTreeSet<(PathBuf, String)>,
+    slots: Vec<(PathBuf, RunId, String)>,
+    forms: Vec<(RunId, String)>,
+    known: BTreeSet<RunId>,
+    unlocated: usize,
+}
+
+impl OwnHolds {
+    /// Notes the lock open record `meta` names: its line with its slot, else its slot with its
+    /// run and holder, else its holder's form.
+    fn hold(&mut self, meta: &Meta) {
+        match (&meta.lock_line, &meta.slot) {
+            (Some(line), slot) => {
+                self.lines.insert(line.clone());
+                if let Some(slot) = slot {
+                    self.pairs.insert((slot.clone(), line.clone()));
+                }
+            }
+            (None, Some(slot)) => self
+                .slots
+                .push((slot.clone(), meta.id, meta.holder.clone())),
+            (None, None) => self.forms.push((meta.id, meta.holder.clone())),
+        }
+    }
+
+    /// Whether `folder` is held by a live run or a claim of this service, with `mine` saying whose
+    /// a line is.
+    fn holds(&self, folder: &Standing, mine: Mine) -> bool {
+        let line = folder.line();
+        // A folder in a slot this service's line was recorded for, whose line cannot be read, is
+        // that claim's as far as any read shows: a release cut off half way leaves it so.
+        let recorded = self.pairs.iter().any(|(slot, held)| {
+            *slot == folder.slot && line.is_none_or(|found| found == held.as_str())
+        });
+        // A record that names only its slot holds it only while no line of another holder is there.
+        let slot_only = self.slots.iter().any(|(slot, id, holder)| {
+            *slot == folder.slot && line.is_none_or(|found| id.owns_line(found, holder, mine))
+        });
+        if recorded || slot_only {
+            return true;
+        }
+        let Some(line) = line else {
+            return false;
+        };
+        self.lines.contains(line)
+            || self
+                .forms
+                .iter()
+                .any(|(id, holder)| id.owns_line(line, holder, mine))
+            || line_run(line)
+                .is_some_and(|(id, _, service)| mine.owns(id, service) && !self.known.contains(&id))
+    }
+}
 
 /// A stretch in which the slot claims cannot be read: the unix second of its first failed read,
 /// and whether its refusal stands, so the refusal's lines come once.
@@ -321,14 +578,15 @@ impl SlotsWait {
 }
 
 /// The counted claims, read at one moment: the number of slots, the lost claims, the waiting
-/// ones, the lost ones that are lost only because they waited past the limit, and every run
-/// whose record keeps a claim, counted or not.
+/// ones, the lost ones that are lost only because they waited past the limit, every run whose
+/// record keeps a claim, counted or not, and what of the standing locks this service holds.
 struct Claims {
     count: usize,
     lost: Vec<RunId>,
     waiting: Vec<RunId>,
     past_limit: Vec<RunId>,
     kept: BTreeSet<RunId>,
+    owned: OwnHolds,
 }
 
 /// A search of the slot locks: the slot and line found, none, or why not every lock was read.
@@ -917,7 +1175,24 @@ impl Shared {
         let names = lock_names(&*self.slots);
         // Nothing frees such a lock by itself, so it counts for as long as it names the run.
         let recordless = self.recordless_claims(inner, &runs, &names);
+        let mine = inner.store.mine();
         let mut lost = self.set_aside_counted(inner, &set_aside, now, &names);
+        // A set-aside run counted while the locks cannot be read whole may hold any folder.
+        let mut unlocated = lost
+            .iter()
+            .filter(|&&id| {
+                names.unnamed == SetAsideEvidence::Unknown && names.naming(id, mine) == 0
+            })
+            .count();
+        // So may a claim that names neither slot nor line, whose holder's form no lock carries.
+        let unlocated_by = |meta: &Meta| {
+            meta.lock_line.is_none()
+                && meta.slot.is_none()
+                && !names
+                    .lines
+                    .iter()
+                    .any(|line| meta.id.owns_line(line, &meta.holder, mine))
+        };
         lost.extend(&recordless);
         // A kept end whose record is gone is held in memory only: the tick frees it within the
         // waiting limit when its proof applies, and otherwise only the attested reconcile does.
@@ -941,8 +1216,10 @@ impl Shared {
                 .chain(recordless)
                 .chain(gone_kept.iter().map(|meta| meta.id))
                 .collect(),
+            owned: OwnHolds::default(),
         };
         for meta in &gone_kept {
+            unlocated += usize::from(unlocated_by(meta));
             let by_tick = self.frees_leftovers
                 && super::leftovers::proof_of_claim(self, inner, meta).is_some();
             if !by_tick {
@@ -962,6 +1239,7 @@ impl Shared {
             .iter()
             .filter(|meta| self.counts_as_claim(inner, meta))
         {
+            unlocated += usize::from(unlocated_by(meta));
             if !self.tick_frees_by_itself(inner, meta) {
                 claims.lost.push(meta.id);
             } else if now
@@ -974,6 +1252,22 @@ impl Shared {
                 claims.waiting.push(meta.id);
             }
         }
+        let mut owned = OwnHolds {
+            known: runs.metas.iter().map(|meta| meta.id).collect(),
+            unlocated,
+            ..OwnHolds::default()
+        };
+        for claim in inner.live_claims.values() {
+            owned.lines.insert(claim.line.clone());
+            owned.pairs.insert((claim.slot.clone(), claim.line.clone()));
+        }
+        for meta in runs.metas.iter().filter(|meta| meta.lock_open()) {
+            owned.hold(meta);
+        }
+        for meta in &gone_kept {
+            owned.hold(meta);
+        }
+        claims.owned = owned;
         claims.lost.sort();
         Ok(Some(claims))
     }
@@ -1036,17 +1330,26 @@ impl Shared {
     }
 
     /// The fixed reason every submit and every queued head is refused with now:
-    /// [`ALL_SLOTS_LOST`] while every slot is lost, and [`CLAIMS_UNREAD`] while the claims
-    /// cannot be read past the waiting limit, every slot is busy, no run this service started is
-    /// live and no run it waits for is within that limit.
+    /// [`ALL_SLOTS_LOST`] while every slot is lost; [`OTHERS_PAST_LIMIT`] or
+    /// [`OTHERS_PAST_LIMIT_HELD`] while every slot is busy and other holders' locks past the
+    /// waiting limit, with the lost claims, reach the number of slots; and [`CLAIMS_UNREAD`] while
+    /// the claims cannot be read past the waiting limit, every slot is busy, no run this service
+    /// started is live and no run it waits for is within that limit.
     pub(super) fn slots_refusal(&self, inner: &mut Inner) -> Option<&'static str> {
         self.slots_refusal_at(inner, unix_now())
     }
 
-    /// [`Shared::slots_refusal`] at unix second `now`, which both limits are measured on.
+    /// [`Shared::slots_refusal`] at unix second `now`, which every limit is measured on. One read
+    /// of the claims serves both episodes.
     pub(super) fn slots_refusal_at(&self, inner: &mut Inner, now: u64) -> Option<&'static str> {
-        if self.all_slots_lost_at(inner, now).is_some() {
-            return Some(ALL_SLOTS_LOST);
+        if let Some(claims) = self.read_claims(inner, now) {
+            if self.episode(inner, &claims).is_some() {
+                inner.others_lost = None;
+                return Some(ALL_SLOTS_LOST);
+            }
+            if let Some(reason) = self.others_refusal(inner, &claims, now, None) {
+                return Some(reason);
+            }
         }
         self.unread_refusal(inner, now).then_some(CLAIMS_UNREAD)
     }
@@ -1054,10 +1357,16 @@ impl Shared {
     /// [`Shared::slots_refusal`] only while an episode or an unread stretch stands, so a caller
     /// on a hot path reads the records only then.
     pub(super) fn still_refused(&self, inner: &mut Inner) -> Option<&'static str> {
-        if inner.all_lost.is_none() && inner.claims_unread.is_none() {
+        self.still_refused_at(inner, unix_now())
+    }
+
+    /// [`Shared::still_refused`] at unix second `now`.
+    pub(super) fn still_refused_at(&self, inner: &mut Inner, now: u64) -> Option<&'static str> {
+        if inner.all_lost.is_none() && inner.claims_unread.is_none() && inner.others_lost.is_none()
+        {
             return None;
         }
-        self.slots_refusal(inner)
+        self.slots_refusal_at(inner, now)
     }
 
     /// Whether a submit is refused with [`CLAIMS_UNREAD`], the claims read again now. It reads
@@ -1222,14 +1531,20 @@ impl Shared {
     }
 
     /// The slots' `hold`, with the wait added to its reason while one stands, and the unread
-    /// claims while they cannot be read. While the slots say every slot is busy and no run this
-    /// service started is live, the claims are read even when the tick has no candidates, so a
-    /// read that fails there starts its stretch, and every slot lost there starts its episode.
-    /// While every slot is busy and some busy slots are another holder's locks, it adds their
-    /// count and points to `held`, which names each one's folder and way out; with none, the
-    /// slots' own words stay as they are.
-    pub(super) fn with_slots_wait(&self, inner: &mut Inner, mut hold: Hold) -> Hold {
-        let now = unix_now();
+    /// claims while they cannot be read. While the slots say every slot is busy, the claims are
+    /// read even when the tick has no candidates, whatever this service runs, so a read that fails
+    /// there starts its stretch; while no run this service started is live too, every slot lost
+    /// there starts its episode. The other holders' locks' clocks are read with those claims, so
+    /// every slot held by locks past the limit and lost claims starts its episode here, and the
+    /// next head look ends the queued run. While every slot is busy and some busy
+    /// slots are another holder's locks, it adds their count and points to `held`, which names
+    /// each one's folder and way out; with none, the slots' own words stay as they are.
+    pub(super) fn with_slots_wait(&self, inner: &mut Inner, hold: Hold) -> Hold {
+        self.with_slots_wait_at(inner, hold, unix_now())
+    }
+
+    /// [`Shared::with_slots_wait`] at unix second `now`, which every limit is measured on.
+    pub(super) fn with_slots_wait_at(&self, inner: &mut Inner, mut hold: Hold, now: u64) -> Hold {
         let all_busy = is_all_busy(&hold);
         let read_by_wait = self.frees_leftovers && !inner.leftovers.is_empty();
         if let Some(wait) = self.slots_wait_at(inner, now) {
@@ -1242,6 +1557,11 @@ impl Shared {
             // A hand edit, such as a removed record, may have made every slot lost with no event
             // to say so: the episode starts here, so the next head look ends the queued run.
             self.all_slots_lost_at(inner, now);
+        }
+        // Another holder's lock ends by no act of this service, so no live run of its own and no
+        // leftover keeps this read off.
+        if all_busy && let Some(claims) = self.read_claims(inner, now) {
+            self.others_refusal(inner, &claims, now, Some(true));
         }
         if let Some(unread) = &inner.claims_unread {
             let shown = unread.shown(self.config.waiting_limit_secs);
@@ -1256,5 +1576,179 @@ impl Shared {
             }
         }
         hold
+    }
+
+    /// Each standing lock folder that no live run or claim of this service holds, as `owned` says,
+    /// with its clock at unix second `now`, and whether every name was read; `None` when the slots
+    /// do not list their folders or the listing panics. The first sightings are kept on `inner`:
+    /// one goes only when a read of every name finds its folder gone or its line changed. A folder
+    /// heavy-run's rule reads live or ended takes no clock. Of the folders with no readable line,
+    /// as many as `owned` counts claims no search ties to a folder are left uncounted, those past
+    /// the limit first.
+    fn other_clocks(
+        &self,
+        inner: &mut Inner,
+        owned: &OwnHolds,
+        now: u64,
+    ) -> Option<(Vec<OtherClock>, bool)> {
+        let read = panic::catch_unwind(AssertUnwindSafe(|| self.slots.standing()))
+            .ok()
+            .flatten()?;
+        let whole = read.whole.is_ok();
+        if whole {
+            inner.others_seen.retain(|(slot, line), _| {
+                read.folders.iter().any(|folder| {
+                    folder.slot == *slot
+                        && (matches!(folder.holder, HolderRead::Unreadable(_))
+                            || folder.line() == line.as_deref())
+                })
+            });
+        }
+        let mine = inner.store.mine();
+        let limit = self.config.waiting_limit_secs;
+        let mut clocks = Vec::new();
+        for folder in read.folders {
+            if owned.holds(&folder, mine)
+                || matches!(
+                    folder.old_route,
+                    Some(OldRouteVerdict::Live | OldRouteVerdict::Ended)
+                )
+            {
+                continue;
+            }
+            let key = (folder.slot.clone(), folder.line().map(str::to_string));
+            let first = inner.others_seen.entry(key).or_insert(now);
+            *first = (*first).min(now);
+            let mut seen = *first;
+            // A holder file that cannot be read for a moment keeps the clock of the newest line
+            // seen in its folder.
+            if matches!(folder.holder, HolderRead::Unreadable(_)) {
+                seen = inner
+                    .others_seen
+                    .iter()
+                    .filter(|((slot, line), _)| *slot == folder.slot && line.is_some())
+                    .map(|(_, &at)| at)
+                    .max()
+                    .unwrap_or(seen);
+            }
+            let (since, from) = match folder.modified.filter(|&modified| modified <= now) {
+                // On a tie the file's time is named: it is the one a restart still reads.
+                Some(modified) if modified <= seen => (modified, ClockFrom::Modified),
+                _ => (seen, ClockFrom::Sighting),
+            };
+            clocks.push(OtherClock {
+                folder,
+                since,
+                from,
+                age: now.saturating_sub(since),
+                past: now >= since.saturating_add(limit),
+                maybe_own: false,
+            });
+        }
+        let mut cover = owned.unlocated;
+        for past in [true, false] {
+            for clock in clocks
+                .iter_mut()
+                .filter(|clock| clock.past == past && clock.folder.line().is_none())
+            {
+                if cover == 0 {
+                    break;
+                }
+                clock.maybe_own = true;
+                cover -= 1;
+            }
+        }
+        Some((clocks, whole))
+    }
+
+    /// The episode `claims` and the other holders' locks show at unix second `now`: the lost
+    /// claims fall short of the number of slots, the locks past the limit make up the rest, and the
+    /// slots say every slot is busy (`busy`, or the slots' hold read now when it is `None`); with
+    /// whether the locks were read whole, so only a whole read that finds none ends an episode.
+    fn others_past(
+        &self,
+        inner: &mut Inner,
+        claims: &Claims,
+        now: u64,
+        busy: Option<bool>,
+    ) -> (Option<OthersLost>, bool) {
+        let Some((clocks, whole)) = self.other_clocks(inner, &claims.owned, now) else {
+            return (None, false);
+        };
+        let past: Vec<&OtherClock> = clocks.iter().filter(|clock| clock.counted()).collect();
+        let (count, lost) = (claims.count, claims.lost.len());
+        if past.is_empty() || lost >= count || lost + past.len() < count {
+            return (None, whole);
+        }
+        let busy = busy
+            .unwrap_or_else(|| matches!(self.slots_hold(), Ok(Some(hold)) if is_all_busy(&hold)));
+        let found = busy.then(|| OthersLost {
+            folders: past.iter().map(|clock| clock.folder.slot.clone()).collect(),
+            lost: claims.lost.clone(),
+            slots: count,
+            limit_secs: self.config.waiting_limit_secs,
+            old_route: past.iter().any(|clock| clock.folder.old_route.is_some()),
+        });
+        (found, whole)
+    }
+
+    /// The refusal of the episode [`Shared::others_past`] finds, with its audit line and console
+    /// line told once when it starts; none, and the episode ended, when a read of every lock finds
+    /// none. A read that misses a lock keeps the episode as it stands.
+    fn others_refusal(
+        &self,
+        inner: &mut Inner,
+        claims: &Claims,
+        now: u64,
+        busy: Option<bool>,
+    ) -> Option<&'static str> {
+        let (found, whole) = self.others_past(inner, claims, now, busy);
+        let Some(lost) = found else {
+            if whole {
+                inner.others_lost = None;
+            }
+            return inner.others_lost.as_ref().map(OthersLost::reason);
+        };
+        if inner.others_lost.is_none() {
+            self.audit.write(
+                "other-locks-past-limit",
+                json!({
+                    "folders": lost
+                        .folders
+                        .iter()
+                        .map(|folder| folder.display().to_string())
+                        .collect::<Vec<_>>(),
+                    "lost": lost.lost.iter().map(RunId::to_string).collect::<Vec<_>>(),
+                    "slots": lost.slots,
+                    "waiting_limit_secs": lost.limit_secs,
+                    "old_route": lost.old_route,
+                }),
+            );
+            eprintln!("{}", lost.line());
+        }
+        let reason = lost.reason();
+        inner.others_lost = Some(lost);
+        Some(reason)
+    }
+
+    /// The console's `held` lines of the other holders' locks at unix second `now`: the episode
+    /// while one stands, judged now, then one line per standing lock folder no live run or claim of
+    /// this service holds, with its clock and its way out.
+    pub(super) fn other_clock_lines_at(&self, inner: &mut Inner, now: u64) -> Vec<String> {
+        let Some(claims) = self.read_claims(inner, now) else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        if self.episode(inner, &claims).is_none() {
+            self.others_refusal(inner, &claims, now, None);
+            lines.extend(inner.others_lost.as_ref().map(OthersLost::line));
+        }
+        let limit = self.config.waiting_limit_secs;
+        let clocks = self
+            .other_clocks(inner, &claims.owned, now)
+            .map(|(clocks, _)| clocks)
+            .unwrap_or_default();
+        lines.extend(clocks.iter().map(|clock| clock.line(limit)));
+        lines
     }
 }

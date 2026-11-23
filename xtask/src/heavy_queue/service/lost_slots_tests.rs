@@ -107,13 +107,31 @@
 //! claims would count them, and no longer; such a run whose end lies in the future keeps it off one
 //! limit from its first sighting. A run leaves the live runs at its end, and a stop-run's intent
 //! goes once the sweep removes its run's record.
+//!
+//! Other holders' locks, with the slots listing their folders and time passed to the `_at` reads
+//! and planted as holder files' modified times: such locks in every slot keep the head queued at
+//! two head looks a second before the limit, and at the limit the first look starts the episode
+//! and the next ends the head with the fixed text, audited once, its locks untouched; the same
+//! while a run of this service is live. Another service's line, a line with no id this store never
+//! gave out, a folder with no holder file and one whose holder file cannot be read each count lost
+//! at the limit, the last two from their first sighting, and `held` names each one's clock. A
+//! lost claim and one lock past the limit refuse together, a lock below it refuses nothing, and a
+//! free slot refuses nothing and lifts the episode. An own claim whose recorded line carries
+//! another id is counted once. A new line starts a new clock, a touched holder file does not move
+//! one, and a read that fails keeps it; a time in the future or one that cannot be read counts from
+//! the first sighting. A lock heavy-run's rule reads live or ended is never counted, and an
+//! unproven one makes the refusal name `held` alone. Both fixed texts deny a submit and end a
+//! queued head, shown as stored. On the production slots, another service's dead locks in
+//! heavy-run's own folders deny with the text that names `held` alone, `held` names their clocks
+//! and the episode, and every byte and time of those folders stays as it was.
 
 use super::admission_tests::Harness;
-use super::admission_tests::{OutputProbe, closed_pipe};
+use super::admission_tests::{OutputProbe, closed_pipe, slot_path};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
+use super::lock_slots_tests::start_with;
 use super::lost_slots::{
-    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, line_run,
-    names_run, run_of_line, set_aside_counts,
+    AllLost, CLAIMS_UNREAD, Found, OTHERS_PAST_LIMIT, OTHERS_PAST_LIMIT_HELD, SLOTS_COME_BACK,
+    SetAsideEvidence, SlotsWait, line_run, names_run, run_of_line, set_aside_counts,
 };
 use super::operator_job_tests::{
     ORCH, accepted, active, exits_3, harness as job_harness, job_waits, until,
@@ -122,8 +140,9 @@ use super::reconcile_tests::{self, OTHER, console, events, meta, outcomes, recon
 use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
-use crate::heavy_queue::lock_slots::all_busy;
+use crate::heavy_queue::lock_slots::{GateClock, all_busy};
 use crate::heavy_queue::store::{FailWrite, Mine, ServiceId, WriteStep};
+use crate::heavy_run::{HOLDER_FILE, LOCK_DIRS, LockOps};
 
 /// The harness with its two slots counted.
 fn counted() -> Harness {
@@ -3666,4 +3685,606 @@ fn a_run_found_admitting_with_no_line_recorded_never_takes_another_services_line
     let slots = h.slots.state.lock().unwrap();
     assert_eq!(slots.held[0].as_deref(), Some(foreign.as_str()));
     assert!(!slots.releases.contains(&foreign), "{:?}", slots.releases);
+}
+
+/// The harness with its two slots counted and listed, the waiting limit at [`LIMIT`] and the tick
+/// off.
+fn listed() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.config.waiting_limit_secs = LIMIT;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.counted = true;
+        slots.listed = true;
+    }
+    h.serve();
+    h
+}
+
+/// Both slots held by another run service's locks, their holder files modified at `modified`.
+fn others_fill_the_slots(h: &Harness, modified: Option<u64>) {
+    let mut slots = h.slots.state.lock().unwrap();
+    slots.held = [
+        Some(foreign_line(RunId(900), "cy")),
+        Some(foreign_line(RunId(901), "cy")),
+    ];
+    slots.modified = [modified; 2];
+}
+
+/// A folder a listing finds standing at `slot`, beside the held slots.
+fn standing_at(slot: PathBuf, holder: HolderRead, modified: Option<u64>) -> Standing {
+    Standing {
+        slot,
+        holder,
+        modified,
+        old_route: None,
+    }
+}
+
+/// Two looks at the queue's head at unix second `now`, under one hold of the service's lock, as
+/// the scheduler makes them, and what each came to.
+fn head_looks_at(h: &Harness, now: u64) -> [&'static str; 2] {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    let mut look = || match shared.head_to_read_at(&mut inner, now) {
+        Head::Read(_) => "read",
+        Head::Idle => "idle",
+        Head::Next => "next",
+    };
+    [look(), look()]
+}
+
+fn other_episodes(h: &Harness) -> Vec<Value> {
+    events(h, "other-locks-past-limit")
+}
+
+/// The first sighting the service keeps of the folder of slot `i` with `line`.
+fn other_sighting(h: &Harness, i: usize, line: &str) -> Option<u64> {
+    let inner = h.service.as_ref().unwrap().shared.lock();
+    inner
+        .others_seen
+        .get(&(slot_path(i), Some(line.to_string())))
+        .copied()
+}
+
+/// The `held` line of the folder of slot `i`, if one names its clock.
+fn clock_line(h: &Harness, i: usize) -> Option<String> {
+    let named = format!("{} stands ", slot_path(i).display());
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    held.into_iter().find(|line| line.starts_with(&named))
+}
+
+/// Ada's run, ended with its slot kept for `no-eof` while the tick is off, so its claim is lost.
+fn one_lost_claim(h: &Harness) -> RunId {
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish_held(a, NO_EOF);
+    until("the kept end", || meta(h, a).state.is_finished());
+    a
+}
+
+#[test]
+fn other_locks_in_every_slot_keep_the_head_queued_to_a_second_before_the_limit_then_end_it() {
+    let h = listed();
+    // On the service's own clock the locks are a minute short of the limit, so its own head
+    // looks keep the run queued.
+    let t0 = unix_now() - LIMIT + MARGIN;
+    others_fill_the_slots(&h, Some(t0));
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued);
+
+    assert_eq!(head_looks_at(&h, t0 + LIMIT - 1), ["idle", "idle"]);
+    assert_eq!(
+        meta(&h, c).state,
+        State::Queued,
+        "a second before the limit"
+    );
+    assert!(other_episodes(&h).is_empty());
+    assert_eq!(
+        head_looks_at(&h, t0 + LIMIT),
+        ["idle", "next"],
+        "the first look at the limit starts the episode and the next ends the head"
+    );
+    match h.wait("cy", c) {
+        Reply::End { state, reason, .. } => {
+            assert_eq!(state, State::Cancelled);
+            assert_eq!(reason.as_deref(), Some(OTHERS_PAST_LIMIT));
+        }
+        other => panic!("not an end: {other:?}"),
+    }
+    let refused: Vec<Value> = events(&h, "dispatch-refused")
+        .into_iter()
+        .filter(|line| line["id"] == c.to_string())
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], OTHERS_PAST_LIMIT);
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let folders = json!([
+        slot_path(0).display().to_string(),
+        slot_path(1).display().to_string()
+    ]);
+    assert_eq!(told[0]["folders"], folders);
+    assert_eq!(told[0]["slots"], 2);
+    assert_eq!(told[0]["lost"], json!([]));
+    assert_eq!(told[0]["old_route"], false);
+    assert!(h.runner.starts().is_empty(), "nothing started");
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0], Some(foreign_line(RunId(900), "cy")));
+    assert_eq!(slots.held[1], Some(foreign_line(RunId(901), "cy")));
+    assert!(slots.releases.is_empty(), "the limit frees nothing");
+}
+
+#[test]
+fn other_holders_locks_end_the_head_at_the_limit_while_a_run_of_this_service_is_live() {
+    let h = listed();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let t0 = unix_now() - LIMIT + MARGIN;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(t0);
+        // A lock of another service in a slot name above this service's count.
+        slots.extra = vec![standing_at(
+            slot_path(2),
+            HolderRead::Line(foreign_line(RunId(902), "cy")),
+            Some(t0),
+        )];
+    }
+    let c = h.submit("cy", "k1");
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert_eq!(head_looks_at(&h, t0 + LIMIT - 1), ["idle", "idle"]);
+    assert_eq!(head_looks_at(&h, t0 + LIMIT), ["idle", "next"]);
+    match h.wait("cy", c) {
+        Reply::End { reason, .. } => assert_eq!(reason.as_deref(), Some(OTHERS_PAST_LIMIT)),
+        other => panic!("not an end: {other:?}"),
+    }
+    assert!(
+        h.service.as_ref().unwrap().shared.lock().live.contains(&a),
+        "ada's run is still live"
+    );
+    assert_eq!(h.runner.starts(), vec![a]);
+    h.runner.finish(a);
+}
+
+#[test]
+fn a_lock_with_another_services_id_counts_lost_at_the_limit() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 0).expect("held names its clock");
+    assert!(
+        shown.contains("stands with a line that names r900 (cy)")
+            && shown.contains("with the run service id svc=0a1b2c3d")
+            && shown.contains(&format!(
+                "its clock started at unix second {t0}, from its holder file's modified time"
+            ))
+            && shown.contains(&format!("s of the {LIMIT}s waiting limit"))
+            && shown.contains("within the limit, so it counts as a busy slot only")
+            && shown.contains(&format!(
+                "remove the lock folder {} by hand",
+                slot_path(0).display()
+            )),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_line_with_no_id_this_store_never_gave_out_counts_lost_at_the_limit() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    let line = whole_line(RunId(500), "cy");
+    assert!(
+        !mine_of(&h).owns(RunId(500), None),
+        "a number never given out"
+    );
+    h.slots.state.lock().unwrap().held[1] = Some(line);
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains("names r500 (cy) with no service id"),
+        "{shown}"
+    );
+}
+
+/// Slot 0 held by another service's lock modified at `t0`, and slot 1 a folder with no line
+/// that `holder` says, with no readable time, while the slots say both are busy.
+fn no_line_beside_another(holder: HolderRead) -> (Harness, u64) {
+    let h = listed();
+    let t0 = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(foreign_line(RunId(900), "cy"));
+        slots.modified[0] = Some(t0);
+        slots.extra = vec![standing_at(slot_path(1), holder, None)];
+        slots.hold = Some(all_busy(2).reason);
+    }
+    (h, t0)
+}
+
+#[test]
+fn a_folder_with_no_holder_file_counts_lost_one_limit_after_its_first_sighting() {
+    let (h, t0) = no_line_beside_another(HolderRead::NoHolder);
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains("stands with no holder file")
+            && shown.contains(&format!(
+                "its clock started at unix second {t0}, from this service's first sighting of it"
+            )),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_folder_whose_holder_file_cannot_be_read_counts_lost_one_limit_after_its_first_sighting() {
+    let why = "cannot read /fake-slot-1/holder: made-up read error";
+    let (h, t0) = no_line_beside_another(HolderRead::Unreadable(why.to_string()));
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains(&format!("with a holder file that cannot be read ({why})")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn lost_claims_and_other_locks_past_the_limit_refuse_together_and_a_free_slot_refuses_nothing() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    let t0 = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(t0);
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT - 1),
+        None,
+        "one lost claim and one lock below the limit"
+    );
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["lost"], ids(&[a]));
+    assert_eq!(
+        told[0]["folders"],
+        json!([slot_path(1).display().to_string()])
+    );
+    assert!(episodes(&h).is_empty(), "not every slot is a lost claim");
+    // The other lock moves to a slot name above the count, so one slot is free.
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = None;
+        slots.extra = vec![standing_at(
+            slot_path(2),
+            HolderRead::Line(foreign_line(RunId(901), "cy")),
+            Some(t0),
+        )];
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT),
+        None,
+        "a free slot refuses nothing"
+    );
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().others_lost.is_none(), "the episode lifted");
+    assert_eq!(other_episodes(&h).len(), 1, "one audit line per episode");
+}
+
+#[test]
+fn an_own_claim_whose_recorded_line_carries_another_id_is_counted_once() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    // Its record keeps its own take's bytes, here with another id, as after a lost id file.
+    let line = foreign_line(a, "ada");
+    let mut record = meta(&h, a);
+    record.lock_line = Some(line.clone());
+    {
+        let service = h.service.as_ref().unwrap();
+        service.shared.lock().store.plant_meta(&record).unwrap();
+    }
+    let now = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(line);
+        slots.modified[0] = Some(0);
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(now);
+    }
+    assert_eq!(
+        refusal_at(&h, now),
+        None,
+        "the lost claim and one lock within the limit fall short of two"
+    );
+    assert_eq!(
+        clock_line(&h, 0),
+        None,
+        "its folder is its claim's, never also another's"
+    );
+    assert!(clock_line(&h, 1).is_some());
+}
+
+#[test]
+fn an_own_claims_folder_left_with_no_holder_file_is_counted_once() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    let t0 = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        // A release cut off half way: its holder file went, and its folder stands.
+        slots.held[0] = None;
+        slots.extra = vec![standing_at(slot_path(0), HolderRead::NoHolder, None)];
+        slots.holds_fails = true;
+        slots.hold = Some(all_busy(2).reason);
+    }
+    assert_eq!(refusal_at(&h, t0), None, "the first read");
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[1] = Some(foreign_line(RunId(901), "cy"));
+        slots.modified[1] = Some(t0 + LIMIT);
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT),
+        None,
+        "the lost claim and one lock within the limit fall short of two"
+    );
+    assert_eq!(
+        clock_line(&h, 0),
+        None,
+        "its folder is its claim's, never also another's"
+    );
+    assert!(clock_line(&h, 1).is_some());
+    assert_eq!(refusal_at(&h, t0 + 2 * LIMIT), Some(OTHERS_PAST_LIMIT));
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["lost"], ids(&[a]));
+    assert_eq!(
+        told[0]["folders"],
+        json!([slot_path(1).display().to_string()])
+    );
+}
+
+#[test]
+fn a_claim_that_names_only_its_slot_never_hides_another_holders_lock_there() {
+    let h = listed();
+    let a = one_lost_claim(&h);
+    let mut record = meta(&h, a);
+    assert_eq!(record.slot, Some(slot_path(0)));
+    record.lock_line = None;
+    {
+        let service = h.service.as_ref().unwrap();
+        service.shared.lock().store.plant_meta(&record).unwrap();
+    }
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    assert!(
+        clock_line(&h, 0).is_some(),
+        "another holder's lock in the claim's slot"
+    );
+}
+
+#[test]
+fn a_read_that_misses_a_lock_keeps_the_episode_and_tells_it_once() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, Some(t0));
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    h.slots.state.lock().unwrap().list_fails = true;
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT + 1),
+        Some(OTHERS_PAST_LIMIT),
+        "a failed read keeps the episode"
+    );
+    h.slots.state.lock().unwrap().list_fails = false;
+    assert_eq!(refusal_at(&h, t0 + LIMIT + 2), Some(OTHERS_PAST_LIMIT));
+    assert_eq!(other_episodes(&h).len(), 1, "one audit line per episode");
+    h.slots.state.lock().unwrap().held[1] = None;
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT + 3),
+        None,
+        "a whole read with a folder gone lifts it"
+    );
+    let shared = &h.service.as_ref().unwrap().shared;
+    assert!(shared.lock().others_lost.is_none(), "the episode lifted");
+}
+
+#[test]
+fn a_new_line_restarts_a_locks_clock_a_touched_file_does_not_and_a_failed_read_keeps_it() {
+    let h = listed();
+    let t0 = unix_now();
+    let first = foreign_line(RunId(900), "cy");
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held = [Some(first.clone()), Some(foreign_line(RunId(901), "cy"))];
+        slots.modified = [None, Some(0)];
+    }
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(other_sighting(&h, 0, &first), Some(t0));
+    // A read that cannot read every name keeps the sighting.
+    h.slots.state.lock().unwrap().list_fails = true;
+    assert_eq!(refusal_at(&h, t0 + 5), None);
+    assert_eq!(other_sighting(&h, 0, &first), Some(t0));
+    h.slots.state.lock().unwrap().list_fails = false;
+    // A holder file touched since does not move the clock.
+    h.slots.state.lock().unwrap().modified[0] = Some(t0 + LIMIT - 1);
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    // A new take writes a new token: a new line, with its own clock.
+    let second = "cy run=r900 svc=0a1b2c3d pid=1 token=0000000000000002\n".to_string();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(second.clone());
+        slots.modified[0] = None;
+    }
+    assert_eq!(
+        refusal_at(&h, t0 + LIMIT),
+        None,
+        "the new line starts its own clock"
+    );
+    assert_eq!(
+        other_sighting(&h, 0, &first),
+        None,
+        "the old line's sighting goes"
+    );
+    assert_eq!(other_sighting(&h, 0, &second), Some(t0 + LIMIT));
+    assert_eq!(refusal_at(&h, t0 + 2 * LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + 2 * LIMIT), Some(OTHERS_PAST_LIMIT));
+}
+
+#[test]
+fn a_lock_whose_time_is_in_the_future_or_unreadable_counts_from_its_first_sighting() {
+    let h = listed();
+    let t0 = unix_now();
+    others_fill_the_slots(&h, None);
+    h.slots.state.lock().unwrap().modified[0] = Some(t0 + 100 * LIMIT);
+    assert_eq!(refusal_at(&h, t0), None, "the first sighting");
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), Some(OTHERS_PAST_LIMIT));
+    for i in [0, 1] {
+        let shown = clock_line(&h, i).expect("held names its clock");
+        assert!(
+            shown.contains(&format!(
+                "its clock started at unix second {t0}, from this service's first sighting of it"
+            )),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn a_lock_heavy_run_reads_live_or_ended_is_never_counted_and_an_unproven_one_names_held_alone() {
+    let h = listed();
+    others_fill_the_slots(&h, Some(0));
+    for verdict in [OldRouteVerdict::Live, OldRouteVerdict::Ended] {
+        h.slots.state.lock().unwrap().old_route[1] = Some(verdict.clone());
+        assert_eq!(
+            refusal_at(&h, unix_now()),
+            None,
+            "{verdict:?} far past the limit"
+        );
+        assert_eq!(clock_line(&h, 1), None, "{verdict:?}");
+    }
+    let unsure = "its holder line names no process";
+    h.slots.state.lock().unwrap().old_route[1] = Some(OldRouteVerdict::Unproven(unsure.into()));
+    assert_eq!(refusal_at(&h, unix_now()), Some(OTHERS_PAST_LIMIT_HELD));
+    let shown = clock_line(&h, 1).expect("held names its clock");
+    assert!(
+        shown.contains(&format!(
+            "it is one of heavy-run's own lock folders, and heavy-run's rule reads it so: {unsure}"
+        )),
+        "{shown}"
+    );
+    let told = other_episodes(&h);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["old_route"], true);
+}
+
+#[test]
+fn other_locks_past_the_limit_deny_a_submit_and_end_a_queued_head_with_either_fixed_text() {
+    let unproven = Some(OldRouteVerdict::Unproven("idle".into()));
+    for (old_route, text) in [
+        (None, OTHERS_PAST_LIMIT),
+        (unproven, OTHERS_PAST_LIMIT_HELD),
+    ] {
+        let h = counted();
+        others_fill_the_slots(&h, Some(0));
+        h.slots.state.lock().unwrap().old_route[0] = old_route;
+        // Unlisted, the slots count no other holder's lock, so the run queues behind them.
+        let c = h.submit("cy", "k1");
+        assert_eq!(meta(&h, c).state, State::Queued);
+        h.slots.state.lock().unwrap().listed = true;
+        match h.wait("cy", c) {
+            Reply::End { state, reason, .. } => {
+                assert_eq!(state, State::Cancelled);
+                assert_eq!(reason.as_deref(), Some(text));
+            }
+            other => panic!("not an end: {other:?}"),
+        }
+        assert_eq!(meta(&h, c).reason.as_deref(), Some(text));
+        assert_eq!(
+            super::requester_text::reason(&meta(&h, c)).as_deref(),
+            Some(text),
+            "a fixed text shows as stored"
+        );
+        assert_eq!(denied(&h, "bo", "k1"), text);
+        assert_eq!(other_episodes(&h).len(), 1, "one audit line per episode");
+        let names_old = text.contains("cargo xtask heavy-run");
+        assert_eq!(names_old, text == OTHERS_PAST_LIMIT, "{text}");
+        assert!(h.runner.starts().is_empty());
+    }
+}
+
+/// A file time far in the past, for every holder file the production slots read.
+fn ancient(_: &Path) -> std::io::Result<SystemTime> {
+    Ok(UNIX_EPOCH + Duration::from_secs(1_000))
+}
+
+/// Each file in heavy-run's own lock folders under `locks`, with its bytes and modified time.
+fn lock_bytes(locks: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+    let mut found = Vec::new();
+    for name in LOCK_DIRS {
+        for file in std::fs::read_dir(locks.join(name)).unwrap() {
+            let file = file.unwrap().path();
+            let modified = std::fs::symlink_metadata(&file)
+                .unwrap()
+                .modified()
+                .unwrap();
+            found.push((file.clone(), std::fs::read(&file).unwrap(), modified));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn heavy_runs_own_folders_past_the_limit_deny_with_held_alone_and_keep_their_bytes() {
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: ancient,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], LockOps::SYSTEM, clock);
+    // Another service's lines whose process is gone, in heavy-run's own lock folders.
+    for (n, name) in LOCK_DIRS.iter().enumerate() {
+        let dir = locks.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let line = format!(
+            "{} svc=0a1b2c3d pid=99999999 token=000000000000000{n}\n",
+            RunId(900 + n as u64).lock_holder("cy")
+        );
+        std::fs::write(dir.join(HOLDER_FILE), line).unwrap();
+    }
+    let before = lock_bytes(&locks);
+    assert_eq!(denied(&h, "cy", "k1"), OTHERS_PAST_LIMIT_HELD);
+    let held = h.service.as_ref().unwrap().shared.held_lines();
+    let first = locks.join(LOCK_DIRS[0]).display().to_string();
+    assert!(
+        held.iter().any(
+            |line| line.starts_with(&format!("{first} stands with a line"))
+                && line.contains("past the limit, so it counts as lost for admission")
+                && line.contains("it is one of heavy-run's own lock folders")
+        ),
+        "{held:?}"
+    );
+    assert!(
+        held.iter().any(|line| line.contains("other holders' locks")
+            && line.contains("every session's runs are denied until one goes")),
+        "{held:?}"
+    );
+    assert_eq!(
+        lock_bytes(&locks),
+        before,
+        "the limit removes, rewrites and signals nothing"
+    );
 }

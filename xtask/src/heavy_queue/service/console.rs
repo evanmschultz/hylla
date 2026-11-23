@@ -643,6 +643,9 @@ impl Shared {
     /// whether a reconcile may free it, and its output's size when no owner reads it and it passed
     /// the bound; each slot lock that names a run with no record, with the command that frees
     /// it; and each slot lock that is another holder's, with its folder and its way out by hand.
+    /// Each standing lock folder no run or claim of this service holds gets its clock too: its
+    /// line, where its clock started, how long it stood, the waiting limit, whether it is past it,
+    /// and its way out.
     pub(super) fn held_lines(&self) -> Vec<String> {
         let mut inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
@@ -652,6 +655,10 @@ impl Shared {
         lines.extend(self.all_slots_lost(&mut inner).map(|lost| lost.line()));
         lines.extend(self.slots_wait(&mut inner).map(|wait| wait.line()));
         lines.extend(self.unread_line(&mut inner));
+        // A lock folder no run or claim of this service holds, with its clock.
+        let clocks = self.other_clock_lines_at(&mut inner, unix_now());
+        let no_clocks = clocks.is_empty();
+        lines.extend(clocks);
         lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
         // A live run keeps its slot while a stop it could not enforce is only tried slowly.
@@ -716,6 +723,7 @@ impl Shared {
             && gone == 0
             && recordless.is_empty()
             && no_others
+            && no_clocks
         {
             lines.push("no held runs".to_string());
         }

@@ -354,6 +354,63 @@ impl Hold {
     }
 }
 
+/// What one read of a standing lock folder's holder file found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HolderRead {
+    /// The holder file's whole text.
+    Line(String),
+    /// The folder stands with no holder file, as a take cut off before its rename leaves it.
+    NoHolder,
+    /// The holder file stands but could not be read; the text says why.
+    Unreadable(String),
+}
+
+/// What heavy-run's own rule (`heavy_run::judge`) says of the holder of one of its own lock
+/// folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OldRouteVerdict {
+    /// Its wrapper, or a member of its program's group, still runs.
+    Live,
+    /// Its work is proven ended, so heavy-run frees it at its next try.
+    Ended,
+    /// Neither is proven; the text says why.
+    Unproven(String),
+}
+
+/// One lock folder that stands among the names the slots count as busy, as one read found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// The lock folder.
+    pub slot: PathBuf,
+    /// What its holder file holds.
+    pub holder: HolderRead,
+    /// The holder file's modified time in unix seconds, when it could be read.
+    pub modified: Option<u64>,
+    /// For one of heavy-run's own lock folders (`heavy_run::LOCK_DIRS`), what its rule says of the
+    /// holder; `None` for a slot name of the run service.
+    pub old_route: Option<OldRouteVerdict>,
+}
+
+impl Standing {
+    /// The exact line its holder file holds, when it was read.
+    pub fn line(&self) -> Option<&str> {
+        match &self.holder {
+            HolderRead::Line(line) => Some(line.as_str()),
+            HolderRead::NoHolder | HolderRead::Unreadable(_) => None,
+        }
+    }
+}
+
+/// One read of every lock folder that stands among the names the slots count as busy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandingRead {
+    /// Each folder found standing, in the slots' order.
+    pub folders: Vec<Standing>,
+    /// `Ok` when every name was read; why not otherwise, so a folder missing from `folders` is not
+    /// taken as gone.
+    pub whole: std::result::Result<(), String>,
+}
+
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
@@ -398,6 +455,12 @@ pub trait Slots: Send + Sync {
     /// How many slots a run may take, so the service can tell when every one is held by a claim
     /// no end freed; `None` from slots that do not say, which then never refuse a run on it.
     fn count(&self) -> Option<usize> {
+        None
+    }
+    /// Every lock folder that stands among the names the slots count as busy, whoever made it,
+    /// with its holder file's text and modified time; `None` from slots that do not list them,
+    /// which then never count another holder's lock toward a refusal.
+    fn standing(&self) -> Option<StandingRead> {
         None
     }
 }
@@ -1108,6 +1171,8 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             all_lost: None,
             claims_unread: None,
             claims_seen: BTreeMap::new(),
+            others_seen: BTreeMap::new(),
+            others_lost: None,
             live: BTreeSet::new(),
             live_claims: HashMap::new(),
             unparsed_kept: HashMap::new(),
@@ -1774,6 +1839,14 @@ struct Inner {
     /// an end in the future, or a clock stepped back, still reaches the waiting limit. It lives in
     /// memory only, so a restart counts again from its own first look.
     claims_seen: BTreeMap<RunId, u64>,
+    /// The unix second this service first saw each standing lock folder that no live run or claim
+    /// of its own holds, keyed by the folder and its exact line, or no line, so a folder whose
+    /// holder file has no readable time still reaches the waiting limit. It lives in memory only;
+    /// across a restart the holder file's own time carries the clock.
+    others_seen: BTreeMap<lost_slots::FolderKey, u64>,
+    /// The episode in which other holders' locks past the waiting limit, with the lost claims,
+    /// hold every slot, while it stands, so its audit line and console line come once.
+    others_lost: Option<lost_slots::OthersLost>,
     /// The ordinary runs handed to the runner whose end this service has not yet taken: a slot one
     /// of them holds frees by itself when it ends.
     live: BTreeSet<RunId>,
@@ -2521,6 +2594,12 @@ impl Shared {
 
     /// The head and what its facts read needs, when nothing holds it and its request is kept.
     fn head_to_read(&self, inner: &mut Inner) -> Head {
+        self.head_to_read_at(inner, unix_now())
+    }
+
+    /// [`Shared::head_to_read`] at unix second `now`, which every waiting limit of the head look is
+    /// measured on, so a test drives the head look at a moment and sleeps for none.
+    fn head_to_read_at(&self, inner: &mut Inner, now: u64) -> Head {
         let Some(&id) = inner.queue.front() else {
             inner.hold = None;
             return Head::Idle;
@@ -2541,9 +2620,10 @@ impl Shared {
             self.cancel_queued(inner, id, OVER_BOUND, None);
             return Head::Next;
         }
-        // Before any hold too: no hold lifts while every slot is lost, or while claims unread past
-        // their limit leave every slot busy, so the run ends now rather than wait without end.
-        if let Some(reason) = self.still_refused(inner) {
+        // Before any hold too: no hold lifts while every slot is lost, while other holders' locks
+        // past the limit fill the rest, or while claims unread past their limit leave every slot
+        // busy, so the run ends now rather than wait without end.
+        if let Some(reason) = self.still_refused_at(inner, now) {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
@@ -2552,7 +2632,7 @@ impl Shared {
             self.cancel_queued(inner, id, reason, None);
             return Head::Next;
         }
-        if self.head_held(inner, id) {
+        if self.head_held_at(inner, id, now) {
             return Head::Idle;
         }
         let Some(queued) = inner.admitted.get(&id).cloned() else {
@@ -2571,13 +2651,18 @@ impl Shared {
     /// first, so its text is the one shown when both hold. A hold check that panics stops the
     /// scheduler, which holds the head too.
     fn head_held(&self, inner: &mut Inner, id: RunId) -> bool {
+        self.head_held_at(inner, id, unix_now())
+    }
+
+    /// [`Shared::head_held`] at unix second `now`, which the slots' wait is measured on.
+    fn head_held_at(&self, inner: &mut Inner, id: RunId, now: u64) -> bool {
         if let Some(hold) = self.operator_hold(inner) {
             self.set_hold(inner, id, hold);
             return true;
         }
         match self.slots_hold() {
             Ok(Some(hold)) => {
-                let hold = self.with_slots_wait(inner, hold);
+                let hold = self.with_slots_wait_at(inner, hold, now);
                 self.set_hold(inner, id, hold);
                 true
             }

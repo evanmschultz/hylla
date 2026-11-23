@@ -64,10 +64,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps, Release, TakeOutcome};
+use crate::heavy_run::{
+    self, HOLDER_FILE, LOCK_DIRS, LockOps, ProcTable, RealProcTable, Release, TakeOutcome, Verdict,
+};
 
 use super::config::Config;
-use super::service::{Hold, Slots, TakeError};
+use super::service::{Hold, HolderRead, OldRouteVerdict, Slots, Standing, StandingRead, TakeError};
 
 /// Bytes in one GiB, as the floor and the free-space detail count them.
 pub const GIB: u64 = 1 << 30;
@@ -615,6 +617,10 @@ impl Slots for LockSlots {
     fn count(&self) -> Option<usize> {
         Some(LOCK_DIRS.len())
     }
+
+    fn standing(&self) -> Option<StandingRead> {
+        Some(self.standing_in(&self.dirs(), &RealProcTable))
+    }
 }
 
 impl LockSlots {
@@ -656,6 +662,61 @@ impl LockSlots {
         // A volume that went away during the reads also reads as no lock.
         self.volume_ready().map_err(|doubt| doubt.named())?;
         Ok(None)
+    }
+
+    /// Every folder of `dirs` that stands, as [`Slots::standing`] gives it: its holder file's
+    /// text, or that it has none or cannot be read, that file's modified time through the gate
+    /// clock, and, for one of heavy-run's own lock folders, what heavy-run's rule reads of its line
+    /// against `table`. A folder that cannot be told standing or gone, or a volume not ready, makes
+    /// the read not whole, so no sighting is dropped on it.
+    pub(super) fn standing_in(&self, dirs: &[PathBuf], table: &dyn ProcTable) -> StandingRead {
+        if let Err(doubt) = self.volume_ready() {
+            return StandingRead {
+                folders: Vec::new(),
+                whole: Err(doubt.named()),
+            };
+        }
+        let mut folders = Vec::new();
+        let mut unknown = Vec::new();
+        for slot in dirs {
+            match fs::symlink_metadata(slot) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => {
+                    unknown.push(format!("cannot read {}: {e}", slot.display()));
+                    continue;
+                }
+            }
+            let file = slot.join(HOLDER_FILE);
+            let holder = match fs::read_to_string(&file) {
+                Ok(text) => HolderRead::Line(text),
+                Err(e) if e.kind() == ErrorKind::NotFound => HolderRead::NoHolder,
+                Err(e) => HolderRead::Unreadable(format!("cannot read {}: {e}", file.display())),
+            };
+            let modified = match holder {
+                HolderRead::NoHolder => None,
+                HolderRead::Line(_) | HolderRead::Unreadable(_) => {
+                    (self.gate_clock.modified)(&file).ok().map(unix_secs)
+                }
+            };
+            let old_route = slot
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| LOCK_DIRS.contains(&name))
+                .then(|| old_route_verdict(&holder, table));
+            folders.push(Standing {
+                slot: slot.clone(),
+                holder,
+                modified,
+                old_route,
+            });
+        }
+        let whole = if unknown.is_empty() {
+            self.volume_ready().map_err(|doubt| doubt.named())
+        } else {
+            Err(unknown.join("; "))
+        };
+        StandingRead { folders, whole }
     }
 
     /// Whether the lock at `slot` still carries exactly `line`, for a slot its caller has checked
@@ -712,6 +773,23 @@ pub(super) fn take_from(
             slot: Some(slot),
             why,
         }),
+    }
+}
+
+/// What heavy-run's own rule reads of `holder`, one of its own lock folders' holder files, against
+/// `table`. A folder with no holder line is never proven live or ended.
+fn old_route_verdict(holder: &HolderRead, table: &dyn ProcTable) -> OldRouteVerdict {
+    match holder {
+        HolderRead::Line(text) => match heavy_run::judge(text, table) {
+            Verdict::Live => OldRouteVerdict::Live,
+            Verdict::Ended => OldRouteVerdict::Ended,
+            Verdict::Idle(why) | Verdict::Unsure(why) => OldRouteVerdict::Unproven(why),
+            Verdict::Service(pid) => OldRouteVerdict::Unproven(format!(
+                "a run service's line whose process {pid} is gone, while its run may still build"
+            )),
+        },
+        HolderRead::NoHolder => OldRouteVerdict::Unproven("it has no holder file".to_string()),
+        HolderRead::Unreadable(why) => OldRouteVerdict::Unproven(why.clone()),
     }
 }
 

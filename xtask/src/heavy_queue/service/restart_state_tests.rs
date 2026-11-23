@@ -118,6 +118,17 @@
 //!   bytes. A lock with the old id that no record names reads as another service's: it counts as
 //!   busy only, so the other slot admits at once, and `held` names its folder, the old id and its
 //!   removal by hand; once a person removed that folder, its slot admits at once.
+//! - Another holder's lock, on slots that list their folders: other run services' locks in every
+//!   slot count as busy only within [`Config::waiting_limit_secs`] from the earlier of their holder
+//!   files' time and this start's first sighting, so a submit queues, and at the limit every submit
+//!   and queued head is refused with [`OTHERS_PAST_LIMIT`]; locks already past it refuse at once.
+//!   A lock whose age cannot be told, and another service's take cut off before its holder file,
+//!   count from this start's first sighting, and a restart counts again from its own. `held` names
+//!   each one's clock and its removal by hand, which admits at once. A run cut off admitting whose
+//!   own lock carries a line with no id is its claim's, never another holder's lock, however old
+//!   its file is, and the tick frees it by that line. A restart-left waiting claim beside another
+//!   service's lock past the limit queues a submit until the claim's own waiting limit, then the
+//!   two refuse together; the tick frees the claim once its child is gone.
 //!
 //! States this code cannot leave, so they have no variant:
 //!
@@ -142,6 +153,7 @@ use super::leftover_tick_tests::{
 use super::lock_slots_tests::{
     mounted, plenty, refuse_remove_dir, start_with, wait_for_hold, write_half_then_fail,
 };
+use super::lost_slots::OTHERS_PAST_LIMIT;
 use super::lost_slots_tests::{denied, record_path, spoil_record, unreadable_end_lines};
 use super::operator_job_tests::{
     ORCH, accepted, active, exits_3, gated, harness_job, hold_at, job_holds, job_run_left_in,
@@ -232,6 +244,18 @@ enum Left {
     /// The service id file unreadable, beside a stale temp file, while a lock with that id stands
     /// for a run left running.
     ServiceIdUnreadable,
+    /// Other run services' locks in every slot, within the waiting limit.
+    OtherWithinLimit,
+    /// Other run services' locks in every slot, past the waiting limit.
+    OtherPastLimit,
+    /// Other run services' locks in every slot whose age cannot be told.
+    OtherAgeUntold,
+    /// Another run service's take cut off before its holder file, beside its lock past the limit.
+    OtherHalfTake,
+    /// A run cut off admitting before its line was recorded, whose own lock carries no id.
+    AdmittingOwnNoIdLine,
+    /// A restart-left waiting claim beside another run service's lock past the limit.
+    OtherPastLimitBesideWaiting,
     /// An operator job's run, started strict or beside.
     Job(Job, JobForm),
 }
@@ -311,7 +335,7 @@ impl Left {
     /// The index of the first state after the kept ends.
     const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
     /// The index of the first operator job state.
-    const JOBS: usize = Self::AFTER_KEPT + 22;
+    const JOBS: usize = Self::AFTER_KEPT + 28;
     /// How many states the table lists.
     const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
 
@@ -351,6 +375,12 @@ impl Left {
             Self::ServiceIdNoTake => Self::AFTER_KEPT + 19,
             Self::ServiceIdLost => Self::AFTER_KEPT + 20,
             Self::ServiceIdUnreadable => Self::AFTER_KEPT + 21,
+            Self::OtherWithinLimit => Self::AFTER_KEPT + 22,
+            Self::OtherPastLimit => Self::AFTER_KEPT + 23,
+            Self::OtherAgeUntold => Self::AFTER_KEPT + 24,
+            Self::OtherHalfTake => Self::AFTER_KEPT + 25,
+            Self::AdmittingOwnNoIdLine => Self::AFTER_KEPT + 26,
+            Self::OtherPastLimitBesideWaiting => Self::AFTER_KEPT + 27,
             Self::Job(job, form) => {
                 let form = match form {
                     JobForm::Strict => 0,
@@ -399,7 +429,13 @@ impl Left {
             Self::ServiceIdTemp => Self::ServiceIdNoTake,
             Self::ServiceIdNoTake => Self::ServiceIdLost,
             Self::ServiceIdLost => Self::ServiceIdUnreadable,
-            Self::ServiceIdUnreadable => Self::Job(Job::Pending, JobForm::Strict),
+            Self::ServiceIdUnreadable => Self::OtherWithinLimit,
+            Self::OtherWithinLimit => Self::OtherPastLimit,
+            Self::OtherPastLimit => Self::OtherAgeUntold,
+            Self::OtherAgeUntold => Self::OtherHalfTake,
+            Self::OtherHalfTake => Self::AdmittingOwnNoIdLine,
+            Self::AdmittingOwnNoIdLine => Self::OtherPastLimitBesideWaiting,
+            Self::OtherPastLimitBesideWaiting => Self::Job(Job::Pending, JobForm::Strict),
             Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
             Self::Job(job, JobForm::Beside) => match job.next() {
                 Some(job) => Self::Job(job, JobForm::Strict),
@@ -652,7 +688,13 @@ impl Left {
             | Self::ServiceIdTemp
             | Self::ServiceIdNoTake
             | Self::ServiceIdLost
-            | Self::ServiceIdUnreadable => Family::Slots,
+            | Self::ServiceIdUnreadable
+            | Self::OtherWithinLimit
+            | Self::OtherPastLimit
+            | Self::OtherAgeUntold
+            | Self::OtherHalfTake
+            | Self::AdmittingOwnNoIdLine
+            | Self::OtherPastLimitBesideWaiting => Family::Slots,
             Self::EndedKeptGroupReused
             | Self::SchedulerStoppedAdmitting
             | Self::ReleaseFailedNotSpawned
@@ -819,6 +861,7 @@ fn rows_of(state: State) -> &'static [Left] {
             Left::AdmittingWithLine,
             Left::AdmittingNoLine,
             Left::AdmittingTmpOnlyFolder,
+            Left::AdmittingOwnNoIdLine,
         ],
         State::Spawning => &[Left::SpawningRecorded, Left::SpawningUnrecorded],
         State::Running => &[
@@ -853,6 +896,7 @@ fn rows_of(state: State) -> &'static [Left] {
             Left::SpawningUnrecorded,
             Left::RunningChildAlive,
             Left::AllSlotsLost,
+            Left::OtherPastLimitBesideWaiting,
         ],
     }
 }
@@ -920,6 +964,12 @@ fn walk(state: Left) {
         Left::ServiceIdNoTake => service_id_no_take(),
         Left::ServiceIdLost => service_id_gone(false),
         Left::ServiceIdUnreadable => service_id_gone(true),
+        Left::OtherWithinLimit => other_lock_within_limit(),
+        Left::OtherPastLimit => other_lock_past_limit(),
+        Left::OtherAgeUntold => other_lock_age_untold(),
+        Left::OtherHalfTake => other_half_take(),
+        Left::AdmittingOwnNoIdLine => admitting_own_no_id_line(),
+        Left::OtherPastLimitBesideWaiting => other_past_limit_beside_waiting(),
         Left::Job(job, form) => job_walk(job, form),
     }
 }
@@ -2213,6 +2263,234 @@ fn service_id_gone(unreadable: bool) {
     assert!(!shown.contains("another holder's lock"), "{shown}");
     h.runner.finish(c);
     h.runner.finish(d);
+}
+
+/// Another run service's whole lock line for run `n` of cy, as its take writes it.
+fn other_service_line(n: u64) -> String {
+    format!(
+        "{} svc=0a1b2c3d pid=1 token=0000000000000001\n",
+        RunId(n).lock_holder("cy")
+    )
+}
+
+/// The ordinary harness with its slots listing their standing folders.
+fn listing() -> Harness {
+    let h = ordinary();
+    h.slots.state.lock().unwrap().listed = true;
+    h
+}
+
+/// The refusal every submit and queued head reads at unix second `now`.
+fn refusal_at(h: &Harness, now: u64) -> Option<&'static str> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut inner = shared.lock();
+    shared.slots_refusal_at(&mut inner, now)
+}
+
+/// The first sighting the service keeps of the folder of slot `i` with `line`, or no line.
+fn other_first_seen(h: &Harness, i: usize, line: Option<&str>) -> u64 {
+    let inner = h.service.as_ref().unwrap().shared.lock();
+    let key = (slot_path(i), line.map(str::to_string));
+    *inner.others_seen.get(&key).expect("a first sighting")
+}
+
+/// The line `held` at the console gives the clock of the folder of slot `i`, if any.
+fn clock_named(h: &Harness, i: usize) -> Option<String> {
+    let named = format!("{} stands ", slot_path(i).display());
+    let shown = console(h, "held\n");
+    shown
+        .lines()
+        .find(|line| line.contains(&named))
+        .map(str::to_string)
+}
+
+/// Other run services' locks in both slots, their holder files modified now, found by a restart:
+/// they count as busy only, so a submit queues; driven to a second before the limit from that
+/// time and to it, the refusal comes at the limit; `held` names each one's clock; once a person
+/// removes one by hand, the queued run starts.
+fn other_lock_within_limit() {
+    let mut h = listing();
+    let made = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held = [Some(other_service_line(900)), Some(other_service_line(901))];
+        slots.modified = [Some(made); 2];
+    }
+    restart_ticking(&mut h);
+    let limit = h.config.waiting_limit_secs;
+    let a = h.submit("ada", "k1");
+    assert_eq!(meta(&h, a).state, State::Queued);
+    assert_eq!(refusal_at(&h, made + limit - 1), None);
+    assert_eq!(refusal_at(&h, made + limit), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_named(&h, 0).expect("held names the lock's clock");
+    assert!(
+        shown.contains("within the limit")
+            && shown.contains("from its holder file's modified time"),
+        "{shown}"
+    );
+    h.slots.state.lock().unwrap().held[0] = None;
+    until("the queued run's start", || h.runner.starts().contains(&a));
+    h.runner.finish(a);
+}
+
+/// Other run services' locks in both slots, past the waiting limit by their holder files' time
+/// when the restart finds them: every submit is refused at once with the fixed text, `held` names
+/// each one past the limit, and once a person removes one by hand a submit is admitted at once.
+fn other_lock_past_limit() {
+    let mut h = listing();
+    let limit = h.config.waiting_limit_secs;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held = [Some(other_service_line(900)), Some(other_service_line(901))];
+        slots.modified = [Some(unix_now() - limit); 2];
+    }
+    restart_ticking(&mut h);
+    assert_eq!(denied(&h, "ada", "k1"), OTHERS_PAST_LIMIT);
+    let shown = clock_named(&h, 1).expect("held names the lock's clock");
+    assert!(
+        shown.contains("past the limit, so it counts as lost for admission"),
+        "{shown}"
+    );
+    h.slots.state.lock().unwrap().held[0] = None;
+    let a = admitted_at_once(&h, "ada", "k2");
+    h.runner.finish(a);
+}
+
+/// Other run services' locks in both slots whose age cannot be told: each counts from this
+/// start's first sighting, to a second before the limit and to it, and `held` says so; a restart
+/// counts again from its own first look; their removal by hand admits at once.
+fn other_lock_age_untold() {
+    let mut h = listing();
+    let lines = [other_service_line(900), other_service_line(901)];
+    h.slots.state.lock().unwrap().held = lines.clone().map(Some);
+    restart_ticking(&mut h);
+    let limit = h.config.waiting_limit_secs;
+    let now = unix_now();
+    assert_eq!(refusal_at(&h, now), None, "the first sighting");
+    let first = other_first_seen(&h, 0, Some(&lines[0]));
+    assert!(first <= now);
+    assert_eq!(refusal_at(&h, first + limit - 1), None);
+    assert_eq!(refusal_at(&h, first + limit), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_named(&h, 0).expect("held names the lock's clock");
+    assert!(
+        shown.contains("from this service's first sighting of it"),
+        "{shown}"
+    );
+    h.restart();
+    let again = unix_now();
+    assert_eq!(refusal_at(&h, again), None);
+    let first = other_first_seen(&h, 0, Some(&lines[0]));
+    assert!(first >= now, "a restart counts from its own first look");
+    assert_eq!(refusal_at(&h, first + limit - 1), None);
+    h.slots.state.lock().unwrap().held = [None, None];
+    let a = admitted_at_once(&h, "ada", "k1");
+    h.runner.finish(a);
+}
+
+/// Another run service's take cut off before its holder file, its folder standing in slot 1 with
+/// none, beside another service's lock already past the limit in slot 0: the half take counts
+/// from this start's first sighting, so the refusal comes one limit after it and not before;
+/// `held` names it; its removal by hand admits at once.
+fn other_half_take() {
+    let mut h = listing();
+    let limit = h.config.waiting_limit_secs;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(other_service_line(900));
+        slots.modified[0] = Some(unix_now() - limit);
+        slots.extra = vec![Standing {
+            slot: slot_path(1),
+            holder: HolderRead::NoHolder,
+            modified: None,
+            old_route: None,
+        }];
+        slots.hold = Some("all 2 slots busy".into());
+    }
+    restart_ticking(&mut h);
+    let now = unix_now();
+    assert_eq!(
+        refusal_at(&h, now),
+        None,
+        "the half take is within the limit"
+    );
+    let first = other_first_seen(&h, 1, None);
+    assert!(first <= now);
+    assert_eq!(refusal_at(&h, first + limit - 1), None);
+    assert_eq!(refusal_at(&h, first + limit), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_named(&h, 1).expect("held names the half take's clock");
+    assert!(shown.contains("with no holder file"), "{shown}");
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.extra.clear();
+        slots.hold = None;
+    }
+    let a = admitted_at_once(&h, "ada", "k1");
+    h.runner.finish(a);
+}
+
+/// A run cut off admitting before its line was recorded, whose own lock carries a line with no
+/// id, written before lines carried one, its holder file far past the limit: the line is its
+/// claim's, never another holder's, so with the tick off its lost claim and a fresh other lock
+/// refuse nothing, and `held` gives that folder no clock; the tick frees it by that line.
+fn admitting_own_no_id_line() {
+    let mut h = ordinary();
+    let (a, _) = cut_off_admitting(&mut h, AT_LOCK_LINE);
+    assert!(meta(&h, a).lock_line.is_none());
+    let own = format!("{} pid=1 token=0000000000000001\n", a.lock_holder("ada"));
+    let now = unix_now();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.listed = true;
+        slots.held = [Some(own.clone()), Some(other_service_line(901))];
+        slots.modified = [Some(0), Some(now)];
+    }
+    assert_eq!(
+        refusal_at(&h, now),
+        None,
+        "its own line is not past any limit, so one lost claim of two refuses nothing"
+    );
+    assert_eq!(
+        clock_named(&h, 0),
+        None,
+        "its own line is never another holder's"
+    );
+    assert!(clock_named(&h, 1).is_some());
+    restart_ticking(&mut h);
+    freed_by_the_tick(&h, a);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&own));
+}
+
+/// A run a restart found running with its child alive, a waiting claim, beside another run
+/// service's lock past the limit by its holder file's time: the waiting claim keeps the other
+/// slot, so a submit queues; driven to a second before the claim's own waiting limit and to it,
+/// the two fill both slots at the limit and refuse; `held` names the lock's clock; once the
+/// child is gone the tick frees the run's slot and the queued run starts.
+fn other_past_limit_beside_waiting() {
+    let mut h = ordinary();
+    child_lives(&h);
+    let other = other_service_line(901);
+    let (a, _) = lost_run(&mut h, |h| {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.listed = true;
+        slots.held[1] = Some(other.clone());
+        slots.modified[1] = Some(0);
+    });
+    restart_ticking(&mut h);
+    let limit = h.config.waiting_limit_secs;
+    let ended = meta(&h, a).ended_at.expect("the restart wrote the end");
+    let b = h.submit("bo", "k1");
+    assert_eq!(meta(&h, b).state, State::Queued);
+    assert_eq!(refusal_at(&h, ended + limit - 1), None);
+    assert_eq!(refusal_at(&h, ended + limit), Some(OTHERS_PAST_LIMIT));
+    let shown = clock_named(&h, 1).expect("held names the lock's clock");
+    assert!(
+        shown.contains("past the limit") && shown.contains("from its holder file's modified time"),
+        "{shown}"
+    );
+    child_gone(&h);
+    freed_by_the_tick(&h, a);
+    until("the queued run's start", || h.runner.starts().contains(&b));
+    h.runner.finish(b);
 }
 
 /// Takes on the production lock folders fail while set, leaving their folder.

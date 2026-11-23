@@ -48,11 +48,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::heavy_run::{self, LOCK_DIRS, LockOps};
+use crate::heavy_run::{self, LOCK_DIRS, LockOps, RealProcTable};
 
 use super::config::Config;
 use super::lock_slots::{self, GIB, GateClock, GatePastLimit, LockSlots, Probe, UNREADABLE};
-use super::service::{Hold, Slots, TakeError};
+use super::service::{Hold, Slots, StandingRead, TakeError};
 
 /// How long after an admission nothing more is admitted, so the load can show the new run.
 pub const SETTLE: Duration = Duration::from_secs(30);
@@ -399,12 +399,21 @@ impl MeasuredSlots {
         }
     }
 
-    /// How many lock folders stand, whoever made them: every slot name in [`MAX_RUNS`] and
-    /// heavy-run's own lock folders.
-    fn live(&self) -> io::Result<u32> {
+    /// Every lock folder name the live count reads: every slot name in [`MAX_RUNS`] and heavy-run's
+    /// own lock folders.
+    fn counted_dirs(&self) -> Vec<PathBuf> {
         let heavy_run_dirs = LOCK_DIRS.iter().map(|name| self.lock_root.join(name));
+        self.known_dirs()
+            .into_iter()
+            .chain(heavy_run_dirs)
+            .collect()
+    }
+
+    /// How many lock folders stand, whoever made them: every name of
+    /// [`MeasuredSlots::counted_dirs`].
+    fn live(&self) -> io::Result<u32> {
         let mut live = 0;
-        for dir in self.known_dirs().into_iter().chain(heavy_run_dirs) {
+        for dir in self.counted_dirs() {
             match fs::symlink_metadata(&dir) {
                 Ok(_) => live += 1,
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -549,6 +558,10 @@ impl Slots for MeasuredSlots {
     fn count(&self) -> Option<usize> {
         usize::try_from(self.limits.max_runs).ok()
     }
+
+    fn standing(&self) -> Option<StandingRead> {
+        Some(self.base.standing_in(&self.counted_dirs(), &RealProcTable))
+    }
 }
 
 #[cfg(test)]
@@ -559,6 +572,7 @@ mod tests {
 
     use crate::heavy_queue::config::tests::GOOD;
     use crate::heavy_queue::lock_slots::FLOOR_GIB;
+    use crate::heavy_queue::service::{HolderRead, OldRouteVerdict};
     use crate::heavy_run::HOLDER_FILE;
 
     /// Readings a test sets: `None` fails the reading; a pressure is a raw kernel level.
@@ -1042,6 +1056,65 @@ mod tests {
         assert!(manual.exists());
         fs::remove_dir(&manual).unwrap();
         assert!(s.hold().is_none());
+    }
+
+    #[test]
+    fn the_listing_names_every_standing_folder_and_judges_only_heavy_runs_own() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 2, &fake);
+        // Another service's lock in a slot, a take cut off above the count, and heavy-run's own
+        // lock naming this live process.
+        let queue = p.locks.join(slot_name(1));
+        fs::create_dir(&queue).unwrap();
+        let other = "cy run=r900 svc=0a1b2c3d pid=1 token=0000000000000001\n";
+        fs::write(queue.join(HOLDER_FILE), other).unwrap();
+        let half = p.locks.join(slot_name(5));
+        fs::create_dir(&half).unwrap();
+        let manual = p.locks.join(LOCK_DIRS[0]);
+        fs::create_dir(&manual).unwrap();
+        fs::write(
+            manual.join(HOLDER_FILE),
+            format!("orch pid={}\n", std::process::id()),
+        )
+        .unwrap();
+        let read = s.standing().expect("the measured slots list their folders");
+        assert_eq!(read.whole, Ok(()));
+        let found: Vec<&Path> = read.folders.iter().map(|f| f.slot.as_path()).collect();
+        assert_eq!(found, [queue.as_path(), half.as_path(), manual.as_path()]);
+        let [queued, halved, own] = &read.folders[..] else {
+            panic!("{read:?}");
+        };
+        assert_eq!(queued.holder, HolderRead::Line(other.to_string()));
+        assert!(queued.modified.is_some(), "{queued:?}");
+        assert_eq!(
+            queued.old_route, None,
+            "a queue slot is not heavy-run's to judge"
+        );
+        assert_eq!(halved.holder, HolderRead::NoHolder);
+        assert_eq!(halved.modified, None, "no holder file, so no time");
+        assert_eq!(
+            own.old_route,
+            Some(OldRouteVerdict::Live),
+            "heavy-run's rule reads this process live"
+        );
+        // A lock taken by hand whose line names no process reads unproven.
+        fs::write(manual.join(HOLDER_FILE), "orch reserved\n").unwrap();
+        let read = s.standing().unwrap();
+        assert!(
+            matches!(
+                &read.folders[2].old_route,
+                Some(OldRouteVerdict::Unproven(why)) if why.contains("names no process")
+            ),
+            "{read:?}"
+        );
+        for dir in [&queue, &manual] {
+            fs::remove_file(dir.join(HOLDER_FILE)).unwrap();
+        }
+        for dir in [&queue, &half, &manual] {
+            fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(made(&p), 0);
     }
 
     #[test]
