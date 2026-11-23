@@ -34,8 +34,9 @@
 //! does the same. A bound or a limit gets at most [`UNREAD_TRIES`] such tries, about 30 s: at
 //! the cap the run's output gets one line that says it could not be enforced because the process
 //! table could not be read, and the run goes on as if it had none. The audit hears the first try,
-//! and a later one only when it has news: it sends, a check refuses, `killpg` fails, or it finds
-//! the run's SIGTERM sent by another cause.
+//! and a later one only when it has news: it sends, a check refuses, `killpg` fails, it finds the
+//! run's SIGTERM sent by another cause, or it reaches the cap, which the audit hears once with its
+//! count of tries.
 //!
 //! The file can still pass the bound by what the child writes between two reads and after the
 //! signal, and the child may write after the last line.
@@ -323,9 +324,10 @@ pub fn bound_line(max: u64) -> String {
     format!("[heavy queue: output passed {max} bytes; the run was stopped]\n")
 }
 
-/// The line the service appends to a run's output once `what`, its output bound or its run limit,
-/// read nothing of the process table for [`UNREAD_TRIES`] tries and stopped trying.
-fn unenforced_line(what: &str) -> String {
+/// The line the service appends to a run's output once `stop` read nothing of the process table
+/// for [`UNREAD_TRIES`] tries and stopped trying.
+fn unenforced_line(stop: Unenforced) -> String {
+    let what = stop.named();
     format!(
         "[heavy queue: the {what} could not be enforced because the process table could not be \
          read; the run goes on without it]\n"
@@ -371,6 +373,33 @@ impl KillCause {
     }
 }
 
+/// Which of a run's two stops stopped trying because the process table could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unenforced {
+    /// The output bound, which the config's output limit sets.
+    OutputBound,
+    /// The run limit, which the config's `max_run_secs` sets.
+    RunLimit,
+}
+
+impl Unenforced {
+    /// The word the `stop-unenforced` audit line names it by.
+    pub fn word(self) -> &'static str {
+        match self {
+            Unenforced::OutputBound => "output-bound",
+            Unenforced::RunLimit => "max_run_secs",
+        }
+    }
+
+    /// How the line in the run's output names it.
+    fn named(self) -> &'static str {
+        match self {
+            Unenforced::OutputBound => "output bound",
+            Unenforced::RunLimit => "run limit (max_run_secs)",
+        }
+    }
+}
+
 /// What a SIGKILL stood on: the run's leader, still unreaped, as the process table showed it just
 /// before the signal, beside what the start recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +438,9 @@ pub(crate) trait RunReport: Report {
     /// The owner's one try at the run's SIGKILL for `cause`: the proof it was sent on, or why its
     /// checks sent nothing. Heard at most once per run.
     fn killed(&self, cause: KillCause, tried: Result<KillProof, String>);
+    /// `stop` read nothing of the process table for `tries` tries and stopped trying, so the run
+    /// goes on without it. Heard at most once per stop.
+    fn unenforced(&self, stop: Unenforced, tries: u32);
     /// Reports the end of a run the run limit stopped: cancelled with `code`, `killed` when it
     /// got its SIGKILL; `held` as [`Report::finish`] has it.
     fn finish_run_limited(
@@ -451,6 +483,10 @@ impl RunReport for Completion {
 
     fn killed(&self, cause: KillCause, tried: Result<KillProof, String>) {
         Completion::killed(self, cause, &tried);
+    }
+
+    fn unenforced(&self, stop: Unenforced, tries: u32) {
+        Completion::unenforced(self, stop, tries);
     }
 
     fn keep_held_pipe(&self, pipe: KeptPipe) {
@@ -1771,16 +1807,7 @@ impl OwnerTask {
         let report = &self.report;
         let max = self.limits.output.max;
         let limit = self.limits.run.unwrap_or_default();
-        let mut heard = |note: Note| match note {
-            Note::Reaped(code) => noted.set(code),
-            Note::OutputPassed(size, signal) => {
-                report.output_passed(size, max, signal == Signal::Sent, signal.errno());
-            }
-            Note::RunLimit { signal, earlier } => {
-                report.run_limit_passed(limit, signal == Signal::Sent, earlier, signal.errno());
-            }
-            Note::Kill(cause, tried) => report.killed(cause, tried.map_err(Signal::withheld)),
-        };
+        let mut heard = |note: Note| tell(&**report, max, limit, &noted, note);
         let caught = panic::catch_unwind(AssertUnwindSafe(|| {
             own(
                 &mut self.sys,
@@ -1865,8 +1892,25 @@ impl OwnerTask {
     }
 }
 
-/// What an owner hears besides the end, each at most once per run: the reap's exit code, the
-/// output bound's act with its size, the run limit's act, and the try at the run's SIGKILL.
+/// Passes what the owner heard to the run's report: the reap's exit code goes to `noted`, every
+/// other note to its report method, with the output bound `max` and the run limit `limit`.
+fn tell(report: &dyn RunReport, max: u64, limit: Duration, noted: &Cell<Option<i32>>, note: Note) {
+    match note {
+        Note::Reaped(code) => noted.set(code),
+        Note::OutputPassed(size, signal) => {
+            report.output_passed(size, max, signal == Signal::Sent, signal.errno());
+        }
+        Note::RunLimit { signal, earlier } => {
+            report.run_limit_passed(limit, signal == Signal::Sent, earlier, signal.errno());
+        }
+        Note::Kill(cause, tried) => report.killed(cause, tried.map_err(Signal::withheld)),
+        Note::Unenforced(stop, tries) => report.unenforced(stop, tries),
+    }
+}
+
+/// What an owner hears besides the end: the reap's exit code, the output bound's act with its
+/// size, the run limit's act, and the try at the run's SIGKILL, each at most once per run; and
+/// each stop that stopped trying with its count of tries, at most once per stop.
 enum Note {
     Reaped(Option<i32>),
     OutputPassed(u64, Signal),
@@ -1876,6 +1920,7 @@ enum Note {
         earlier: bool,
     },
     Kill(KillCause, Result<KillProof, Signal>),
+    Unenforced(Unenforced, u32),
 }
 
 impl Note {
@@ -1889,7 +1934,7 @@ impl Note {
                 signal,
                 earlier: false,
             } => *signal != Signal::Unread,
-            Note::RunLimit { earlier: true, .. } => true,
+            Note::RunLimit { earlier: true, .. } | Note::Unenforced(..) => true,
             Note::Reaped(_) | Note::Kill(..) => false,
         }
     }
@@ -2113,18 +2158,28 @@ fn act_when_due(
         if let Some(size) = output.size()
             && size > limits.output.max
         {
-            let mut heard = heard_by(due.bound_tried, note);
-            let act = stop_at_output_bound(sys, w, seen, output, limits, size, &mut heard);
+            let act = {
+                let mut heard = heard_by(due.bound_tried, note);
+                stop_at_output_bound(sys, w, seen, output, limits, size, &mut heard)
+            };
             due.bound_tried = true;
             due.bounded |= act == Act::Stopped;
             let again = act == Act::Again
-                && try_again(&mut due.bound_unread, limits.tries, output, "output bound");
+                && try_again(
+                    &mut due.bound_unread,
+                    limits.tries,
+                    output,
+                    Unenforced::OutputBound,
+                    note,
+                );
             due.next_read = now.checked_add(limits.retry).filter(|_| again);
         }
     }
     if !seen.exit && due.term_at.is_some_and(|at| now >= at) {
-        let mut heard = heard_by(due.limit_tried, note);
-        let act = stop_at_run_limit(sys, w, seen, limits.grace, &mut heard);
+        let act = {
+            let mut heard = heard_by(due.limit_tried, note);
+            stop_at_run_limit(sys, w, seen, limits.grace, &mut heard)
+        };
         due.limit_tried = true;
         due.limited |= act == Act::Stopped;
         let again = act == Act::Again
@@ -2132,7 +2187,8 @@ fn act_when_due(
                 &mut due.limit_unread,
                 limits.tries,
                 output,
-                "run limit (max_run_secs)",
+                Unenforced::RunLimit,
+                note,
             );
         due.term_at = now.checked_add(limits.retry).filter(|_| again);
     }
@@ -2153,16 +2209,24 @@ fn act_when_due(
     }
 }
 
-/// Counts one more try of the output bound or the run limit, `what`, that read nothing of the
-/// process table, in `unread`, and says whether a later try may still be made. At the `cap`th it
-/// appends [`unenforced_line`] to the run's output, once, since no later try is made, and says no.
-fn try_again(unread: &mut u32, cap: u32, output: &HeldOutput, what: &str) -> bool {
+/// Counts one more try of `stop` that read nothing of the process table, in `unread`, and says
+/// whether a later try may still be made. At the `cap`th it appends [`unenforced_line`] to the
+/// run's output and `note` hears [`Note::Unenforced`], once each, since no later try is made, and
+/// says no.
+fn try_again(
+    unread: &mut u32,
+    cap: u32,
+    output: &HeldOutput,
+    stop: Unenforced,
+    note: &mut dyn FnMut(Note),
+) -> bool {
     *unread = unread.saturating_add(1);
     if *unread < cap {
         return true;
     }
     // The run goes on either way; a line that cannot be written leaves the file.
-    let _ = output.append(&unenforced_line(what));
+    let _ = output.append(&unenforced_line(stop));
+    note(Note::Unenforced(stop, *unread));
     false
 }
 
@@ -2710,6 +2774,8 @@ mod tests {
         limits: Vec<(bool, bool)>,
         /// Each try at the SIGKILL.
         kills: Vec<(KillCause, Result<KillProof, String>)>,
+        /// Each stop that stopped trying, with its count of tries.
+        unenforced: Vec<(Unenforced, u32)>,
         /// The end reason of a run the limit stopped, as the service would record it.
         limited_end: Option<&'static str>,
         /// The end reason of a run the output bound stopped, as the service would record it.
@@ -2771,6 +2837,10 @@ mod tests {
 
         fn killed(&self, cause: KillCause, tried: Result<KillProof, String>) {
             self.notes.lock().unwrap().kills.push((cause, tried));
+        }
+
+        fn unenforced(&self, stop: Unenforced, tries: u32) {
+            self.notes.lock().unwrap().unenforced.push((stop, tries));
         }
 
         fn finish_run_limited(
@@ -4845,7 +4915,7 @@ mod tests {
         {
             let mut hear = |note: Note| match note {
                 Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => heard.push(signal),
-                Note::Reaped(_) | Note::Kill(..) => {}
+                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
             };
             for _ in 0..times {
                 act_when_due(&mut sys, w, &mut seen, output, limits, due, &mut hear);
@@ -4982,10 +5052,25 @@ mod tests {
             sys.table = Err(libc::EIO);
             let mut seen = Seen::default();
             let mut heard = Vec::new();
+            // The cap goes to the report as the owner sends it, so the test reads what it heard.
+            let notes = Notes::default();
+            let (ended, _) = mpsc::channel();
+            let probe = Probe {
+                spawned: Record::default(),
+                refuse: false,
+                ended,
+                bounded: Bounded::default(),
+                notes: Arc::clone(&notes),
+                pipe: Kept::default(),
+            };
+            let noted = Cell::new(None);
             {
                 let mut hear = |note: Note| match note {
                     Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
                         heard.push(signal);
+                    }
+                    note @ Note::Unenforced(..) => {
+                        tell(&probe, limits.output.max, Duration::ZERO, &noted, note);
                     }
                     Note::Reaped(_) | Note::Kill(..) => {}
                 };
@@ -5014,12 +5099,22 @@ mod tests {
             assert_eq!(seen.signals, 0, "no SIGTERM");
             assert!(seen.kill_at.is_none() && !seen.kill_tried, "{seen:?}");
             assert!(counted_kills::sent().is_empty(), "no SIGKILL");
-            let what = if by_limit {
-                "run limit (max_run_secs)"
+            let stop = if by_limit {
+                Unenforced::RunLimit
             } else {
-                "output bound"
+                Unenforced::OutputBound
             };
-            let line = unenforced_line(what);
+            assert_eq!(
+                notes.lock().unwrap().unenforced,
+                [(stop, CAP)],
+                "by_limit {by_limit}: the report hears the cap once, with its tries"
+            );
+            let line = unenforced_line(stop);
+            assert!(line.contains(if by_limit {
+                "the run limit (max_run_secs) could not"
+            } else {
+                "the output bound could not"
+            }));
             let text = fs::read_to_string(&path).unwrap();
             assert!(
                 text.ends_with(&line),
@@ -5067,7 +5162,7 @@ mod tests {
                         Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
                             heard.push(signal);
                         }
-                        Note::Reaped(_) | Note::Kill(..) => {}
+                        Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
                     };
                     for _ in 0..3 {
                         act_when_due(
@@ -5118,7 +5213,7 @@ mod tests {
             let mut hear = |note: Note| match note {
                 Note::OutputPassed(_, signal) => heard.push(("bound", signal, false)),
                 Note::RunLimit { signal, earlier } => heard.push(("limit", signal, earlier)),
-                Note::Reaped(_) | Note::Kill(..) => {}
+                Note::Reaped(_) | Note::Kill(..) | Note::Unenforced(..) => {}
             };
             act_when_due(
                 &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,

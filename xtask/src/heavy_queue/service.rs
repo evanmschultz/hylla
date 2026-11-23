@@ -677,6 +677,20 @@ impl Completion {
         self.shared.audit.write("run-kill", with(&fields, who));
     }
 
+    /// The runner's `stop`, the output bound or the run limit, read nothing of the process table
+    /// for `tries` tries and stopped trying: the run goes on without it and keeps its slot. Only
+    /// the audit hears it, once per stop, so a run that outlives its limit is not silent there.
+    pub fn unenforced(&self, stop: super::command_runner::Unenforced, tries: u32) {
+        self.shared.audit.write(
+            "stop-unenforced",
+            json!({
+                "id": self.id.to_string(),
+                "stop": stop.word(),
+                "unread_tries": tries,
+            }),
+        );
+    }
+
     /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
     /// sent the run's one SIGTERM for it; `errno` names a `killpg` that failed. Only the audit
     /// hears it: a run not signalled goes on, and the end comes as for any run.
