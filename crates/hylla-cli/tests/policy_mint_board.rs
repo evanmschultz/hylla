@@ -1053,6 +1053,108 @@ async fn a_live_board_name_cannot_be_minted_again() {
     assert!(stderr.contains("builder-live"), "{stderr}");
 }
 
+/// A name an agent Hylla started holds in its record cannot be minted, by its own spelling or by
+/// an older name of it: the refusal names the record, and no identity and no run folder are
+/// left. Once the agent ends, the same mint passes. Fails when the mint claims only the name's
+/// lock, which an agent's record does not take. Unix only: elsewhere no folder can be proven,
+/// so every claim refuses and the mint after the end would not pass.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_an_agent_record_holds_cannot_be_minted() {
+    let fixture = Fixture::new().await;
+    let settings = hylla_settings::SettingsDb::open(
+        Utf8PathBuf::from_path_buf(fixture.data_dir().join("settings.db")).expect("utf8"),
+    )
+    .await
+    .expect("settings");
+    settings
+        .seed_default_board_aliases()
+        .await
+        .expect("aliases");
+    assert_eq!(
+        settings
+            .board_names()
+            .await
+            .expect("names")
+            .current("orchestrator"),
+        "orch",
+        "orchestrator is an older name of orch"
+    );
+    let declared = hylla_settings::AgentTypeDeclaration {
+        name: "mint-test-holder".to_owned(),
+        constitutions: Vec::new(),
+        lagom_limit: "builder".to_owned(),
+        profile: "start-builder".to_owned(),
+        prompt_parts: Vec::new(),
+        skills: Vec::new(),
+        naming_rule: "{type}-{n}".to_owned(),
+        start_folder_rule: "a fresh folder".to_owned(),
+        working_folder_rule: "a lent checkout".to_owned(),
+        when_cut_off: hylla_settings::WhenCutOff::Offer,
+        fresh_or_kept: hylla_settings::AgentTypeFreshOrKept::FollowBoard,
+    };
+    let created = settings
+        .agent_type_upsert(None, &declared.stated())
+        .await
+        .expect("a stored type");
+    let short_id = hylla_settings::ShortId::parse("aaaaaa").expect("a short id");
+    settings
+        .agent_record_save(&hylla_settings::NewAgentRecord {
+            short_id: short_id.clone(),
+            name: "orch".to_owned(),
+            type_id: created.id,
+            terminal: None,
+            start_folder: Utf8PathBuf::from("/agents/aaaaaa"),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: time::OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("an agent holds orch");
+    let runs = fixture.data_dir().join("agent-runs");
+    for (session, name) in [("held-own", "orch"), ("held-older", "orchestrator")] {
+        let stderr = refused(&fixture.mint_builder(session, name));
+        let said = format!("--board-channel {name} is held by an agent Hylla started");
+        assert!(
+            stderr.contains(&said) && stderr.contains("short id aaaaaa"),
+            "{name}: {stderr}"
+        );
+        assert!(
+            !runs.join(format!("session-{session}")).exists(),
+            "{name}: a refused mint leaves no run folder"
+        );
+    }
+    assert!(
+        settings
+            .board_identity("orch")
+            .await
+            .expect("identity")
+            .is_none(),
+        "a refused mint registers no name"
+    );
+    settings
+        .agent_record_mark_living(&short_id)
+        .await
+        .expect("living");
+    settings
+        .agent_record_mark_ended(&short_id, time::OffsetDateTime::now_utc())
+        .await
+        .expect("ended");
+    let entry = entry_of(&fixture.mint_builder("held-own", "orch"));
+    assert_eq!(
+        strings(&read_record(&entry)["resolved"]["upstream"]["args"]),
+        ["serve", "--board-channel", "orch"]
+    );
+    assert!(
+        settings
+            .board_identity("orch")
+            .await
+            .expect("identity")
+            .is_some(),
+        "the mint registers the name once the agent ended"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_person_cannot_be_a_minted_board_session() {
     let fixture = Fixture::new().await;

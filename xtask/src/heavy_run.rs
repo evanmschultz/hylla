@@ -157,9 +157,9 @@ frees the slot, only while holder still reads the line it checked, and takes it.
 process group id has a member, so that slot stays held. Anything not proven stays held: a
 line in an older format or another tool's, a line whose program was not yet recorded, a
 process table that cannot be read, and every system but macOS. No signal is ever sent.
-A line in the run service's shape, <holder> run=r<N> pid=<pid> token=<token>, is never freed
-here and never read as idle: its run may still build after the service's process is gone, so
-only the service's console frees it.
+A line in the run service's shape, <holder> run=r<N> pid=<pid> token=<token>, with or without
+svc=<8 lowercase hex digits> after run=r<N>, is never freed here and never read as idle: its run
+may still build after the service's process is gone, so only the service's console frees it.
 --status shows the same verdict for each slot and frees nothing. A link or a file where a lock
 folder would be is never followed: that slot reads as held, and a person must check it.
 
@@ -492,6 +492,11 @@ impl Drop for Lock {
 }
 
 pub fn release(dir: &Path, line: &str) -> Release {
+    release_with(dir, line, sync_dir)
+}
+
+/// [`release`] with the folder sync `sync`, so a test can make the sync fail.
+fn release_with(dir: &Path, line: &str, sync: fn(&Path) -> io::Result<()>) -> Release {
     let holder = dir.join(HOLDER_FILE);
     match fs::read_to_string(&holder) {
         Ok(found) if found == line => {}
@@ -502,9 +507,24 @@ pub fn release(dir: &Path, line: &str) -> Release {
     if let Err(e) = fs::remove_file(&holder) {
         return Release::Failed(format!("removing {}: {e}", holder.display()));
     }
-    match fs::remove_dir(dir) {
-        Ok(()) => Release::Released,
-        Err(e) => Release::Failed(format!("removing {}: {e}", dir.display())),
+    if let Err(e) = fs::remove_dir(dir) {
+        return Release::Failed(format!("removing {}: {e}", dir.display()));
+    }
+    sync_root_after_removal(dir, sync);
+    Release::Released
+}
+
+/// Syncs the lock root once the lock folder `dir` is removed. The slot is free either way, so a
+/// failed sync is only a warning: a crash may bring the folder back, and a person clears it then.
+fn sync_root_after_removal(dir: &Path, sync: fn(&Path) -> io::Result<()>) {
+    let root = lock_root_of(dir);
+    if let Err(e) = sync(root) {
+        eprintln!(
+            "heavy-run: {} was removed, but syncing {} failed, so the removal may not survive a \
+             crash: {e}",
+            dir.display(),
+            root.display()
+        );
     }
 }
 
@@ -521,13 +541,14 @@ fn token() -> u64 {
 pub struct LockOps {
     pub create_dir: fn(&Path) -> io::Result<()>,
     /// Writes the whole text to a new file and syncs that file, so a rename publishes it whole.
-    /// Publication is atomic; it is not crash-durable: neither the lock folder nor the lock root
-    /// is synced, so after a crash a new lock can vanish, or stand with no holder file until a
-    /// person clears it.
     pub write: fn(&Path, &[u8]) -> io::Result<()>,
     pub rename: fn(&Path, &Path) -> io::Result<()>,
     pub remove_file: fn(&Path) -> io::Result<()>,
     pub remove_dir: fn(&Path) -> io::Result<()>,
+    /// Syncs a folder, so the names made or removed in it survive a crash. A take syncs the lock
+    /// folder once its holder file is in place, then the lock root. A crash before the root's
+    /// sync can still leave the folder standing without its holder file; a person clears that.
+    pub sync_dir: fn(&Path) -> io::Result<()>,
 }
 
 impl LockOps {
@@ -538,6 +559,7 @@ impl LockOps {
         rename,
         remove_file,
         remove_dir,
+        sync_dir,
     };
 }
 
@@ -555,6 +577,18 @@ fn remove_file(path: &Path) -> io::Result<()> {
 
 fn remove_dir(dir: &Path) -> io::Result<()> {
     fs::remove_dir(dir)
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+/// The folder that holds the lock folder `dir`, which a take or a release syncs.
+fn lock_root_of(dir: &Path) -> &Path {
+    match dir.parent() {
+        Some(root) if !root.as_os_str().is_empty() => root,
+        _ => Path::new("."),
+    }
 }
 
 /// Writes `text` to a new file at `path` and syncs it, so a rename of it never shows a short file.
@@ -597,9 +631,12 @@ pub fn try_take(dir: &Path, name: &str, ops: &LockOps) -> TakeOutcome {
 
 /// Makes the lock folder at `dir` and puts `line` in it, which `holder` says when it is a
 /// wrapper's line. The line goes to [`HOLDER_TEMP`] inside the new folder and is renamed to
-/// [`HOLDER_FILE`], so the holder file is the full line or absent, never part of it. A failed
+/// [`HOLDER_FILE`], so the holder file is the full line or absent, never part of it. Then the lock
+/// folder is synced, and the lock root after it, so a taken lock survives a crash whole. A failed
 /// write is cleaned up by removing only what this take made: its temporary file, then the folder,
 /// which a remove refuses while anything else is inside, so a holder file there is never removed.
+/// A failed sync keeps the take, with a warning: the lock is whole and excludes others, and
+/// undoing it could leave a folder with no holder file, which holds the slot until a person acts.
 fn put(dir: &Path, line: String, holder: Option<HolderLine>, ops: &LockOps) -> TakeOutcome {
     match (ops.create_dir)(dir) {
         Ok(()) => {}
@@ -616,6 +653,12 @@ fn put(dir: &Path, line: String, holder: Option<HolderLine>, ops: &LockOps) -> T
         });
     let why = match placed {
         Ok(()) => {
+            if let Err(why) = synced(dir, ops) {
+                eprintln!(
+                    "heavy-run: {} is taken, but {why}, so the take may not survive a crash",
+                    dir.display()
+                );
+            }
             return TakeOutcome::Taken(Lock {
                 dir: dir.to_path_buf(),
                 line,
@@ -638,6 +681,13 @@ fn put(dir: &Path, line: String, holder: Option<HolderLine>, ops: &LockOps) -> T
             why: format!("{why}; the cleanup failed ({left}), so the lock may still stand"),
         },
     }
+}
+
+/// Syncs the lock folder `dir`, which holds its holder file now, then the lock root, so once the
+/// root is synced the folder it names already holds a synced holder file.
+fn synced(dir: &Path, ops: &LockOps) -> Result<(), String> {
+    (ops.sync_dir)(dir).map_err(|e| format!("syncing the lock folder: {e}"))?;
+    (ops.sync_dir)(lock_root_of(dir)).map_err(|e| format!("syncing the lock root: {e}"))
 }
 
 /// The outcome of the first slot of `dirs`, in order, that is not [`TakeOutcome::Busy`], or
@@ -804,7 +854,7 @@ fn start_value(text: &str) -> Option<Option<u64>> {
 
 /// The pid a line in any other format names: its last `pid=<digits>` word. This tool's older
 /// lines, other tools' lines and the run service's lines
-/// (`<holder> run=r<N> pid=<pid> token=<token>`) all name one.
+/// (`<holder> run=r<N> [svc=<id>] pid=<pid> token=<token>`) all name one.
 fn old_format_pid(text: &str) -> Option<u32> {
     text.split_whitespace()
         .rev()
@@ -839,7 +889,7 @@ pub(crate) enum Verdict {
     Unsure(String),
     /// A line in the run service's shape whose process, the given pid, is gone. Its run's
     /// process group may still build, so only the service's console frees it. Only the exact
-    /// shape the service writes counts; any other ` run=r` line is another tool's.
+    /// shapes [`QueueName`] reads count; any other ` run=r` line is another tool's.
     Service(u32),
 }
 
@@ -871,7 +921,11 @@ pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
         };
         return match table.start_time(pid) {
             Ok(Some(_)) => Verdict::Live,
-            Ok(None) if queue_line(text).is_some_and(|found| found.contains(" run=r")) => {
+            Ok(None)
+                if queue_line(text)
+                    .and_then(QueueName::parse)
+                    .is_some_and(|name| name.run.is_some()) =>
+            {
                 Verdict::Service(pid)
             }
             Ok(None) => Verdict::Idle(format!(
@@ -1095,7 +1149,10 @@ fn free(dir: &Path, expected: &str, folder: FolderId) -> Freed {
         return Freed::Failed(format!("removing {}: {e}", aside.display()));
     }
     match fs::remove_dir(dir) {
-        Ok(()) => Freed::Removed,
+        Ok(()) => {
+            sync_root_after_removal(dir, sync_dir);
+            Freed::Removed
+        }
         Err(e) => {
             let why = format!("removing {}: {e}", dir.display());
             Freed::Failed(write_back(&holder, expected, why))
@@ -1306,6 +1363,8 @@ fn take_any(dirs: &[PathBuf], name: &str, wrapper_start: Option<u64>) -> Result<
 /// Whether `line` is a whole holder line [`try_take`] writes for `name`: the name, ` pid=` and
 /// digits, ` token=` and sixteen lowercase hex digits, and the closing newline. A line cut short
 /// anywhere, its newline included, is not one, and neither is a name whose holder holds a space.
+/// The names compare whole: a line whose name carries a service id is not of the same name
+/// without it.
 pub fn is_holder_line_of(line: &str, name: &str) -> bool {
     queue_line(line) == Some(name)
 }
@@ -1324,16 +1383,61 @@ fn queue_line(line: &str) -> Option<&str> {
     .then_some(found)
 }
 
-/// Whether `name` is a holder alone or the run service's `<holder> run=r<N>`, where the holder
-/// is a valid name with no space. A holder that may hold a space could end in ` run=r<N>` and
-/// read as another holder's run.
+/// Whether `name` is a queue holder name, as [`QueueName::parse`] reads it.
 fn queue_holder(name: &str) -> bool {
-    let holder = match name.split_once(" run=r") {
-        Some((holder, run)) if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) => holder,
-        Some(_) => return false,
-        None => name,
-    };
-    valid_name(holder) && !holder.contains(char::is_whitespace)
+    QueueName::parse(name).is_some()
+}
+
+/// A queue holder name in its parts: a holder alone, the run service's `<holder> run=r<N>`, or
+/// that with ` svc=<8 lowercase hex digits>` after it, the id of the service that wrote it.
+/// The holder is a valid name with no space: a holder that may hold a space could end in
+/// ` run=r<N>` and read as another holder's run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueName<'a> {
+    pub holder: &'a str,
+    /// The run's number as the name writes it, decimal digits only, when the name is a run's.
+    pub run: Option<&'a str>,
+    /// The id of the service that wrote the name, when the name carries one.
+    pub service: Option<u32>,
+}
+
+impl<'a> QueueName<'a> {
+    /// The parts of `name`, when it is exactly one of the three shapes: one space before each
+    /// key, the keys spelt as here, and nothing after the last value.
+    pub fn parse(name: &'a str) -> Option<Self> {
+        let (holder, run, service) = match name.split_once(" run=r") {
+            None => (name, None, None),
+            Some((holder, rest)) => {
+                let (run, service) = match rest.split_once(' ') {
+                    None => (rest, None),
+                    Some((run, svc)) => (run, Some(service_id(svc)?)),
+                };
+                if run.is_empty() || !run.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                (holder, Some(run), service)
+            }
+        };
+        (valid_name(holder) && !holder.contains(char::is_whitespace)).then_some(Self {
+            holder,
+            run,
+            service,
+        })
+    }
+
+    /// The run's number, when the name is a run's and the number fits.
+    pub fn run_number(&self) -> Option<u64> {
+        self.run.and_then(|run| run.parse().ok())
+    }
+}
+
+/// The id `text` holds when it is exactly `svc=` and 8 lowercase hex digits.
+fn service_id(text: &str) -> Option<u32> {
+    let hex = text.strip_prefix("svc=")?;
+    if hex.len() != 8 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
 }
 
 /// The command for `program` in a new process group of its own, whose id is its pid. So the
@@ -3109,5 +3213,209 @@ printf 'someone else\n' > "$1/holder""#;
             let line = format!("{name}{tail}");
             assert!(is_holder_line_of(&line, name), "{line:?}");
         }
+    }
+
+    /// A run service line for `name`, as the service writes it.
+    fn service_line(name: &str, pid: u32) -> String {
+        format!("{name} pid={pid} token=00000000000000ff\n")
+    }
+
+    #[test]
+    fn both_service_name_forms_parse_with_their_parts() {
+        assert_eq!(
+            QueueName::parse("ada run=r12"),
+            Some(QueueName {
+                holder: "ada",
+                run: Some("12"),
+                service: None
+            })
+        );
+        let named = QueueName::parse("ada run=r12 svc=0a1b2c3d").unwrap();
+        assert_eq!(
+            named,
+            QueueName {
+                holder: "ada",
+                run: Some("12"),
+                service: Some(0x0a1b_2c3d)
+            }
+        );
+        assert_eq!(named.run_number(), Some(12));
+        assert_eq!(
+            QueueName::parse("me"),
+            Some(QueueName {
+                holder: "me",
+                run: None,
+                service: None
+            })
+        );
+        for name in ["ada run=r1", "ada run=r1 svc=0123abcd"] {
+            let line = service_line(name, 7);
+            assert!(is_holder_line_of(&line, name), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn near_misses_of_the_service_id_form_are_refused() {
+        for name in [
+            "ada run=r1  svc=0123abcd",
+            "ada run=r1 svc=0123abc",
+            "ada run=r1 svc=0123abcde",
+            "ada run=r1 svc=0123ABCD",
+            "ada run=r1 svc=0123abcd svc=0123abcd",
+            "ada run=r1 svc=0123abcd x",
+            "ada run=r1 svc=0123abcd ",
+            "ada svc=0123abcd run=r1",
+            "ada run=r1 svc=",
+            "ada run=r1 svc0123abcd",
+            "ada run=r1 sv=0123abcd",
+            "ada run=r svc=0123abcd",
+            "ada run=rx svc=0123abcd",
+            "ada x run=r1 svc=0123abcd",
+        ] {
+            assert_eq!(QueueName::parse(name), None, "{name:?}");
+            let line = service_line(name, WRAPPER);
+            assert!(!is_holder_line_of(&line, name), "{line:?}");
+            assert!(
+                matches!(judge(&line, &Fake::alive()), Verdict::Idle(_)),
+                "{line:?} is another tool's line"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_compares_whole_across_the_two_forms() {
+        let plain = service_line("ada run=r1", 7);
+        let named = service_line("ada run=r1 svc=0123abcd", 7);
+        assert!(!is_holder_line_of(&named, "ada run=r1"), "{named:?}");
+        assert!(
+            !is_holder_line_of(&plain, "ada run=r1 svc=0123abcd"),
+            "{plain:?}"
+        );
+        assert!(
+            !is_holder_line_of(&named, "ada run=r1 svc=0123abce"),
+            "{named:?}"
+        );
+        assert!(
+            is_holder_line_of(&named, "ada run=r1 svc=0123abcd"),
+            "{named:?}"
+        );
+    }
+
+    #[test]
+    fn a_service_line_with_its_id_gets_the_same_verdict_and_is_never_freed() {
+        let old = service_line("ada run=r1", WRAPPER);
+        let new = service_line("ada run=r1 svc=0123abcd", WRAPPER);
+        let mut live = Fake::alive();
+        live.starts.insert(WRAPPER, 5);
+        for line in [&old, &new] {
+            assert_eq!(judge(line, &live), Verdict::Live, "{line:?}");
+            assert_eq!(
+                judge(line, &Fake::alive()),
+                Verdict::Service(WRAPPER),
+                "{line:?}"
+            );
+        }
+        let lines = [new.as_str(), old.as_str()];
+        let (d, dirs) = held_slots(lines);
+        assert_refused(&d, &dirs, lines, &Fake::alive());
+        assert_eq!(
+            records(&d),
+            Vec::<String>::new(),
+            "a service lock is never held-idle"
+        );
+        let shown = status(&dirs[0], &Fake::alive());
+        assert!(shown.contains("held by the run service"), "{shown}");
+        assert!(!shown.contains("a person must free it"), "{shown}");
+    }
+
+    #[test]
+    fn a_take_syncs_its_folder_after_the_holder_file_then_the_root() {
+        use std::sync::Mutex;
+        static SYNCED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+        fn recording_sync(dir: &Path) -> io::Result<()> {
+            let holder = dir.join(HOLDER_FILE).is_file();
+            SYNCED.lock().unwrap().push((dir.to_path_buf(), holder));
+            sync_dir(dir)
+        }
+        let (d, dirs) = volume();
+        let dir = &dirs[0];
+        let ops = LockOps {
+            sync_dir: recording_sync,
+            ..LockOps::SYSTEM
+        };
+        let TakeOutcome::Taken(lock) = try_take(dir, "me", &ops) else {
+            panic!("the lock was free");
+        };
+        assert_eq!(
+            *SYNCED.lock().unwrap(),
+            vec![(dir.clone(), true), (d.path().to_path_buf(), false)],
+            "the folder once its holder file is in place, then the root"
+        );
+        assert_eq!(names_in(dir), vec![HOLDER_FILE.to_string()]);
+        assert_eq!(
+            fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+            lock.line()
+        );
+        assert_eq!(lock.release(), Release::Released);
+        assert!(!dir.exists());
+    }
+
+    /// A folder sync that fails for a lock folder and works for any other folder.
+    fn refuse_lock_folder_sync(dir: &Path) -> io::Result<()> {
+        if dir.extension().is_some_and(|e| e == "lock") {
+            return Err(io::Error::other("made-up folder sync failure"));
+        }
+        sync_dir(dir)
+    }
+
+    /// A folder sync that fails for the lock root and works for a lock folder.
+    fn refuse_root_sync(dir: &Path) -> io::Result<()> {
+        if dir.extension().is_some_and(|e| e == "lock") {
+            return sync_dir(dir);
+        }
+        Err(io::Error::other("made-up root sync failure"))
+    }
+
+    #[test]
+    fn a_failed_sync_keeps_a_whole_lock() {
+        let (d, dirs) = volume();
+        let dir = &dirs[0];
+        for sync in [
+            refuse_lock_folder_sync as fn(&Path) -> io::Result<()>,
+            refuse_root_sync,
+        ] {
+            let ops = LockOps {
+                sync_dir: sync,
+                remove_dir: refuse_remove_dir,
+                ..LockOps::SYSTEM
+            };
+            let TakeOutcome::Taken(lock) = try_take(dir, "me", &ops) else {
+                panic!("the lock was free");
+            };
+            assert_eq!(names_in(dir), vec![HOLDER_FILE.to_string()]);
+            assert_eq!(
+                fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+                lock.line()
+            );
+            assert_eq!(lock.release(), Release::Released);
+            assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "nothing stands");
+        }
+    }
+
+    #[test]
+    fn a_release_whose_root_sync_fails_still_frees_the_slot() {
+        let (d, dirs) = volume();
+        let dir = &dirs[0];
+        let TakeOutcome::Taken(lock) = try_take(dir, "me", &LockOps::SYSTEM) else {
+            panic!("the lock was free");
+        };
+        let line = lock.line().to_string();
+        let _ = lock.keep();
+        assert_eq!(
+            release_with(dir, &line, refuse_root_sync),
+            Release::Released
+        );
+        assert!(!dir.exists());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "nothing stands");
     }
 }

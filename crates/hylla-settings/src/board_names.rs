@@ -694,6 +694,49 @@ impl SettingsDb {
         Ok(removed)
     }
 
+    /// Takes the session bound as `name` itself off the board, aliases not followed: its
+    /// identity row and the id kept for it as a writer go in one write transaction, so the next
+    /// session or writer under the name gets a new id. `still` runs inside that transaction
+    /// just before the delete, and the delete is made only when it answers `Ok`: the caller's
+    /// proof that the locks it holds are still the ones every reader sees. `still`, and what it
+    /// holds, is dropped only once the transaction has ended, so locks it owns stand until the
+    /// commit even when the caller's future is dropped meanwhile. Answers what was
+    /// removed; `Ok(None)` when no session is bound as `name`. A refusal by `still`, or any
+    /// failure, writes nothing.
+    ///
+    /// # Errors
+    /// `Ok(Err(_))` with what `still` refused; [`SettingsError::CorruptRow`] for an identity
+    /// row that does not parse; contention or driver failures.
+    pub(crate) async fn board_identity_remove_proven<C>(
+        &self,
+        name: &str,
+        still: C,
+    ) -> Result<Result<Option<BoardIdentity>, std::io::Error>, SettingsError>
+    where
+        C: Fn() -> std::io::Result<()> + Send + 'static,
+    {
+        let name = name.to_owned();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let key = identity_key(&name);
+                let Some(value) = row_in(&tx, &key)? else {
+                    return Ok(Ok(None));
+                };
+                let removed = identity_of(name.clone(), &key, value)?;
+                if let Err(refused) = still() {
+                    return Ok(Err(refused));
+                }
+                for key in [key, author_key(&name)] {
+                    tx.execute("DELETE FROM settings WHERE key = ?1", [Value::Text(key)])
+                        .seal()?;
+                }
+                commit_with_lock_retry(tx)?;
+                Ok(Ok(Some(removed)))
+            })
+            .await
+    }
+
     /// The id `name` writes under: through its alias, the bound session's id,
     /// else the id it wrote under before, else `fresh`, kept from now on, so
     /// every item a name writes carries one id until the name is removed.

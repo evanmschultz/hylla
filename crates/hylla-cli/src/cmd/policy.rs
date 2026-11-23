@@ -184,8 +184,12 @@ async fn resolve_corpus(
 }
 
 /// Resolve aliases before compiling the channel pin, without registering a mint that
-/// may still be refused.
-async fn bind_board_channel(env: &common::HostEnv, name: &str) -> anyhow::Result<String> {
+/// may still be refused. Answers the open `settings.db` with the current name, so the
+/// name's claim reads the same store.
+async fn bind_board_channel(
+    env: &common::HostEnv,
+    name: &str,
+) -> anyhow::Result<(hylla_settings::SettingsDb, String)> {
     hylla_config::validate_board_channel_author(name).context("bind --board-channel")?;
     let settings = common::open_settings_db(env).await?;
     let given = hylla_work::Author::named(name.to_owned())
@@ -203,7 +207,8 @@ async fn bind_board_channel(env: &common::HostEnv, name: &str) -> anyhow::Result
     if bound.author.as_str() == hylla_work::DEVELOPER {
         bail!("--board-channel developer is the person, not a session");
     }
-    Ok(bound.author.as_str().to_owned())
+    let current = bound.author.as_str().to_owned();
+    Ok((settings, current))
 }
 
 /// A mint claims its own tree so a failed launch cannot remove another run's record.
@@ -327,18 +332,28 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
              minted."
         );
     }
-    let board_channel = match &args.board_channel {
-        Some(name) => Some(bind_board_channel(env, name).await?),
+    let bound = match &args.board_channel {
+        Some(given) => Some((given.as_str(), bind_board_channel(env, given).await?)),
         None => None,
     };
 
     let dirs = common::resolve_dirs(env).await?;
-    let _board_claim = board_channel
-        .as_deref()
-        .map(|name| {
-            hylla_settings::claim_board_name(dirs.board_sessions().path.as_std_path(), name)
-        })
-        .transpose()?;
+    // Held until the mint returns, and taken before the run folder is made or any name is
+    // registered: a live serve, or an agent Hylla started under any name of this session,
+    // refuses the mint with nothing left behind.
+    let _board_claim = match &bound {
+        Some((given, (settings, current))) => Some(
+            hylla_settings::claim_living_board_name(
+                settings,
+                dirs.board_sessions().path.as_std_path(),
+                given,
+                current,
+            )
+            .await?,
+        ),
+        None => None,
+    };
+    let board_channel = bound.map(|(_, (_, current))| current);
     // The root this mint resolved, which the session's server must open: it reads its settings
     // from the rows under that root, and the server starts from an environment of its own.
     let root = dirs.root.path.to_string();

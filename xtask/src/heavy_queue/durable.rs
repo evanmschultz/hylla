@@ -1,9 +1,16 @@
-//! The one seam for every fsync the run service makes: a file's contents, or a folder's entries.
+//! The seam for the run service's fsyncs: a file's contents, or a folder's entries.
+//!
+//! The store, the outbox, the run homes, the grant secrets, the output identity files, the demo
+//! and the acceptance helper sync through it. The slot lock writes in `crate::heavy_run` call
+//! `sync_all` themselves, so they always reach the drive, in tests too. The integration tests
+//! under `xtask/tests` link the library built without `cfg(test)`, so every sync they cause is
+//! real.
 //!
 //! On macOS `File::sync_all` is a full flush of the drive, which stalls every other writer on it.
 //! The service's own tests write many hundreds of small files, so in this crate's test build each
-//! sync is counted and skipped by default, and a test that must prove a real sync turns it on for
-//! its own thread with `real_syncs`. Outside the test build both functions are the plain sync.
+//! seam sync is counted and skipped by default, and a test that must prove a real sync turns it
+//! on for its own thread with `real_syncs`. Outside the test build both functions are the plain
+//! sync.
 //!
 //! The switch and the counts are per thread. A test reads only the syncs its own thread made, so
 //! a store write on another thread, an owner thread or a parallel test, never adds to them, and
@@ -49,7 +56,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) use switch::{Counts, counts, real_syncs};
+pub(crate) use switch::{Counts, counts, real_syncs, since};
 
 /// The test build's per-thread switch and counts.
 #[cfg(test)]
@@ -103,6 +110,17 @@ mod switch {
         COUNTS.with(Cell::get)
     }
 
+    /// The syncs this thread made between `before` and now.
+    pub(crate) fn since(before: Counts) -> Counts {
+        let now = counts();
+        Counts {
+            real_files: now.real_files - before.real_files,
+            real_dirs: now.real_dirs - before.real_dirs,
+            counted_files: now.counted_files - before.counted_files,
+            counted_dirs: now.counted_dirs - before.counted_dirs,
+        }
+    }
+
     /// Restores this thread's earlier choice when dropped.
     pub(crate) struct RealSyncs {
         before: bool,
@@ -126,17 +144,6 @@ mod switch {
 mod tests {
     use super::*;
     use crate::heavy_queue::store;
-
-    /// The syncs made between `before` and now on this thread.
-    fn since(before: Counts) -> Counts {
-        let now = counts();
-        Counts {
-            real_files: now.real_files - before.real_files,
-            real_dirs: now.real_dirs - before.real_dirs,
-            counted_files: now.counted_files - before.counted_files,
-            counted_dirs: now.counted_dirs - before.counted_dirs,
-        }
-    }
 
     #[test]
     fn a_record_write_with_real_syncs_flushes_the_file_and_its_folder() {
