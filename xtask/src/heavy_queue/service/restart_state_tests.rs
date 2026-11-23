@@ -70,8 +70,11 @@
 //!   freed its slot on the runner's word, so no lock names the record: both slots admit at once,
 //!   and the record counts as lost only within [`Config::waiting_limit_secs`] from its first
 //!   sighting. A kept end kept its slot, which its holder line names, so the record counts as lost
-//!   with no limit and no command frees it: the start line and `held` name the hand repair and
-//!   the restart; the other slot admits at once, and once it is lost too every submit is refused.
+//!   while that line stands: the other slot admits at once, and once it is lost too every submit
+//!   is refused. The restart keeps nothing of the claim in memory, so the start line and `held`
+//!   name `reconcile <run> attest`, which frees the slot the lock names on the operator's word;
+//!   the record then counts only within the waiting limit, and the hand repair and the restart
+//!   clear it.
 //! - Every such claim keeps one slot, so the other slot admits at once. A claim the tick frees by
 //!   itself once its run's processes end is waiting; every other one, and one whose group number
 //!   went to new processes, is lost. A waiting claim counts as lost for admission once
@@ -1767,9 +1770,11 @@ fn holder_left_the_config_slotless() {
 /// Ada's live run, whose record stops parsing before it ends cleanly when `clean`, or kept for
 /// its group otherwise. A clean end frees its slot on the runner's word, so after the restart no
 /// lock names the set-aside record: both slots admit at once and it counts only within the
-/// waiting limit. A kept end keeps its slot, which a holder line names, so it counts with no
-/// limit: the other slot admits at once, and once that slot is lost too every submit is refused
-/// at once. No command frees it: the start line and `held` name the hand repair and the restart.
+/// waiting limit. A kept end keeps its slot, which a holder line names, so it counts while that
+/// line stands: the other slot admits at once, and once that slot is lost too every submit is
+/// refused at once. The start line and `held` name `reconcile <run> attest`, which frees the
+/// slot the lock names; the record then counts only within the waiting limit, so a run is
+/// admitted past it.
 fn set_aside(clean: bool) {
     let mut h = ordinary();
     h.slots.state.lock().unwrap().whole_lines = true;
@@ -1812,12 +1817,37 @@ fn set_aside(clean: bool) {
         h.runner.finish(b);
         h.runner.finish(c);
     } else {
-        assert_eq!(held, Some(line), "the kept slot stays held");
+        assert_eq!(held, Some(line.clone()), "the kept slot stays held");
         assert_eq!(may_hold(t0 + 10 * limit), vec![a]);
         let b = admitted_at_once(&h, "bo", "k1");
         // Kept for no-eof with no held pipe, bo's claim is lost outright too.
         h.runner.finish_held(b, fixture::NO_EOF);
         assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+        assert!(
+            started.contains(&format!(
+                "reconcile {a} attest at the console frees the slot"
+            )),
+            "{started}"
+        );
+        // The way out: the attested reconcile frees the slot its lock names.
+        let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
+        assert!(
+            out.contains(&format!(
+                "{a}: released its lock and recorded it free on your word"
+            )),
+            "{out}"
+        );
+        assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+        assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+        assert_eq!(
+            may_hold(t0 + limit - 1),
+            vec![a],
+            "within the limit it still counts"
+        );
+        assert_eq!(may_hold(t0 + limit), Vec::<RunId>::new());
+        shared.lock().claims_seen.insert(a, unix_now() - limit);
+        let c = admitted_at_once(&h, "cy", "k2");
+        h.runner.finish(c);
     }
 }
 

@@ -16,6 +16,14 @@
 //! its group lists empty, no process holds its output file, which its identity file shows is the
 //! child's, and its held pipe reads end of file.
 //!
+//! A run whose end kept its slot while its record was gone or could not be read is a candidate
+//! too, from what the service holds of it in memory ([`KeptUnparsed`]): its slot, its exact lock
+//! line, its child and its held reason. The tick frees it on the same proof as a readable record
+//! with that held reason, releasing its slot by that exact line, and writes the same
+//! `leftover-freed` line, with `record` saying the record does not parse. A held reason the tick
+//! never frees on a readable record is never freed here either. A restart keeps none of it in
+//! memory, so after a restart only `reconcile <run id> attest` frees such a slot.
+//!
 //! Never here: a run held as not our child, as an uncertain watch, as a spawn not recorded, as an
 //! owner that failed, as a child the log does not account for or as a child that did not exit; a
 //! run kept for `no-eof` whose held pipe this service keeps no read end of (its watch failed at
@@ -44,7 +52,7 @@
 //! and removes nothing, and the file can still grow. Past the bound, the run is audited once and
 //! its holder's runs are refused until the run's claim is freed.
 
-use super::console::{FreeFailed, assess, group_kept, output_kept};
+use super::console::{FreeFailed, assess, assess_claim, group_kept, output_kept};
 use super::*;
 
 /// The plain proof a held run may be freed on by the scheduler's tick.
@@ -61,11 +69,20 @@ pub(super) enum Proof {
 /// The proof the scheduler's tick may free run `meta`'s held claim on, or `None` when the tick
 /// never frees it.
 pub(super) fn proof_of(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Proof> {
+    if inner.unrecorded.contains_key(&meta.id) {
+        return None;
+    }
+    proof_of_claim(shared, inner, meta)
+}
+
+/// [`proof_of`] without its check that the service recorded the run's end, for a claim whose
+/// record was gone or could not be read at its end: `meta` is what the service holds of it in
+/// memory ([`KeptUnparsed::meta`]), so it is evidence where the record on disk is not.
+pub(super) fn proof_of_claim(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Proof> {
     let claim = meta.lock_open() || meta.slot.is_some();
     if meta.lock_released_at.is_some()
         || !claim
         || !meta.state.is_finished()
-        || inner.unrecorded.contains_key(&meta.id)
         || shared.operator_run(inner, meta)
     {
         return None;
@@ -87,12 +104,70 @@ impl Shared {
     /// Frees each leftover claim whose plain proof holds now. The scheduler calls it under the
     /// service's lock on every tick; it does nothing when the service was started without it.
     pub(super) fn free_leftovers(&self, inner: &mut Inner) {
-        if !self.frees_leftovers || inner.leftovers.is_empty() {
+        if !self.frees_leftovers {
             return;
         }
         let ids: Vec<RunId> = inner.leftovers.iter().copied().collect();
         for id in ids {
             self.free_leftover(inner, id);
+        }
+        let kept: Vec<RunId> = inner.unparsed_kept.keys().copied().collect();
+        for id in kept {
+            self.free_unparsed_leftover(inner, id);
+        }
+    }
+
+    /// One look at run `id`, whose end kept its slot while its record was gone or could not be
+    /// read: frees its slot when the proof its held reason needs holds now, read from what the
+    /// service holds of it in memory, and otherwise leaves it for the next tick or the attested
+    /// reconcile. A record that reads again and holds the end the service recorded leaves the
+    /// candidates: its own record decides then. One whose end went unrecorded stays, since that
+    /// record is not evidence.
+    fn free_unparsed_leftover(&self, inner: &mut Inner, id: RunId) {
+        if matches!(inner.store.meta(id), Ok(Some(_))) && !inner.unrecorded.contains_key(&id) {
+            inner.unparsed_kept.remove(&id);
+            return;
+        }
+        let Some(meta) = inner.unparsed_kept.get(&id).map(|kept| kept.meta(id)) else {
+            return;
+        };
+        if proof_of_claim(self, inner, &meta) != Some(Proof::ChildGone) {
+            return;
+        }
+        match self.child_gone(&meta) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(why) => {
+                self.leftover_failed(inner, id, "process-table", &why);
+                return;
+            }
+        }
+        let plan = match assess_claim(self, inner, &meta, false) {
+            Ok(plan) => plan,
+            Err(why) => {
+                self.leftover_failed(inner, id, "refused", &why);
+                return;
+            }
+        };
+        match self.free_unparsed(inner, id, &plan) {
+            Ok(freed_now) => self.audit.write(
+                "leftover-freed",
+                json!({
+                    "id": id.to_string(),
+                    "holder": meta.holder,
+                    "by": "scheduler",
+                    "record": super::console::record_word(inner, id),
+                    "kind": plan.evidence["kind"],
+                    "slot": plan.lock.as_ref().map(|(slot, _)| slot.to_string_lossy()),
+                    "lock_line": plan
+                        .lock
+                        .as_ref()
+                        .map(|(_, line)| cut_to(line, AUDIT_DETAIL_MAX)),
+                    "evidence": plan.evidence,
+                    "freed_now": freed_now,
+                }),
+            ),
+            Err(FreeFailed { outcome, why, .. }) => self.leftover_failed(inner, id, outcome, &why),
         }
     }
 

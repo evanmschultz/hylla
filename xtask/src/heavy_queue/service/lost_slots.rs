@@ -45,7 +45,10 @@
 //! sighting taken by the job's wait too; on a live run this service started it waits as on any
 //! live run that drains, until that run ends or the job's `max_drain_secs`, whatever the count
 //! says. One search of the slot locks per read
-//! serves every set-aside run. No command frees a record that does not parse: a person repairs or
+//! serves every set-aside run. The slot of a set-aside run frees once no lock names it: the tick
+//! frees it on its held reason's proof while this service keeps the claim its end kept in memory
+//! (`super::leftovers`), and `reconcile <run id> attest` frees it on the operator's word, after a
+//! restart too (`super::console`). The record itself stays set aside until a person repairs or
 //! removes it by hand and restarts the service.
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the

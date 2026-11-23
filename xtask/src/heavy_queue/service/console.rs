@@ -103,6 +103,22 @@
 //! thread for the job lives or the job's marker stands, and neither removes a file or sends a
 //! signal. Either form cancels a job that waits to start, since nothing of it started.
 //!
+//! # A run whose record does not parse
+//!
+//! A run whose record was gone or could not be read when its end kept its slot is held in memory
+//! while this service runs ([`Inner::unparsed_kept`]): its slot, its exact lock line, its child
+//! and its held reason. It stays there if its record is repaired by hand, since a record that
+//! holds no end the service recorded is not evidence. Both forms of `reconcile <run id>` read
+//! that claim with the proofs and the refusals a readable record with the same held reason gets,
+//! and free the slot by that exact line. With nothing in memory (after a restart), the plain form refuses, and `reconcile <run id>
+//! attest` frees a run the store sets aside on the operator's word alone, as it frees a readable
+//! record with no spawn recorded: only the slot whose lock line names that run, found by a search
+//! of the slot locks, and it refuses while the locks cannot be searched whole or when no lock names
+//! the run. Its intent, evidence and outcome lines say the record does not parse, and the record
+//! stays set aside: a person repairs or removes it by hand and restarts the service to clear it.
+//! While this service still runs the run, both forms refuse: its end decides its slot. Every other
+//! act on a set-aside run refuses, since its state is unknown.
+//!
 //! # The attested stop of a run or job a restart left
 //!
 //! A run or an operator job's run that a restart found spawning or running may still have
@@ -123,7 +139,7 @@
 //! No SIGKILL ever follows from this form, and it frees nothing: the scheduler's tick frees the
 //! slot, or lifts the hold, once the group has ended. Each attempt writes an intent line and a
 //! result line with the readings, whether the SIGTERM was sent and why. A run whose record does
-//! not parse is refused, as every act refuses it: its state is unknown.
+//! not parse is refused, as every act but the reconcile above refuses it: its state is unknown.
 //!
 //! LIMIT: [`ATTESTED_STOP_LIMIT`].
 
@@ -605,11 +621,23 @@ impl Shared {
             let path = bad.path.display().to_string();
             lines.push(format!(
                 "{} set aside: its record does not parse ({}); it counts as a held slot \
-                 while a slot's lock names it, and no command frees it: repair or remove {path} \
+                 while a slot's lock names it; {}; to clear the record, repair or remove {path} \
                  by hand, then restart the service",
                 bad.id,
-                cut_to(&bad.error.replacen(&path, "it", 1), SET_ASIDE_LINE_MAX)
+                cut_to(&bad.error.replacen(&path, "it", 1), SET_ASIDE_LINE_MAX),
+                self.unparsed_way_out(&inner, bad.id)
             ));
+        }
+        // A kept claim whose record is gone is held in memory alone.
+        let mut gone = 0usize;
+        for &id in inner.unparsed_kept.keys() {
+            if !runs.ids().any(|known| known == id) {
+                gone += 1;
+                lines.push(format!(
+                    "{id} record gone: its end kept its slot; {}",
+                    self.unparsed_way_out(&inner, id)
+                ));
+            }
         }
         let held: Vec<&Meta> = runs
             .metas
@@ -618,7 +646,7 @@ impl Shared {
                 m.lock_open() && (m.state.is_finished() || inner.unrecorded.contains_key(&m.id))
             })
             .collect();
-        if held.is_empty() && runs.unreadable.is_empty() {
+        if held.is_empty() && runs.unreadable.is_empty() && gone == 0 {
             lines.push("no held runs".to_string());
         }
         for meta in held {
@@ -709,6 +737,29 @@ impl Shared {
             }
         }
         lines
+    }
+
+    /// What frees the slot of run `id`, whose record was gone or could not be read: the tick, on
+    /// the proof the held reason of the claim this service keeps in memory needs, or the attested
+    /// reconcile.
+    fn unparsed_way_out(&self, inner: &Inner, id: RunId) -> String {
+        let attest = format!(
+            "reconcile {id} attest frees the slot a lock names for it, on your word, once you \
+             checked by hand that none of its processes remain"
+        );
+        let Some(kept) = inner.unparsed_kept.get(&id) else {
+            return attest;
+        };
+        let held = cut_to(&kept.held, AUDIT_DETAIL_MAX);
+        let meta = kept.meta(id);
+        if self.frees_leftovers && super::leftovers::proof_of_claim(self, inner, &meta).is_some() {
+            format!(
+                "its end kept the slot ({held}); the scheduler frees it on its own once the proof \
+                 that reason needs holds; {attest} before then"
+            )
+        } else {
+            format!("its end kept the slot ({held}); {attest}")
+        }
     }
 
     /// The `held` line of run `id`, whose output no owner reads and passed the bound: its size
@@ -813,9 +864,18 @@ impl Shared {
         let inner = &mut *guard;
         self.reconcile_intent(id, true, attest, actor);
         let meta = match inner.store.meta(id) {
+            // A record repaired by hand holds no end the service recorded, so the claim decides.
+            Ok(Some(_))
+                if inner.unparsed_kept.contains_key(&id) && inner.unrecorded.contains_key(&id) =>
+            {
+                return self.reconcile_unparsed(inner, id, attest, None);
+            }
             Ok(Some(meta)) => meta,
+            Ok(None) if inner.unparsed_kept.contains_key(&id) => {
+                return self.reconcile_unparsed(inner, id, attest, None);
+            }
             Ok(None) => return self.refuse(id, None, "no such run".to_string()),
-            Err(e) => return self.refuse(id, None, set_aside_act(id, &e)),
+            Err(e) => return self.reconcile_unparsed(inner, id, attest, Some(&e)),
         };
         if meta.lock_released_at.is_some() {
             self.reconcile_evidence(
@@ -870,39 +930,7 @@ impl Shared {
         plan: &Plan,
     ) -> std::result::Result<bool, FreeFailed> {
         let id = meta.id;
-        let lock = match &plan.lock {
-            Some((slot, line)) => {
-                panic::catch_unwind(AssertUnwindSafe(|| self.slots.holds(slot, line)))
-                    .unwrap_or_else(|_| Err("reading the lock panicked".to_string()))
-            }
-            // The search found no lock with the run's line.
-            None => Ok(false),
-        };
-        let freed_now = match (lock, &plan.lock) {
-            (Ok(true), Some((slot, line))) => {
-                let released =
-                    panic::catch_unwind(AssertUnwindSafe(|| self.slots.release(slot, line)))
-                        .unwrap_or_else(|_| Err("releasing the lock panicked".to_string()));
-                if let Err(e) = released {
-                    return Err(FreeFailed {
-                        outcome: "release-failed",
-                        why: format!("releasing the lock failed: {e}; the claim stays held"),
-                        released: false,
-                    });
-                }
-                true
-            }
-            // The run's line is gone, so the run holds no lock; whatever the lock carries now is
-            // another claim's and stays as it is.
-            (Ok(_), _) => false,
-            (Err(e), _) => {
-                return Err(FreeFailed {
-                    outcome: "lock-unreadable",
-                    why: format!("cannot read the lock: {e}; the claim stays held"),
-                    released: false,
-                });
-            }
-        };
+        let freed_now = self.release_planned(plan)?;
         let recorded = inner.store.mark_released(id, unix_now());
         self.changed.notify_all();
         if let Err(e) = recorded {
@@ -928,6 +956,195 @@ impl Shared {
         // A freed claim may end the episode in which every slot was lost.
         self.still_all_lost(inner);
         Ok(freed_now)
+    }
+
+    /// Releases the lock `plan` names only while it still carries the run's line, so a
+    /// replacement lock is never touched. `Ok` says whether this call released it, `false` when
+    /// its line was already gone or no lock was found.
+    fn release_planned(&self, plan: &Plan) -> std::result::Result<bool, FreeFailed> {
+        let lock = match &plan.lock {
+            Some((slot, line)) => {
+                panic::catch_unwind(AssertUnwindSafe(|| self.slots.holds(slot, line)))
+                    .unwrap_or_else(|_| Err("reading the lock panicked".to_string()))
+            }
+            // The search found no lock with the run's line.
+            None => Ok(false),
+        };
+        match (lock, &plan.lock) {
+            (Ok(true), Some((slot, line))) => {
+                let released =
+                    panic::catch_unwind(AssertUnwindSafe(|| self.slots.release(slot, line)))
+                        .unwrap_or_else(|_| Err("releasing the lock panicked".to_string()));
+                if let Err(e) = released {
+                    return Err(FreeFailed {
+                        outcome: "release-failed",
+                        why: format!("releasing the lock failed: {e}; the claim stays held"),
+                        released: false,
+                    });
+                }
+                Ok(true)
+            }
+            // The run's line is gone, so the run holds no lock; whatever the lock carries now is
+            // another claim's and stays as it is.
+            (Ok(_), _) => Ok(false),
+            (Err(e), _) => Err(FreeFailed {
+                outcome: "lock-unreadable",
+                why: format!("cannot read the lock: {e}; the claim stays held"),
+                released: false,
+            }),
+        }
+    }
+
+    /// Frees the lock `plan` names for run `id`, whose record was gone or could not be read, under
+    /// the service's lock the caller holds, as [`Shared::free_planned`] frees a readable one. No
+    /// record is written, since none can be read: the claim the service held in memory goes, with
+    /// the owned folders it names, and a run with no claim in memory keeps its folders beside its
+    /// set-aside record. It writes no audit line of its own.
+    pub(super) fn free_unparsed(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        plan: &Plan,
+    ) -> std::result::Result<bool, FreeFailed> {
+        let freed_now = self.release_planned(plan)?;
+        self.changed.notify_all();
+        if let Some(kept) = inner.unparsed_kept.remove(&id) {
+            self.remove_claim_home(id, &kept.claim);
+        }
+        inner.leftover_erred.remove(&id);
+        inner.held_pipes.remove(&id);
+        super::leftovers::unbind(inner, id);
+        // A freed claim may end the episode in which every slot was lost.
+        self.still_all_lost(inner);
+        Ok(freed_now)
+    }
+
+    /// Reconciles run `id`, whose record is gone or holds no end the service recorded (`error`
+    /// is `None`) or could not be read (`error` says why), under the service's lock the caller
+    /// holds. With the claim its end kept
+    /// in memory ([`Inner::unparsed_kept`]), either form reads, from that claim, the proofs a
+    /// readable record with the same held reason needs, and refuses as that record's would. With
+    /// none (after a restart), only the attested form acts, and only on a run the store sets
+    /// aside: it frees the slot whose lock line names the run, found by a search of the slot
+    /// locks, on the operator's word alone, as it frees a readable record with no spawn recorded.
+    /// It refuses while this service still runs the run, while the locks cannot be searched
+    /// whole, and when no lock names the run. Nothing writes the record: it stays set aside.
+    fn reconcile_unparsed(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        attest: bool,
+        error: Option<&anyhow::Error>,
+    ) -> Reconciled {
+        let record = record_word(inner, id);
+        let unread = match error {
+            Some(e) => set_aside_act(id, e),
+            None if record == RECORD_UNRECORDED => {
+                format!("run {id}'s record holds no recorded end, so its state is unknown")
+            }
+            None => format!("run {id}'s record is gone, so its state is unknown"),
+        };
+        if inner.live.contains(&id) {
+            let why = format!("{unread}; this service still runs it, so its end decides its slot");
+            return self.refuse(id, None, why);
+        }
+        let in_memory = inner.unparsed_kept.get(&id).map(|kept| kept.meta(id));
+        let plan = match &in_memory {
+            Some(meta) => match assess_claim(self, inner, meta, attest) {
+                Ok(plan) => plan,
+                Err(why) => return self.refuse(id, Some(meta), why),
+            },
+            None if !attest => return self.refuse(id, None, unread),
+            None => match self.set_aside_lock(inner, id) {
+                Ok(lock) => Plan {
+                    lock: Some(lock),
+                    evidence: json!({
+                        "kind": "attested",
+                        "attested": ATTESTED,
+                        "overrode": null,
+                        "child_pid": null,
+                        "pgid": null,
+                        "child_start_time": null,
+                        "pid_start_now": null,
+                        "group_empty": null,
+                        "group_reused": false,
+                        "output_free": null,
+                        "searched": true,
+                    }),
+                    attested: true,
+                },
+                Err(why) => return self.refuse(id, None, format!("{unread}; {why}")),
+            },
+        };
+        self.reconcile_evidence(
+            id,
+            json!({
+                "slot": plan.lock.as_ref().map(|(slot, _)| slot.to_string_lossy()),
+                "lock_line": plan.lock.as_ref().map(|(_, line)| cut_to(line, AUDIT_DETAIL_MAX)),
+                "evidence": plan.evidence,
+                "held": in_memory
+                    .as_ref()
+                    .and_then(|meta| meta.held.as_deref())
+                    .map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
+                "record": record,
+                "record_error": error.map(|e| cut_to(&format!("{e:#}"), AUDIT_DETAIL_MAX)),
+                "in_memory": in_memory.is_some(),
+            }),
+        );
+        let freed_now = match self.free_unparsed(inner, id, &plan) {
+            Ok(freed_now) => freed_now,
+            Err(failed) => return self.reconcile_failed(id, failed),
+        };
+        let attested = plan.attested;
+        self.reconcile_outcome(
+            id,
+            "released",
+            json!({ "freed_now": freed_now, "attested": attested }),
+        );
+        Reconciled::Released {
+            freed_now,
+            attested,
+        }
+    }
+
+    /// The slot lock whose line names set-aside run `id`, or why the attested reconcile of a run
+    /// with no claim in memory refuses: the store does not list the run as set aside, the slot
+    /// locks cannot be searched whole, or no lock names it, so it holds no slot.
+    fn set_aside_lock(
+        &self,
+        inner: &Inner,
+        id: RunId,
+    ) -> std::result::Result<(PathBuf, String), String> {
+        match inner.store.read_runs() {
+            Ok(runs) if runs.unreadable.iter().any(|bad| bad.id == id) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "the store does not list it as set aside now, so nothing shows its claim; \
+                     type reconcile {id} attest again"
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the runs cannot be listed ({e:#}), so nothing shows it is set aside; type \
+                     reconcile {id} attest again later"
+                ));
+            }
+        }
+        let owns = |line: &str| super::lost_slots::names_run(line, id);
+        let found = panic::catch_unwind(AssertUnwindSafe(|| self.slots.find_line(&owns)))
+            .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()));
+        match found {
+            Ok(Some(lock)) => Ok(lock),
+            Ok(None) => Err(
+                "no slot's lock names it now, so it holds no slot and nothing is \
+                             freed"
+                    .to_string(),
+            ),
+            Err(e) => Err(format!(
+                "the slot locks cannot be searched for a lock that names it: {e}; type reconcile \
+                 {id} attest again once they can be read"
+            )),
+        }
     }
 
     fn refuse(&self, id: RunId, meta: Option<&Meta>, why: String) -> Reconciled {
@@ -1151,6 +1368,19 @@ fn proofless(meta: &Meta) -> bool {
         && !output_proof_applies(meta)
 }
 
+/// The record word of a kept claim's evidence when its record repaired by hand parses again.
+const RECORD_UNRECORDED: &str = "parses but holds no end the service recorded";
+
+/// How run `id`'s record reads, for the evidence of a claim the service holds in memory: it does
+/// not parse, it is gone, or it parses but holds no end the service recorded.
+pub(super) fn record_word(inner: &Inner, id: RunId) -> &'static str {
+    match inner.store.meta(id) {
+        Ok(Some(_)) => RECORD_UNRECORDED,
+        Ok(None) => "is gone",
+        Err(_) => "does not parse",
+    }
+}
+
 /// The exact lock a reconcile may free and the proof it rests on, or why the run's claim must stay
 /// held. `attest` asks for the attested form: of a run a restart found live, of an ended run no
 /// recorded proof covers, or of one kept for `no-eof` whose output or held-pipe reading refuses.
@@ -1166,6 +1396,18 @@ pub(super) fn assess(
                 .to_string(),
         );
     }
+    assess_claim(shared, inner, meta, attest)
+}
+
+/// [`assess`] without its check that the service recorded the run's end, for a claim whose
+/// record was gone or could not be read at its end: `meta` is what the service holds of it in
+/// memory ([`KeptUnparsed::meta`]), so it is evidence where the record on disk is not.
+pub(super) fn assess_claim(
+    shared: &Shared,
+    inner: &Inner,
+    meta: &Meta,
+    attest: bool,
+) -> std::result::Result<Plan, String> {
     if !meta.state.is_finished() {
         return Err(format!(
             "the run is {}, not ended; only an ended run's claim is reconciled",
