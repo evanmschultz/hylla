@@ -167,6 +167,19 @@ filter = '''package(=hylla-cli) & (
 )'''
 test-group = 'timing'
 
+# ONE RERUN, until the seed is fixed: each of these `hylla-work` files seeds a big board. The same
+# test took 2 s in one gate round and passed the 90 s kill in the next (four rounds in one hour, a
+# different test each time), beside the sessions' own runs. The shared rule allows one rerun of a
+# test that timed out; nextest does it here and names the test flaky in its summary. This line
+# goes with the declared skips above; card
+# slow-three-board-channel-measure-tests-time-out-at-90-s-when-the-machine-is-at-its-edge-2026-11-22.
+[[profile.default.overrides]]
+filter = '''package(=hylla-work) & (
+    binary(=board_size_budget) | binary(=selection_writes) | binary(=board_embed_queue)
+    | binary(=link_sight_reads) | binary(=board_search_narrow) | binary(=card_places_reads)
+)'''
+retries = 1
+
 # Land-forward retry: it counts rebuilds inside a declared wait, so its verdict is wall-clock time.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & kind(lib) & test(=tests::land_forward_retries_for_the_declared_wait_and_not_at_all_undeclared)'
