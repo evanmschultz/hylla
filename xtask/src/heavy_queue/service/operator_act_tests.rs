@@ -2,11 +2,12 @@
 //! tests' setups. Every requester that is not an operator hears one fixed text for every action and
 //! changes nothing, and a bad reason is refused before any run is read. `cancel-run` ends any
 //! holder's queued run and refuses a running one; `stop-run` asks the runner once and refuses a
-//! queued run; its SIGKILL is audited in one `run-kill` line with the operator's name and reason,
-//! and a run a restart left gets nothing from it; `stop-run-attest` sends a run a restart left one
-//! SIGTERM, once, only while its leader's pid has its recorded start time, and frees nothing, and
-//! refuses a gone or replaced leader, a run this service runs, an ended run and a record with no
-//! spawn; `reconcile` frees a run a restart left only
+//! queued run, and one the runner accepted whose wake of the run's owner failed is still asked
+//! and keeps its intent; its SIGKILL is audited in one `run-kill` line with the operator's name
+//! and reason, and a run a restart left gets nothing from it; `stop-run-attest` sends a run a
+//! restart left one SIGTERM, once, only while its leader's pid has its recorded start time, and
+//! frees nothing, and refuses a gone or replaced leader, a run this service runs, an ended run
+//! and a record with no spawn; `reconcile` frees a run a restart left only
 //! where the console would, refusing with the console's own text, and `reconcile-attest` frees
 //! one whose spawn was never recorded, or one that ended kept with no recorded proof, and refuses
 //! a holder that is not an operator;
@@ -369,6 +370,72 @@ fn stop_run_of_a_run_that_ignores_sigterm_is_killed_and_audited_as_the_operators
     assert_eq!(line["by"], format!("operator:{ORCH}"), "{line}");
     assert_eq!(line["reason"], WHY, "{line}");
     assert_eq!(line["session"], format!("{ORCH}-session"), "{line}");
+}
+
+#[test]
+fn a_stop_run_whose_wake_of_the_owner_failed_is_accepted_and_its_sigkill_names_the_operator() {
+    use super::console::{Actor, Asker};
+    use super::operator_act::Acted;
+    use crate::heavy_queue::command_runner::{
+        CANCEL_UNWOKEN, KillCause, KillProof, unwoken_cancel,
+    };
+    let h = harness(gated, false);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the run's start record", || {
+        meta(&h, a).state == State::Running
+    });
+    let session = format!("{ORCH}-session");
+    let asker = Asker {
+        holder: ORCH,
+        session: &session,
+        reason: WHY,
+        peer_uid: effective_uid(),
+        peer_pid: None,
+    };
+    let shared = &h.service.as_ref().unwrap().shared;
+    // The runner accepted the cancel, and its post to the run's owner failed.
+    let failed = std::io::Error::from_raw_os_error(libc::EBADF);
+    let (acted, text) = shared.stop_run_with(a, Actor::Operator(&asker), |id| {
+        Err(unwoken_cancel(id, &failed))
+    });
+    assert_eq!(acted, Acted::Changed, "{text}");
+    assert!(text.contains("asked its runner to end it"), "{text}");
+    assert!(
+        text.contains("its wake of the run's owner failed, so the owner takes it at its next look"),
+        "{text}"
+    );
+    assert!(
+        shared.lock().run_stops.contains_key(&a),
+        "the operator's intent stays with the run"
+    );
+    let outcomes = audit_lines(&h, "run-stop-outcome");
+    let last = outcomes.last().expect("an outcome line");
+    assert_eq!(last["outcome"], "cancel-asked", "{last}");
+    let reason = last["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with(CANCEL_UNWOKEN), "{last}");
+    // The owner found the run still its unreaped child at the grace's end.
+    let proof = KillProof {
+        pid: PID,
+        pgid: PGID,
+        recorded_start: START,
+        start_now: START,
+        ppid: 1234,
+    };
+    h.runner.killed(a, KillCause::StopRun, &Ok(proof));
+    h.runner.finish_cancelled(a, Some(128 + libc::SIGKILL));
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    let kills = audit_lines(&h, "run-kill");
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    assert_eq!(kills[0]["by"], format!("operator:{ORCH}"), "{kills:?}");
+    assert_eq!(kills[0]["reason"], WHY, "{kills:?}");
 }
 
 #[test]

@@ -13,7 +13,9 @@
 //! reconcile may free it; for a run a restart found live, also its recorded pid and
 //! group, whether the group lists empty now, whether a process holds its output file now, and
 //! which command would free it; for a run kept for `no-eof`, also whether a process holds its
-//! output file now and whether its held pipe reads end of file now.
+//! output file now and whether its held pipe reads end of file now, and who the runner's one
+//! reading found holding its output file at its end (pid and program name), or why it was not
+//! read.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
 //! proves nothing about the run. A reconcile frees the lock of a run that ended under this service
 //! only on proof the service recorded when it learned it: the runner was never invoked (the
@@ -624,6 +626,10 @@ impl Shared {
             ));
             let held = meta.held.as_deref().unwrap_or(NOT_RECORDED_FREE);
             lines.push(format!("  held: {held}"));
+            if let Some(reading) = inner.end_holders.get(&id) {
+                let holders = crate::heavy_queue::command_runner::holders_text(reading);
+                lines.push(format!("  output at its end: {holders}"));
+            }
             let evidence = match &meta.evidence {
                 Some(evidence) => evidence.describe(),
                 None => "none recorded".to_string(),

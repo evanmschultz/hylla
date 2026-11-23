@@ -68,7 +68,7 @@ pub(super) struct Ask<'a> {
 
 /// What an act came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Acted {
+pub(super) enum Acted {
     /// It changed something.
     Changed,
     /// What it asks was already done; nothing changed.
@@ -245,8 +245,20 @@ impl Shared {
     /// child, and the run reports its own end. Asked once per run: the same act again asks
     /// nothing more. The act's intent fields stay with the run, so the SIGKILL's
     /// audit line names this operator. The runner is asked with the service's lock let go, since
-    /// it may report an end meanwhile. Audited in three `run-stop` lines.
+    /// it may report an end meanwhile. A cancel the runner accepted whose wake of the run's owner
+    /// failed is still an act asked, and its intent stays: the owner takes it at its next look.
+    /// Audited in three `run-stop` lines.
     fn stop_run(&self, id: RunId, actor: Actor<'_>) -> (Acted, String) {
+        self.stop_run_with(id, actor, |id| self.runner.cancel(id))
+    }
+
+    /// [`Self::stop_run`], with `cancel` as the runner's cancel, so a test gives its answer.
+    pub(super) fn stop_run_with(
+        &self,
+        id: RunId,
+        actor: Actor<'_>,
+        cancel: impl FnOnce(RunId) -> std::result::Result<(), String>,
+    ) -> (Acted, String) {
         const WHAT: &str = "run-stop";
         let mut guard = self.lock();
         let inner = &mut *guard;
@@ -319,18 +331,33 @@ impl Shared {
         }
         inner.run_stops.insert(id, actor.intent(json!({})));
         drop(guard);
-        let cancelled = panic::catch_unwind(AssertUnwindSafe(|| self.runner.cancel(id)))
+        let cancelled = panic::catch_unwind(AssertUnwindSafe(move || cancel(id)))
             .unwrap_or_else(|_| Err("the runner's cancel panicked".to_string()));
-        if let Err(why) = cancelled {
-            self.lock().run_stops.remove(&id);
-            return self.run_act_refused(WHAT, id, why);
-        }
-        self.run_act_outcome(WHAT, id, "cancel-asked", None);
+        // An accepted cancel stands though its wake failed, so its intent stays for the SIGKILL's
+        // audit line.
+        let unwoken = match cancelled {
+            Ok(()) => None,
+            Err(why) if crate::heavy_queue::command_runner::is_unwoken_cancel(&why) => Some(why),
+            Err(why) => {
+                self.lock().run_stops.remove(&id);
+                return self.run_act_refused(WHAT, id, why);
+            }
+        };
+        self.run_act_outcome(WHAT, id, "cancel-asked", unwoken.as_deref());
+        let woke = if unwoken.is_some() {
+            format!(
+                "; its wake of the run's owner failed, so the owner takes it at its next look, \
+                 within {}s",
+                crate::heavy_queue::command_runner::OUTPUT_POLL.as_secs()
+            )
+        } else {
+            String::new()
+        };
         let line = format!(
-            "{id}: asked its runner to end it; the runner sends its group one SIGTERM under its \
-             own identity checks, unless it already had one, and one SIGKILL at most {}s later if \
-             the run is still its unreaped child, and the run ends cancelled or held as the runner \
-             decides",
+            "{id}: asked its runner to end it{woke}; the runner sends its group one SIGTERM under \
+             its own identity checks, unless it already had one, and one SIGKILL at most {}s later \
+             if the run is still its unreaped child, and the run ends cancelled or held as the \
+             runner decides",
             crate::heavy_queue::command_runner::RUN_KILL_GRACE.as_secs()
         );
         (Acted::Changed, line)

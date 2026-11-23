@@ -297,7 +297,11 @@ pub trait Runner: Send + Sync {
 
     /// Asks the runner to cancel run `id`. It only posts a message to whatever owns the run, and
     /// never signals from the calling thread; the run still reports its own end. A runner with
-    /// no way to cancel refuses.
+    /// no way to cancel refuses. An error that starts with
+    /// [`CANCEL_UNWOKEN`](super::command_runner::CANCEL_UNWOKEN)
+    /// ([`is_unwoken_cancel`](super::command_runner::is_unwoken_cancel)) is a cancel the runner
+    /// accepted whose wake of the run's owner failed: the cancel stands. Any other error is a
+    /// refusal.
     fn cancel(&self, id: RunId) -> std::result::Result<(), String> {
         Err(format!("this runner cannot cancel run {id}"))
     }
@@ -696,6 +700,13 @@ impl Completion {
         self.shared.lock().held_pipes.insert(self.id, pipe);
     }
 
+    /// Keeps what the runner's one reading found holding this run's output as it ends the run
+    /// kept for `no-eof`, so the run's `ended` audit line and the console's `held` list name it.
+    /// No decision reads it.
+    pub(crate) fn holders_read(&self, reading: super::command_runner::HoldersRead) {
+        self.shared.lock().end_holders.insert(self.id, reading);
+    }
+
     fn report(self, outcome: Outcome, slot: SlotEnd) {
         self.report_end(End { outcome, slot });
     }
@@ -1002,6 +1013,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             claims_seen: BTreeMap::new(),
             live: BTreeSet::new(),
             held_pipes: HashMap::new(),
+            end_holders: HashMap::new(),
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -1641,6 +1653,10 @@ struct Inner {
     /// file. One per such claim at most: an entry goes when its claim is freed, by any path, or at
     /// an end that keeps no such claim. It lives in memory only, so a restart has none.
     held_pipes: HashMap<RunId, super::command_runner::KeptPipe>,
+    /// What the runner's reading found holding the output of each run that ended `no-eof`, as
+    /// the run's `ended` line and the console's `held` list name it. An entry goes when the sweep
+    /// removes its run's record or its orphaned folder. It lives in memory only.
+    end_holders: HashMap<RunId, super::command_runner::HoldersRead>,
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -3094,25 +3110,28 @@ impl Shared {
         self.record_end(inner, &meta, now);
     }
 
-    /// Audits a run's end, records its ended notice and sweeps.
+    /// Audits a run's end, with who held its output at a `no-eof` end when the runner read it,
+    /// records its ended notice and sweeps.
     fn record_end(&self, inner: &mut Inner, meta: &Meta, now: u64) {
         let id = meta.id;
-        self.audit.write(
-            "ended",
-            json!({
-                "id": id.to_string(),
-                "holder": meta.holder,
-                "state": meta.state.as_str(),
-                "code": meta.code,
-                "reason": meta.reason.as_deref().map(|r| cut_to(r, AUDIT_DETAIL_MAX)),
-                "held": meta
-                    .held
-                    .as_deref()
-                    .filter(|_| meta.lock_open())
-                    .map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
-                "duration_secs": meta.started_at.map(|s| now.saturating_sub(s)),
-            }),
-        );
+        let ended = json!({
+            "id": id.to_string(),
+            "holder": meta.holder,
+            "state": meta.state.as_str(),
+            "code": meta.code,
+            "reason": meta.reason.as_deref().map(|r| cut_to(r, AUDIT_DETAIL_MAX)),
+            "held": meta
+                .held
+                .as_deref()
+                .filter(|_| meta.lock_open())
+                .map(|held| cut_to(held, AUDIT_DETAIL_MAX)),
+            "duration_secs": meta.started_at.map(|s| now.saturating_sub(s)),
+        });
+        let ended = match inner.end_holders.get(&id) {
+            Some(reading) => with(&ended, holders_fields(reading)),
+            None => ended,
+        };
+        self.audit.write("ended", ended);
         if let Err(e) = inner
             .outbox
             .enqueue(&self.config, meta, EventKind::Ended, now)
@@ -3139,6 +3158,7 @@ impl Shared {
                 for id in swept.runs.iter().chain(&swept.orphans) {
                     inner.run_stops.remove(id);
                     inner.attested_stops.remove(id);
+                    inner.end_holders.remove(id);
                 }
                 if !(swept.outputs.is_empty() && swept.runs.is_empty() && swept.keys.is_empty()) {
                     let outputs: Vec<String> = swept.outputs.iter().map(RunId::to_string).collect();
@@ -4145,6 +4165,30 @@ fn with_detail(fields: Value, detail: Option<String>) -> Value {
             json!({ "detail": cut_to(&detail, AUDIT_DETAIL_MAX) }),
         ),
         None => fields,
+    }
+}
+
+/// The `ended` line's fields for one reading of who held a run's output at its end: each holder's
+/// pid and program name and how many more it found, or why it was not read. `holders_scope` says
+/// what it read: the output file, not the held pipe.
+fn holders_fields(reading: &super::command_runner::HoldersRead) -> Value {
+    match reading {
+        Ok(holders) => {
+            let named: Vec<Value> = holders
+                .named
+                .iter()
+                .map(|holder| json!({ "pid": holder.pid, "program": holder.program }))
+                .collect();
+            json!({
+                "holders": named,
+                "holders_more": holders.more,
+                "holders_scope": "output file",
+            })
+        }
+        Err(why) => {
+            let why = cut_to(why, AUDIT_DETAIL_MAX);
+            json!({ "holders": format!("not read ({why})") })
+        }
     }
 }
 
