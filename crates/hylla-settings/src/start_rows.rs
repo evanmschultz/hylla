@@ -886,6 +886,105 @@ fn stored_names_missing(profile: &ProfileName, missing: &[ProfileName]) -> Start
     .into()
 }
 
+/// Writes a new component row in the caller's transaction. The caller has
+/// checked it.
+fn insert_component(
+    tx: &Transaction,
+    name: &ProfileName,
+    words: &[StartWord],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "INSERT INTO start_components (name, words, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3)",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(words_json(words)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Replaces a stored component's words in the caller's transaction, keeping
+/// its uuid and `created_at`.
+fn replace_component(
+    tx: &Transaction,
+    name: &ProfileName,
+    words: &[StartWord],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "UPDATE start_components SET words = ?2, updated_at = ?3 WHERE name = ?1",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(words_json(words)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Removes a component row in the caller's transaction.
+fn remove_component(tx: &Transaction, name: &ProfileName) -> Result<(), SettingsError> {
+    tx.execute(
+        "DELETE FROM start_components WHERE name = ?1",
+        [Value::Text(name.as_str().to_owned())],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Writes a new profile row in the caller's transaction. The caller has
+/// checked it.
+fn insert_profile(
+    tx: &Transaction,
+    name: &ProfileName,
+    before: String,
+    components: &[StartEntry],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "INSERT INTO start_profiles
+             (name, before_text, components, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(before),
+            Value::Text(entries_json(components)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
+/// Replaces a stored profile's before text and places in the caller's
+/// transaction, keeping its uuid and `created_at`.
+fn replace_profile(
+    tx: &Transaction,
+    name: &ProfileName,
+    before: String,
+    components: &[StartEntry],
+    now: String,
+) -> Result<(), SettingsError> {
+    tx.execute(
+        "UPDATE start_profiles
+            SET before_text = ?2, components = ?3, updated_at = ?4
+          WHERE name = ?1",
+        [
+            Value::Text(name.as_str().to_owned()),
+            Value::Text(before),
+            Value::Text(entries_json(components)?),
+            Value::Text(now),
+        ],
+    )
+    .seal()?;
+    Ok(())
+}
+
 /// Refuses a profile that names a missing component or cannot start.
 fn check_profile(
     tx: &Transaction,
@@ -930,16 +1029,7 @@ impl SettingsDb {
                     return Err(StartRowsError::ComponentExists { name: name.clone() });
                 }
                 check_component(name, &words)?;
-                tx.execute(
-                    "INSERT INTO start_components (name, words, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?3)",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(words_json(&words)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                insert_component(&tx, name, &words, now)?;
                 let row = component_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1024,15 +1114,7 @@ impl SettingsDb {
                         });
                     }
                 }
-                tx.execute(
-                    "UPDATE start_components SET words = ?2, updated_at = ?3 WHERE name = ?1",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(words_json(&words)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                replace_component(&tx, name, &words, now)?;
                 let row = component_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1065,11 +1147,7 @@ impl SettingsDb {
                         profiles,
                     });
                 }
-                tx.execute(
-                    "DELETE FROM start_components WHERE name = ?1",
-                    [Value::Text(name.as_str().to_owned())],
-                )
-                .seal()?;
+                remove_component(&tx, &name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(true)
             })
@@ -1099,18 +1177,7 @@ impl SettingsDb {
                     return Err(StartRowsError::ProfileExists { name: name.clone() });
                 }
                 check_profile(&tx, name, &before, &components)?;
-                tx.execute(
-                    "INSERT INTO start_profiles
-                         (name, before_text, components, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?4)",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(before),
-                        Value::Text(entries_json(&components)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                insert_profile(&tx, name, before, &components, now)?;
                 let row = profile_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
@@ -1182,18 +1249,7 @@ impl SettingsDb {
                     return Err(profile_not_found(name));
                 }
                 check_profile(&tx, name, &before, &components)?;
-                tx.execute(
-                    "UPDATE start_profiles
-                        SET before_text = ?2, components = ?3, updated_at = ?4
-                      WHERE name = ?1",
-                    [
-                        Value::Text(name.as_str().to_owned()),
-                        Value::Text(before),
-                        Value::Text(entries_json(&components)?),
-                        Value::Text(now),
-                    ],
-                )
-                .seal()?;
+                replace_profile(&tx, name, before, &components, now)?;
                 let row = profile_row(&tx, name)?;
                 commit_with_lock_retry(tx)?;
                 Ok(row)
