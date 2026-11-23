@@ -15,7 +15,7 @@ use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use hylla_runtime::core_host::{
     CallKind, CoreHost, CoreRegistry, ForkLock, HostClock, HostConfig, HostLimits, HostReport,
-    ShutdownOutcome,
+    PieceOutcome, ShutdownOutcome,
 };
 
 /// The failure bound of every wait. A passing test never waits this long.
@@ -736,4 +736,59 @@ fn a_longest_sleep_of_zero_is_refused() {
         refused.map(|error| error.kind()),
         Some(std::io::ErrorKind::InvalidInput)
     );
+}
+
+#[test]
+fn a_note_a_tick_returns_is_reported_just_before_its_ran() {
+    let clock = FakeClock::new(at(T0));
+    let mut registry = CoreRegistry::new();
+    registry.on_tick_noting("counts", |now| async move {
+        Ok::<_, StoreClosed>(PieceOutcome::noted(
+            Some(now + Duration::from_secs(5)),
+            7_u32,
+        ))
+    });
+    record_tick(&mut registry, "quiet", &seen(), None);
+    let (host, reports) = spawn(registry, &clock);
+    clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+    clock.set(at(T0 + LONGEST));
+    let round = reports.until_both(
+        "both ticks to return",
+        |r| ran(r, "counts", CallKind::Tick),
+        |r| ran(r, "quiet", CallKind::Tick),
+    );
+    let story: Vec<String> = round
+        .iter()
+        .filter_map(|report| match report {
+            HostReport::Noted { piece, call, note } => {
+                Some(format!("noted {piece} {call:?} {note}"))
+            }
+            HostReport::Ran { piece, .. } => Some(format!("ran {piece}")),
+            _ => None,
+        })
+        .filter(|line| line.contains("counts"))
+        .collect();
+    assert_eq!(
+        story,
+        vec!["noted counts Tick 7", "ran counts"],
+        "saw {round:?}"
+    );
+    let notes: Vec<_> = round
+        .iter()
+        .filter_map(|report| match report {
+            HostReport::Noted { note, .. } => Some(note),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notes.len(),
+        1,
+        "the quiet piece says nothing; saw {round:?}"
+    );
+    assert_eq!(notes[0].downcast_ref::<u32>(), Some(&7));
+    assert_eq!(notes[0].downcast_ref::<String>(), None);
+    // The noting piece's wake time still leads the host.
+    clock.wait_for_sleep_until(at(T0 + LONGEST + 5));
+    stop(host);
 }

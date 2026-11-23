@@ -2,7 +2,10 @@
 //!
 //! A piece of the core registers a function to call at start, a function to call on a tick, or
 //! both. A host calls them with a time. Each function returns the next time it wants to be woken,
-//! or `None`, so a host can sleep until then instead of polling.
+//! or `None`, so a host can sleep until then instead of polling. A function registered with a
+//! noting form ([`CoreRegistry::on_start_noting`], [`CoreRegistry::on_tick_noting`]) may also
+//! return a [`PieceNote`]: what it found, for its host to pass on. [`TestHost`] returns each note
+//! in its [`HostCall`]; [`CoreHost`] gives each one to its report function.
 //!
 //! [`TestHost`](crate::core_host::TestHost) reads no clock, sets no timer and starts no thread: a
 //! test gives it each time and it calls the pieces one after another.
@@ -16,6 +19,7 @@
 
 use std::any::Any;
 use std::error::Error;
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
@@ -33,11 +37,117 @@ use tokio::task::JoinError;
 /// The error a piece's function returned, kept whole.
 type PieceError = Box<dyn Error + Send + Sync + 'static>;
 
-/// What a registered function gives back: the next time it wants to be woken, or `None`.
-type PieceResult = Result<Option<SystemTime>, PieceError>;
+/// What a registered function gives back: its wake time and its note, if any.
+type PieceResult = Result<PieceOutcome, PieceError>;
 
 /// A registered function. Shared, so the real host can call it inside a task of its own.
 type PieceFn = Arc<dyn Fn(SystemTime) -> BoxFuture<'static, PieceResult> + Send + Sync>;
+
+/// What a piece tells its host besides its wake time, such as what a start-up pass found.
+///
+/// It keeps the line a log writes and the value itself, so a reader that knows the piece can take
+/// the typed value back. The host itself never reads the value.
+pub struct PieceNote {
+    line: String,
+    value: Box<dyn Any + Send + Sync>,
+}
+
+impl PieceNote {
+    /// A note holding `value`. Its line is `value`'s `Display`, taken now.
+    #[must_use]
+    pub fn new<T>(value: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            line: value.to_string(),
+            value: Box::new(value),
+        }
+    }
+
+    /// The note as one line, for a log.
+    #[must_use]
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+
+    /// The value, when it is a `T`.
+    #[must_use]
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        self.value.downcast_ref()
+    }
+
+    /// The value, when it is a `T`.
+    ///
+    /// # Errors
+    ///
+    /// The note itself, unchanged, when its value is not a `T`.
+    pub fn downcast<T: Any>(self) -> Result<T, Self> {
+        match self.value.downcast::<T>() {
+            Ok(value) => Ok(*value),
+            Err(value) => Err(Self {
+                line: self.line,
+                value,
+            }),
+        }
+    }
+}
+
+impl fmt::Display for PieceNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+impl fmt::Debug for PieceNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PieceNote")
+            .field("line", &self.line)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a function registered with a noting form returns: its wake time and, when it has
+/// something to say, a note for its host.
+#[derive(Debug, Default)]
+pub struct PieceOutcome {
+    /// The next time the piece wants to be woken, or `None`.
+    pub wake_at: Option<SystemTime>,
+    /// What the piece tells its host, or `None`.
+    pub note: Option<PieceNote>,
+}
+
+impl PieceOutcome {
+    /// An outcome that wants `wake_at` and carries `note`.
+    #[must_use]
+    pub fn noted<T>(wake_at: Option<SystemTime>, note: T) -> Self
+    where
+        T: fmt::Display + Send + Sync + 'static,
+    {
+        Self {
+            wake_at,
+            note: Some(PieceNote::new(note)),
+        }
+    }
+}
+
+impl From<Option<SystemTime>> for PieceOutcome {
+    fn from(wake_at: Option<SystemTime>) -> Self {
+        Self {
+            wake_at,
+            note: None,
+        }
+    }
+}
+
+/// A note a piece returned, named with the piece.
+#[derive(Debug)]
+pub struct PieceNoted {
+    /// The name the piece registered under.
+    pub piece: &'static str,
+    /// What the piece said.
+    pub note: PieceNote,
+}
 
 /// A piece whose function failed, named with the error it returned.
 #[derive(Debug, thiserror::Error)]
@@ -58,11 +168,15 @@ pub struct PieceRan {
     pub wake_at: Option<SystemTime>,
 }
 
-/// What one host call did: each piece it called, in registration order, with its result.
+/// What one host call did: each piece it called, in registration order, with its result, and
+/// each note a piece returned.
 #[derive(Debug, Default)]
 pub struct HostCall {
     /// One entry per piece called. Empty when nothing ran.
     pub results: Vec<Result<PieceRan, PieceFailed>>,
+    /// One entry per note a piece returned, in registration order. A piece that failed or said
+    /// nothing has none.
+    pub notes: Vec<PieceNoted>,
 }
 
 impl HostCall {
@@ -117,6 +231,28 @@ impl CoreRegistry {
         self.ticks.push((piece, piece_fn(f)));
     }
 
+    /// Registers `f` to run once when the core starts, like [`Self::on_start`], where `f` may
+    /// also return a note for the host.
+    pub fn on_start_noting<F, Fut, E>(&mut self, piece: &'static str, f: F)
+    where
+        F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<PieceOutcome, E>> + Send + 'static,
+        E: Error + Send + Sync + 'static,
+    {
+        self.starts.push((piece, piece_fn(f)));
+    }
+
+    /// Registers `f` to run on each tick, like [`Self::on_tick`], where `f` may also return a
+    /// note for the host.
+    pub fn on_tick_noting<F, Fut, E>(&mut self, piece: &'static str, f: F)
+    where
+        F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<PieceOutcome, E>> + Send + 'static,
+        E: Error + Send + Sync + 'static,
+    {
+        self.ticks.push((piece, piece_fn(f)));
+    }
+
     /// Calls every start function once, in registration order, with `now`.
     pub(crate) async fn call_starts(&self, now: SystemTime) -> HostCall {
         call_each(&self.starts, now).await
@@ -128,36 +264,47 @@ impl CoreRegistry {
     }
 }
 
-fn piece_fn<F, Fut, E>(f: F) -> PieceFn
+fn piece_fn<F, Fut, T, E>(f: F) -> PieceFn
 where
     F: Fn(SystemTime) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Option<SystemTime>, E>> + Send + 'static,
+    Fut: Future<Output = Result<T, E>> + Send + 'static,
+    T: Into<PieceOutcome> + Send + 'static,
     E: Error + Send + Sync + 'static,
 {
     Arc::new(move |now| {
         let fut = f(now);
-        Box::pin(async move { fut.await.map_err(PieceError::from) })
+        Box::pin(async move { fut.await.map(Into::into).map_err(PieceError::from) })
     })
 }
 
 /// Calls each function in turn. A returned error is recorded by name and the rest still run. A
 /// panic is not caught and ends the call.
 async fn call_each(pieces: &[(&'static str, PieceFn)], now: SystemTime) -> HostCall {
-    let mut results = Vec::with_capacity(pieces.len());
+    let mut call = HostCall {
+        results: Vec::with_capacity(pieces.len()),
+        notes: Vec::new(),
+    };
     for (piece, f) in pieces {
         let piece = *piece;
-        results.push(match f(now).await {
-            Ok(wake_at) => Ok(PieceRan { piece, wake_at }),
+        let result = match f(now).await {
+            Ok(PieceOutcome { wake_at, note }) => {
+                if let Some(note) = note {
+                    call.notes.push(PieceNoted { piece, note });
+                }
+                Ok(PieceRan { piece, wake_at })
+            }
             Err(error) => Err(PieceFailed { piece, error }),
-        });
+        };
+        call.results.push(result);
     }
-    HostCall { results }
+    call
 }
 
 /// A host for tests: no process, no timer, no clock. The test drives it with the times it builds.
 ///
-/// It runs the start functions on its first `start` only. It does not check that `start` came
-/// before `tick`: [`CoreHost`] owns that order.
+/// It runs the start functions on its first `start` only. A note a piece returns is kept in the
+/// [`HostCall`] of that call. It does not check that `start` came before `tick`: [`CoreHost`]
+/// owns that order.
 pub struct TestHost {
     registry: CoreRegistry,
     started: bool,
@@ -254,9 +401,11 @@ impl ForkLock {
 /// Which registered function a report is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallKind {
-    /// The function registered with [`CoreRegistry::on_start`].
+    /// The function registered with [`CoreRegistry::on_start`] or
+    /// [`CoreRegistry::on_start_noting`].
     Start,
-    /// The function registered with [`CoreRegistry::on_tick`].
+    /// The function registered with [`CoreRegistry::on_tick`] or
+    /// [`CoreRegistry::on_tick_noting`].
     Tick,
 }
 
@@ -281,6 +430,15 @@ pub enum HostReport {
         call: CallKind,
         /// The next time the piece wants to be woken, or `None`.
         wake_at: Option<SystemTime>,
+    },
+    /// A call returned a note. It comes just before that call's [`HostReport::Ran`].
+    Noted {
+        /// The name the piece registered under.
+        piece: &'static str,
+        /// Which of its functions returned the note.
+        call: CallKind,
+        /// What the piece said.
+        note: PieceNote,
     },
     /// A call returned an error.
     Failed {
@@ -671,9 +829,12 @@ impl HostLoop {
         let called_at = piece.running.take().map(|running| running.called_at);
         let piece = piece.name;
         let report = match outcome {
-            Ok(Ok(wake_at)) => {
+            Ok(Ok(PieceOutcome { wake_at, note })) => {
                 let asked = wake_at.filter(|at| called_at.is_none_or(|given| *at > given));
                 self.asked = earliest(self.asked, asked);
+                if let Some(note) = note {
+                    (self.report)(HostReport::Noted { piece, call, note });
+                }
                 HostReport::Ran {
                     piece,
                     call,

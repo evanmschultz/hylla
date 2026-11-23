@@ -18,6 +18,7 @@
 //! The declared run's `folder_rule` is not read here: the ask names the folder.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,7 +30,7 @@ use uuid::Uuid;
 
 use super::record::{COMMAND_RUN_SCHEMA_VERSION, CommandRunRecord, CommandRunState};
 use super::store::{CommandRunStore, CommandRunStoreError, UnreadableRun};
-use crate::core_host::CoreRegistry;
+use crate::core_host::{CoreRegistry, PieceOutcome};
 
 /// The longest timeout a run may ask for.
 pub const COMMAND_RUN_TIMEOUT_CEILING: Duration = Duration::from_secs(24 * 60 * 60);
@@ -194,6 +195,30 @@ pub struct StartUpPass {
     pub not_marked: Vec<NotMarkedRun>,
     /// Each run whose record could not be read. The pass went on past them.
     pub unreadable: Vec<UnreadableRun>,
+}
+
+/// One line for a log: the three counts, then each run marked Lost by id, each run not marked by
+/// id with its reason, and each unreadable record by place with its reason.
+impl fmt::Display for StartUpPass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "command runs at start: {} marked lost, {} not marked, {} unreadable",
+            self.marked_lost.len(),
+            self.not_marked.len(),
+            self.unreadable.len()
+        )?;
+        for record in &self.marked_lost {
+            write!(f, "; marked lost {}", record.run_id)?;
+        }
+        for run in &self.not_marked {
+            write!(f, "; not marked {}: {}", run.run_id, run.reason)?;
+        }
+        for run in &self.unreadable {
+            write!(f, "; unreadable {}: {}", run.place.display(), run.reason)?;
+        }
+        Ok(())
+    }
 }
 
 /// A live run the start-up pass could not mark Lost, and why.
@@ -590,15 +615,19 @@ impl<S: CommandRunStore> CommandRunOwner<S> {
 
 /// Puts the owner's start-up pass on `registry` under [`COMMAND_RUN_PIECE`]. The pass runs on a
 /// blocking thread, since the store is sync. It wants no wake time.
+///
+/// The pass's [`StartUpPass`] goes to the host as the call's note, every time the pass succeeds,
+/// even when it found nothing, so a log shows the pass ran. A pass that fails is the piece's
+/// failure and carries no note.
 pub fn register_command_runs<S>(registry: &mut CoreRegistry, owner: Arc<CommandRunOwner<S>>)
 where
     S: CommandRunStore + 'static,
 {
-    registry.on_start(COMMAND_RUN_PIECE, move |now| {
+    registry.on_start_noting(COMMAND_RUN_PIECE, move |now| {
         let owner = Arc::clone(&owner);
         async move {
-            tokio::task::spawn_blocking(move || owner.mark_lost_at_start(now)).await??;
-            Ok::<_, StartUpPassError>(None)
+            let pass = tokio::task::spawn_blocking(move || owner.mark_lost_at_start(now)).await??;
+            Ok::<_, StartUpPassError>(PieceOutcome::noted(None, pass))
         }
     });
 }
