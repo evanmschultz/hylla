@@ -31,7 +31,11 @@
 //! own end. The bound acts once per run. A try whose checks could not read the process table or
 //! the `SIGCHLD` setting sends nothing and is tried again every [`GROUP_POLL`], until one is
 //! sent, a check refuses for a cause a later try cannot change, or the run ends; the run limit
-//! does the same. The audit hears the first try, and a later one only when it sends.
+//! does the same. A bound or a limit gets at most [`UNREAD_TRIES`] such tries, about 30 s: at
+//! the cap the run's output gets one line that says it could not be enforced because the process
+//! table could not be read, and the run goes on as if it had none. The audit hears the first try,
+//! and a later one only when it has news: it sends, a check refuses, `killpg` fails, or it finds
+//! the run's SIGTERM sent by another cause.
 //!
 //! The file can still pass the bound by what the child writes between two reads and after the
 //! signal, and the child may write after the last line.
@@ -112,11 +116,13 @@
 //!
 //! A run that ends `no-eof` also gets one reading of which processes hold its output file, taken
 //! by its owner before it reports the end, with no lock of the service held, through the fixed
-//! program `/usr/sbin/lsof` ([`lsof_holders`]) within [`HOLDERS_BOUND`], and only while the
-//! output path still names the run's own file. The service writes it into the run's `ended`
-//! audit line and shows it in the console's `held` list: each holder's pid and its short program
-//! name, at most [`HOLDERS_SHOWN`] of them, never its arguments or its environment, which can
-//! carry secrets. This process is left out. A process that keeps only the held pipe is not named:
+//! program `/usr/sbin/lsof` ([`lsof_holders`]) within [`HOLDERS_BOUND`], in a process group of
+//! its own, and only while the output path still names the run's own file. The service writes it
+//! into the run's `ended` audit line and shows it in the console's `held` list: each holder's pid
+//! and its short program name, at most [`HOLDERS_SHOWN`] of them, never its arguments or its
+//! environment, which can carry secrets. This process is left out. It reads none only when `lsof`
+//! exits 0, or exits 1 with nothing on stdout or stderr; any other end says it was not read, with
+//! the first line of `lsof`'s stderr. A process that keeps only the held pipe is not named:
 //! the pipe has no path to look up, so the reading says that the held pipe's holders are not read.
 //! It is diagnostic only: no decision reads it.
 //!
@@ -153,8 +159,8 @@
 //! - an operator job's thread, after an operator's `stop-job`, through [`kill_proven_child`],
 //!   audited in one `job-kill` line; a job it kills ends with
 //!   [`super::operator_job::KILLED_BY_OPERATOR`] (see the operator job module's "A stop");
-//! - a reading of who holds a run's output, to its own `lsof` child alone, once that child
-//!   outlives [`HOLDERS_BOUND`].
+//! - a reading of who holds a run's output, to its own `lsof` child's process group and that
+//!   child alone, while the child is unreaped, once it outlives [`HOLDERS_BOUND`].
 //!
 //! The first two each wait [`RUN_KILL_GRACE`] after the run's one SIGTERM, or, for the limit,
 //! after it found that SIGTERM already sent. Then the owner thread, which holds the child and alone
@@ -250,6 +256,9 @@ pub const RUN_LIMITED: &str = "stopped by one SIGTERM at its max_run_secs; it en
 /// The end reason of a run stopped at its run limit that outlived its SIGTERM by the grace.
 pub const RUN_LIMIT_KILLED: &str = "stopped at its max_run_secs; it outlived its SIGTERM, so its \
                                     group got one SIGKILL; it ended cancelled";
+/// How many tries of the output bound or the run limit that could not read the process table a
+/// run gets, [`GROUP_POLL`] apart: about 30 s. Past them the bound or the limit is not enforced.
+const UNREAD_TRIES: u32 = 1500;
 /// How many pids the first group listing holds; a full buffer is read again four times larger.
 const SCAN_START: usize = 64;
 const SCAN_RETRIES: usize = 3;
@@ -281,6 +290,10 @@ pub const HOLDERS_SHOWN: usize = 8;
 const LSOF: &str = "/usr/sbin/lsof";
 /// The most bytes a reading takes of `lsof`'s output.
 const HOLDERS_OUTPUT_MAX: u64 = 64 * 1024;
+/// The most bytes a reading takes of `lsof`'s stderr, for the reason it was not read.
+const HOLDERS_ERROR_MAX: u64 = 4 * 1024;
+/// The most characters of `lsof`'s first stderr line a reason keeps.
+const ERROR_LINE_MAX: usize = 200;
 /// The most characters of a holder's program name a reading keeps.
 const PROGRAM_MAX: usize = 32;
 
@@ -308,6 +321,15 @@ impl OutputBound {
 /// The last line the service appends to a run's output once the bound stopped the run.
 pub fn bound_line(max: u64) -> String {
     format!("[heavy queue: output passed {max} bytes; the run was stopped]\n")
+}
+
+/// The line the service appends to a run's output once `what`, its output bound or its run limit,
+/// read nothing of the process table for [`UNREAD_TRIES`] tries and stopped trying.
+fn unenforced_line(what: &str) -> String {
+    format!(
+        "[heavy queue: the {what} could not be enforced because the process table could not be \
+         read; the run goes on without it]\n"
+    )
 }
 
 /// The end reason of a run the output bound stopped: [`OUTPUT_STOPPED_KILLED`] when it got its
@@ -748,6 +770,7 @@ impl CommandRunner {
                 grace: self.kill_grace,
                 kill: kill_group_now,
                 retry: GROUP_POLL,
+                tries: UNREAD_TRIES,
             },
             read_holders: self.read_holders,
             live: Arc::clone(&self.live),
@@ -1046,89 +1069,196 @@ pub(crate) fn holders_text(reading: &HoldersRead) -> String {
     }
 }
 
-/// Reads who holds the output file at `path` through `/usr/sbin/lsof -F pc -- <path>`, run with
-/// a cleared environment, stdin null and stderr dropped, leaving out pid `own`. It reads only
-/// the pid and command fields. Within [`HOLDERS_BOUND`]: past it, it kills and reaps its `lsof`
-/// and says the output was not read.
+/// Reads who holds the output file at `path` through `/usr/sbin/lsof -F pc -- <path>`, leaving
+/// out pid `own`, within [`HOLDERS_BOUND`]; see [`Reading`].
 pub(super) fn lsof_holders(path: &Path, own: i32) -> HoldersRead {
     lsof_holders_within(path, own, HOLDERS_BOUND)
 }
 
 /// [`lsof_holders`] within `bound`.
 fn lsof_holders_within(path: &Path, own: i32, bound: Duration) -> HoldersRead {
-    let deadline = Instant::now() + bound;
-    let late = || format!("{LSOF} took longer than {}s", bound.as_secs());
     if fs::symlink_metadata(path).is_err() {
         return Err("the output path is gone".to_string());
     }
     let mut cmd = Command::new(LSOF);
-    cmd.args(["-F", "pc", "--"])
-        .arg(path)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = {
-        // No held pipe of a run being started is inherited.
-        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-        cmd.spawn()
-            .map_err(|e| format!("{LSOF} did not start: {e}"))?
-    };
-    let Some(stdout) = child.stdout.take() else {
-        end_reading(child);
-        return Err(format!("{LSOF} gave no output pipe"));
-    };
+    cmd.args(["-F", "pc", "--"]).arg(path);
+    Reading::start(cmd, bound)?.holders(own)
+}
+
+/// One reading's program, started, with the time it may take. It runs with a cleared
+/// environment and stdin null, in a process group of its own that it leads, so what it starts
+/// ends with it; this process reads its stdout and its stderr. It reads only the pid and command
+/// fields of `-F pc` output.
+struct Reading {
+    child: Child,
+    program: String,
+    bound: Duration,
+    deadline: Instant,
+}
+
+/// What a thread that reads one of a reading's pipes answers: the bytes it read, or why not.
+type PipeRead = mpsc::Receiver<io::Result<Vec<u8>>>;
+
+impl Reading {
+    /// Starts `cmd`, a reading's program with its arguments, which may take `bound` from now.
+    fn start(mut cmd: Command, bound: Duration) -> Result<Self, String> {
+        let deadline = Instant::now() + bound;
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        cmd.env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let child = {
+            // No held pipe of a run being started is inherited.
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            cmd.spawn()
+                .map_err(|e| format!("{program} did not start: {e}"))?
+        };
+        Ok(Self {
+            child,
+            program,
+            bound,
+            deadline,
+        })
+    }
+
+    /// The holders the program's output names, leaving out pid `own`. Past the bound it kills
+    /// the program's group and the program, and says the output was not read. A reading counts
+    /// only when the program exits 0, or exits 1 with nothing on stdout or stderr, as `lsof` does
+    /// when no process has the file open; any other end says it was not read, with the first line
+    /// of its stderr. Output past [`HOLDERS_OUTPUT_MAX`] is not read: its reader stops, so the
+    /// program ends by SIGPIPE or at the bound.
+    fn holders(mut self, own: i32) -> HoldersRead {
+        let (Some(stdout), Some(stderr)) = (self.child.stdout.take(), self.child.stderr.take())
+        else {
+            end_reading(self.child);
+            return Err(format!("{} gave no output pipe", self.program));
+        };
+        let reads = read_pipe(stdout, HOLDERS_OUTPUT_MAX)
+            .and_then(|out| Ok((out, read_pipe(stderr, HOLDERS_ERROR_MAX)?)));
+        let (out, err) = match reads {
+            Ok(reads) => reads,
+            Err(e) => {
+                end_reading(self.child);
+                return Err(format!("cannot start the reading's thread: {e}"));
+            }
+        };
+        let heard = self
+            .answer(&out)
+            .and_then(|text| Ok((text, self.answer(&err)?)));
+        let (text, errors) = match heard {
+            Ok(heard) => heard,
+            Err(why) => {
+                end_reading(self.child);
+                return Err(why);
+            }
+        };
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < self.deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None) => {
+                    let why = self.late();
+                    end_reading(self.child);
+                    return Err(why);
+                }
+                Err(e) => {
+                    // The wait failed, so the program is not proven unreaped: its group is not
+                    // signalled.
+                    reap_reading(self.child);
+                    return Err(format!("cannot wait for {}: {e}", self.program));
+                }
+            }
+        };
+        let program = &self.program;
+        match status.code() {
+            Some(0) => {}
+            Some(1) if text.is_empty() && errors.is_empty() => {}
+            Some(code) => {
+                let line = first_line(&errors);
+                return Err(if line.is_empty() {
+                    format!("{program} exit {code}")
+                } else {
+                    format!("{program} exit {code}: {line}")
+                });
+            }
+            None => return Err(format!("{program} ended with {status}")),
+        }
+        Ok(parse_holders(&String::from_utf8_lossy(&text), own))
+    }
+
+    /// What `read` answers by the deadline: the bytes its pipe held, or why it was not read.
+    fn answer(&self, read: &PipeRead) -> Result<Vec<u8>, String> {
+        match read.recv_timeout(self.deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(e)) => Err(format!("reading {}'s output failed: {e}", self.program)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(self.late()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the reading's thread ended with no answer".to_string())
+            }
+        }
+    }
+
+    /// Why a reading past its bound was not read.
+    fn late(&self) -> String {
+        format!("{} took longer than {:?}", self.program, self.bound)
+    }
+}
+
+/// Reads at most `max` bytes of `pipe`, to its end of file, on a thread of its own, so a reading
+/// waits for it only until its deadline.
+fn read_pipe(pipe: impl Read + Send + 'static, max: u64) -> io::Result<PipeRead> {
     let (sent, heard) = mpsc::channel();
-    let reader = thread::Builder::new()
+    thread::Builder::new()
         .name("hq-command-holders".into())
         .spawn(move || {
-            let mut text = Vec::new();
-            let read = stdout
-                .take(HOLDERS_OUTPUT_MAX)
-                .read_to_end(&mut text)
-                .map(|_| text);
+            let mut bytes = Vec::new();
+            let read = pipe.take(max).read_to_end(&mut bytes).map(|_| bytes);
             let _ = sent.send(read);
-        });
-    if let Err(e) = reader {
-        end_reading(child);
-        return Err(format!("cannot start the reading's thread: {e}"));
-    }
-    let text = match heard.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(Ok(text)) => text,
-        Ok(Err(e)) => {
-            end_reading(child);
-            return Err(format!("reading {LSOF}'s output failed: {e}"));
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            end_reading(child);
-            return Err(late());
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            end_reading(child);
-            return Err("the reading's thread ended with no answer".to_string());
-        }
-    };
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            Ok(None) => {
-                end_reading(child);
-                return Err(late());
-            }
-            Err(e) => {
-                end_reading(child);
-                return Err(format!("cannot wait for {LSOF}: {e}"));
-            }
-        }
-    };
-    // lsof exits 1, and writes nothing, when no process has the file open.
-    match status.code() {
-        Some(0) => {}
-        Some(1) if text.is_empty() => {}
-        _ => return Err(format!("{LSOF} ended with {status}")),
-    }
-    Ok(parse_holders(&String::from_utf8_lossy(&text), own))
+        })?;
+    Ok(heard)
+}
+
+/// The first line of `bytes` that is not blank, with only characters that show as themselves, at
+/// most [`ERROR_LINE_MAX`] of them, trimmed.
+fn first_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line: String = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| printable(*c))
+        .take(ERROR_LINE_MAX)
+        .collect();
+    line.trim().to_string()
+}
+
+/// Whether `c` shows as itself: it is no control character, and none of the common format or
+/// bidi control characters, which can hide or reorder the text around it.
+fn printable(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{ad}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+        )
 }
 
 /// The holders `lsof -F pc` output names, each process set as its `p` line and the `c` line
@@ -1155,7 +1285,7 @@ fn parse_holders(out: &str, own: i32) -> Holders {
         {
             holder.program = program
                 .chars()
-                .filter(|c| !c.is_control())
+                .filter(|c| printable(*c))
                 .take(PROGRAM_MAX)
                 .collect();
         }
@@ -1165,10 +1295,27 @@ fn parse_holders(out: &str, own: i32) -> Holders {
     Holders { named: found, more }
 }
 
-/// Ends a reading's `lsof`: one SIGKILL to that child alone, which this process spawned and has
-/// not reaped, so its pid is still its own. A child the kernel holds is reaped by a thread of its
-/// own, so the owner never waits on it.
-fn end_reading(mut child: Child) {
+/// Ends a reading's program, which this process spawned as the leader of a group of its own and
+/// has not reaped, so its pid, and with it the group's id, is still its own: one SIGKILL to that
+/// group, so what the program started cannot keep its pipes open, then [`reap_reading`].
+fn end_reading(child: Child) {
+    // SAFETY: getpgrp takes no arguments.
+    let ours = unsafe { libc::getpgrp() };
+    if let Ok(pgid) = i32::try_from(child.id())
+        && pgid > 1
+        && pgid != ours
+    {
+        // SAFETY: killpg takes a group id and a signal and no pointers; the group is led by our
+        // own unreaped child, so its id cannot have been reused.
+        let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    }
+    reap_reading(child);
+}
+
+/// One SIGKILL to a reading's program alone, which std sends only while it has not reaped it,
+/// then its reap. A program the kernel holds is reaped by a thread of its own, so the owner never
+/// waits on it.
+fn reap_reading(mut child: Child) {
     let _ = child.kill();
     if !matches!(child.try_wait(), Ok(Some(_))) {
         let _ = thread::Builder::new()
@@ -1579,8 +1726,9 @@ struct Ended {
 }
 
 /// How long an owner waits for the group after the reap, its run's output bound, its run limit
-/// (`None` for none), the grace before a SIGKILL, the call that sends that SIGKILL, and how soon
-/// a SIGTERM of the bound or the limit that a later try may still send is tried again.
+/// (`None` for none), the grace before a SIGKILL, the call that sends that SIGKILL, how soon a
+/// SIGTERM of the bound or the limit that a later try may still send is tried again, and how many
+/// tries that read nothing of the process table each of them gets.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     group: Duration,
@@ -1589,6 +1737,7 @@ struct Limits {
     grace: Duration,
     kill: SendKill,
     retry: Duration,
+    tries: u32,
 }
 
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
@@ -1730,24 +1879,27 @@ enum Note {
 }
 
 impl Note {
-    /// Whether this is the bound's or the limit's act and it sent the run's SIGTERM.
-    fn sent(&self) -> bool {
-        matches!(
-            self,
-            Note::OutputPassed(_, Signal::Sent)
-                | Note::RunLimit {
-                    signal: Signal::Sent,
-                    ..
-                }
-        )
+    /// Whether a later try of the bound or the limit has news in this: anything but another try
+    /// that could not read the process table, or, for the limit, the run's SIGTERM found sent by
+    /// another cause since its first try.
+    fn told_again(&self) -> bool {
+        match self {
+            Note::OutputPassed(_, signal)
+            | Note::RunLimit {
+                signal,
+                earlier: false,
+            } => *signal != Signal::Unread,
+            Note::RunLimit { earlier: true, .. } => true,
+            Note::Reaped(_) | Note::Kill(..) => false,
+        }
     }
 }
 
 /// `note` as a try of the bound or the limit hears it: all of a first try, and of a later try
-/// (`again`) only a SIGTERM it sent, so the audit says each try's news once.
+/// (`again`) only its news ([`Note::told_again`]), so the audit says each try's news once.
 fn heard_by(again: bool, note: &mut dyn FnMut(Note)) -> impl FnMut(Note) {
     move |heard: Note| {
-        if !again || heard.sent() {
+        if !again || heard.told_again() {
             note(heard);
         }
     }
@@ -1765,14 +1917,17 @@ enum Act {
 }
 
 /// An owner's timed acts: the next read of the output's size (`None` once the bound has acted),
-/// the run limit (`None` when there is none or once it has acted), whether each was tried, and
-/// what the bound and the limit did. A try that may still send its SIGTERM sets its time again.
+/// the run limit (`None` when there is none or once it has acted), whether each was tried, how
+/// many tries of each read nothing of the process table, and what the bound and the limit did. A
+/// try that may still send its SIGTERM sets its time again.
 #[derive(Debug)]
 struct Due {
     next_read: Option<Instant>,
     term_at: Option<Instant>,
     bound_tried: bool,
     limit_tried: bool,
+    bound_unread: u32,
+    limit_unread: u32,
     bounded: bool,
     limited: bool,
 }
@@ -1784,6 +1939,8 @@ impl Due {
             term_at: limits.run.and_then(|max| from.checked_add(max)),
             bound_tried: false,
             limit_tried: false,
+            bound_unread: 0,
+            limit_unread: 0,
             bounded: false,
             limited: false,
         }
@@ -1937,7 +2094,8 @@ fn poll_exit(
 
 /// Takes each of the owner's timed acts that is due, in order: the output's size read against the
 /// bound, the run limit, and the SIGKILL after the grace. A try of the bound or the limit that may
-/// still send its SIGTERM is due again `limits.retry` later, until the run ends. After the run's
+/// still send its SIGTERM is due again `limits.retry` later, until the run ends or `limits.tries`
+/// tries of it read nothing of the process table ([`try_again`]). After the run's
 /// SIGTERM, an operator's stop accepted since arms its SIGKILL here too, so one whose post to this
 /// owner failed is not lost. It is called only before the reap.
 fn act_when_due(
@@ -1959,7 +2117,9 @@ fn act_when_due(
             let act = stop_at_output_bound(sys, w, seen, output, limits, size, &mut heard);
             due.bound_tried = true;
             due.bounded |= act == Act::Stopped;
-            due.next_read = now.checked_add(limits.retry).filter(|_| act == Act::Again);
+            let again = act == Act::Again
+                && try_again(&mut due.bound_unread, limits.tries, output, "output bound");
+            due.next_read = now.checked_add(limits.retry).filter(|_| again);
         }
     }
     if !seen.exit && due.term_at.is_some_and(|at| now >= at) {
@@ -1967,7 +2127,14 @@ fn act_when_due(
         let act = stop_at_run_limit(sys, w, seen, limits.grace, &mut heard);
         due.limit_tried = true;
         due.limited |= act == Act::Stopped;
-        due.term_at = now.checked_add(limits.retry).filter(|_| act == Act::Again);
+        let again = act == Act::Again
+            && try_again(
+                &mut due.limit_unread,
+                limits.tries,
+                output,
+                "run limit (max_run_secs)",
+            );
+        due.term_at = now.checked_add(limits.retry).filter(|_| again);
     }
     if seen.signals > 0 && !seen.exit && seen.stop_run.load(Ordering::SeqCst) {
         arm_kill(seen, KillCause::StopRun, limits.grace);
@@ -1984,6 +2151,19 @@ fn act_when_due(
             tried => note(Note::Kill(cause, tried)),
         }
     }
+}
+
+/// Counts one more try of the output bound or the run limit, `what`, that read nothing of the
+/// process table, in `unread`, and says whether a later try may still be made. At the `cap`th it
+/// appends [`unenforced_line`] to the run's output, once, since no later try is made, and says no.
+fn try_again(unread: &mut u32, cap: u32, output: &HeldOutput, what: &str) -> bool {
+    *unread = unread.saturating_add(1);
+    if *unread < cap {
+        return true;
+    }
+    // The run goes on either way; a line that cannot be written leaves the file.
+    let _ = output.append(&unenforced_line(what));
+    false
 }
 
 /// One try of the output bound's act, once the file's `size` passed `limits.output.max`: the
@@ -3295,6 +3475,16 @@ mod tests {
             red.named[0].program, "[1mred",
             "no control character is kept"
         );
+        let hidden = parse_holders("p300\nc\u{202e}ev\u{200b}il\u{feff}\u{2066}\u{ad}\n", 100);
+        assert_eq!(
+            hidden.named[0].program, "evil",
+            "no format or bidi control character is kept"
+        );
+        assert_eq!(
+            parse_holders("p300\ncsleep-\u{e9}\n", 100).named[0].program,
+            "sleep-\u{e9}",
+            "a printable character outside ASCII is kept"
+        );
         assert_eq!(parse_holders("", 100), Holders::default());
         assert_eq!(
             holders_text(&Ok(Holders::default())),
@@ -3308,6 +3498,121 @@ mod tests {
             holders_text(&Ok(one_more)),
             "holders of the output file: pid 7 (sleep) and 1 more; holders of the held pipe are \
              not read"
+        );
+    }
+
+    /// Waits, within [`PATIENCE`], until no process has `pid`, so a reaped child is told from a
+    /// zombie: `kill` with signal 0 finds a zombie, and only its reap removes it.
+    fn wait_pid_gone(pid: i32) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            // SAFETY: `kill` with signal 0 sends nothing.
+            let found = unsafe { libc::kill(pid, 0) } == 0 || errno() != libc::ESRCH;
+            if !found {
+                return;
+            }
+            assert!(Instant::now() < deadline, "pid {pid} was never reaped");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// One reading by `/bin/sh -c <script>` as the program, within [`PATIENCE`].
+    fn read_by(script: &str) -> HoldersRead {
+        let mut cmd = Command::new(SH);
+        cmd.args(["-c", script]);
+        Reading::start(cmd, PATIENCE)?.holders(1)
+    }
+
+    #[test]
+    fn a_holders_reading_past_its_bound_kills_its_programs_group_and_reaps_it_in_time() {
+        const BOUND: Duration = Duration::from_millis(100);
+        // The program alone, a program whose own child keeps its pipes open, and a program that
+        // closes its pipes and lives on.
+        let programs: [(&str, &[&str], usize); 3] = [
+            ("/bin/sleep", &["30"], 1),
+            (SH, &["-c", "/bin/sleep 30 & wait"], 2),
+            // Its pipes close at once, so the reading waits for its exit until the deadline.
+            (SH, &["-c", "exec >/dev/null 2>&1; exec /bin/sleep 30"], 1),
+        ];
+        for (program, args, members) in programs {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            let reading = Reading::start(cmd, BOUND).unwrap();
+            let pid = i32::try_from(reading.child.id()).unwrap();
+            // Every process of the program is started before the reading waits, so the kill is
+            // what ends them; the deadline may pass meanwhile, and the reading still ends it.
+            let deadline = Instant::now() + PATIENCE;
+            while group_members(pid).is_none_or(|found| found.len() < members) {
+                assert!(
+                    Instant::now() < deadline,
+                    "{program} never started all of it"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            let asked = Instant::now();
+            let read = reading.holders(1);
+            assert!(
+                asked.elapsed() < Duration::from_secs(5),
+                "{program}: the reading returned at its bound, not at the program's end"
+            );
+            assert_eq!(read, Err(format!("{program} took longer than 100ms")));
+            assert_eq!(
+                holders_text(&read),
+                format!("holders: not read ({program} took longer than 100ms)")
+            );
+            // The sleep lasts 30 s, past this wait: only the group's SIGKILL empties it this soon.
+            wait_group_empty(pid);
+            wait_pid_gone(pid);
+        }
+    }
+
+    #[test]
+    fn a_holders_reading_says_none_only_on_exit_0_or_on_a_silent_exit_1() {
+        let sleep = |pid| Holder {
+            pid,
+            program: "sleep".to_string(),
+        };
+        let found = |named| Ok::<_, String>(Holders { named, more: 0 });
+        assert_eq!(read_by("exit 0"), found(Vec::new()));
+        assert_eq!(
+            read_by("exit 1"),
+            found(Vec::new()),
+            "lsof's exit 1 for no holder"
+        );
+        assert_eq!(read_by("printf 'p42\\ncsleep\\n'"), found(vec![sleep(42)]));
+        assert_eq!(
+            read_by("printf 'p42\\ncsleep\\n'; echo 'a warning' >&2"),
+            found(vec![sleep(42)]),
+            "exit 0 reads its output whatever stderr says"
+        );
+        assert_eq!(
+            read_by("echo 'lsof: status error on /x' >&2; echo more >&2; exit 1"),
+            Err(format!("{SH} exit 1: lsof: status error on /x")),
+            "the first stderr line"
+        );
+        assert_eq!(
+            read_by("printf 'p42\\ncsleep\\n'; exit 1"),
+            Err(format!("{SH} exit 1")),
+            "exit 1 with output is not a reading of none"
+        );
+        assert_eq!(read_by("exit 2"), Err(format!("{SH} exit 2")));
+        assert_eq!(
+            read_by("printf ' bad\\033[1m\\342\\200\\256x \\nsecond\\n' >&2; exit 3"),
+            Err(format!("{SH} exit 3: bad[1mx")),
+            "no control, format or bidi character is kept"
+        );
+        let long = "x".repeat(ERROR_LINE_MAX + 50);
+        assert_eq!(
+            read_by(&format!("echo {long} >&2; exit 4")),
+            Err(format!("{SH} exit 4: {}", &long[..ERROR_LINE_MAX])),
+            "the line is bounded"
+        );
+        let killed = read_by("kill -9 $$");
+        assert!(
+            killed
+                .as_ref()
+                .is_err_and(|why| why.starts_with(&format!("{SH} ended with signal: 9"))),
+            "a death by signal is not read: {killed:?}"
         );
     }
 
@@ -3826,6 +4131,7 @@ mod tests {
             grace: RUN_KILL_GRACE,
             kill: counted_kills::send,
             retry: GROUP_POLL,
+            tries: UNREAD_TRIES,
         };
         let mut heard = Vec::new();
         let mut hear = |note: Note| {
@@ -4067,6 +4373,7 @@ mod tests {
         grace: RUN_KILL_GRACE,
         kill: counted_kills::send,
         retry: GROUP_POLL,
+        tries: UNREAD_TRIES,
     };
 
     /// An owner's timed acts with only the armed SIGKILL left.
@@ -4076,6 +4383,8 @@ mod tests {
             term_at: None,
             bound_tried: false,
             limit_tried: false,
+            bound_unread: 0,
+            limit_unread: 0,
             bounded: false,
             limited: false,
         }
@@ -4216,6 +4525,7 @@ mod tests {
             grace: RUN_KILL_GRACE,
             kill: counted_kills::send,
             retry: GROUP_POLL,
+            tries: UNREAD_TRIES,
         };
         let mut due = Due {
             bounded: true,
@@ -4639,6 +4949,203 @@ mod tests {
             assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
             assert!(!due.bounded && !due.limited, "{due:?}");
         }
+    }
+
+    #[test]
+    fn a_table_read_that_never_clears_stops_the_retries_at_the_cap_with_one_line_and_no_signal() {
+        assert_eq!(
+            GROUP_POLL * UNREAD_TRIES,
+            Duration::from_secs(30),
+            "the cap is reached in about 30 s in production"
+        );
+        const CAP: u32 = 3;
+        for by_limit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, output, _) = held_file(&dir, 100);
+            let limits = Limits {
+                output: OutputBound {
+                    max: if by_limit { u64::MAX } else { 10 },
+                    poll: Duration::ZERO,
+                },
+                run: by_limit.then_some(Duration::ZERO),
+                tries: CAP,
+                ..RETRY_NOW
+            };
+            let now = Instant::now();
+            let mut due = Due {
+                next_read: (!by_limit).then_some(now),
+                term_at: by_limit.then_some(now),
+                ..kill_due_only()
+            };
+            // Every table read fails with an error a later read could clear, and none does.
+            let mut sys = Kernel::new(&[]);
+            sys.table = Err(libc::EIO);
+            let mut seen = Seen::default();
+            let mut heard = Vec::new();
+            {
+                let mut hear = |note: Note| match note {
+                    Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
+                        heard.push(signal);
+                    }
+                    Note::Reaped(_) | Note::Kill(..) => {}
+                };
+                for _ in 0..CAP * 2 {
+                    act_when_due(
+                        &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+                    );
+                }
+            }
+            assert_eq!(
+                heard,
+                [Signal::Unread],
+                "by_limit {by_limit}: the audit hears the first"
+            );
+            let unread = if by_limit {
+                due.limit_unread
+            } else {
+                due.bound_unread
+            };
+            assert_eq!(
+                unread, CAP,
+                "by_limit {by_limit}: tried up to the cap, and no more"
+            );
+            assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+            assert!(!due.bounded && !due.limited, "{due:?}");
+            assert_eq!(seen.signals, 0, "no SIGTERM");
+            assert!(seen.kill_at.is_none() && !seen.kill_tried, "{seen:?}");
+            assert!(counted_kills::sent().is_empty(), "no SIGKILL");
+            let what = if by_limit {
+                "run limit (max_run_secs)"
+            } else {
+                "output bound"
+            };
+            let line = unenforced_line(what);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(
+                text.ends_with(&line),
+                "by_limit {by_limit}: the line is the last"
+            );
+            assert_eq!(text.matches(line.as_str()).count(), 1, "the line once");
+            assert!(!text.contains(&bound_line(10)), "nothing was stopped");
+        }
+    }
+
+    #[test]
+    fn a_retry_that_a_check_refuses_or_whose_killpg_fails_is_heard_after_its_unread_try() {
+        let changed = ProcInfo { start: 2, ..INFO };
+        // A start time that changed fails a check; the proven record reaches killpg for a group
+        // no process has.
+        let tables = [
+            (Ok::<_, i32>(changed), Signal::Refused),
+            (Ok(INFO), Signal::KillFailed(libc::ESRCH)),
+        ];
+        for by_limit in [false, true] {
+            for (table, news) in tables {
+                let dir = tempfile::tempdir().unwrap();
+                let (_, output, _) = held_file(&dir, 100);
+                let limits = Limits {
+                    output: OutputBound {
+                        max: if by_limit { u64::MAX } else { 10 },
+                        poll: Duration::ZERO,
+                    },
+                    run: by_limit.then_some(Duration::ZERO),
+                    ..RETRY_NOW
+                };
+                let now = Instant::now();
+                let mut due = Due {
+                    next_read: (!by_limit).then_some(now),
+                    term_at: by_limit.then_some(now),
+                    ..kill_due_only()
+                };
+                let mut sys = Kernel::new(&[]);
+                sys.first_table = Some(Err(libc::EIO));
+                sys.table = table;
+                let mut seen = Seen::default();
+                let mut heard = Vec::new();
+                {
+                    let mut hear = |note: Note| match note {
+                        Note::OutputPassed(_, signal) | Note::RunLimit { signal, .. } => {
+                            heard.push(signal);
+                        }
+                        Note::Reaped(_) | Note::Kill(..) => {}
+                    };
+                    for _ in 0..3 {
+                        act_when_due(
+                            &mut sys, &PROVEN, &mut seen, &output, limits, &mut due, &mut hear,
+                        );
+                    }
+                }
+                assert_eq!(
+                    heard,
+                    [Signal::Unread, news],
+                    "by_limit {by_limit}: the first try, then the retry's news, once"
+                );
+                assert_eq!(seen.signals, 0, "no SIGTERM");
+                assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+                assert!(!due.bounded && !due.limited, "{due:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_retry_that_finds_the_bounds_sigterm_sent_since_its_first_try_is_heard() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 100);
+        let (mut child, w) = sleeper();
+        let limits = Limits {
+            output: OutputBound {
+                max: 10,
+                poll: Duration::ZERO,
+            },
+            run: Some(Duration::ZERO),
+            ..RETRY_NOW
+        };
+        // The limit is due first, and its table read fails; the bound is due from the next look.
+        let mut due = Due {
+            term_at: Some(Instant::now()),
+            ..kill_due_only()
+        };
+        let mut sys = Kernel::new(&[]);
+        sys.first_table = Some(Err(libc::EIO));
+        if let Identity::Proven(info) = w.identity {
+            sys.table = Ok(info);
+        }
+        let mut seen = Seen::default();
+        let mut heard = Vec::new();
+        {
+            let mut hear = |note: Note| match note {
+                Note::OutputPassed(_, signal) => heard.push(("bound", signal, false)),
+                Note::RunLimit { signal, earlier } => heard.push(("limit", signal, earlier)),
+                Note::Reaped(_) | Note::Kill(..) => {}
+            };
+            act_when_due(
+                &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+            );
+            due.next_read = Some(Instant::now());
+            for _ in 0..2 {
+                act_when_due(
+                    &mut sys, &w, &mut seen, &output, limits, &mut due, &mut hear,
+                );
+            }
+        }
+        assert_eq!(
+            heard,
+            [
+                ("limit", Signal::Unread, false),
+                ("bound", Signal::Sent, false),
+                ("limit", Signal::Refused, true),
+            ],
+            "the limit's retry says the run had its SIGTERM from the bound"
+        );
+        assert_eq!(seen.signals, 1, "one SIGTERM");
+        assert!(due.bounded && !due.limited, "{due:?}");
+        assert!(due.next_read.is_none() && due.term_at.is_none(), "{due:?}");
+        let (_, cause) = seen.kill_at.expect("the limit's SIGKILL is armed");
+        assert_eq!(cause, KillCause::RunLimit);
+        assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert!(counted_kills::sent().is_empty(), "no SIGKILL was sent");
     }
 
     #[test]
