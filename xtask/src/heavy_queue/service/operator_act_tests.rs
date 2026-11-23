@@ -470,7 +470,7 @@ fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder()
     assert_eq!(h.wait_starts(1), vec![a]);
     let a_line = take_line(&h, 0);
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
-    h.runner.finish_held(a, fixture::NO_EOF);
+    h.runner.finish_held(a, fixture::WATCH_UNCERTAIN);
     assert!(matches!(h.wait("ada", a), Reply::End { .. }));
 
     // A holder that is not an operator hears the one fixed text, and nothing is read.
@@ -497,7 +497,7 @@ fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder()
     assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
     assert_eq!(
         evidence["evidence"]["overrode"],
-        fixture::NO_EOF,
+        fixture::WATCH_UNCERTAIN,
         "{evidence}"
     );
     operator_intents(&h, "reconcile", a, 2);

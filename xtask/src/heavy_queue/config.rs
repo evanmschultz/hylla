@@ -95,11 +95,12 @@ pub struct Config {
     /// add the key only after the binary swap.
     #[serde(default = "default_waiting_limit_secs")]
     pub waiting_limit_secs: u64,
-    /// The soft limit on open files every run and operator job starts with: [`OPEN_FILES_MIN`] to
-    /// [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service raises its own soft
-    /// limit to it at start, before anything spawns, so a run does not depend on the limit of the
-    /// shell that started the service (`heavy serve`). A binary older than this key refuses a
-    /// config that names it, as an unknown field: add the key only after the binary swap.
+    /// The least soft limit on open files every run and operator job starts with:
+    /// [`OPEN_FILES_MIN`] to [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service
+    /// (`heavy serve`) raises its own soft limit to it at start when lower, before anything spawns,
+    /// and never lowers one, so a run gets at least this value and a shell with a higher soft limit
+    /// passes that on. A binary older than this key refuses a config that names it, as an unknown
+    /// field: add the key only after the binary swap.
     #[serde(default = "default_open_files")]
     pub open_files: u64,
     /// What a run's environment is: sealed unless the operator's config says otherwise.
