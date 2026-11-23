@@ -111,6 +111,34 @@ fn check_text(text: &str, at: Location) -> Result<(), ArgumentError> {
     Ok(())
 }
 
+/// The slot bit a part sets, after its own check: a NUL in text, or a slot name
+/// that is not a known slot.
+fn part_mask(part: &Part<'_>, at: Location) -> Result<u16, ArgumentError> {
+    match part {
+        Part::Text(s) => check_text(s, at).map(|()| 0),
+        Part::Slot(name) => NAMES
+            .iter()
+            .position(|n| n == name)
+            .map(|bit| 1 << bit)
+            .ok_or_else(|| at.error(Failure::UnknownSlot)),
+    }
+}
+
+/// Checks the parts of words that stand alone, outside any template: a NUL in
+/// text, or an unknown slot. A stored component is checked by this before any
+/// profile names it.
+///
+/// # Errors
+/// The first failing part, at `Location::Part(0, word, part)`.
+pub fn check_words(words: &[Argument<'_>]) -> Result<(), ArgumentError> {
+    for (w, word) in words.iter().enumerate() {
+        for (p, part) in word.iter().enumerate() {
+            part_mask(part, Location::Part(0, w, p))?;
+        }
+    }
+    Ok(())
+}
+
 fn charge(total: &mut usize, bytes: usize, at: Location) -> Result<(), ArgumentError> {
     if bytes > TOTAL_LIMIT - *total {
         return Err(at.error(Failure::TotalSize));
@@ -185,17 +213,7 @@ impl Template<'_> {
             let mut mask = 0u16;
             for (w, word) in component.words.iter().enumerate() {
                 for (p, part) in word.iter().enumerate() {
-                    let at = Location::Part(c, w, p);
-                    match part {
-                        Part::Text(s) => check_text(s, at)?,
-                        Part::Slot(name) => {
-                            let bit = NAMES
-                                .iter()
-                                .position(|n| n == name)
-                                .ok_or_else(|| at.error(Failure::UnknownSlot))?;
-                            mask |= 1 << bit;
-                        }
-                    }
+                    mask |= part_mask(part, Location::Part(c, w, p))?;
                 }
             }
             dependencies.push(mask);

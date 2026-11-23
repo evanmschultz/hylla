@@ -2055,7 +2055,8 @@ fn run_jobs_reusing_with(
 
 /// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
 /// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
-/// pass and on failure alike, so other sessions start no heavy run while it runs. Each step's
+/// pass and on failure alike, so other sessions start no heavy run while it runs. The e2e job
+/// fails before its first step when its mark has no home or cannot be made fresh. Each step's
 /// time goes into `took`.
 fn run_job_steps(
     root: &Path,
@@ -2066,7 +2067,10 @@ fn run_job_steps(
     took: &mut Vec<job_times::StepTime>,
 ) -> Verdict {
     let _e2e_running = if name == E2E {
-        gate_checkout::e2e_running(root, target_dir)
+        match gate_checkout::e2e_running(root, target_dir) {
+            Ok(mark) => mark,
+            Err(e) => return Verdict::Fail(format!("{e:#}")),
+        }
     } else {
         None
     };

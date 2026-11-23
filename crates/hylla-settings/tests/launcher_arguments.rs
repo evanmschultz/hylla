@@ -1,7 +1,7 @@
 use hylla_settings::launcher_arguments::{
-    Argument, Component, Failure,
+    Argument, ArgumentError, Component, Failure, Location,
     Part::{Slot, Text},
-    Template, Values,
+    Template, Values, check_words,
 };
 
 const SCRIPT: &str = "if ! (set -o pipefail) 2>/dev/null; then printf '%s\\n' 'launcher requires pipefail' >&2; exit 1; fi\nset -e\nset -o pipefail\nhylla_setup() { eval \"$1\"; }\nhylla_setup \"$1\"\nshift\nexec \"$@\"";
@@ -308,4 +308,28 @@ fn limits_charge_value_bytes_and_the_entire_terminated_vector() {
         components: &[required(&[&[Text("tool")]])],
     };
     assert_eq!(t.argv(&unused).unwrap_err().failure, Failure::ValueSize);
+}
+
+#[test]
+fn check_words_refuses_an_unknown_slot_and_a_nul_at_its_part() {
+    let unknown: [Argument<'_>; 2] = [&[Text("--x")], &[Text("--x="), Slot("nope")]];
+    assert_eq!(
+        check_words(&unknown),
+        Err(ArgumentError {
+            location: Location::Part(0, 1, 1),
+            failure: Failure::UnknownSlot,
+        })
+    );
+    let nul: [Argument<'_>; 1] = [&[Slot("model"), Text("a\0")]];
+    assert_eq!(
+        check_words(&nul),
+        Err(ArgumentError {
+            location: Location::Part(0, 0, 1),
+            failure: Failure::Nul,
+        })
+    );
+    // A lone component is no whole command: a leading dash, a slot first and
+    // an unguarded prompt all pass here and are judged only inside a profile.
+    let known: [Argument<'_>; 3] = [&[Text("-v")], &[Slot("first_prompt")], &[]];
+    assert_eq!(check_words(&known), Ok(()));
 }

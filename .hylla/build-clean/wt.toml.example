@@ -22,6 +22,8 @@
 # The scratch root comes from CASCADE_SCRATCH_ROOT in the hook's environment; add
 # --root '<dir>' before the subcommand to name it here instead.
 
+# This is the smallest form. This repository's own `.config/wt.toml` does more in pre-start: it
+# also writes the folder and the cargo job cap into the worktree's `.hylla/cargo-build.toml`.
 [pre-start]
 hylla-build = "hylla-build claim {{ worktree_path }}"
 

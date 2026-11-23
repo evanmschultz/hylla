@@ -514,13 +514,16 @@ impl From<crate::name_holds::NameHoldError> for SettingsHttpError {
             | NameHoldError::Claim(BoardNameClaimError::InvalidName { .. }) => {
                 SettingsHttpError::Bad(e.to_string())
             }
-            NameHoldError::Claim(BoardNameClaimError::Taken { .. }) => {
-                SettingsHttpError::Conflict(e.to_string())
-            }
+            NameHoldError::Claim(
+                BoardNameClaimError::Taken { .. }
+                | BoardNameClaimError::HeldByRecord { .. }
+                | BoardNameClaimError::IdentityChanged { .. }
+                | BoardNameClaimError::NamesChanging { .. },
+            ) => SettingsHttpError::Conflict(e.to_string()),
             NameHoldError::Settings(inner) => SettingsHttpError::Settings(inner),
-            NameHoldError::Claim(BoardNameClaimError::Io { .. }) | NameHoldError::Join(_) => {
-                SettingsHttpError::Internal(e.to_string())
-            }
+            NameHoldError::Claim(
+                BoardNameClaimError::Io { .. } | BoardNameClaimError::Store { .. },
+            ) => SettingsHttpError::Internal(e.to_string()),
         }
     }
 }
@@ -2420,6 +2423,11 @@ impl IntoResponse for SettingsHttpError {
                     // A short id given before, or a name or terminal another
                     // agent holds: cleared by choosing another.
                     | SettingsError::AgentRecordTaken { .. }
+                    // An alias change touching a name a serve or an agent holds,
+                    // or one whose holder could not be read: cleared once that
+                    // holder ends.
+                    | SettingsError::BoardNameHeld { .. }
+                    | SettingsError::BoardNameOwnershipUnknown { .. }
                     // An agent in another state than the write expects: the
                     // state refuses it.
                     | SettingsError::AgentStateRefused { .. }
@@ -2472,7 +2480,9 @@ impl IntoResponse for SettingsHttpError {
                     // a rival connection's lock on every retry.
                     SettingsError::DeleteRaceExhausted { .. }
                     | SettingsError::LockRetryExhausted { .. }
-                    | SettingsError::OpenLockContended { .. } => {
+                    | SettingsError::OpenLockContended { .. }
+                    // The board's names stayed busy for the whole bounded wait.
+                    | SettingsError::BoardNamesBusy { .. } => {
                         StatusCode::SERVICE_UNAVAILABLE
                     }
                 };
