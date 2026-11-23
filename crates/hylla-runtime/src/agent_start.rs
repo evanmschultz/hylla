@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use hylla_config::DataDirs;
 use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
@@ -36,7 +36,10 @@ use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelTok
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::agent_end::{AgentEndError, AgentEnded, EndPolicy, agent_has_ended, record_has_ended};
+use crate::agent_end::{
+    AgentEndError, AgentEnded, BoardStepError, EndPolicy, agent_has_ended, ended_board_step,
+    record_has_ended,
+};
 
 /// How the agent's end is recorded once its process is gone. Each part is the caller's choice.
 pub(crate) struct EndTerms<L, C> {
@@ -219,9 +222,11 @@ pub(crate) struct AgentRunReport {
     /// The record write that failed, if one did.
     pub(crate) fault: Option<RecordFault>,
     /// What the end step returned, when it ran. Under [`EndMode::MarkBoard`] it is what
-    /// [`agent_has_ended`] returned: when its marks say the name is held again, nothing was
-    /// marked, so call it again later. Under [`EndMode::RecordOnly`] its marks are empty, since
-    /// the board was not read.
+    /// [`agent_has_ended`] returned first, with the marks of its last board try: a board step
+    /// that failed was tried again, up to [`BOARD_TRIES`] in all, and a failure left in the
+    /// marks is the last one. The record is ended then all the same, and the run's own result
+    /// stands. When the marks say the name is held again, nothing was marked, so call it again
+    /// later. Under [`EndMode::RecordOnly`] its marks are empty, since the board was not read.
     pub(crate) ended: Option<Result<AgentEnded, AgentEndError>>,
 }
 
@@ -549,12 +554,31 @@ trait AgentBook: Send + Sync {
         short_id: &ShortId,
     ) -> impl Future<Output = Result<(), SettingsError>> + Send;
 
-    /// Records the agent's end once its process is gone.
+    /// Records the agent's end once its process is gone. A second call finds the record ended
+    /// and does the board step alone.
     fn has_ended(
         &self,
         short_id: &ShortId,
     ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send;
+
+    /// Runs the board step alone again for `ended`, the record a call of
+    /// [`AgentBook::has_ended`] already ended. It reads and writes no record.
+    fn board_step_again(
+        &self,
+        ended: &AgentEnded,
+    ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send;
+
+    /// How long the supervisor waits before it tries a failed board step again.
+    fn board_retry_wait(&self) -> Duration {
+        BOARD_RETRY_WAIT
+    }
 }
+
+/// How many times the supervisor runs the end's board step at most, the first included.
+const BOARD_TRIES: u32 = 3;
+
+/// How long the supervisor waits between two tries of the end's board step.
+const BOARD_RETRY_WAIT: Duration = Duration::from_millis(500);
 
 /// The stores the record and the board live in, with the caller's terms for the end, and the
 /// host claim the record names.
@@ -604,9 +628,35 @@ where
                 Ok(AgentEnded {
                     record,
                     record_end,
-                    marks: EndedMarks::default(),
+                    marks: Ok(EndedMarks::default()),
                 })
             }
+        }
+    }
+
+    async fn board_step_again(&self, ended: &AgentEnded) -> Result<EndedMarks, BoardStepError> {
+        match &self.end.mode {
+            EndMode::MarkBoard {
+                lock,
+                writer,
+                also_developer,
+            } => {
+                let policy = EndPolicy {
+                    writer,
+                    also_developer: *also_developer,
+                };
+                let agent = &ended.record.agent;
+                ended_board_step(
+                    &self.settings,
+                    &self.work,
+                    &agent.name,
+                    &agent.short_id,
+                    lock,
+                    policy,
+                )
+                .await
+            }
+            EndMode::RecordOnly => Ok(EndedMarks::default()),
         }
     }
 }
@@ -700,7 +750,7 @@ where
                 fault = Some(RecordFault::RemoveFailedStart(err));
             }
         }
-        AtFate::End => ended = Some(book.has_ended(short_id).await),
+        AtFate::End => ended = Some(end_with_board_tries(book, short_id).await),
         AtFate::Leave => {}
     }
     AgentRunReport {
@@ -709,6 +759,29 @@ where
         fault,
         ended,
     }
+}
+
+/// Records the agent's end, then, while the board step fails, waits and runs the board step alone
+/// again for the record the first call ended, up to [`BOARD_TRIES`] board steps in all. The record
+/// and how it ended come from the first call, the marks from the last board step. It reads the
+/// record once and never starts the run again.
+///
+/// # Errors
+/// The first call's [`AgentEndError`]: the record step refused and nothing was written.
+async fn end_with_board_tries<B>(book: &B, short_id: &ShortId) -> Result<AgentEnded, AgentEndError>
+where
+    B: AgentBook,
+{
+    let mut ended = book.has_ended(short_id).await?;
+    for _ in 1..BOARD_TRIES {
+        if ended.marks.is_ok() {
+            break;
+        }
+        tokio::time::sleep(book.board_retry_wait()).await;
+        let marks = book.board_step_again(&ended).await;
+        ended.marks = marks;
+    }
+    Ok(ended)
 }
 
 /// Where the one living write stands.
@@ -1272,7 +1345,8 @@ mod tests {
         let ended = report.ended.expect("the end ran").expect("ended");
         assert_eq!(ended.record.agent.short_id, id);
         assert_eq!(ended.record_end, RecordEnd::EndedNow);
-        assert!(!ended.marks.held_again, "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert!(!marks.held_again, "{marks:?}");
 
         let stored = record(&stores, &id).await;
         assert_eq!(stored.state, AgentState::Ended);
@@ -1511,8 +1585,9 @@ mod tests {
         let id = handle.short_id().clone();
         let report = handle.finished().await.expect("a report");
         let ended = report.ended.expect("the end ran").expect("ended");
-        assert!(ended.marks.held_again, "{:?}", ended.marks);
-        assert!(ended.marks.cards.is_empty(), "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert!(marks.held_again, "{marks:?}");
+        assert!(marks.cards.is_empty(), "{marks:?}");
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
@@ -1681,7 +1756,12 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         let ended = report.ended.expect("the end ran").expect("ended");
         assert_eq!(ended.record_end, RecordEnd::EndedNow);
-        assert_eq!(ended.marks, EndedMarks::default());
+        assert_eq!(
+            ended.marks.as_ref().ok(),
+            Some(&EndedMarks::default()),
+            "{:?}",
+            ended.marks
+        );
 
         assert_eq!(
             duty_on(&stores, &card).await,
@@ -1731,7 +1811,8 @@ mod tests {
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         let ended = report.ended.expect("the end ran").expect("ended");
-        assert_eq!(ended.marks.cards.len(), 1, "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert_eq!(marks.cards.len(), 1, "{marks:?}");
 
         let mark = duty_on(&stores, &card)
             .await
@@ -1944,16 +2025,20 @@ mod tests {
         Living,
         Removed,
         Ended,
+        BoardAgain,
     }
 
     /// A stand-in for the stores: it logs each call, tells the test of it, keeps the record's
-    /// state, and fails the first living write or the first removal when asked to.
+    /// state, fails the first living write or the first removal when asked to, and fails the
+    /// end's board step as many times as `board_fails` says. Each failure names its attempt.
     #[derive(Clone)]
     struct FakeBook {
         calls: Arc<Mutex<Vec<Call>>>,
         state: Arc<Mutex<Option<AgentState>>>,
         fail_living: Arc<AtomicBool>,
         fail_remove: Arc<AtomicBool>,
+        board_fails: Arc<AtomicUsize>,
+        board_attempts: Arc<AtomicUsize>,
         told: mpsc::UnboundedSender<Call>,
     }
 
@@ -1966,6 +2051,8 @@ mod tests {
                 state: Arc::new(Mutex::new(Some(AgentState::Starting))),
                 fail_living: Arc::new(AtomicBool::new(fail_living)),
                 fail_remove: Arc::new(AtomicBool::new(false)),
+                board_fails: Arc::new(AtomicUsize::new(0)),
+                board_attempts: Arc::new(AtomicUsize::new(0)),
                 told,
             };
             (book, hear)
@@ -1988,6 +2075,27 @@ mod tests {
 
         fn set(&self, state: Option<AgentState>) {
             *self.state.lock().expect("state") = state;
+        }
+
+        /// One board attempt: it fails while `board_fails` is above zero, naming its attempt.
+        fn board_attempt(&self) -> Result<EndedMarks, BoardStepError> {
+            let attempt = self.board_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let fails = self
+                .board_fails
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            if fails {
+                let why = format!("the stand-in queue does not read, attempt {attempt}");
+                Err(BoardStepError::Queue(SettingsError::CorruptRow(why)))
+            } else {
+                Ok(EndedMarks::default())
+            }
+        }
+
+        fn board_attempts(&self) -> usize {
+            self.board_attempts.load(Ordering::SeqCst)
         }
     }
 
@@ -2029,12 +2137,30 @@ mod tests {
             short_id: &ShortId,
         ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send {
             self.log(Call::Ended);
+            let record_end = if self.state() == Some(AgentState::Ended) {
+                RecordEnd::WasEnded
+            } else {
+                RecordEnd::EndedNow
+            };
             self.set(Some(AgentState::Ended));
+            let marks = self.board_attempt();
             std::future::ready(Ok(AgentEnded {
                 record: ended_record(short_id),
-                record_end: RecordEnd::EndedNow,
-                marks: EndedMarks::default(),
+                record_end,
+                marks,
             }))
+        }
+
+        fn board_step_again(
+            &self,
+            _ended: &AgentEnded,
+        ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send {
+            self.log(Call::BoardAgain);
+            std::future::ready(self.board_attempt())
+        }
+
+        fn board_retry_wait(&self) -> Duration {
+            Duration::from_millis(1)
         }
     }
 
@@ -2144,6 +2270,107 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+        assert_eq!(book.state(), Some(AgentState::Ended));
+    }
+
+    /// A board step that fails twice and then passes is tried three times, the record read once:
+    /// the report holds the first call's end and the passing marks. Fails when the supervisor does
+    /// not try the board step again, reads the record again for it, or keeps the first failure.
+    #[tokio::test]
+    async fn a_board_step_that_fails_twice_is_tried_again_until_it_passes() {
+        let (book, _told) = FakeBook::new(false);
+        book.board_fails.store(2, Ordering::SeqCst);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let handle = launch_fake(&book, move |_, notice| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(notice);
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the supervisor kept trying the board step")
+            .expect("a report");
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.result.is_ok(), "{:?}", report.result);
+        let ended = report.ended.expect("the end ran").expect("ended");
+        assert_eq!(
+            ended.record_end,
+            RecordEnd::EndedNow,
+            "the first call's end"
+        );
+        assert_eq!(
+            ended.marks.as_ref().ok(),
+            Some(&EndedMarks::default()),
+            "{:?}",
+            ended.marks
+        );
+        assert_eq!(
+            book.calls(),
+            [
+                Call::Living,
+                Call::Ended,
+                Call::BoardAgain,
+                Call::BoardAgain
+            ]
+        );
+        assert_eq!(book.board_attempts(), 3, "three board steps in all");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the run started once");
+        assert_eq!(book.state(), Some(AgentState::Ended));
+    }
+
+    /// A board step that always fails is tried three times and no more, the record read once: the
+    /// report holds the ended record and the third attempt's failure, the run's own result stands,
+    /// and the run is not started again. Fails when the supervisor tries without end, reads the
+    /// record again, turns the board failure into a failed run or a fault, or reports a failure
+    /// other than the last one.
+    #[tokio::test]
+    async fn a_board_step_that_always_fails_is_reported_after_three_tries() {
+        let (book, _told) = FakeBook::new(false);
+        book.board_fails.store(usize::MAX, Ordering::SeqCst);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let handle = launch_fake(&book, move |_, notice| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(notice);
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the supervisor kept trying the board step")
+            .expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.result.is_ok(), "{:?}", report.result);
+        let ended = report
+            .ended
+            .expect("the end ran")
+            .expect("the record step passed");
+        assert_eq!(ended.record_end, RecordEnd::EndedNow);
+        assert_eq!(ended.record.state, AgentState::Ended);
+        assert!(
+            matches!(
+                &ended.marks,
+                Err(BoardStepError::Queue(SettingsError::CorruptRow(why)))
+                    if why.ends_with("attempt 3")
+            ),
+            "the last attempt's failure: {:?}",
+            ended.marks
+        );
+        assert_eq!(
+            book.calls(),
+            [
+                Call::Living,
+                Call::Ended,
+                Call::BoardAgain,
+                Call::BoardAgain
+            ]
+        );
+        let calls = book.calls();
+        let reads = calls.iter().filter(|call| **call == Call::Ended).count();
+        assert_eq!(reads, 1, "the record was read once");
+        assert_eq!(book.board_attempts(), 3, "three board steps in all");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the run started once");
         assert_eq!(book.state(), Some(AgentState::Ended));
     }
 
