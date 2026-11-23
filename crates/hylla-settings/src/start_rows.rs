@@ -1796,7 +1796,11 @@ mod tests {
         let (_dir, _path, db) = store().await;
         let tool = component(&db, "tool", &[vec![text("tool"), text(STORED)]]).await;
         let profile = db
-            .start_profile_create(&name("p"), &format!("export A={STORED}"), &[place("tool", false)])
+            .start_profile_create(
+                &name("p"),
+                &format!("export A={STORED}"),
+                &[place("tool", false)],
+            )
             .await
             .expect("p");
         for shown in [
