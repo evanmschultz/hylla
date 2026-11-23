@@ -25,7 +25,8 @@ use hylla_harness::{
     verify_session_pins,
 };
 use hylla_settings::{
-    BoardIdentity, BoardNameClaim, BoardNameClaimError, SettingsDb, SettingsError, ShortId,
+    BoardIdentity, BoardNameClaim, BoardNameClaimError, HeldBindError, SettingsDb, SettingsError,
+    ShortId,
 };
 use serde_json::{Map, Value, json};
 
@@ -173,17 +174,21 @@ impl From<GateError> for BoardConnectionError {
 ///
 /// On success the caller holds the written entry, the kept run folder, and a bound identity.
 ///
-/// From the claim on, the work runs in a task of its own, which owns the name's claim and the
-/// run folder; this call awaits it. Dropping this call's future does not stop the task, so the
-/// claim and the folder are let go only once the bind has committed or refused, never while it
-/// runs, and the task always lets the claim go when it ends. A caller that is gone before the
-/// bind commits gets no identity: the bind asks, inside its transaction and just before the
-/// commit, whether this call still waits, and rolls back when it does not; the task then removes
-/// the run folder. One window stays: a caller gone after that commit leaves the identity of a
-/// fresh name bound, since nothing deletes an identity by name, while the task still removes the
-/// run folder and lets the name go. A name bound before keeps its identity in every case. All
-/// of this holds while the runtime runs: a runtime that shuts down drops the task at its bind,
-/// letting the claim and the folder go while a bind already past its check may still commit.
+/// From the claim on, the work runs in a task of its own, which this call awaits. Dropping this
+/// call's future does not stop the task. The bind hands the run folder and the name's claim to
+/// the store's database closure, which holds them from before its write transaction begins
+/// until that transaction has ended, so neither is let go while the transaction runs, even
+/// when the task or the whole runtime is gone by then. As the last step before the commit,
+/// inside that transaction, the bind asks whether this call still waits:
+///
+/// - A drop the check observes rolls the transaction back: no identity is bound, and the run
+///   folder is removed and the name let go after the rollback.
+/// - A drop after a true check can come before the physical commit, and the identity of a fresh
+///   name is still committed, since nothing deletes an identity by name. The name and the folder
+///   are held until that commit has finished. Then the folder is removed and the name let go:
+///   by the mint's task when it still runs, else by the database closure as it ends.
+///
+/// A name bound before keeps its identity in every case.
 ///
 /// On a refusal or failure: before the run folder is made (type, name, limit, claim, a run
 /// folder of that name already there), nothing was written but the name's lock file, whose hold
@@ -265,7 +270,7 @@ pub async fn mint_board_connection(
         root,
     };
     let (db, bound) = (settings.clone(), owned.name.clone());
-    mint_tail(claim, run, owned, store_bind(db, bound), ()).await
+    mint_tail(claim, run, owned, store_bind(db, bound, Wanted::still), ()).await
 }
 
 /// Whether the caller still waits for its mint: it holds the one strong count while it does.
@@ -306,32 +311,52 @@ impl Owned {
     }
 }
 
-/// The bind's answer: the identity, or `None` when the caller no longer waits.
-type BindFuture =
-    std::pin::Pin<Box<dyn Future<Output = Result<Option<BoardIdentity>, SettingsError>> + Send>>;
+/// What the bind holds until its transaction has ended: the run folder, then `rest`, let go
+/// in that order.
+#[derive(Debug)]
+struct Held<X> {
+    run: SeededRunDir,
+    rest: X,
+}
 
-/// The mint's own bind: the store's bind of `name` under a fresh id, refused inside its
-/// transaction when the caller no longer waits. The tests run this same bind.
-fn store_bind(
+/// The store's answer to a held bind: the identity, or `None` when the caller no longer waits,
+/// and what it held.
+type HeldBound<X> = Result<(Option<BoardIdentity>, Held<X>), HeldBindError<Held<X>>>;
+
+/// A held bind in flight.
+type BindFuture<X> = std::pin::Pin<Box<dyn Future<Output = HeldBound<X>> + Send>>;
+
+/// The mint's own bind: the store's bind of `name` under a fresh id, holding the run folder
+/// and `rest` until its transaction has ended. `check` answers, inside that transaction as its
+/// last step before the commit, whether the caller still waits; the mint passes
+/// [`Wanted::still`]. The tests run this same bind.
+fn store_bind<X, C>(
     settings: SettingsDb,
     name: String,
-) -> impl FnOnce(Wanted) -> BindFuture + Send + 'static {
-    move |wanted: Wanted| -> BindFuture {
+    check: C,
+) -> impl FnOnce(Wanted, Held<X>) -> BindFuture<X> + Send + 'static
+where
+    X: Send + 'static,
+    C: FnOnce(&Wanted) -> bool + Send + 'static,
+{
+    move |wanted: Wanted, held: Held<X>| -> BindFuture<X> {
         Box::pin(async move {
+            let id = uuid::Uuid::new_v4().to_string();
             settings
-                .board_identity_bind_if(&name, &uuid::Uuid::new_v4().to_string(), move || {
-                    wanted.still()
-                })
+                .board_identity_bind_holding(&name, &id, held, move || check(&wanted))
                 .await
         })
     }
 }
 
-/// Runs [`publish_with`] in a task that owns `claim`, `run` and `owned`, and awaits it. Only
-/// once the bind has ended, whether or not this future is still awaited, the task lets go of the
-/// run folder when the work failed or the caller is gone by then, then the claim, then `ended`;
-/// a test reads the end of the task by `ended`. A caller gone after that check leaves an unkept
-/// answer, whose folder goes when the runtime drops it, after the claim.
+/// Runs [`publish_with`] in a task that owns `owned`, and awaits it. The run folder, `claim`
+/// and `ended` go into one [`Held`], which the bind hands to the database closure and gets
+/// back once its transaction has ended. They are let go in that order, never while the
+/// transaction runs: by the task, when the work failed or the caller is gone by its end, and
+/// the claim and `ended` alone when the connection is minted; by the database closure, when
+/// the task is gone before the transaction has ended. A test reads that end by `ended`. A
+/// caller gone after the task's last check leaves an unkept answer, whose folder goes when the
+/// runtime drops it, after the claim.
 async fn mint_tail<B, BFut, W>(
     claim: BoardNameClaim,
     run: SeededRunDir,
@@ -340,26 +365,28 @@ async fn mint_tail<B, BFut, W>(
     ended: W,
 ) -> Result<BoardConnection, BoardConnectionError>
 where
-    B: FnOnce(Wanted) -> BFut + Send + 'static,
-    BFut: Future<Output = Result<Option<BoardIdentity>, SettingsError>> + Send + 'static,
+    B: FnOnce(Wanted, Held<(BoardNameClaim, W)>) -> BFut + Send + 'static,
+    BFut: Future<Output = HeldBound<(BoardNameClaim, W)>> + Send + 'static,
     W: Send + 'static,
 {
     let caller = Arc::new(());
     let wanted = Wanted(Arc::downgrade(&caller));
+    let held = Held {
+        run,
+        rest: (claim, ended),
+    };
     let task = tokio::spawn(async move {
         let asked = wanted.clone();
-        let published = publish_with(run, &owned.publishing(), move || bind(asked)).await;
-        let published = match published {
-            // Gone after the commit: the identity stays bound, the folder goes now.
+        let published = publish_with(held, &owned.publishing(), |h| bind(asked, h)).await;
+        match published {
+            // Gone after the commit: the identity stays bound; the folder, then the name, go now.
             Ok(minted) if !wanted.still() => {
                 drop(minted);
                 Err(BoardConnectionError::Abandoned)
             }
-            other => other,
-        };
-        drop(claim);
-        drop(ended);
-        published
+            Ok(minted) => Ok(minted.unheld()),
+            Err(err) => Err(err),
+        }
     });
     let published = task.await.map_err(BoardConnectionError::Stopped)?;
     drop(caller);
@@ -441,38 +468,57 @@ struct Publish<'a> {
     root: &'a str,
 }
 
-/// A published connection whose run folder is not kept yet: dropped, it removes the folder.
+/// A published connection whose run folder is not kept yet: dropped, it removes the folder,
+/// then lets go of what else it holds.
 #[derive(Debug)]
-struct Published {
+struct Published<X> {
     config_path: PathBuf,
-    run: SeededRunDir,
+    held: Held<X>,
     name: String,
 }
 
-impl Published {
-    /// The connection, its run folder kept.
+impl<X> Published<X> {
+    /// The same connection, holding nothing beside its run folder.
+    fn unheld(self) -> Published<()> {
+        let Published {
+            config_path,
+            held: Held { run, rest },
+            name,
+        } = self;
+        drop(rest);
+        Published {
+            config_path,
+            held: Held { run, rest: () },
+            name,
+        }
+    }
+
+    /// The connection, its run folder kept; what else it holds goes now.
     fn keep(self) -> BoardConnection {
         BoardConnection {
             config_path: self.config_path,
-            run: self.run.into_kept(),
+            run: self.held.run.into_kept(),
             name: self.name,
         }
     }
 }
 
 /// Compiles, mints and verifies the pins over the probed `tools`, writes the entry, and runs
-/// `bind` last, so a test can make the bind fail once the entry is written. `run` is consumed:
-/// on any failure it drops, and the harness removes its tree as best effort. A bind that answers
-/// `None`, refused because the caller is gone, is [`BoardConnectionError::Abandoned`].
-async fn publish_with<B, BFut>(
-    run: SeededRunDir,
+/// `bind` last, so a test can make the bind fail once the entry is written. `held` is consumed:
+/// on a failure before the bind it drops here, and the harness removes the run folder's tree as
+/// best effort; the bind holds it until its transaction has ended and hands it back, and it
+/// drops here on a refusal or failure then. A bind that answers `None`, refused because the
+/// caller is gone, is [`BoardConnectionError::Abandoned`].
+async fn publish_with<X, B, BFut>(
+    held: Held<X>,
     p: &Publish<'_>,
     bind: B,
-) -> Result<Published, BoardConnectionError>
+) -> Result<Published<X>, BoardConnectionError>
 where
-    B: FnOnce() -> BFut,
-    BFut: Future<Output = Result<Option<BoardIdentity>, SettingsError>>,
+    B: FnOnce(Held<X>) -> BFut,
+    BFut: Future<Output = HeldBound<X>>,
 {
+    let run = &held.run;
     let scope = SessionScope {
         session: run.run_id().to_owned(),
         corpus: None,
@@ -487,7 +533,7 @@ where
         other => other.into(),
     })?;
     let gate = mint_and_seed(
-        &run,
+        run,
         scope.session.clone(),
         p.base,
         Some(&compiled.overlay),
@@ -520,12 +566,16 @@ where
 
     // Last, so a failure before it leaves no identity behind. A name bound before keeps its id,
     // and a bind that fails or is refused stores nothing.
-    if bind().await?.is_none() {
+    let (identity, held) = match bind(held).await {
+        Ok(bound) => bound,
+        Err(failed) => return Err(failed.error.into()),
+    };
+    if identity.is_none() {
         return Err(BoardConnectionError::Abandoned);
     }
     Ok(Published {
         config_path: config_path.into_std_path_buf(),
-        run,
+        held,
         name: p.name.to_owned(),
     })
 }
@@ -614,8 +664,8 @@ mod tests {
     ) -> Result<BoardConnection, BoardConnectionError> {
         let caller = Arc::new(());
         let wanted = Wanted(Arc::downgrade(&caller));
-        let bind = store_bind(settings.clone(), p.name.to_owned());
-        let published = publish_with(run, p, move || bind(wanted)).await;
+        let bind = store_bind(settings.clone(), p.name.to_owned(), Wanted::still);
+        let published = publish_with(Held { run, rest: () }, p, |h| bind(wanted, h)).await;
         drop(caller);
         published.map(Published::keep)
     }
@@ -647,6 +697,9 @@ mod tests {
             Err(std::fs::TryLockError::Error(err)) => panic!("lock {name}: {err}"),
         }
     }
+
+    /// What the mint's bind holds: the run folder, the name's claim and the test's end witness.
+    type Guards<W> = Held<(BoardNameClaim, W)>;
 
     /// Polls `caller` until the bind says it has `reached` its start, so the task is spawned and
     /// in the bind. Panics when the mint ends first.
@@ -874,15 +927,16 @@ mod tests {
             let entry = run.claude().join(BOARD_CONFIG_FILE);
             let db = &settings;
             let err = publish_with(
-                run,
+                Held { run, rest: () },
                 &publishing(name, &base, &tools, &program),
-                move || async move {
+                move |held| async move {
                     assert!(
                         entry.exists(),
                         "{name}: the entry is written before the bind"
                     );
                     // The store's own bind, refused: a blank id is no id.
-                    db.board_identity_bind(name, " ").await.map(Some)
+                    db.board_identity_bind_holding(name, " ", held, || true)
+                        .await
                 },
             )
             .await
@@ -938,14 +992,16 @@ mod tests {
         let (ended, task_end) = tokio::sync::oneshot::channel::<()>();
         let bind = {
             let (db, dir, root) = (settings.clone(), sessions.clone(), root.clone());
-            move |_: Wanted| async move {
+            move |_: Wanted, guards: Guards<tokio::sync::oneshot::Sender<()>>| async move {
                 reached_tx.send(()).expect("the test waits for the bind");
                 go_rx.await.expect("go");
                 // The store's own bind, which commits whether or not the caller still waits.
-                let bound = db.board_identity_bind(name, "u-dropped").await;
+                let bound = db
+                    .board_identity_bind_holding(name, "u-dropped", guards, || true)
+                    .await;
                 let at_commit = (held(&dir, name), root.exists());
                 seen_tx.send(at_commit).expect("the test reads it");
-                bound.map(Some)
+                bound
             }
         };
         let caller = mint_tail(claim, run, owning(name), bind, ended);
@@ -993,12 +1049,12 @@ mod tests {
         let (ended, task_end) = tokio::sync::oneshot::channel::<()>();
         let bind = {
             let db = settings.clone();
-            move |wanted: Wanted| async move {
+            move |wanted: Wanted, guards: Guards<tokio::sync::oneshot::Sender<()>>| async move {
                 reached_tx.send(()).expect("the test waits for the bind");
                 go_rx.await.expect("go");
-                let bound = store_bind(db, name.to_owned())(wanted).await;
+                let bound = store_bind(db, name.to_owned(), Wanted::still)(wanted, guards).await;
                 seen_tx
-                    .send(matches!(bound, Ok(None)))
+                    .send(matches!(bound, Ok((None, _))))
                     .expect("the test reads it");
                 bound
             }
@@ -1042,7 +1098,7 @@ mod tests {
             claim,
             run,
             owning(name),
-            store_bind(db, name.to_owned()),
+            store_bind(db, name.to_owned(), Wanted::still),
             (),
         )
         .await
@@ -1078,7 +1134,9 @@ mod tests {
             claim,
             run,
             owning(name),
-            |_: Wanted| -> BindFuture { panic!("the bind panics") },
+            |_: Wanted, _: Guards<()>| -> BindFuture<(BoardNameClaim, ())> {
+                panic!("the bind panics")
+            },
             (),
         )
         .await;
@@ -1096,6 +1154,131 @@ mod tests {
                 .is_none(),
             "no identity is stored"
         );
+    }
+
+    /// Runs the mint tail on a runtime of its own, pauses the database closure inside the final
+    /// check, and shuts that runtime down in the background while it is paused. That is a real
+    /// runtime shutdown, not a model of one: the runtime drops the mint's task and its caller,
+    /// while the closure goes on running on its blocking thread. The test waits until the mint's
+    /// task is dropped, then sees that at the pause the name is still held and the run folder
+    /// still there. With `commit` the check
+    /// answers true although the caller is gone, so the identity is committed; else it answers
+    /// what it observes, the caller gone, and the transaction rolls back. Either way the name is
+    /// free and the folder gone only once the closure has ended, and the reopened file holds
+    /// the identity only on the commit side. The control: red when the claim or the run folder
+    /// is owned by the async task, since the shutdown then lets both go at the pause.
+    fn shut_down_at_the_check(commit: bool) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("settings.db");
+        let file = file.to_str().expect("utf8").to_owned();
+        let sessions = temp.path().join("sessions");
+        let name = if commit {
+            "builder-shut-commit"
+        } else {
+            "builder-shut-rollback"
+        };
+        let (reached_tx, reached) = std::sync::mpsc::channel::<()>();
+        let (go, go_rx) = std::sync::mpsc::channel::<bool>();
+        let (saw_tx, saw) = std::sync::mpsc::channel::<bool>();
+        let (ended, task_end) = std::sync::mpsc::channel::<()>();
+        let (alive, task_gone) = std::sync::mpsc::channel::<()>();
+        let check = move |wanted: &Wanted| {
+            reached_tx.send(()).expect("the test waits at the check");
+            let answer_true = go_rx.recv().expect("go");
+            let still = wanted.still();
+            saw_tx.send(still).expect("the test reads it");
+            answer_true || still
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let root = runtime.block_on(async {
+            let settings = SettingsDb::open(&file).await.expect("settings");
+            let claim = hylla_settings::claim_living_agent_name(&settings, &sessions, name, name)
+                .await
+                .expect("the name's claim");
+            let run = seeded(&temp, "agent-shut").await;
+            let root = run.root().to_owned();
+            let store = store_bind(settings, name.to_owned(), check);
+            // The mint's task holds `alive` while it awaits the bind, so `task_gone` tells
+            // when the shutdown has dropped that task.
+            let bind = move |wanted: Wanted, guards: Guards<std::sync::mpsc::Sender<()>>| {
+                let bound = store(wanted, guards);
+                async move {
+                    let _alive = alive;
+                    bound.await
+                }
+            };
+            // The caller: a task of this runtime, lost with it.
+            let caller = tokio::spawn(mint_tail(claim, run, owning(name), bind, ended));
+            drop(caller);
+            tokio::task::spawn_blocking(move || reached.recv())
+                .await
+                .expect("the waiter")
+                .expect("the check is reached");
+            root
+        });
+        runtime.shutdown_background();
+        assert!(
+            matches!(
+                task_gone.recv_timeout(std::time::Duration::from_secs(60)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "the shutdown drops the mint's task"
+        );
+        assert!(
+            held(&sessions, name),
+            "with the runtime gone the name is still held"
+        );
+        assert!(
+            root.exists(),
+            "with the runtime gone the run folder is still there"
+        );
+        go.send(commit).expect("the check waits for go");
+        assert!(
+            !saw.recv().expect("the check ran"),
+            "the check sees the caller gone"
+        );
+        assert!(
+            task_end.recv().is_err(),
+            "the closure has ended and dropped what it held"
+        );
+        assert!(!held(&sessions, name), "the name is let go");
+        assert!(!root.exists(), "the run folder is removed");
+        let identity = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a second runtime")
+            .block_on(async {
+                SettingsDb::open(&file)
+                    .await
+                    .expect("settings again")
+                    .board_identity(name)
+                    .await
+                    .expect("identity")
+            });
+        assert_eq!(
+            identity.is_some(),
+            commit,
+            "the identity is bound only on the commit side"
+        );
+    }
+
+    /// A runtime shut down while the check runs, the check then answering true: the identity
+    /// is committed, and the name and the folder go only after the commit. See
+    /// [`shut_down_at_the_check`] for the control.
+    #[test]
+    fn a_runtime_shut_down_before_a_true_check_commits_then_lets_go() {
+        shut_down_at_the_check(true);
+    }
+
+    /// A runtime shut down while the check runs, the check observing it: nothing is bound,
+    /// and the name and the folder go only after the rollback. See [`shut_down_at_the_check`]
+    /// for the control.
+    #[test]
+    fn a_runtime_shut_down_at_the_check_rolls_back_then_lets_go() {
+        shut_down_at_the_check(false);
     }
 
     /// The written entry holds the gate's command and arguments and the data root, and nothing
