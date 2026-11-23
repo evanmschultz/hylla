@@ -39,6 +39,7 @@ pub(super) struct Answers {
     pub(super) gone: Vec<Waiting>,
     /// Whether any request reached the model.
     pub(super) called: bool,
+    remaining: std::sync::atomic::AtomicUsize,
     /// The turn's early end, when it still lets `results` be stored: the
     /// provider paused or the lease had no room left.
     pub(super) stop: Option<Turn>,
@@ -53,6 +54,8 @@ struct CallPermission<'a> {
     minimum_ms: u64,
     timer: &'a dyn Timer,
     deadline_ms: i64,
+    remaining: &'a std::sync::atomic::AtomicUsize,
+    exhausted: std::sync::atomic::AtomicBool,
     dispatched: std::sync::atomic::AtomicBool,
     // The transport needs only the decision. The worker also needs the cause.
     failure: std::sync::OnceLock<crate::PortError>,
@@ -83,14 +86,26 @@ impl crate::Admission for CallPermission<'_> {
         }
         match self.check().await {
             Ok(allowed) => {
-                self.dispatched.store(allowed, Ordering::Release);
-                allowed
+                if !allowed { return false; }
+                if self.remaining.load(Ordering::Acquire) == 0 {
+                    self.exhausted.store(true, Ordering::Release);
+                    return false;
+                }
+                true
             }
             Err(error) => {
                 self.failure.get_or_init(|| error);
                 false
             }
         }
+    }
+
+    fn dispatch(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let allowed = self.remaining.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok();
+        self.dispatched.store(allowed, Ordering::Release);
+        if !allowed { self.exhausted.store(true, Ordering::Release); }
+        allowed
     }
 }
 
@@ -141,13 +156,18 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         batch: Vec<Candidate>,
         probes_failed: u64,
     ) -> Step<Answers> {
-        let mut answers = Answers::default();
+        let mut answers = Answers {
+            // A singleton is its own recovery attempt and may need one probe.
+            // Otherwise: the batch, each piece alone, and both fixed probes.
+            remaining: (if batch.len() == 1 { 2 } else { batch.len().saturating_add(3) }).into(),
+            ..Answers::default()
+        };
         match self
             .ask(generation, batch, probes_failed, &mut answers)
             .await
         {
             Ok(()) => {}
-            Err(stop @ (Turn::Paused { .. } | Turn::NoRoom)) => answers.stop = Some(stop),
+            Err(stop @ (Turn::Paused { .. } | Turn::NoRoom | Turn::RequestLimit)) => answers.stop = Some(stop),
             Err(stop @ (Turn::PolicyMoving | Turn::PortError { .. })) if !answers.results.is_empty() => answers.stop = Some(stop),
             Err(turn) => return Err(turn),
         }
@@ -176,6 +196,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 answers.results.extend(batch.into_iter().zip(slots).filter_map(|(piece, slot)| Some((piece, slot?))));
                 return Err(match *cause {
                     ModelFailure::AdmissionError(error) => super::port(error),
+                    ModelFailure::RequestLimit => Turn::RequestLimit,
                     ModelFailure::NotSent => Turn::PolicyMoving,
                     ModelFailure::OtherModel => self.model_changed(),
                     ModelFailure::Later { reason } | ModelFailure::ProviderWide { reason } => self.provider_down(generation, reason, probes_failed).await,
@@ -184,6 +205,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 });
             }
             Err(ModelFailure::AdmissionError(error)) => return Err(super::port(error)),
+            Err(ModelFailure::RequestLimit) => return Err(Turn::RequestLimit),
             Err(ModelFailure::NotSent) => return Err(Turn::PolicyMoving),
             Err(ModelFailure::OtherModel) => return Err(self.model_changed()),
             Err(ModelFailure::Later { reason }) => {
@@ -297,6 +319,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 }
                 Err(ModelFailure::Partial { .. }) => return Err(Turn::PortError { message: "partial answer for a single text".into() }),
                 Err(ModelFailure::AdmissionError(error)) => return Err(super::port(error)),
+                Err(ModelFailure::RequestLimit) => return Err(Turn::RequestLimit),
                 Err(ModelFailure::NotSent) => return Err(Turn::PolicyMoving),
                 Err(ModelFailure::OtherModel) => return Err(self.model_changed()),
                 Err(ModelFailure::Later { reason }) => {
@@ -364,12 +387,13 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 continue;
             };
             let probe = vec![PROBE_TEXT.to_owned()];
-            let answer = self.embed_within(generation, probe, timeout_ms, None).await;
-            answers.called |= !matches!(answer, Err(ModelFailure::NotSent | ModelFailure::OtherModel | ModelFailure::AdmissionError(_)));
+            let answer = self.embed_within(generation, probe, timeout_ms, None, &answers.remaining).await;
+            answers.called |= !matches!(answer, Err(ModelFailure::NotSent | ModelFailure::RequestLimit | ModelFailure::OtherModel | ModelFailure::AdmissionError(_)));
             return match answer {
                 Ok(_) => Ok(Ok(())),
                 Err(ModelFailure::Partial { .. }) => Err(Turn::PortError { message: "partial answer for a single probe".into() }),
                 Err(ModelFailure::AdmissionError(error)) => Err(super::port(error)),
+                Err(ModelFailure::RequestLimit) => Err(Turn::RequestLimit),
                 Err(ModelFailure::NotSent) => Err(Turn::NoRoom),
                 Err(ModelFailure::OtherModel) => Err(self.model_changed()),
                 Err(
@@ -424,8 +448,8 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     ) -> (Vec<Candidate>, Answer) {
         let texts = batch.iter().map(|piece| piece.text.clone()).collect();
         let wanted = batch.len();
-        let answer = self.embed_within(generation, texts, timeout_ms, Some(batch[0].revision)).await;
-        answers.called |= !matches!(answer, Err(ModelFailure::NotSent | ModelFailure::OtherModel | ModelFailure::AdmissionError(_)));
+        let answer = self.embed_within(generation, texts, timeout_ms, Some(batch[0].revision), &answers.remaining).await;
+        answers.called |= !matches!(answer, Err(ModelFailure::NotSent | ModelFailure::RequestLimit | ModelFailure::OtherModel | ModelFailure::AdmissionError(_)));
         let answer = answer.and_then(|results| {
             if results.len() == wanted {
                 Ok(results)
@@ -446,7 +470,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
     /// answer that is ready wins. When the timer ends first the call is
     /// dropped; the adapter must then end the underlying request. This
     /// bounds the call only while this task's executor keeps running it.
-    async fn embed_within(&self, generation: &str, texts: Vec<String>, timeout_ms: i64, revision: Option<u64>) -> Answer {
+    async fn embed_within(&self, generation: &str, texts: Vec<String>, timeout_ms: i64, revision: Option<u64>, remaining: &std::sync::atomic::AtomicUsize) -> Answer {
         let fence = self.fence.as_ref().ok_or(ModelFailure::NotSent)?;
         let permission = CallPermission {
             store: &self.store,
@@ -457,6 +481,8 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
             minimum_ms: u64::try_from(timeout_ms.saturating_add(self.settings.lease_margin_ms)).map_err(|_| ModelFailure::NotSent)?,
             timer: &self.timer,
             deadline_ms: self.timer.elapsed_ms().saturating_add(timeout_ms),
+            remaining,
+            exhausted: false.into(),
             dispatched: false.into(),
             failure: Default::default(),
         };
@@ -481,6 +507,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
         };
         let status = match permission.failure.into_inner() {
             Some(error) => Err(ModelFailure::AdmissionError(error)),
+            None if permission.exhausted.into_inner() => Err(ModelFailure::RequestLimit),
             None => status,
         };
         match status {

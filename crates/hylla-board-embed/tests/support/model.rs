@@ -149,6 +149,7 @@ impl Model for FakeModel {
                 row.other_model.push(generation.to_owned());
                 return Err(ModelFailure::OtherModel);
             }
+            if !admission.dispatch() { return Err(ModelFailure::NotSent); }
             row.calls.push((texts.clone(), timeout_ms));
             row.at.push(at);
             row.generations.push(generation.to_owned());

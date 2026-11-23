@@ -219,6 +219,11 @@ impl hylla_llm::traits::RequestAdmission for Permission<'_> {
     async fn admit(&self) -> Result<(), EmbeddingHookError> {
         self.dispatched.store(false, Ordering::Release);
         if !self.call.admit().await { return Err(EmbeddingHookError::AdmissionRefused); }
+        Ok(())
+    }
+
+    fn dispatch(&self) -> Result<(), EmbeddingHookError> {
+        if !self.call.dispatch() { return Err(EmbeddingHookError::AdmissionRefused); }
         self.dispatched.store(true, Ordering::Release);
         Ok(())
     }

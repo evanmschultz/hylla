@@ -575,6 +575,9 @@ impl OpenAiCompat {
         if let Some(observer) = &self.embedding_observer {
             observer.admit(inputs).map_err(LlmError::EmbeddingAdmission)?;
         }
+        if let Some(permission) = admission {
+            permission.dispatch().map_err(LlmError::EmbeddingAdmission)?;
+        }
         let resp = request.send().await.map_err(map_transport)?;
 
         let status = resp.status();

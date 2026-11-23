@@ -21,7 +21,7 @@ impl hylla_board_embed::Model for InterruptedBatch {
     }
 
     async fn embed_into(&self, _: &str, texts: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission, slots: &mut [Option<hylla_board_embed::TextResult>]) -> Result<(), hylla_board_embed::ModelFailure> {
-        assert!(permission.admit().await);
+        assert!(permission.admit().await && permission.dispatch());
         assert_eq!(texts, ["a", "b"]);
         slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
         if let Some(store) = &self.0 {
@@ -73,6 +73,72 @@ async fn lease_takeover_before_timeout_rejects_the_completed_slot() {
     assert_eq!(interrupted_turn(&rig, true).await, Turn::FenceLost);
     assert!(rig.published().is_empty());
     assert_eq!(rig.tries(), vec![("a".to_owned(), 0), ("b".to_owned(), 0)]);
+}
+
+/// Scripts transport attempts at the external model boundary. The initial
+/// batch needs three attempts, the probe one, and the first singleton one.
+struct SplitThenRecover;
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Model for SplitThenRecover {
+    async fn prepare(&self, _: &str) -> Result<Prepared, hylla_board_embed::PortError> {
+        Ok(Prepared::Ready)
+    }
+
+    async fn embed(&self, _: &str, texts: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+        use hylla_board_embed::{ModelFailure, TextResult};
+        // A locally cancelled attempt passes policy but never dispatches.
+        if !permission.admit().await { return Err(ModelFailure::NotSent); }
+        for _ in 0..if texts.len() == 2 { 3 } else { 1 } {
+            if !permission.admit().await || !permission.dispatch() { return Err(ModelFailure::NotSent); }
+        }
+        if texts.len() == 2 { return Err(ModelFailure::ProviderWide { reason: "unavailable".into() }); }
+        Ok(vec![TextResult::Vector(vec![1.0])])
+    }
+}
+
+#[tokio::test]
+async fn split_probe_and_singletons_share_one_allowance_until_next_turn() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    let mut worker = hylla_board_embed::Worker::new(rig.store.clone(), rig.pieces.clone(), SplitThenRecover, rig.timer.clone(), settings(), "w1");
+    assert_eq!(worker.turn().await, Turn::RequestLimit);
+    assert_eq!(rig.published(), vec![vec!["a".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("b".to_owned(), 0)]);
+    assert!(matches!(worker.turn().await, Turn::Published { embedded: 1, failed: 0, .. }));
+    assert!(rig.tries().is_empty());
+}
+
+struct SplitWithCompletedSlot;
+
+#[async_trait::async_trait]
+impl hylla_board_embed::Model for SplitWithCompletedSlot {
+    async fn prepare(&self, _: &str) -> Result<Prepared, hylla_board_embed::PortError> {
+        Ok(Prepared::Ready)
+    }
+
+    async fn embed(&self, _: &str, _: Vec<String>, _: i64, _: &dyn hylla_board_embed::Admission) -> Result<Vec<hylla_board_embed::TextResult>, hylla_board_embed::ModelFailure> {
+        unreachable!("worker uses caller-owned slots")
+    }
+
+    async fn embed_into(&self, _: &str, _: Vec<String>, _: i64, permission: &dyn hylla_board_embed::Admission, slots: &mut [Option<hylla_board_embed::TextResult>]) -> Result<(), hylla_board_embed::ModelFailure> {
+        for _ in 0..5 { assert!(permission.admit().await && permission.dispatch()); }
+        slots[1] = Some(hylla_board_embed::TextResult::Vector(vec![1.0]));
+        assert!(!permission.admit().await);
+        Err(hylla_board_embed::ModelFailure::NotSent)
+    }
+}
+
+#[tokio::test]
+async fn exhausted_sub_batch_publishes_only_completed_slots() {
+    let rig = Rig::new();
+    rig.piece("a", 1);
+    rig.piece("b", 2);
+    let turn = hylla_board_embed::Worker::new(rig.store.clone(), rig.pieces.clone(), SplitWithCompletedSlot, rig.timer.clone(), settings(), "w1").turn().await;
+    assert_eq!(turn, Turn::RequestLimit);
+    assert_eq!(rig.published(), vec![vec!["b".to_owned()]]);
+    assert_eq!(rig.tries(), vec![("a".to_owned(), 0)]);
 }
 
 fn timeouts(rig: &Rig) -> Vec<i64> {

@@ -50,7 +50,7 @@ impl<S: Store, P: Pieces, M: Model, T: Timer> Worker<S, P, M, T> {
                 let (results, _) = self.recheck(results).await?;
                 self.publish(generation, results).await?;
             }
-            if matches!(stop, Turn::Paused { .. } | Turn::NoRoom) {
+            if matches!(stop, Turn::Paused { .. } | Turn::NoRoom | Turn::RequestLimit) {
                 self.set_aside(generation, &sorted.aside).await?;
             }
             return Ok(stop);

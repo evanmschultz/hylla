@@ -51,6 +51,8 @@ pub enum ModelFailure {
     OtherModel,
     /// Local permission was refused or expired before dispatch.
     NotSent,
+    /// The turn spent its transport request allowance.
+    RequestLimit,
     /// A local permission check could not read its inputs.
     AdmissionError(PortError),
 }
@@ -59,6 +61,8 @@ pub enum ModelFailure {
 #[async_trait]
 pub trait Admission: Send + Sync {
     async fn admit(&self) -> bool;
+    /// Debit the turn after all local checks, immediately before sending.
+    fn dispatch(&self) -> bool { true }
 }
 
 /// A generation names one provider, model and width. Results are stored

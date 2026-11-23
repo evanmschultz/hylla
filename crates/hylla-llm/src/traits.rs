@@ -224,6 +224,8 @@ pub enum LlmError {
 #[async_trait]
 pub trait RequestAdmission: Send + Sync {
     async fn admit(&self) -> Result<(), crate::EmbeddingHookError>;
+    /// Commit this admitted attempt once all local observers allow it.
+    fn dispatch(&self) -> Result<(), crate::EmbeddingHookError> { Ok(()) }
 }
 
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter
