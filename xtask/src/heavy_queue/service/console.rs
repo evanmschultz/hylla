@@ -570,9 +570,10 @@ impl Service {
 
 impl Shared {
     /// The scheduler's health, whether every slot is lost or waits, whether the slot claims cannot
-    /// be read, the gate and operator lines, then each ended run whose slot lock is
-    /// still held, every session's, with why, its proof and whether a reconcile may free it, and
-    /// its output's size when no owner reads it and it passed the bound.
+    /// be read, the gate and operator lines, each live run's stop the runner could not enforce,
+    /// then each ended run whose slot lock is still held, every session's, with why, its proof and
+    /// whether a reconcile may free it, and its output's size when no owner reads it and it passed
+    /// the bound.
     pub(super) fn held_lines(&self) -> Vec<String> {
         let mut inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
@@ -584,6 +585,14 @@ impl Shared {
         lines.extend(self.unread_line(&mut inner));
         lines.extend(self.gate_past_limit().map(|past| past.named()));
         lines.extend(self.operator_lines(&inner));
+        // A live run keeps its slot while a stop it could not enforce is only tried slowly.
+        for &id in inner.unenforced.keys() {
+            lines.extend(
+                inner
+                    .unenforced_text(id)
+                    .map(|text| format!("{id} running: {text}")),
+            );
+        }
         let runs = match inner.store.read_runs() {
             Ok(runs) => runs,
             Err(e) => {
@@ -595,8 +604,9 @@ impl Shared {
         for bad in &runs.unreadable {
             let path = bad.path.display().to_string();
             lines.push(format!(
-                "{} set aside: its record does not parse ({}); its slot counts as held and no \
-                 command frees it: repair or remove {path} by hand, then restart the service",
+                "{} set aside: its record does not parse ({}); it counts as a held slot \
+                 while a slot's lock names it, and no command frees it: repair or remove {path} \
+                 by hand, then restart the service",
                 bad.id,
                 cut_to(&bad.error.replacen(&path, "it", 1), SET_ASIDE_LINE_MAX)
             ));

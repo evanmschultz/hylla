@@ -15,7 +15,7 @@
 //! one writer. Nothing here starts a process or takes a slot lock: the caller
 //! does that and records it here. Every time is unix seconds the caller passes in, so tests need no clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
@@ -643,6 +643,9 @@ pub struct Store {
     /// The exclusive lock on `serve.lock`, unlocked when the store drops (an orderly release). A
     /// crash leaves it to the kernel, which frees it when the last copy of the descriptor closes.
     _serve_lock: ServeLock,
+    /// The set-aside records [`Store::newly_set_aside`] has reported while they stay set aside.
+    /// Held in memory only, so a new service reports each one again at its start.
+    reported_set_aside: BTreeSet<RunId>,
     /// Stops a submit after this step, as a crash would, so tests reach each point through the
     /// public path.
     #[cfg(test)]
@@ -755,6 +758,7 @@ impl Store {
                 epoch: settled.epoch,
                 floor: settled.floor,
                 _serve_lock: serve_lock,
+                reported_set_aside: BTreeSet::new(),
                 #[cfg(test)]
                 crash_after: None,
                 #[cfg(test)]
@@ -994,8 +998,12 @@ impl Store {
         read_json(&self.meta_path(id))
     }
 
-    /// Every run with a meta, oldest id first. Fails when any record is set aside
-    /// ([`Store::read_runs`]), so a caller that needs every record never reads a partial list.
+    /// Every run with a meta, oldest id first. Fails when the runs folder cannot be listed, and
+    /// when any record is set aside ([`Store::read_runs`]), with the first one's error, so it
+    /// never gives a partial list. Tests call it, where a set-aside record is a fault of the
+    /// test. A view or a safety check reads [`Store::read_runs`] instead: a view shows what
+    /// parses and names the rest, and a check that admits a run or frees a slot counts each
+    /// set-aside run as one that may hold a slot.
     pub fn runs(&self) -> Result<Vec<Meta>> {
         let runs = self.read_runs()?;
         match runs.unreadable.first() {
@@ -1036,6 +1044,29 @@ impl Store {
             }
         }
         Ok(runs)
+    }
+
+    /// The set-aside records of `runs` this store has not reported before, with their owners read
+    /// from the key records, so a caller writes one audit line for each. A record that `runs`
+    /// no longer sets aside leaves the reported set, so a later fault in it is reported again.
+    /// `runs` must be a whole read ([`Store::read_runs`]): a record it leaves out counts as
+    /// readable again.
+    pub fn newly_set_aside(&mut self, runs: &Runs) -> Vec<Unreadable> {
+        self.reported_set_aside
+            .retain(|id| runs.unreadable.iter().any(|bad| bad.id == *id));
+        let mut new: Vec<Unreadable> = runs
+            .unreadable
+            .iter()
+            .filter(|bad| self.reported_set_aside.insert(bad.id))
+            .cloned()
+            .collect();
+        if new.iter().any(|bad| bad.owner.is_none()) {
+            let owners = self.key_owners();
+            for bad in new.iter_mut().filter(|bad| bad.owner.is_none()) {
+                bad.owner = owners.get(&bad.id).cloned();
+            }
+        }
+        new
     }
 
     /// The holder and key of each run a key record names. Read on a best effort: a folder or a
@@ -3647,6 +3678,38 @@ mod tests {
         );
         assert_eq!(fs::read(store.meta_path(bad)).unwrap(), bytes);
         assert_eq!(store.key_record("cy", "k1").unwrap().unwrap().id, bad);
+    }
+
+    #[test]
+    fn each_set_aside_record_is_reported_once_while_it_stays_set_aside() {
+        let (_dir, mut store) = fresh();
+        let a = new_run(&mut store, "ada", "k1");
+        let b = new_run(&mut store, "bo", "k1");
+        new_run(&mut store, "cy", "k1");
+        let a_bytes = fs::read(store.meta_path(a)).unwrap();
+        spoil_meta(&store, a, b"{ \"id\": cut off");
+        let reported = |store: &mut Store| -> Vec<(RunId, Option<(String, String)>)> {
+            let runs = store.read_runs().unwrap();
+            let new = store.newly_set_aside(&runs);
+            new.into_iter().map(|bad| (bad.id, bad.owner)).collect()
+        };
+        let owner = |holder: &str| Some((holder.to_string(), "k1".to_string()));
+
+        // The first read reports it with its owner; the next reads do not.
+        assert_eq!(reported(&mut store), vec![(a, owner("ada"))]);
+        assert_eq!(reported(&mut store), vec![]);
+
+        // A second record that stops parsing is reported alone.
+        spoil_meta(&store, b, b"not json");
+        assert_eq!(reported(&mut store), vec![(b, owner("bo"))]);
+        assert_eq!(reported(&mut store), vec![]);
+
+        // Repaired, it leaves the set; spoiled again, it is reported again.
+        fs::write(store.meta_path(a), a_bytes).unwrap();
+        assert_eq!(reported(&mut store), vec![]);
+        assert_eq!(store.read_runs().unwrap().metas.len(), 2);
+        spoil_meta(&store, a, b"{");
+        assert_eq!(reported(&mut store), vec![(a, owner("ada"))]);
     }
 
     #[test]
