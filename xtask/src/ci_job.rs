@@ -2018,15 +2018,19 @@ fn run_jobs_reusing_with(
             ));
         }
         // Only the e2e job holds a mark beside the build folder, so only it looks one up.
-        let target = if j.name == E2E {
-            gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
+        let (target, marker) = if j.name == E2E {
+            (
+                gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref()),
+                gate_checkout::job_marker(),
+            )
         } else {
-            None
+            (None, None)
         };
         run_job_steps(
             root,
             j.name,
             target.as_deref(),
+            marker.as_deref(),
             &uncovered,
             &mut *runner,
             &mut step_took,
@@ -2056,18 +2060,20 @@ fn run_jobs_reusing_with(
 /// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
 /// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
 /// pass and on failure alike, so other sessions start no heavy run while it runs. The e2e job
-/// fails before its first step when its mark has no home or cannot be made fresh. Each step's
-/// time goes into `took`.
+/// fails before its first step when its mark has no home, is not `job_marker` (the run
+/// service's marker) when that is named, or cannot be made fresh. Each step's time goes into
+/// `took`.
 fn run_job_steps(
     root: &Path,
     name: &str,
     target_dir: Option<&Path>,
+    job_marker: Option<&Path>,
     steps: &[Step],
     runner: &mut CommandRunner<'_>,
     took: &mut Vec<job_times::StepTime>,
 ) -> Verdict {
     let _e2e_running = if name == E2E {
-        match gate_checkout::e2e_running(root, target_dir) {
+        match gate_checkout::e2e_running(root, target_dir, job_marker) {
             Ok(mark) => mark,
             Err(e) => return Verdict::Fail(format!("{e:#}")),
         }
@@ -4395,6 +4401,7 @@ pub(crate) mod tests {
                 gate.path(),
                 name,
                 Some(&build),
+                None,
                 &steps,
                 &mut CommandRunner {
                     status: &mut status,
@@ -4409,6 +4416,40 @@ pub(crate) mod tests {
                 "{name} fails {fails}: the mark outlived the job"
             );
         }
+    }
+
+    /// In the gate's checkout an e2e mark that cannot be made fails the e2e job before its first
+    /// step, and the verdict names the mark's path.
+    #[test]
+    fn an_e2e_mark_that_cannot_be_made_fails_the_job_before_any_step() {
+        let gate = gate_checkout::tests::checkout(true);
+        let volume = tempfile::tempdir().unwrap();
+        let build = volume.path().join("missing").join("hylla-build-gate");
+        let mark = volume
+            .path()
+            .join("missing")
+            .join(gate_checkout::E2E_RUNNING_FILE);
+        let steps = vec![cmd(gate.path(), "observe", &[])];
+        let mut status = |_: &mut Command| panic!("no step runs without the mark");
+        let mut output = |_: &mut Command| panic!("no output probe");
+        let verdict = run_job_steps(
+            gate.path(),
+            E2E,
+            Some(&build),
+            None,
+            &steps,
+            &mut CommandRunner {
+                status: &mut status,
+                output: &mut output,
+            },
+            &mut Vec::new(),
+        );
+        let Verdict::Fail(text) = verdict else {
+            panic!("the e2e job did not fail");
+        };
+        assert!(text.contains(&mark.display().to_string()), "{text}");
+        assert!(text.contains("does not start"), "{text}");
+        assert!(!volume.path().join("missing").exists());
     }
 
     /// Unset, and not split, the test job is the one unsharded run a local `ci-job test` makes,
