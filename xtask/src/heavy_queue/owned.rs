@@ -53,8 +53,10 @@ pub fn open(state_dir: &Path, now: u64) -> Result<Owned> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use tempfile::TempDir;
 
@@ -62,6 +64,30 @@ mod tests {
     use crate::heavy_queue::store::{RunSpec, Submitted};
 
     const T0: u64 = 1_000_000;
+
+    /// What the store and the outbox say when another value holds their lock.
+    const HELD: &str = "another heavy queue service holds";
+
+    /// What `open` makes once the store's and the outbox's locks are free. Both locks unlock
+    /// before they close, so a copy of their descriptor in a forked child does not keep them held,
+    /// and a value dropped on the caller's own thread frees them at once. A holder on another
+    /// thread can still hold them for a moment: a stopped service's connection threads may keep
+    /// its store or its outbox after the stop returns, as the admission tests' `serve` meets. A
+    /// failed unlock leaves the close to free the lock, and then a forked copy holds it until its
+    /// exec. The open is tried again only on the refusal of a held lock; any other error panics,
+    /// prefixed with `what`.
+    pub(crate) fn once_free<T>(what: &str, mut open: impl FnMut() -> Result<T>) -> T {
+        let patience = Instant::now() + Duration::from_secs(10);
+        loop {
+            match open() {
+                Ok(value) => return value,
+                Err(e) if format!("{e:#}").contains(HELD) && Instant::now() < patience => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{what}: {e:#}"),
+            }
+        }
+    }
 
     fn error(result: Result<Owned>) -> String {
         match result {
@@ -85,7 +111,7 @@ mod tests {
         assert!(err.contains("serve.lock"), "{err}");
         assert_eq!(first.outbox.epoch(), first.store.epoch());
         drop(first);
-        open(dir.path(), T0).unwrap();
+        once_free("the folder did not open again", || open(dir.path(), T0));
     }
 
     #[test]
@@ -108,7 +134,9 @@ mod tests {
         drop(store);
 
         let locked = Store::open(OpenKey(()), dir.path()).unwrap();
-        let stray = Outbox::open(locked.held(), T0).unwrap();
+        let stray = once_free("the stray outbox did not open", || {
+            Outbox::open(locked.held(), T0)
+        });
         drop(locked);
         let err = error(open(dir.path(), T0));
         assert!(err.contains("outbox.lock"), "{err}");
@@ -117,7 +145,7 @@ mod tests {
         // The store lock came first and went with the failed open.
         drop(Store::open(OpenKey(()), dir.path()).unwrap());
         drop(stray);
-        open(dir.path(), T0).unwrap();
+        once_free("the folder did not open again", || open(dir.path(), T0));
         assert_eq!(recorded_state(&dir, &id.to_string()), "cancelled");
     }
 }

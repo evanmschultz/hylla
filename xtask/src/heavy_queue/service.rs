@@ -4812,9 +4812,14 @@ const AUDIT_LINE_START: &[u8] = b"{\"time\":";
 /// Whether `raw`, an audit line that does not parse, may hold a `spawned` or `ended` line of
 /// run `wanted`, the two kinds `Audit::spawn_of` reads. A torn write may be followed on the
 /// same line by the next whole line, so each part that starts as a line starts is judged alone.
-/// A part is not such a line only when its bytes prove it: its event, whole or cut, cannot be
-/// `spawned` or `ended`, or its run id, whole or cut, cannot be `wanted`. A part cut before
-/// its event or its id proves nothing, so it may be one.
+/// A part is ruled out when its bytes, as read, cannot be such a line: its event, whole or cut,
+/// cannot be `spawned` or `ended`, or its run id, whole or cut, cannot be `wanted`. A part cut before
+/// its event or its id proves nothing, so it may be one. A value runs to the first byte it cannot
+/// hold ([`field_value`]), so a tear followed by a zero-filled tail is judged as a tear at the
+/// end of the line. A tear followed by bytes a value can hold cannot be told from the value. The
+/// joined bytes are read as the value: a whole one when a quote follows (a cut `r1` and a
+/// following `2"` read as `r12`), a cut one otherwise. Either way the part is judged by those
+/// bytes, so such a part of run `r1` can be ruled out.
 fn may_be_runs_line(raw: &[u8], wanted: &[u8]) -> bool {
     let starts: Vec<usize> = std::iter::once(0)
         .chain((1..raw.len()).filter(|&at| raw[at..].starts_with(AUDIT_LINE_START)))
@@ -4841,12 +4846,17 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 
 /// The string value that follows the first `key` in `part`, with whether its closing quote is
 /// there, or `None` when `key` is not. A quote inside a string value is escaped, so the bytes
-/// of a key never appear inside a value.
+/// of a key never appear inside a value. The two values read, a run id and an event, hold only
+/// ASCII letters, digits, `_` and `-`, so a value is cut at the first other byte: when that byte
+/// is not the closing quote, the bytes from it on (a zero-filled tail, say) are not its own. Bytes
+/// a value can hold that a tear left after it are read as part of it: nothing in the bytes tells
+/// them apart, and a quote after them reads as the value's closing quote.
 fn field_value<'a>(part: &'a [u8], key: &[u8]) -> Option<(&'a [u8], bool)> {
     let start = part.windows(key.len()).position(|w| w == key)? + key.len();
     let rest = &part[start..];
-    Some(match rest.iter().position(|&b| b == b'"') {
-        Some(end) => (&rest[..end], true),
+    let own = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    Some(match rest.iter().position(|&b| !own(b)) {
+        Some(end) => (&rest[..end], rest[end] == b'"'),
         None => (rest, false),
     })
 }
@@ -4967,22 +4977,23 @@ mod tests {
     }
 
     /// A `spawned` line of run `id` under `holder` (none when empty) and `epoch` (none when
-    /// empty), naming `pid` as its child and group.
+    /// empty), naming `pid` as its child and group, in the order `Audit::write` and
+    /// `Completion::spawned` write its fields: the time first.
     fn spawned(id: &str, holder: &str, epoch: &str, pid: i32) -> String {
-        let mut line = json!({
-            "event": "spawned",
-            "id": id,
-            "pid": pid,
-            "pgid": pid,
-            "start_time": 7,
-        });
+        let mut line = Map::new();
+        line.insert("time".into(), json!(5));
+        line.insert("event".into(), json!("spawned"));
+        line.insert("id".into(), json!(id));
         if !holder.is_empty() {
-            line["holder"] = json!(holder);
+            line.insert("holder".into(), json!(holder));
         }
         if !epoch.is_empty() {
-            line["epoch"] = json!(epoch);
+            line.insert("epoch".into(), json!(epoch));
         }
-        line.to_string()
+        line.insert("pid".into(), json!(pid));
+        line.insert("pgid".into(), json!(pid));
+        line.insert("start_time".into(), json!(7));
+        Value::Object(line).to_string()
     }
 
     /// An audit under a new folder whose rotated and current files hold `rotated` and `current`.
@@ -5061,6 +5072,60 @@ mod tests {
             SpawnRead::Unmatched((31, 31, 7)),
             "another holder's line of another epoch is passed over"
         );
+    }
+
+    #[test]
+    fn a_tear_inside_the_id_or_the_event_is_unreadable_whatever_follows_it() {
+        let whole = spawned("r4", "ada", EPOCH, 41);
+        let next = spawned("r7", "ada", EPOCH, 71);
+        let zeros = [0u8; 64];
+        let torn_id = b"{\"time\":5,\"event\":\"spawned\",\"id\":\"r1".as_slice();
+        let torn_event = b"{\"time\":5,\"event\":\"spa".as_slice();
+        let tails: [(&str, Vec<u8>); 4] = [
+            ("a zero-filled tail", zeros.to_vec()),
+            ("a tail of 0xFF bytes", [0xFFu8; 64].to_vec()),
+            (
+                "zeros, then the next whole line",
+                [&zeros[..], next.as_bytes()].concat(),
+            ),
+            ("the next whole line", next.as_bytes().to_vec()),
+        ];
+        for (what, tail) in &tails {
+            let audit_with = |torn: &[u8]| {
+                let current: Vec<u8> = [
+                    format!("{whole}\n").as_bytes(),
+                    torn,
+                    tail.as_slice(),
+                    b"\n".as_slice(),
+                ]
+                .concat();
+                audit_of(b"", &current)
+            };
+            let unreadable = |audit: &Audit, id: u64| {
+                let read = audit.spawn_of(RunId(id), "ada", EPOCH);
+                assert!(
+                    matches!(&read, SpawnRead::Unreadable(why) if why.contains("line 2 of")),
+                    "{what}: r{id}: {read:?}"
+                );
+            };
+
+            // A tear inside the id may be any run whose id starts with the bytes it kept.
+            let (_dir, audit) = audit_with(torn_id);
+            for id in [1, 12] {
+                unreadable(&audit, id);
+            }
+            assert_eq!(
+                audit.spawn_of(RunId(4), "ada", EPOCH),
+                SpawnRead::Found((41, 41, 7)),
+                "{what}: its cut id cannot be r4's"
+            );
+
+            // A tear inside the event, before the id, may be any run's.
+            let (_dir, audit) = audit_with(torn_event);
+            for id in [1, 4] {
+                unreadable(&audit, id);
+            }
+        }
     }
 
     #[test]

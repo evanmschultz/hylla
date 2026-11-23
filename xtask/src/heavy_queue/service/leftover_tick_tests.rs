@@ -31,6 +31,7 @@ use super::admission_tests::{Harness, OutputProbe, closed_pipe, kept_pipes};
 use super::console::{OUTPUT_HELD, PIPE_GONE, PIPE_HELD};
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
+use crate::heavy_queue::command_runner::tests::output_free_once_copies_close;
 use crate::heavy_queue::command_runner::{KeptPipe, OUTPUT_REPLACED, Unenforced};
 use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 
@@ -636,7 +637,7 @@ fn a_run_held_as_no_eof_whose_held_pipe_a_process_outside_its_group_keeps_is_fre
         fixture::NO_EOF,
     );
     assert_eq!(
-        crate::heavy_queue::command_runner::output_free_at(&output_of(&h, a)),
+        output_free_once_copies_close(&output_of(&h, a)),
         Ok(true),
         "the output's probe alone reads free"
     );

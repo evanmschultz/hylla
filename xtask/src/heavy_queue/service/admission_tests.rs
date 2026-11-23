@@ -31,6 +31,7 @@ use crate::heavy_queue::facts::GitFactsReader;
 use crate::heavy_queue::identity::testing::TestIssuer;
 use crate::heavy_queue::identity::{GrantRef, Refused};
 use crate::heavy_queue::outbox::NOTICES_DIR;
+use crate::heavy_queue::owned::tests::once_free;
 use crate::heavy_queue::protocol::{CAPACITY_HELD, Client};
 use crate::heavy_queue::request::{
     CUT_MARK, JobEnv, JobsCap, UNREADABLE_ENTRY_MAX, UNREADABLE_FACTS, own_build_folder,
@@ -811,30 +812,19 @@ impl Harness {
     }
 
     pub(super) fn serve(&mut self) {
-        // A stopped service's connection threads may hold its store for a moment after the stop.
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            match start_reading(
+        // A stopped service's connection threads may hold its store or its outbox for a moment
+        // after the stop.
+        let service = once_free("the service never started", || {
+            start_reading(
                 self.parts(),
                 Arc::clone(&self.processes) as Arc<dyn Processes>,
                 Tick {
                     frees_leftovers: self.leftover_tick,
                     output_max: self.output_max,
                 },
-            ) {
-                Ok(service) => {
-                    self.service = Some(service);
-                    return;
-                }
-                Err(e) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the service never started: {e:#}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
-        }
+            )
+        });
+        self.service = Some(service);
     }
 
     pub(super) fn restart(&mut self) {
