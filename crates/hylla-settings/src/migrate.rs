@@ -116,7 +116,9 @@
 //! column, a route's own turn limit, then [`PHONE_LINK_REPAINT_WAIT_STEP`] a
 //! `tuning.repaint_wait_limit_ms` no shorter than the row's own hold into a
 //! `phone_link` row that predates it, then [`START_ROWS_STEP`] `start_components`
-//! and `start_profiles`, the stored parts of a start line. Each future change
+//! and `start_profiles`, the stored parts of a start line, then
+//! [`AGENT_RECORD_HOST_STEP`] `agent_records.host` and `agent_records.host_lock`, the
+//! host process that saved a record and the file it holds locked. Each future change
 //! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released — later reshapes
 //! are new steps, never edits to an old block.
@@ -133,7 +135,22 @@ use crate::{SealDriverError, SettingsError, retry, util};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = START_ROWS_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_RECORD_HOST_STEP;
+
+/// Each agent record names the host process that saved it, and the file that host holds
+/// locked for its whole life, so a later start can prove that host gone.
+pub(crate) const AGENT_RECORD_HOST_STEP: i64 = START_ROWS_STEP + 1;
+
+/// The [`AGENT_RECORD_HOST_STEP`] columns. `host` is the id of the host that saved the
+/// record; `host_lock` is the device and inode of that host's lock file, as `<dev>:<ino>`.
+/// Both are nullable: SQLite adds no `NOT NULL` column without a default, and a record no
+/// host claims holds neither. Each `ALTER` runs under its own [`column_exists`] probe.
+/// FROZEN once shipped.
+const DDL_AGENT_RECORD_HOST: &str = "ALTER TABLE agent_records ADD COLUMN host TEXT";
+
+/// The second [`AGENT_RECORD_HOST_STEP`] column, as [`DDL_AGENT_RECORD_HOST`] says.
+/// FROZEN once shipped.
+const DDL_AGENT_RECORD_HOST_LOCK: &str = "ALTER TABLE agent_records ADD COLUMN host_lock TEXT";
 
 /// Start components and start profiles, the stored parts of a start line,
 /// need tables of their own.
@@ -3391,6 +3408,16 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(&start_rows_ddl()).seal()?;
         }
+        from if from == AGENT_RECORD_HOST_STEP - 1 => {
+            if table_exists(tx, "agent_records")? {
+                if !column_exists(tx, "agent_records", "host")? {
+                    tx.execute_batch(DDL_AGENT_RECORD_HOST).seal()?;
+                }
+                if !column_exists(tx, "agent_records", "host_lock")? {
+                    tx.execute_batch(DDL_AGENT_RECORD_HOST_LOCK).seal()?;
+                }
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -4048,7 +4075,7 @@ mod tests {
             );
         }
         advance(&conn, START_ROWS_STEP - 1).await.expect("the step");
-        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        assert_eq!(user_version(&conn).await.expect("version"), START_ROWS_STEP);
         async fn count(conn: &Connection, table: &str) -> i64 {
             let mut rows = conn
                 .query(&format!("SELECT count(*) FROM {table}"), ())
@@ -4078,6 +4105,66 @@ mod tests {
             "the replay lost the row"
         );
         assert_eq!(count(&conn, "start_profiles").await, 0);
+    }
+
+    /// A file the previous build left has agent records with no host columns; the step adds
+    /// both, a stored record reads them as NULL and keeps every other cell, the file is stamped
+    /// at the new version, and a replay adds no column twice. Fails when the step is missing,
+    /// or when either `ALTER` runs without its guard.
+    #[tokio::test]
+    async fn agent_record_host_step_adds_both_columns_and_keeps_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..AGENT_RECORD_HOST_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        assert_eq!(user_version(&conn).await.expect("version"), START_ROWS_STEP);
+        for column in ["host", "host_lock"] {
+            assert!(
+                !column_exists(&conn, "agent_records", column)
+                    .await
+                    .expect("table_info"),
+                "the previous build's file must lack {column}, or this test proves nothing"
+            );
+        }
+        conn.execute(
+            "INSERT INTO agent_records (short_id, name, type_id, terminal, start_folder,
+                 hylla_made_start_folder, working_folder, started_at, state, ended_at,
+                 holds_name)
+             VALUES ('abcdef', 'builder-1', 'type-id', NULL, '/start', 1, NULL,
+                 '2026-01-01T00:00:00Z', 'living', NULL, 1)",
+            (),
+        )
+        .await
+        .expect("a stored record");
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        for column in ["host", "host_lock"] {
+            assert!(
+                column_exists(&conn, "agent_records", column)
+                    .await
+                    .expect("table_info"),
+                "{column} missing"
+            );
+        }
+        run_step(&conn, AGENT_RECORD_HOST_STEP - 1)
+            .await
+            .expect("a replayed step is a no-op");
+        migrate(&conn).await.expect("reopen");
+        let mut rows = conn
+            .query(
+                "SELECT short_id, name, state, holds_name, host, host_lock FROM agent_records",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().expect("the stored record stays");
+        assert_eq!(row.get::<String>(0).expect("short_id"), "abcdef");
+        assert_eq!(row.get::<String>(1).expect("name"), "builder-1");
+        assert_eq!(row.get::<String>(2).expect("state"), "living");
+        assert_eq!(row.get::<i64>(3).expect("holds_name"), 1);
+        assert_eq!(row.get::<Option<String>>(4).expect("host"), None);
+        assert_eq!(row.get::<Option<String>>(5).expect("host_lock"), None);
+        assert!(rows.next().is_none(), "the step wrote a record");
     }
 
     /// A replay of the agent-record step changes nothing: a stored record and
@@ -7845,10 +7932,11 @@ mod tests {
                 ROUTE_MAX_TURNS_STEP,
                 PHONE_LINK_REPAINT_WAIT_STEP,
                 START_ROWS_STEP,
+                AGENT_RECORD_HOST_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -8092,7 +8180,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, START_ROWS_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_RECORD_HOST_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await
