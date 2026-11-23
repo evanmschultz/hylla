@@ -37,12 +37,23 @@ use crate::{ProfileName, SealDriverError, SettingsDb, SettingsError};
 ///
 /// Stored as exactly one of `{"text": ...}` or `{"slot": ...}`. Anything else
 /// is refused when read: a part that could be read two ways is no part.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum StartPart {
     /// Text that stands in the word as it is.
     Text(String),
     /// A slot the start fills in.
     Slot(String),
+}
+
+/// Shows the kind and the size, never the content: a word is the user's own
+/// text and may hold a secret, and a `Debug` form ends up in logs.
+impl std::fmt::Debug for StartPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(s) => write!(f, "Text(<{} bytes>)", s.len()),
+            Self::Slot(s) => write!(f, "Slot(<{} bytes>)", s.len()),
+        }
+    }
 }
 
 /// One word of a component: its parts, joined with nothing between them.
@@ -135,7 +146,7 @@ pub struct StartEntry {
 }
 
 /// One `start_profiles` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StartProfile {
     /// The row's uuid, stable across updates.
     pub uuid: String,
@@ -149,6 +160,21 @@ pub struct StartProfile {
     pub created_at: OffsetDateTime,
     /// Last write (UTC).
     pub updated_at: OffsetDateTime,
+}
+
+/// Shows the size of the before text, never the text: it is the user's own
+/// shell text and may hold a secret.
+impl std::fmt::Debug for StartProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartProfile")
+            .field("uuid", &self.uuid)
+            .field("name", &self.name)
+            .field("before", &format_args!("<{} bytes>", self.before.len()))
+            .field("components", &self.components)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 /// Why a whole profile cannot make a start line.
@@ -365,9 +391,25 @@ fn corrupt(table: &str, row: &str, what: &str) -> SettingsError {
     SettingsError::CorruptRow(format!("{table} row {row:?}: {what}"))
 }
 
+/// Where a stored text stops reading. The reader's own message is left out:
+/// it can quote the stored text.
+fn unread(e: &serde_json::Error) -> String {
+    format!(
+        "{:?} error at line {}, column {}",
+        e.classify(),
+        e.line(),
+        e.column()
+    )
+}
+
 fn decode_words(row: &str, raw: &str) -> Result<Vec<StartWord>, SettingsError> {
-    serde_json::from_str(raw)
-        .map_err(|e| corrupt("start_components", row, &format!("words do not read: {e}")))
+    serde_json::from_str(raw).map_err(|e| {
+        corrupt(
+            "start_components",
+            row,
+            &format!("words do not read: {}", unread(&e)),
+        )
+    })
 }
 
 fn decode_entries(row: &str, raw: &str) -> Result<Vec<StartEntry>, SettingsError> {
@@ -375,7 +417,7 @@ fn decode_entries(row: &str, raw: &str) -> Result<Vec<StartEntry>, SettingsError
         corrupt(
             "start_profiles",
             row,
-            &format!("components do not read: {e}"),
+            &format!("components do not read: {}", unread(&e)),
         )
     })?;
     stored
@@ -1742,5 +1784,69 @@ mod tests {
             db.start_profile_get(&name("p")).await,
             Err(StartRowsError::Storage(SettingsError::CorruptRow(_)))
         ));
+    }
+
+    /// A made-up text that stands for a secret a user stored in a row.
+    const STORED: &str = "MADEUPstored0text";
+
+    /// The `Debug` form of a part, a component and a profile holds no stored
+    /// text: not a word's text, not a slot's spelling, not the before text.
+    #[tokio::test]
+    async fn the_debug_form_of_a_row_shows_no_stored_text() {
+        let (_dir, _path, db) = store().await;
+        let tool = component(&db, "tool", &[vec![text("tool"), text(STORED)]]).await;
+        let profile = db
+            .start_profile_create(&name("p"), &format!("export A={STORED}"), &[place("tool", false)])
+            .await
+            .expect("p");
+        for shown in [
+            format!("{tool:?}"),
+            format!("{tool:#?}"),
+            format!("{profile:?}"),
+            format!("{profile:#?}"),
+            format!("{:?}", [text(STORED), slot(STORED)]),
+        ] {
+            assert!(!shown.contains(STORED), "{shown}");
+        }
+        assert!(format!("{tool:?}").contains("tool"));
+        assert!(format!("{profile:?}").contains("<26 bytes>"));
+    }
+
+    /// A stored row that does not read says where it stops reading and quotes
+    /// nothing of the stored text, in its message and in its `Debug` form.
+    #[tokio::test]
+    async fn a_row_that_does_not_read_quotes_nothing_of_it() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        db.start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect("p");
+        raw(
+            &db,
+            &format!(
+                r#"UPDATE start_components SET words = '[[{{"text":"a"}},"{STORED}"]]'
+                   WHERE name = 'tool'"#
+            ),
+        )
+        .await;
+        raw(
+            &db,
+            &format!(r#"UPDATE start_profiles SET components = '["{STORED}"]' WHERE name = 'p'"#),
+        )
+        .await;
+        for refused in [
+            db.start_component_get(&name("tool")).await.map(|_| ()),
+            db.start_profile_get(&name("p")).await.map(|_| ()),
+        ] {
+            let e = refused.expect_err("the row does not read");
+            assert!(matches!(
+                &e,
+                StartRowsError::Storage(SettingsError::CorruptRow(_))
+            ));
+            for shown in [e.to_string(), format!("{e:?}")] {
+                assert!(!shown.contains(STORED), "{shown}");
+                assert!(shown.contains("error at line 1, column"), "{shown}");
+            }
+        }
     }
 }
