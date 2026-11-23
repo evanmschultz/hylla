@@ -33,8 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::command_runner::{CommandRunner, RUN_KILL_GRACE};
-use super::config::{CONFIG_FILE, Config, Durability, RunEnv};
-use super::durable;
+use super::config::{CONFIG_FILE, Config, RunEnv};
 use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
 use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
@@ -372,7 +371,6 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             secs = config.waiting_limit_secs
         ),
         open_files.line(),
-        durability_line(durable::current()),
         "heavy: LIMIT: cargo xtask heavy-run does not count this queue's runs: beside it, two \
          more runs can start than the limit above"
             .into(),
@@ -474,21 +472,6 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
     lines
 }
 
-/// The start line that says whether the service's syncs reach the drive: a LIMIT line when they
-/// are off. `serve` gives it what the syncs follow, not what the config asked for.
-fn durability_line(durability: Durability) -> String {
-    match durability {
-        Durability::Full => "heavy: durability full: the run store, the notices, the run folders \
-                             and the secret files sync to the drive as they are written"
-            .into(),
-        Durability::TestsSkip => "heavy: LIMIT: durability tests-skip: NOTHING is synced to the \
-                                  drive; a crash or a power loss can lose or tear the run store, \
-                                  the notices and the secret files; only a test's throwaway state \
-                                  folder may use it"
-            .into(),
-    }
-}
-
 /// The start line that names the run limit, or says it is off, and when a run gets its SIGKILL.
 fn run_limit_line(max_run_secs: Option<u64>) -> String {
     let grace = RUN_KILL_GRACE.as_secs();
@@ -557,14 +540,6 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
             return exit::ERROR;
         }
     };
-    if durable::current() != config.durability {
-        eprintln!(
-            "heavy: serve: the config asks for durability {} but the syncs follow {}",
-            config.durability.word(),
-            durable::current().word()
-        );
-        return exit::ERROR;
-    }
     // The service holds its state folder from here on, so the grants folder is this one's.
     let made = match FileIssuer::create(&config) {
         Ok(made) => made,
@@ -599,19 +574,6 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_durability_start_line_is_plain_when_full_and_a_limit_when_skipped() {
-        let full = durability_line(Durability::default());
-        assert!(full.starts_with("heavy: durability full:"), "{full}");
-        assert!(!full.contains("LIMIT"), "{full}");
-        let skipped = durability_line(Durability::TestsSkip);
-        assert!(
-            skipped.starts_with("heavy: LIMIT: durability tests-skip:"),
-            "{skipped}"
-        );
-        assert!(skipped.contains("NOTHING is synced"), "{skipped}");
-    }
 
     #[test]
     fn the_start_line_names_the_run_limit_or_off_and_the_one_sigkill() {

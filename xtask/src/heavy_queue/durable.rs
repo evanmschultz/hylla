@@ -9,51 +9,45 @@
 //! seam sync is counted and skipped by default, and a test that must prove a real sync turns it
 //! on for its own thread with `real_syncs`.
 //!
-//! Outside the test build both functions are the plain sync, unless the service config this
-//! process started a service from says `durability = "tests-skip"` ([`apply`]). The integration
-//! tests under `xtask/tests` link the library built without `cfg(test)`, so that config key is
-//! their only way to skip the syncs, in process and in a child `heavy serve` alike. The choice is
-//! for the whole process, since every store, outbox and run home in it syncs through here, and
-//! it takes effect when a service starts: a write made before the first start still syncs. The
-//! key is a config's alone: nothing else sets it, and `heavy serve` prints a LIMIT line, from
-//! [`current`], when it is not full. The test build ignores it, so its per-thread counts stay
-//! exact.
+//! Outside the test build both functions are the plain sync, unless a test harness in this
+//! process called `service::skip_syncs_for_this_test_process` ([`skip_syncs`]). The integration
+//! tests under `xtask/tests` link the library built without `cfg(test)` and start their service
+//! in process, so that call is their way to skip the syncs; the `heavy` children they spawn are
+//! clients, or a `serve` that is refused before it opens any state, so none of them writes a
+//! store. No config key, environment variable, flag or feature reaches the switch: only the
+//! harness's own function in `service` names it, and neither the `heavy` binary, `serve` nor
+//! the other service modules do, which a test checks in their sources. Once set it holds for
+//! every store, outbox and run home of the process until it exits. The test build ignores it, so
+//! its per-thread counts stay exact.
 //!
-//! The switch and the counts are per thread. A test reads only the syncs its own thread made, so
-//! a store write on another thread, an owner thread or a parallel test, never adds to them, and
-//! runs counted whatever this thread chose. A real-sync test therefore writes on its own thread.
+//! The test build's switch and counts are per thread. A test reads only the syncs its own thread
+//! made, so a store write on another thread, an owner thread or a parallel test, never adds to
+//! them, and runs counted whatever this thread chose. A real-sync test therefore writes on its own
+//! thread.
 
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::config::Durability;
-
-/// True while the service this process started last says `durability = "tests-skip"`.
+/// True once a test harness in this process asked that no sync reach the drive.
 static SKIPPED: AtomicBool = AtomicBool::new(false);
 
-/// Sets this process's durability from the config of the service it starts. Only the service's
-/// start calls it, with its config's `durability`, so a production config that names no
-/// durability keeps every sync. The service started last wins: a full start turns the syncs
-/// back on for every store in the process.
-pub(crate) fn apply(durability: Durability) {
-    SKIPPED.store(durability == Durability::TestsSkip, Ordering::SeqCst);
+/// Makes every later sync of this process skip the drive, for the rest of its life.
+pub(crate) fn skip_syncs() {
+    SKIPPED.store(true, Ordering::SeqCst);
 }
 
-/// The durability this process's syncs follow now. The test build's syncs ignore it.
-pub(crate) fn current() -> Durability {
-    if SKIPPED.load(Ordering::SeqCst) {
-        Durability::TestsSkip
-    } else {
-        Durability::Full
-    }
+/// Whether a test harness in this process turned the syncs off.
+#[cfg(not(test))]
+fn skipped() -> bool {
+    SKIPPED.load(Ordering::SeqCst)
 }
 
 /// Syncs the contents of `file` to the drive, unless this process skips syncs.
 #[cfg(not(test))]
 pub(crate) fn sync_file(file: &File) -> io::Result<()> {
-    if current() == Durability::TestsSkip {
+    if skipped() {
         return Ok(());
     }
     file.sync_all()
@@ -65,7 +59,7 @@ pub(crate) fn sync_file(file: &File) -> io::Result<()> {
 #[cfg(not(test))]
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     let folder = File::open(dir)?;
-    if current() == Durability::TestsSkip {
+    if skipped() {
         return Ok(());
     }
     folder.sync_all()
@@ -256,6 +250,42 @@ mod tests {
         sync_dir(tmp.path()).unwrap();
         assert_eq!(since(before).counted_dirs, 1);
         assert_eq!(since(before).real_dirs, 0);
+    }
+
+    #[test]
+    fn neither_the_heavy_binary_nor_serve_names_the_sync_skip() {
+        for (file, source) in [
+            ("xtask/src/bin/heavy.rs", include_str!("../bin/heavy.rs")),
+            ("xtask/src/heavy_queue/serve.rs", include_str!("serve.rs")),
+            ("xtask/src/heavy_queue/config.rs", include_str!("config.rs")),
+            ("xtask/src/heavy_queue/store.rs", include_str!("store.rs")),
+            ("xtask/src/heavy_queue/demo.rs", include_str!("demo.rs")),
+            (
+                "xtask/src/heavy_queue/service/console.rs",
+                include_str!("service/console.rs"),
+            ),
+            (
+                "xtask/src/heavy_queue/service/lost_slots.rs",
+                include_str!("service/lost_slots.rs"),
+            ),
+        ] {
+            assert!(
+                !source.contains("skip_syncs"),
+                "{file} names the sync skip, which only an in-process test harness may set"
+            );
+        }
+        let service = include_str!("service.rs");
+        assert_eq!(
+            service.matches("skip_syncs").count(),
+            2,
+            "service.rs names the sync skip only in the harness's own function"
+        );
+        assert!(
+            service.contains(
+                "pub fn skip_syncs_for_this_test_process() {\n    durable::skip_syncs();\n}"
+            ),
+            "only the harness's own function in service.rs turns the syncs off"
+        );
     }
 
     #[test]

@@ -10,19 +10,16 @@
 //! own claim whose record a person removed by hand while its lock stood. Nothing frees it by
 //! itself, so it counts as lost while that line stands ([`recordless`]), and
 //! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line that
-//! names a run number this store never gave out is another holder's, such as another run
-//! service's on the same disk: it counts as busy only, and frees by itself. That guard covers only
-//! numbers above this store's counter. When the open found the counter lost or set back and began
-//! a new epoch, the start raises the counter past every number a lock names
-//! ([`Store::raise_floor`]), so this store never gives such a number out again while its lock may
-//! stand. A kept counter is already past every number this store gave out, so a lock above it
-//! stays another holder's. A line that carries a service id (`<holder> run=r<N> svc=<id>`) is
-//! another service's whatever its number, since this service writes none ([`run_of_line`]): it
-//! counts as busy only, the start line and `held` do not name it, a strict operator job does not
-//! wait on it, and `reconcile <run id> attest` refuses it and says so. Another service's line with
-//! no id that names a number below the counter, once this store's own record of it is swept, or
-//! from the start on, as when the start raised the counter past it, reads as this store's lost
-//! claim, and its attested reconcile frees it: nothing in that line tells the two apart.
+//! names a run number this store never gave out, one at or above its counter
+//! ([`Store::issued_below`]), is another holder's, such as another run service's on the same
+//! disk: it counts as busy only, and frees by itself. The start never raises the counter past a
+//! lock, since a line with no service id cannot say whose it is. A line that carries a service id
+//! (`<holder> run=r<N> svc=<id>`) is another service's whatever its number, since this service
+//! writes none ([`run_of_line`]): it counts as busy only, the start line and `held` do not name
+//! it, a strict operator job does not wait on it, and `reconcile <run id> attest` refuses it and
+//! says so. Another service's line with no id that names a number below the counter, once this
+//! store's own record of it is swept, reads as this store's lost claim, and its attested reconcile
+//! frees it: nothing in that line tells the two apart.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the

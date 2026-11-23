@@ -902,7 +902,6 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
         peer_uid,
         status_every,
     } = parts;
-    durable::apply(config.durability);
     let state_dir = config.state_dir.clone();
     let now = unix_now();
     let Owned {
@@ -1006,14 +1005,6 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let runs = store.read_runs()?;
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
-    // No number a lock names is given out again when the counter and that run's folder were
-    // lost. A kept counter is already past every number this store gave out, so a lock above it
-    // stays another holder's.
-    if store.renewed_at_open()
-        && let Some(highest) = names.named.keys().next_back()
-    {
-        store.raise_floor(highest.0.saturating_add(1))?;
-    }
     let recordless = lost_slots::recordless(&runs, &names, store.issued_below());
     leftover_lines.extend(
         recordless
@@ -1448,6 +1439,15 @@ fn stop_scheduler(
 /// owner-only, and starts the scheduler and the accept loop.
 pub fn start(parts: Parts) -> Result<Service> {
     start_reading(parts, Arc::new(ProcessTable), Tick::SERVED)
+}
+
+/// Makes every later sync of this process's stores, outboxes and run homes skip the drive, until
+/// the process exits. Only a test harness that starts its service in process calls it, for a state
+/// folder it throws away: on macOS a sync flushes the whole drive and stalls every other writer. A
+/// crash or a power loss can then lose or tear that state. The `heavy` binary never calls it.
+#[doc(hidden)]
+pub fn skip_syncs_for_this_test_process() {
+    durable::skip_syncs();
 }
 
 /// Starts as [`start`] does, with `processes` as the process table the console and the
@@ -4631,11 +4631,11 @@ pub(super) type SpawnedChild = (i32, i32, u64);
 /// `Audit::spawn_of` reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SpawnRead {
-    /// The newest spawn line of the run under its lock's holder, of this store's epoch or of none.
+    /// The newest spawn line of the run under its lock's holder and of this store's epoch.
     Found(SpawnedChild),
     /// With no line that matches, the newest spawn line of the run that names no holder, or that
-    /// names its holder and another epoch: it cannot be tied to this run, so it adds a check and
-    /// proves nothing.
+    /// names its holder and another epoch or none: it cannot be tied to this run, so it adds a
+    /// check and proves nothing.
     Unmatched(SpawnedChild),
     /// The run of the line that answers ended here and released its slot after that line.
     EndedAfter,
@@ -4681,14 +4681,18 @@ impl Audit {
     /// for a store of epoch `epoch`. It reads the rotated file, then the current one, as bytes,
     /// line by line, so one bad byte spoils only its own line.
     ///
-    /// A `spawned` line matches when it names the run and that holder, and names the store's
-    /// epoch or no epoch; the newest such line answers. A line of another holder is another run
-    /// of the same number and is passed over. With no matching line, the newest line of the run
-    /// that names no holder, or that names that holder and another epoch, answers as
-    /// [`SpawnRead::Unmatched`]: it may be this run's, as after a lost counter renewed the epoch,
-    /// but it cannot be tied to it. Either answers [`SpawnRead::EndedAfter`] when an `ended`
-    /// line of the run, under that holder or none, with no kept slot, comes after it: the run that
-    /// line belongs to ended here and released its slot, so the lock is not that run's.
+    /// A `spawned` line matches when it names the run, that holder and the store's epoch; the
+    /// newest such line answers. A line of another holder is another run of the same number and
+    /// is passed over. With no matching line, the newest line of the run that names no holder, or
+    /// that names that holder and another epoch or none, answers as [`SpawnRead::Unmatched`]: it
+    /// may be this run's, as after a lost counter renewed the epoch, but it cannot be tied to it.
+    /// Either answers [`SpawnRead::EndedAfter`] when an `ended` line of the run, under that
+    /// holder or none, with no kept slot, comes after it: a run of that number ended here and
+    /// released its slot after that line, so the line cannot vouch for the lock's run.
+    ///
+    /// A line is parsed only when its bytes hold the quoted run id and `spawned` or `ended`, or
+    /// an escape that could hide them, or when it could be a cut spawn or end line of the run
+    /// ([`may_be_runs_line`]): the files hold up to 32 MiB and are read under the audit lock.
     ///
     /// It answers [`SpawnRead::Unreadable`] when a file cannot be read, when a `spawned` line
     /// that names the run under that holder or none lacks its child, or when a line that does not
@@ -4698,6 +4702,12 @@ impl Audit {
         // Held so no rotation moves the file between the two reads.
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let wanted = id.to_string();
+        let quoted = format!("\"{wanted}\"");
+        let may_name_run = |raw: &[u8]| {
+            holds(raw, b"\\")
+                || (holds(raw, quoted.as_bytes())
+                    && (holds(raw, b"\"spawned\"") || holds(raw, b"\"ended\"")))
+        };
         let child = |line: &Value| -> Option<SpawnedChild> {
             let pid = i32::try_from(line["pid"].as_i64()?).ok()?;
             let pgid = i32::try_from(line["pgid"].as_i64()?).ok()?;
@@ -4706,7 +4716,7 @@ impl Audit {
         // Each read line's place, counted over both files, oldest first.
         let mut at = 0u64;
         let mut named: Option<(u64, SpawnedChild)> = None;
-        // The newest line that names no holder, or that names the holder and another epoch.
+        // The newest line that names no holder, or that names the holder and another epoch or none.
         let mut unmatched: Option<(u64, SpawnedChild)> = None;
         let mut released: Option<u64> = None;
         let of_holder = |line: &Value| {
@@ -4729,6 +4739,9 @@ impl Audit {
                     continue;
                 }
                 at += 1;
+                if !may_name_run(raw) && !may_be_runs_line(raw, wanted.as_bytes()) {
+                    continue;
+                }
                 let Ok(line) = serde_json::from_slice::<Value>(raw) else {
                     if may_be_runs_line(raw, wanted.as_bytes()) {
                         return SpawnRead::Unreadable(format!(
@@ -4745,9 +4758,7 @@ impl Audit {
                 match line["event"].as_str() {
                     Some("spawned") if of_holder(&line) => {
                         let tied = line.get("holder").is_some()
-                            && line
-                                .get("epoch")
-                                .is_none_or(|line_epoch| line_epoch.as_str() == Some(epoch));
+                            && line.get("epoch").and_then(Value::as_str) == Some(epoch);
                         let Some(child) = child(&line) else {
                             return SpawnRead::Unreadable(format!(
                                 "line {} of {} is a spawn line of {wanted} with no whole child",
@@ -4821,6 +4832,11 @@ fn may_be_runs_line(raw: &[u8], wanted: &[u8]) -> bool {
                 .into_iter()
                 .any(|kind| could_be(event, kind))
     })
+}
+
+/// Whether `needle` occurs in `hay`.
+fn holds(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
 }
 
 /// The string value that follows the first `key` in `part`, with whether its closing quote is
@@ -4983,10 +4999,10 @@ mod tests {
     #[test]
     fn a_runs_spawn_is_read_from_its_newest_matching_spawned_line_in_the_current_or_rotated_audit()
     {
-        // The rotated file holds r1's line, which names no epoch, and r2's; the current one a
-        // newer line of r2's, then a newer one of bo's r2, a newer one of ada's r2 of another
-        // epoch, a still newer r2 line and a line of r5 that name no holder, and of r3 a line
-        // that names no holder, then a newer one of ada's of another epoch.
+        // The rotated file holds r1's line, which names its holder and no epoch, and r2's; the
+        // current one a newer line of r2's, then a newer one of bo's r2, a newer one of ada's r2 of
+        // another epoch, a still newer r2 line and a line of r5 that name no holder, and of r3 a
+        // line that names no holder, then a newer one of ada's of another epoch.
         let rotated = format!(
             "{}\n{}\n",
             spawned("r1", "ada", "", 11),
@@ -5019,8 +5035,9 @@ mod tests {
         );
         assert_eq!(
             read(1, "ada"),
-            SpawnRead::Found((11, 11, 7)),
-            "from the rotated file, with no epoch named; another holder's end is not its own"
+            SpawnRead::Unmatched((11, 11, 7)),
+            "from the rotated file: a line that names no epoch is not tied; another holder's end \
+             is not its own"
         );
         assert_eq!(
             read(1, "bo"),

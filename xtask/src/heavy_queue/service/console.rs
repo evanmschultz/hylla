@@ -117,13 +117,13 @@
 //! this store's epoch names, as a readable record's attested form reads its own, and refuses while
 //! they live; with no spawn line read, the word stands alone, as for a readable record with no
 //! spawn recorded, and the console says so before it asks for the id again and in its answer. A
-//! spawn line that names no holder, or another epoch, is read the same way, but it cannot be tied
-//! to the run, so the console says that too, at both points. It refuses while the audit cannot be read whole for a line that may be the
-//! run's, when that line's run ended here with its slot released after it, while the locks cannot
-//! be searched whole, when no lock names the run, when more than one does, and when the one lock
-//! that names it is held under another holder than the run's owner. Its intent, evidence and outcome lines say the
-//! record does not parse, and the record stays set aside: a person repairs or removes it by hand to
-//! clear it, with no restart.
+//! spawn line that names no holder, or another epoch or none, is read the same way, but it cannot
+//! be tied to the run, so the console says that too, at both points. It refuses while the audit
+//! cannot be read whole for a line that may be the run's, when that line's run ended here with its
+//! slot released after it, while the locks cannot be searched whole, when no lock names the run,
+//! when more than one does, and when the one lock that names it is held under another holder than
+//! the run's owner. Its intent, evidence and outcome lines say the record does not parse, and the
+//! record stays set aside: a person repairs or removes it by hand to clear it, with no restart.
 //! While this service still runs the run, both forms refuse: its end decides its slot. Every other
 //! act on a set-aside run refuses, since its state is unknown.
 //!
@@ -176,7 +176,7 @@ const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
 /// spawn line of it reads, so the operator's word stands alone.
 const NO_SPAWN_LINE: &str = "no-spawn-line";
 /// The reason the audit gives an attested free whose only spawn line names no holder, or names its
-/// holder and another epoch: its checks passed, but the line cannot be tied to this run.
+/// holder and another epoch or none: its checks passed, but the line cannot be tied to this run.
 const UNMATCHED_SPAWN_LINE: &str = "unmatched-spawn-line";
 /// What the console says of that case, before it frees and in its answer.
 const NO_PROCESS_READ: &str =
@@ -1909,15 +1909,16 @@ type AttestLock = ((PathBuf, String), &'static str);
 /// names, as `Audit::spawn_of` reads it, gives its child and group, which are read as a
 /// readable record's are ([`attested_child_gone`], [`attested_group_empty`]): it refuses while
 /// they live. A line of another holder's run is never read. A line that names no holder, or that
-/// names the holder and another epoch, is read and refuses while its child lives, but it cannot
-/// be tied to this run, so the free names the reason [`UNMATCHED_SPAWN_LINE`].
+/// names the holder and another epoch or none, is read and refuses while its child lives, but it
+/// cannot be tied to this run, so the free names the reason [`UNMATCHED_SPAWN_LINE`].
 ///
 /// It refuses when the audit cannot be read whole for a line that may be the run's, and says to
 /// repair that line or move the audit file aside by hand, then attest again. It refuses when the
-/// line's run ended here with its slot released after that line, since the lock is not that
-/// run's, and says to remove the lock folder `slot` by hand once no process holds it. When every file reads and no line names the run (it never spawned, or its line was
-/// rotated out), nothing more can be checked, so the operator's word stands alone, and the
-/// evidence names that case by its reason, [`NO_SPAWN_LINE`].
+/// line's run ended here with its slot released after that line, so that line cannot vouch for
+/// this lock and whose lock it is cannot be told, and says to remove the lock folder `slot` by
+/// hand once no process holds it. When every file reads and no line names the run (it never
+/// spawned, or its line was rotated out), nothing more can be checked, so the operator's word
+/// stands alone, and the evidence names that case by its reason, [`NO_SPAWN_LINE`].
 fn attested_by_spawn_line(
     shared: &Shared,
     inner: &Inner,
@@ -1937,9 +1938,10 @@ fn attested_by_spawn_line(
             let holder = holder.unwrap_or("");
             return Err(format!(
                 "the audit shows run {id} of {holder} ended here with its slot released after its \
-                 newest spawn line, so this lock is not that run's and no command here frees \
-                 it; once you checked by hand that no process holds it, remove the lock folder \
-                 {} by hand",
+                 newest spawn line, so that line cannot vouch for this lock, and whose lock this \
+                 is cannot be told: a later run of the same number may hold it; no command here \
+                 frees it; once you checked by hand that no process holds it, remove the lock \
+                 folder {} by hand",
                 slot.display()
             ));
         }

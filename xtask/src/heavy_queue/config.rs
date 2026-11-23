@@ -1,9 +1,9 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
 //! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
-//! `max_run_secs`, `waiting_limit_secs`, `open_files`, `run_env`, `durability` and the operator
-//! tables (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no
-//! other key is allowed. Every path is absolute with no `..` part: a relative path would mean a
+//! `max_run_secs`, `waiting_limit_secs`, `open_files`, `run_env` and the operator tables
+//! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
+//! key is allowed. Every path is absolute with no `..` part: a relative path would mean a
 //! different place to each reader, so it is refused, never resolved. No path lies in a `.cargo`
 //! or `.rustup` folder: those are a Cargo or rustup home, most often the operator's, whose
 //! binaries, proxies and config neither the service nor its jobs may use. Two exceptions hold.
@@ -106,10 +106,6 @@ pub struct Config {
     /// What a run's environment is: sealed unless the operator's config says otherwise.
     #[serde(default)]
     pub run_env: RunEnv,
-    /// Whether the service's syncs reach the drive: [`Durability::Full`] unless the config says
-    /// otherwise. `heavy serve` prints a LIMIT line at start when it is not full.
-    #[serde(default)]
-    pub durability: Durability,
     /// Each operator's notice destination. An operator is a requester of operator jobs that gets
     /// a secret file as a holder does but is bound to no worktree; a name is a holder or an
     /// operator, never both. Only under `run_env = "operator"`.
@@ -188,29 +184,6 @@ impl RunEnv {
         match self {
             RunEnv::Sealed => "sealed",
             RunEnv::Operator => "operator",
-        }
-    }
-}
-
-/// Whether the service's syncs of its files and folders reach the drive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Durability {
-    /// Every sync reaches the drive, so a crash or a power loss keeps each record whole.
-    #[default]
-    Full,
-    /// No sync reaches the drive. On macOS a sync flushes the whole drive and stalls every other
-    /// writer on it, so a test's service, whose state folder is thrown away, skips them. A crash
-    /// or a power loss can lose or tear its state.
-    TestsSkip,
-}
-
-impl Durability {
-    /// The word a config writes for it, and the start line shows.
-    pub fn word(self) -> &'static str {
-        match self {
-            Durability::Full => "full",
-            Durability::TestsSkip => "tests-skip",
         }
     }
 }
@@ -619,16 +592,10 @@ card = "lane-bo"
     }
 
     #[test]
-    fn durability_is_full_when_absent_and_takes_only_its_two_words() {
-        assert_eq!(Config::parse(GOOD).unwrap().durability, Durability::Full);
-        assert_eq!(Durability::default(), Durability::Full);
-        for durability in [Durability::Full, Durability::TestsSkip] {
-            let text = format!("durability = \"{}\"\n{GOOD}", durability.word());
-            assert_eq!(Config::parse(&text).unwrap().durability, durability);
-        }
-        for bad in ["\"none\"", "\"tests_skip\"", "false"] {
-            let err = Config::parse(&format!("durability = {bad}\n{GOOD}")).unwrap_err();
-            assert!(err.contains("durability"), "{bad}: {err}");
+    fn a_durability_key_is_refused_as_unknown() {
+        for word in ["\"full\"", "\"tests-skip\""] {
+            let err = Config::parse(&format!("durability = {word}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("durability"), "{word}: {err}");
         }
     }
 

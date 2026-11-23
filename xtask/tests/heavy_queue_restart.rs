@@ -322,8 +322,8 @@ impl Place {
         // The config's first PATH folder must name Python 3.14. The stand-in starts only
         // /bin/sleep, so that folder need not exist.
         let python = base.join("python@3.14").join("bin");
-        // No `durability` key: the real binary runs on the default, so a restart reads a state
-        // whose every write was synced to the drive.
+        // The real binary has no way to skip a sync, so a restart reads a state whose every write
+        // was synced to the drive.
         let text = format!(
             "disk = \"{volume}\"\n\
              floor_gib = 0\n\
@@ -650,10 +650,6 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     assert!(
         stopped.contains("a run still going keeps its slot"),
         "{stopped}"
-    );
-    assert!(
-        stopped.contains("heavy: durability full:") && !stopped.contains("durability tests-skip"),
-        "with no durability key, the syncs follow full: {stopped}"
     );
     assert_still_writing(&output, pid, "after the service exited");
 
