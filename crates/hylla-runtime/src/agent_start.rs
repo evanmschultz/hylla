@@ -532,8 +532,8 @@ where
                     short_id = %short_id,
                     agent = %name,
                     error = %source,
-                    "the record of a cancelled start could not be removed; it stays starting and \
-                     holds its name"
+                    "the record of a cancelled start could not be removed; its removal is not \
+                     confirmed, so it may still be starting and hold its name"
                 );
                 AgentStartError::RemoveRefusedStart {
                     name,
@@ -741,8 +741,8 @@ where
             short_id = %record.short_id,
             agent = %record.name,
             error = %source,
-            "the record of a start not admitted to its name could not be removed; it stays \
-             starting and holds its name"
+            "the record of a start not admitted to its name could not be removed; its removal is \
+             not confirmed, so it may still be starting and hold its name"
         );
         return Err(AgentStartError::RemoveRefusedStart {
             name: record.name.clone(),
@@ -1057,8 +1057,8 @@ where
                 tracing::warn!(
                     short_id = %short_id,
                     error = %err,
-                    "the record of a start whose program never spawned could not be removed; it \
-                     stays starting and holds its name"
+                    "the record of a start whose program never spawned could not be removed; its \
+                     removal is not confirmed, so it may still be starting and hold its name"
                 );
                 fault = Some(RecordFault::RemoveFailedStart(err));
             }
@@ -1130,7 +1130,7 @@ where
         tracing::warn!(
             short_id = %short_id,
             tries,
-            error = ?err,
+            error = %err,
             "the agent's end is recorded and stands, but its board marks failed on every try"
         );
     }
@@ -1208,6 +1208,23 @@ mod tests {
 
     use super::*;
     use crate::agent_end::RecordEnd;
+
+    /// The warning for board marks that failed on every try writes the step's fixed words and
+    /// leaves out the nested cause, which can hold text from a stored row. This checks the
+    /// formatting the warning uses, not the log itself. Control: format the error with `{:?}`,
+    /// as the warning once did, and the marker is in the text.
+    #[test]
+    fn the_board_marks_warning_names_the_step_and_omits_the_nested_cause() {
+        let marker = "synthetic-nested-marker";
+        let err = BoardStepError::Queue(SettingsError::CorruptRow(marker.to_owned()));
+        let logged = format!("{err}");
+        assert_eq!(logged, "the board queue could not be read from settings");
+        assert!(!logged.contains(marker), "{logged}");
+        assert!(
+            format!("{err:?}").contains(marker),
+            "the cause sits in the typed error"
+        );
+    }
 
     /// The lock read and the end clock the real-engine tests pass.
     type Lock = fn(&[String]) -> HolderObservation;
