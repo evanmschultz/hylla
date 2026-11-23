@@ -152,6 +152,10 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
   correct or extend a question by a comment: he cannot read comments beside a question.
   (Developer, 2026-11-21.)
+- If orch has not answered within 30 minutes on a thing only orch can do (a merge, a gate round, a
+  branch, a landing), write one line on the progress card, addressed to orch and to the developer,
+  naming the card. (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23: "Yes. I
+  need to be contacted!")
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -228,6 +232,9 @@ keys and his data folder.
 - We do not build telemetry into Hylla.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
+- Library source is read from a public download in your scratch folder, never from `~/.cargo` or
+  any other path under the home folder. (Developer, 2026-11-23, on card
+  q-retro-orch-three-proposals-2026-11-23.)
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
 
