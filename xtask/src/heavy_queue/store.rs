@@ -268,6 +268,11 @@ pub struct Meta {
     /// meta of any other run keeps the fields it had.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beside: bool,
+    /// The run is an operator job's. The job's first admitting write records it, so a restart
+    /// that finds the run admitting knows it is a job's even once its operator left the config.
+    /// It is left out when false, and a record written without it reads as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub job: bool,
 }
 
 impl Meta {
@@ -302,6 +307,7 @@ impl Meta {
             output_removed_at: None,
             texts: TEXTS,
             beside: false,
+            job: false,
         }
     }
 
@@ -496,6 +502,8 @@ pub struct Change {
     pub evidence: Option<SlotEvidence>,
     /// Records the run as started beside: see [`Meta::beside`]. False leaves the record as it is.
     pub beside: bool,
+    /// Records the run as an operator job's: see [`Meta::job`]. False leaves the record as it is.
+    pub job: bool,
 }
 
 impl Change {
@@ -511,6 +519,7 @@ impl Change {
             held,
             evidence,
             beside,
+            job,
         } = self;
         if slot.is_some() {
             meta.slot = slot;
@@ -541,6 +550,9 @@ impl Change {
         }
         if beside {
             meta.beside = true;
+        }
+        if job {
+            meta.job = true;
         }
     }
 }
@@ -3231,6 +3243,26 @@ mod tests {
         assert_eq!(meta.session, None);
         assert!(!meta.owned_by("ada-requester", None));
         assert!(!meta.owned_by("", None));
+    }
+
+    #[test]
+    fn the_job_mark_is_kept_once_written_and_left_out_of_any_other_record() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let path = store.run_dir(id).join(META_FILE);
+        let written = fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert!(value.get("job").is_none(), "{written}");
+        assert!(!store.meta(id).unwrap().unwrap().job);
+        let marked = Change {
+            job: true,
+            ..Change::default()
+        };
+        store.set_state(id, State::Admitting, marked, T0).unwrap();
+        store
+            .set_state(id, State::Spawning, Change::default(), T0)
+            .unwrap();
+        assert!(store.meta(id).unwrap().unwrap().job);
     }
 
     fn grant(generation: u64) -> GrantRef {

@@ -294,15 +294,20 @@ impl Shared {
             return;
         }
         // Admitting, then spawning, before the start, so a restart finds a run that may have a
-        // child. Neither write takes a slot.
+        // child. Neither write takes a slot. The admitting write marks the run a job's, so a
+        // restart that finds it admitting knows it is one whatever the config says then.
         let recorded = inner
             .store
             .meta(id)
             .and_then(|meta| meta.ok_or_else(|| anyhow!("run {id} has no meta")))
             .and_then(|meta| {
+                let admitting = Change {
+                    job: true,
+                    ..Change::default()
+                };
                 inner
                     .store
-                    .set_state(id, State::Admitting, Change::default(), now)?;
+                    .set_state(id, State::Admitting, admitting, now)?;
                 let spawning = Change {
                     beside: matches!(form, Form::Beside(_)),
                     ..Change::default()
@@ -1398,11 +1403,10 @@ impl Shared {
     /// no hold text on its record, as one cancelled while it waited (by `clear-job`,
     /// `max_wait_secs`, `max_drain_secs`, a stopped scheduler, or a job no longer declared, all
     /// through `cancel_pending`), one whose admitting or spawning write failed, or one a restart
-    /// found spawning or running and freed on its evidence: it keeps no job hold text, and a
-    /// strict job's keeps no beside mark, so once its operator left the config nothing on its
-    /// record names it a job's. Such a record has no slot and no lock line and its holder is no
-    /// holder. It holds nothing, so a repeated clear says so; an ordinary run it also matches is
-    /// ended and free too, so the answer stays true for it.
+    /// found admitting, spawning or running and freed on its evidence. Such a record has no slot
+    /// and no lock line, and its holder is no holder, so the slotless test covers it whatever marks
+    /// its record carries. It holds nothing, so a repeated clear says so; an ordinary run it also
+    /// matches is ended and free too, so the answer stays true for it.
     fn job_already_cleared(&self, inner: &Inner, id: RunId) -> bool {
         if matches!(&inner.operator, Some(active) if active.id == id) {
             return false;
@@ -1875,9 +1879,10 @@ fn floor_wait(declared: &OperatorJob) -> Option<String> {
 /// process group to read empty and for the job's marker to go. A run found admitting started no
 /// program. A run whose evidence is in now is marked free, so no later restart lists it again.
 /// The job is the configured one whose folder and argv the run recorded. A slotless run whose
-/// holder is neither a holder nor an operator counts as an operator job's run too when it was
-/// found spawning or running, or ended with a hold its record names as a job's: an operator taken
-/// out of the config keeps the hold of a job it left running or holding. With its job gone too,
+/// holder is neither a holder nor an operator counts as an operator job's run too when its record
+/// marks it a job's, it was found spawning or running, or it ended with a hold its record names as
+/// a job's: an operator taken out of the config keeps the hold of a job it left running or
+/// holding, and a job it left admitting is freed. With its job gone too,
 /// no marker is known, so a run that started holds until the console's attested clear, whatever
 /// its process group shows. The hold is beside only when the run's record says it started beside
 /// and the matched job is beside in the config now, the same config its marker comes from; any
@@ -1900,18 +1905,23 @@ pub(super) fn recovered(
             .as_ref()
             .and_then(|meta| meta.held.as_deref())
             .is_some_and(Held::is_record_text);
+        let job_mark = meta.as_ref().is_some_and(|meta| meta.job);
         // An ordinary run past its admission has its slot recorded, and a name is a holder or an
-        // operator, never both: a slotless run of a holder in neither table, found spawning or
-        // running or ended with a job's hold, is a job whose operator left the config. One found
-        // admitting is left out: an ordinary admission may hold a lock its record does not name
-        // yet, so freeing it here is unsafe. A job's run found admitting started nothing and took
-        // no slot, so `reconcile` finds no lock of its line and frees its record. Until then its
-        // record still counts in `run_is_live`, so every strict job waits on it, each up to its
-        // `max_wait_secs`, and the strict job's wait line names it.
+        // operator, never both: a slotless run of a holder in neither table, marked a job's, found
+        // spawning or running, or ended with a job's hold, is a job whose operator left the
+        // config. Its job mark comes with its admitting write, and its spawn comes only after its
+        // spawning write, so one found admitting has no child: it is freed below, as a run that
+        // started nothing. An unmarked run found admitting is left out: an ordinary admission may
+        // hold a lock its record does not name yet, so freeing it here is unsafe. Such a run, from
+        // a record written without the mark, stays an ordinary claim that `reconcile` frees once
+        // it finds no lock of its line; until then every strict job waits on it, each up to its
+        // `max_wait_secs`.
         let orphan = !config.holders.contains_key(&left.holder)
             && left.slot.is_none()
             && left.lock_line.is_none()
-            && (job_hold || matches!(left.interrupted, State::Spawning | State::Running));
+            && (job_mark
+                || job_hold
+                || matches!(left.interrupted, State::Spawning | State::Running));
         if !orphan && !config.operators.contains_key(&left.holder) {
             continue;
         }
