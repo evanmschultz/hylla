@@ -198,6 +198,7 @@ fn config_with_digests(
         !rustc.contains(['"', '\\']),
         "the pinned rustc path {rustc} needs TOML escapes"
     );
+    // The state folder is thrown away, so its syncs need not reach the drive.
     let text = format!(
         "disk = \"{base}/disk\"\n\
          floor_gib = 25\n\
@@ -206,6 +207,7 @@ fn config_with_digests(
          path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
          cargo = \"{base}/no-such-cargo\"\n\
          node_bin = \"{base}/no-such-node-bin\"\n\
+         durability = \"tests-skip\"\n\
          fixture_rustc = \"{rustc}\"\n\
          fixture_rustc_sha256 = \"{rustc_sha256}\"\n\
          fixture_cargo_sha256 = \"{cargo_sha256}\"\n\

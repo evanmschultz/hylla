@@ -369,6 +369,7 @@ impl Harness {
             }
             None => ("", String::new()),
         };
+        // The state folder is thrown away, so its syncs need not reach the drive.
         let text = format!(
             "disk = \"{disk}\"\n\
              floor_gib = 25\n\
@@ -377,6 +378,7 @@ impl Harness {
              path = \"/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin\"\n\
              cargo = \"{root}/no-such-cargo\"\n\
              node_bin = \"{root}/no-such-node-bin\"\n\
+             durability = \"tests-skip\"\n\
              ci_jobs = [\"lint\"]\n{run_env}\n\
              [holders]\n{holder_lines}\n{notice_tables}{operator_table}",
             disk = disk.display(),

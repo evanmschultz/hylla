@@ -1848,7 +1848,7 @@ fn set_aside(clean: bool) {
         let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
         assert!(
             out.contains(&format!(
-                "{a}: released its lock and recorded it free on your word"
+                "{a}: released its lock on your word; no record was written, since none can be read"
             )),
             "{out}"
         );
@@ -1961,7 +1961,7 @@ fn record_gone() {
     let out = attest(&h, a);
     assert!(
         out.contains(&format!(
-            "{a}: released its lock and recorded it free on your word"
+            "{a}: released its lock on your word; no record was written, since none can be read"
         )),
         "{out}"
     );

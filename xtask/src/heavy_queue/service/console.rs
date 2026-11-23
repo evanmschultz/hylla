@@ -166,6 +166,12 @@ const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run
                     stop-job <run id> [attest] | clear-job <run id> [attest] | help | quit";
 /// Why a run's slot shows as held when its record gives no reason of its own.
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
+/// The reason the audit gives an attested free of a run with no record that can be read when no
+/// spawn line of it reads, so the operator's word stands alone.
+const NO_SPAWN_LINE: &str = "no-spawn-line";
+/// What the console says of that case, before it frees and in its answer.
+const NO_PROCESS_READ: &str =
+    "no spawn line of it can be read, so none of its processes can be checked";
 /// The most of an unparsable run id the audit keeps, so one long input line cannot bloat it.
 const INPUT_KEPT: usize = 64;
 /// Why a plain reconcile of a run a restart found live, or of one kept for `no-eof`, refuses when
@@ -268,9 +274,16 @@ impl Actor<'_> {
 /// What one reconcile came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reconciled {
-    /// The run's lock is recorded free: released by this reconcile (`freed_now`), or found
-    /// already without the run's line; `attested` when on the operator's word.
-    Released { freed_now: bool, attested: bool },
+    /// The run's lock is free: released by this reconcile (`freed_now`), or found already
+    /// without the run's line; `attested` when on the operator's word; `recorded` when its
+    /// record was written free, never for a run with no record that can be read; `unchecked`
+    /// when no spawn line of the run could be read, so no process of it was checked.
+    Released {
+        freed_now: bool,
+        attested: bool,
+        recorded: bool,
+        unchecked: bool,
+    },
     /// The lock was already recorded free; nothing changed.
     AlreadyReleased,
     /// Nothing changed, with why.
@@ -498,6 +511,9 @@ impl Service {
                         writeln!(output, "{typed:?} is not a run id")?;
                         continue;
                     };
+                    if let Some(alone) = attest.then(|| shared.attest_alone_preview(id)).flatten() {
+                        writeln!(output, "{alone}")?;
+                    }
                     let word = if attest { " on your word" } else { "" };
                     write!(output, "type {id} again to reconcile it{word}: ")?;
                     output.flush()?;
@@ -945,6 +961,8 @@ impl Shared {
         Reconciled::Released {
             freed_now,
             attested,
+            recorded: true,
+            unchecked: false,
         }
     }
 
@@ -1052,14 +1070,14 @@ impl Shared {
 
     /// Reconciles run `id`, whose record is gone or holds no end the service recorded (`error`
     /// is `None`) or could not be read (`error` says why), under the service's lock the caller
-    /// holds. With the claim its end kept
-    /// in memory ([`Inner::unparsed_kept`]), either form reads, from that claim, the proofs a
-    /// readable record with the same held reason needs, and refuses as that record's would. With
-    /// none (after a restart, or a record removed by hand), only the attested form acts, and only
-    /// on a run the store sets aside or one with no record: it frees the slot whose lock line names
-    /// the run, found by a search of the slot locks, on the operator's word, once the child and
-    /// group the run's `spawned` audit line names are gone, as it frees a readable record
-    /// ([`attested_by_spawn_line`]). With no spawn line read, the word stands alone. It refuses
+    /// holds. With the claim its end kept in memory ([`Inner::unparsed_kept`]), either form reads,
+    /// from that claim, the proofs a readable record with the same held reason needs, and refuses
+    /// as that record's would. With none (after a restart, or a record removed by hand), only the
+    /// attested form acts, and only on a run the store sets aside or one with no record: it frees
+    /// the slot whose lock line names the run, found by a search of the slot locks, on the
+    /// operator's word, once the child and group the run's `spawned` audit line under the lock's
+    /// holder names are gone, as it frees a readable record ([`attested_by_spawn_line`]). With no
+    /// such spawn line read, the word stands alone, and the audit and the answer say so. It refuses
     /// while this service still runs the run, while the locks cannot be searched whole, when no
     /// lock names the run, and when the lock's holder is not the set-aside run's owner; for a run
     /// with no record, also when more than one lock names it, or when this store never gave out
@@ -1084,9 +1102,10 @@ impl Shared {
             return self.refuse(id, None, why);
         }
         let in_memory = inner.unparsed_kept.get(&id).map(|kept| kept.meta(id));
-        let plan = match &in_memory {
+        // `unchecked` when the free rests on the word alone, with no process of the run read.
+        let (plan, unchecked) = match &in_memory {
             Some(meta) => match assess_claim(self, inner, meta, attest) {
-                Ok(plan) => plan,
+                Ok(plan) => (plan, false),
                 Err(why) => return self.refuse(id, Some(meta), why),
             },
             // A set-aside record's words name the attested form; a gone one's do not.
@@ -1110,15 +1129,18 @@ impl Shared {
                 );
                 return self.refuse(id, None, why);
             }
-            None => match self
-                .set_aside_lock(inner, id)
-                .and_then(|lock| attested_by_spawn_line(self, inner, id).map(|read| (lock, read)))
-            {
-                Ok((lock, evidence)) => Plan {
-                    lock: Some(lock),
-                    evidence,
-                    attested: true,
-                },
+            None => match self.set_aside_lock(inner, id).and_then(|lock| {
+                attested_by_spawn_line(self, inner, id, lock_holder(&lock.1))
+                    .map(|read| (lock, read))
+            }) {
+                Ok((lock, (evidence, unchecked))) => (
+                    Plan {
+                        lock: Some(lock),
+                        evidence,
+                        attested: true,
+                    },
+                    unchecked,
+                ),
                 Err(why) => return self.refuse(id, None, format!("{unread}; {why}")),
             },
         };
@@ -1145,11 +1167,18 @@ impl Shared {
         self.reconcile_outcome(
             id,
             "released",
-            json!({ "freed_now": freed_now, "attested": attested }),
+            json!({
+                "freed_now": freed_now,
+                "attested": attested,
+                "record_written": false,
+                "reason": unchecked.then_some(NO_SPAWN_LINE),
+            }),
         );
         Reconciled::Released {
             freed_now,
             attested,
+            recorded: false,
+            unchecked,
         }
     }
 
@@ -1309,6 +1338,31 @@ impl Shared {
             "reconcile-outcome",
             json!({ "id": null, "input": input, "outcome": "not-a-run-id" }),
         );
+    }
+
+    /// What the console shows before it asks for the run id again for an attested reconcile of
+    /// run `id` that would rest on the operator's word alone: the run has no record that can be
+    /// read and no claim in memory, a slot lock names it, and no spawn line of it under that
+    /// lock's holder reads ([`attested_by_spawn_line`]). `None` in every other case, as when
+    /// the reconcile reads proofs or refuses.
+    pub(super) fn attest_alone_preview(&self, id: RunId) -> Option<String> {
+        let inner = self.lock();
+        let operator = inner
+            .operator
+            .as_ref()
+            .is_some_and(|active| active.id == id);
+        if operator
+            || inner.live.contains(&id)
+            || inner.unparsed_kept.contains_key(&id)
+            || matches!(inner.store.meta(id), Ok(Some(_)))
+        {
+            return None;
+        }
+        let (_, line) = self.set_aside_lock(&inner, id).ok()?;
+        let read = lock_holder(&line).and_then(|holder| self.audit.spawn_of(id, holder));
+        read.is_none().then(|| {
+            format!("run {id}: {NO_PROCESS_READ}; the reconcile frees its slot on your word alone")
+        })
     }
 
     /// What the console shows before it asks for the run id again for an attested stop: the
@@ -1793,20 +1847,29 @@ fn assess_attested(
     })
 }
 
+/// The holder the slot lock's `line` names, when it is a whole holder line the service wrote.
+fn lock_holder(line: &str) -> Option<&str> {
+    super::lost_slots::run_of_line(line).map(|(_, holder)| holder)
+}
+
 /// The readings the attested form takes of run `id`, which has no record that parses and nothing
 /// held in memory, as the evidence of its free, or why it must refuse. The run's newest `spawned`
-/// audit line gives its child and group, which are read as a readable record's are
-/// ([`attested_child_gone`], [`attested_group_empty`]): it refuses while they live. When no spawn
-/// line can be read (the run never spawned, or its line was rotated out), nothing more can be
-/// checked, so the operator's word stands alone, and the evidence says no spawn line was read.
+/// audit line under `holder`, the holder its slot lock names, gives its child and group, which
+/// are read as a readable record's are ([`attested_child_gone`], [`attested_group_empty`]): it
+/// refuses while they live. A line of another holder's run of the same number is never read.
+/// A line that names no holder, as older services wrote, is read when the holder has none.
+/// When no such line can be read (the run never spawned, or its line was rotated out), nothing
+/// more can be checked, so the operator's word stands alone, the evidence names that case by its
+/// reason, [`NO_SPAWN_LINE`], and the second value is true.
 fn attested_by_spawn_line(
     shared: &Shared,
     inner: &Inner,
     id: RunId,
-) -> std::result::Result<Value, String> {
-    let spawn = shared.audit.spawn_of(id);
+    holder: Option<&str>,
+) -> std::result::Result<(Value, bool), String> {
+    let spawn = holder.and_then(|holder| shared.audit.spawn_of(id, holder));
     let (pid_start_now, group_empty, group_reused) = match spawn {
-        Some((pid, pgid, start)) => {
+        Some((pid, pgid, start, _)) => {
             let pid_start_now = attested_child_gone(shared, id, Some((pid, start)))?;
             let group_reused = pid == pgid && pid_start_now.is_some();
             let group_empty = attested_group_empty(shared, id, Some(pgid), group_reused)?;
@@ -1820,21 +1883,28 @@ fn attested_by_spawn_line(
             .output_free(&inner.store.output_path(id))
             .ok()
     });
-    let spawn_line = if spawn.is_some() { "read" } else { "none read" };
-    Ok(json!({
+    let spawn_line = match spawn {
+        Some((.., true)) => "read",
+        Some((.., false)) => "read-unnamed",
+        None => "none read",
+    };
+    let evidence = json!({
         "kind": "attested",
         "attested": ATTESTED,
         "overrode": null,
         "spawn_line": spawn_line,
-        "child_pid": spawn.map(|(pid, _, _)| pid),
-        "pgid": spawn.map(|(_, pgid, _)| pgid),
-        "child_start_time": spawn.map(|(_, _, start)| start),
+        "spawn_holder": holder,
+        "reason": spawn.is_none().then_some(NO_SPAWN_LINE),
+        "child_pid": spawn.map(|(pid, ..)| pid),
+        "pgid": spawn.map(|(_, pgid, ..)| pgid),
+        "child_start_time": spawn.map(|(_, _, start, _)| start),
         "pid_start_now": pid_start_now,
         "group_empty": group_empty,
         "group_reused": group_reused,
         "output_free": output_free,
         "searched": true,
-    }))
+    });
+    Ok((evidence, spawn.is_none()))
 }
 
 /// The start time the process table gives the pid of run `id`'s recorded child, `child` (its pid
@@ -2378,13 +2448,26 @@ pub(super) fn describe(id: RunId, reconciled: &Reconciled) -> String {
         Reconciled::Released {
             freed_now,
             attested,
+            recorded,
+            unchecked,
         } => {
             let word = if *attested { " on your word" } else { "" };
-            if *freed_now {
-                format!("{id}: released its lock and recorded it free{word}")
-            } else {
-                format!("{id}: its lock no longer carried the run's line; recorded free{word}")
+            let none = "no record was written, since none can be read";
+            let mut line = match (*freed_now, *recorded) {
+                (true, true) => format!("{id}: released its lock and recorded it free{word}"),
+                (false, true) => {
+                    format!("{id}: its lock no longer carried the run's line; recorded free{word}")
+                }
+                (true, false) => format!("{id}: released its lock{word}; {none}"),
+                (false, false) => {
+                    format!("{id}: its lock no longer carried the run's line{word}; {none}")
+                }
+            };
+            if *unchecked {
+                line.push_str("; ");
+                line.push_str(NO_PROCESS_READ);
             }
+            line
         }
         Reconciled::AlreadyReleased => {
             format!("{id}: already recorded free; nothing changed")

@@ -10,7 +10,8 @@
 //! and a record with no spawn; `reconcile` frees a run a restart left only
 //! where the console would, refusing with the console's own text, and `reconcile-attest` frees
 //! one whose spawn was never recorded, or one that ended kept with no recorded proof, and refuses
-//! a holder that is not an operator;
+//! a holder that is not an operator; at the console it refuses a waiting job whose record does
+//! not parse, since its clear-job owns the job's hold;
 //! `clear-job` cancels a job that waits to start, and `clear-job-attest` lifts a hold no evidence
 //! can lift; `stop-job` sends a running job its one SIGTERM. Each act that changed something
 //! writes its intent line with the whole reason, the operator, the session and the peer, and is
@@ -891,6 +892,43 @@ fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder()
     );
     operator_intents(&h, "reconcile", a, 2);
     noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
+}
+
+#[test]
+fn reconcile_attest_of_a_waiting_job_whose_record_does_not_parse_leaves_its_hold_to_clear_job() {
+    let h = harness(gated, false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let path = super::lost_slots_tests::record_path(&h, job);
+    let good = std::fs::read(&path).unwrap();
+    super::lost_slots_tests::spoil_record(&h, job);
+
+    // Its record does not parse and no claim of it is in memory, but the job held in memory
+    // names it: its clear-job owns that hold, so the attested reconcile frees nothing.
+    let out = console(&h, &format!("reconcile {job} attest\n{job}\n"));
+    assert!(
+        out.contains(&format!(
+            "{job}: refused, nothing changed: run {job}'s record"
+        )) && out.contains(&format!(
+            "; it is the operator job that holds admission, so clear-job {job} owns its hold"
+        )),
+        "{out}"
+    );
+    assert!(
+        !out.contains("no spawn line of it can be read"),
+        "nothing frees, so nothing is told: {out}"
+    );
+    assert!(releases(&h).is_empty());
+    assert_eq!(outcomes_of(&h, "reconcile", job), ["refused"]);
+    assert!(job_waits(&h), "the job still waits to start");
+
+    std::fs::write(&path, good).unwrap();
+    let text = acted(act(&h, OperatorAction::ClearJob, job));
+    assert!(text.contains("it had not started; cancelled"), "{text}");
+    assert_eq!(starts(&root(&h)), 0, "the job never started");
+    h.runner.finish(a);
 }
 
 #[test]

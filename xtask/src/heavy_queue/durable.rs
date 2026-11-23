@@ -2,15 +2,22 @@
 //!
 //! The store, the outbox, the run homes, the grant secrets, the output identity files, the demo
 //! and the acceptance helper sync through it. The slot lock writes in `crate::heavy_run` call
-//! `sync_all` themselves, so they always reach the drive, in tests too. The integration tests
-//! under `xtask/tests` link the library built without `cfg(test)`, so every sync they cause is
-//! real.
+//! `sync_all` themselves, so they always reach the drive, in tests too.
 //!
 //! On macOS `File::sync_all` is a full flush of the drive, which stalls every other writer on it.
 //! The service's own tests write many hundreds of small files, so in this crate's test build each
 //! seam sync is counted and skipped by default, and a test that must prove a real sync turns it
-//! on for its own thread with `real_syncs`. Outside the test build both functions are the plain
-//! sync.
+//! on for its own thread with `real_syncs`.
+//!
+//! Outside the test build both functions are the plain sync, unless the service config this
+//! process started a service from says `durability = "tests-skip"` ([`apply`]). The integration
+//! tests under `xtask/tests` link the library built without `cfg(test)`, so that config key is
+//! their only way to skip the syncs, in process and in a child `heavy serve` alike. The choice is
+//! for the whole process, since every store, outbox and run home in it syncs through here, and
+//! it takes effect when a service starts: a write made before the first start still syncs. The
+//! key is a config's alone: nothing else sets it, and `heavy serve` prints a LIMIT line, from
+//! [`current`], when it is not full. The test build ignores it, so its per-thread counts stay
+//! exact.
 //!
 //! The switch and the counts are per thread. A test reads only the syncs its own thread made, so
 //! a store write on another thread, an owner thread or a parallel test, never adds to them, and
@@ -19,18 +26,49 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Syncs the contents of `file` to the drive.
+use super::config::Durability;
+
+/// True while the service this process started last says `durability = "tests-skip"`.
+static SKIPPED: AtomicBool = AtomicBool::new(false);
+
+/// Sets this process's durability from the config of the service it starts. Only the service's
+/// start calls it, with its config's `durability`, so a production config that names no
+/// durability keeps every sync. The service started last wins: a full start turns the syncs
+/// back on for every store in the process.
+pub(crate) fn apply(durability: Durability) {
+    SKIPPED.store(durability == Durability::TestsSkip, Ordering::SeqCst);
+}
+
+/// The durability this process's syncs follow now. The test build's syncs ignore it.
+pub(crate) fn current() -> Durability {
+    if SKIPPED.load(Ordering::SeqCst) {
+        Durability::TestsSkip
+    } else {
+        Durability::Full
+    }
+}
+
+/// Syncs the contents of `file` to the drive, unless this process skips syncs.
 #[cfg(not(test))]
 pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    if current() == Durability::TestsSkip {
+        return Ok(());
+    }
     file.sync_all()
 }
 
-/// Syncs the entries of the folder `dir` to the drive. An error opening it or syncing it is the
-/// same `io::Error`, which each caller words.
+/// Syncs the entries of the folder `dir` to the drive, unless this process skips syncs. It
+/// opens the folder either way, so a missing folder still fails. An error opening it or syncing
+/// it is the same `io::Error`, which each caller words.
 #[cfg(not(test))]
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir).and_then(|d| d.sync_all())
+    let folder = File::open(dir)?;
+    if current() == Durability::TestsSkip {
+        return Ok(());
+    }
+    folder.sync_all()
 }
 
 /// Syncs the contents of `file` when this thread asked for real syncs; counts it either way.

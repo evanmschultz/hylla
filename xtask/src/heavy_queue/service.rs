@@ -138,6 +138,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::config::Config;
+use super::durable;
 use super::identity::{Credential, GrantCheck, Issuer, Principal, grants_match};
 use super::lock_slots::{self, GatePastLimit};
 use super::operator_job::{Active, JobControl};
@@ -538,12 +539,12 @@ impl Completion {
         }
         let mut inner = self.shared.lock();
         let id = self.id;
-        match inner.store.meta(id) {
-            Ok(Some(meta)) if meta.state == State::Spawning => {}
+        let holder = match inner.store.meta(id) {
+            Ok(Some(meta)) if meta.state == State::Spawning => meta.holder,
             Ok(Some(meta)) => return Err(format!("run {id} is {}, not spawning", meta.state)),
             Ok(None) => return Err(format!("run {id} has no meta")),
             Err(e) => return Err(format!("{e:#}")),
-        }
+        };
         let change = Change {
             child_pid: Some(pid),
             pgid: Some(pgid),
@@ -559,9 +560,17 @@ impl Completion {
         if let Some(claim) = inner.live_claims.get_mut(&id) {
             claim.child = Some((pid, pgid, start_time));
         }
+        // The holder ties the line to this run's claim, so a line of another run of the same
+        // number never answers for it.
         self.shared.audit.write(
             "spawned",
-            json!({ "id": id.to_string(), "pid": pid, "pgid": pgid, "start_time": start_time }),
+            json!({
+                "id": id.to_string(),
+                "holder": holder,
+                "pid": pid,
+                "pgid": pgid,
+                "start_time": start_time,
+            }),
         );
         Ok(())
     }
@@ -891,6 +900,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
         peer_uid,
         status_every,
     } = parts;
+    durable::apply(config.durability);
     let state_dir = config.state_dir.clone();
     let now = unix_now();
     let Owned {
@@ -4636,29 +4646,44 @@ impl Audit {
         }
     }
 
-    /// The child run `id`'s newest `spawned` line names: its pid, group and start time. It reads
-    /// the current file, then the one rotated out. `None` when neither holds a whole line for the
-    /// run, as when the line was rotated out twice or a file cannot be read.
-    fn spawn_of(&self, id: RunId) -> Option<(i32, i32, u64)> {
+    /// The child run `id` of `holder`'s newest `spawned` line names: its pid, group and start
+    /// time, and whether the line named that holder. It reads the current file, then the one
+    /// rotated out. A line that names both the run and its holder counts first. With none, the
+    /// newest line of the run that names no holder counts, since older services wrote no holder
+    /// and reading such a line can only add a check. A line of another holder's run of the same
+    /// number never answers for it. `None` when neither file holds such a whole line, as when the
+    /// line was rotated out twice or a file cannot be read.
+    fn spawn_of(&self, id: RunId, holder: &str) -> Option<(i32, i32, u64, bool)> {
         // Held so no rotation moves the file between the two reads.
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let wanted = id.to_string();
-        let child = |line: &Value| {
-            let pid = i32::try_from(line["pid"].as_i64()?).ok()?;
-            let pgid = i32::try_from(line["pgid"].as_i64()?).ok()?;
-            Some((pid, pgid, line["start_time"].as_u64()?))
-        };
-        [self.path.clone(), self.path.with_extension("jsonl.1")]
+        let texts: Vec<String> = [self.path.clone(), self.path.with_extension("jsonl.1")]
             .iter()
-            .find_map(|path| {
-                let text = fs::read_to_string(path).ok()?;
+            .filter_map(|path| fs::read_to_string(path).ok())
+            .collect();
+        let newest = |named: bool| {
+            texts.iter().find_map(|text| {
                 text.lines()
                     .rev()
                     .filter(|line| line.contains("\"spawned\""))
                     .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|line| line["event"] == "spawned" && line["id"] == wanted.as_str())
-                    .and_then(|line| child(&line))
+                    .find(|line| {
+                        line["event"] == "spawned"
+                            && line["id"] == wanted.as_str()
+                            && if named {
+                                line["holder"] == holder
+                            } else {
+                                line.get("holder").is_none()
+                            }
+                    })
+                    .and_then(|line| {
+                        let pid = i32::try_from(line["pid"].as_i64()?).ok()?;
+                        let pgid = i32::try_from(line["pgid"].as_i64()?).ok()?;
+                        Some((pid, pgid, line["start_time"].as_u64()?, named))
+                    })
             })
+        };
+        newest(true).or_else(|| newest(false))
     }
 
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
@@ -4793,35 +4818,66 @@ mod tests {
     fn a_runs_spawn_is_read_from_its_newest_spawned_line_in_the_current_or_rotated_audit() {
         let dir = tempfile::tempdir().unwrap();
         let audit = Audit::new(dir.path());
-        let spawned = |id: &str, pid: i32| {
-            json!({ "event": "spawned", "id": id, "pid": pid, "pgid": pid, "start_time": 7 })
-                .to_string()
+        let spawned = |id: &str, holder: &str, pid: i32| {
+            json!({
+                "event": "spawned",
+                "id": id,
+                "holder": holder,
+                "pid": pid,
+                "pgid": pid,
+                "start_time": 7,
+            })
+            .to_string()
         };
-        // The rotated file holds r1's and r2's lines; the current one a newer line of r2's.
-        let rotated = format!("{}\n{}\n", spawned("r1", 11), spawned("r2", 21));
+        // The rotated file holds r1's and r2's lines; the current one a newer line of r2's, then
+        // a newer one of bo's r2, a still newer r2 line and a line of r5 that name no holder, and
+        // r3's line cut short.
+        let rotated = format!(
+            "{}\n{}\n",
+            spawned("r1", "ada", 11),
+            spawned("r2", "ada", 21)
+        );
         fs::write(dir.path().join(format!("{AUDIT_FILE}.1")), rotated).unwrap();
         let current = format!(
-            "{}\n{}\n{{\"event\":\"spawned\",\"id\":\"r3\"",
-            spawned("r2", 22),
-            json!({ "event": "ended", "id": "r1", "pid": 99 })
+            "{}\n{}\n{}\n{}\n{}\n{{\"event\":\"spawned\",\"id\":\"r3\"",
+            spawned("r2", "ada", 22),
+            spawned("r2", "bo", 23),
+            json!({ "event": "spawned", "id": "r2", "pid": 24, "pgid": 24, "start_time": 7 }),
+            json!({ "event": "ended", "id": "r1", "pid": 99 }),
+            json!({ "event": "spawned", "id": "r5", "pid": 51, "pgid": 51, "start_time": 7 })
         );
         fs::write(dir.path().join(AUDIT_FILE), current).unwrap();
         assert_eq!(
-            audit.spawn_of(RunId(2)),
-            Some((22, 22, 7)),
-            "the newest line"
+            audit.spawn_of(RunId(2), "ada"),
+            Some((22, 22, 7, true)),
+            "the newest line of its holder, before a newer one that names no holder"
         );
         assert_eq!(
-            audit.spawn_of(RunId(1)),
-            Some((11, 11, 7)),
+            audit.spawn_of(RunId(2), "bo"),
+            Some((23, 23, 7, true)),
+            "the newest line of the other holder"
+        );
+        assert_eq!(
+            audit.spawn_of(RunId(1), "ada"),
+            Some((11, 11, 7, true)),
             "from the rotated file"
         );
         assert_eq!(
-            audit.spawn_of(RunId(3)),
+            audit.spawn_of(RunId(1), "bo"),
+            None,
+            "another holder's line answers nothing"
+        );
+        assert_eq!(
+            audit.spawn_of(RunId(3), "ada"),
             None,
             "a line cut short is not read"
         );
-        assert_eq!(audit.spawn_of(RunId(4)), None, "no line names it");
+        assert_eq!(audit.spawn_of(RunId(4), "ada"), None, "no line names it");
+        assert_eq!(
+            audit.spawn_of(RunId(5), "ada"),
+            Some((51, 51, 7, false)),
+            "with no line of its holder, a line that names no holder is read"
+        );
     }
 
     #[test]

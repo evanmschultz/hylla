@@ -104,7 +104,7 @@ use serde_json::{Value, json};
 
 use super::config::{
     Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES,
-    DEFAULT_WAITING_LIMIT_SECS, RunEnv, check_path, check_tool_path, valid_sha256,
+    DEFAULT_WAITING_LIMIT_SECS, Durability, RunEnv, check_path, check_tool_path, valid_sha256,
 };
 use super::durable;
 use super::facts::GitFactsReader;
@@ -726,6 +726,7 @@ fn prepare(
         waiting_limit_secs: DEFAULT_WAITING_LIMIT_SECS,
         open_files: DEFAULT_OPEN_FILES,
         run_env: RunEnv::Sealed,
+        durability: Durability::Full,
         operators: BTreeMap::new(),
         operator_jobs: BTreeMap::new(),
     }
