@@ -14,8 +14,9 @@
 //! number went to a new process counts lost at the next read, so the queued run ends with the
 //! fixed text; restart-left runs whose children and groups are gone while a process outside each
 //! group holds its output count lost and deny, as do runs kept for no-eof in the same state, until
-//! those processes end and the tick frees them; and restart-left runs with no spawn recorded in
-//! every slot still deny.
+//! those processes end and the tick frees them; runs kept for no-eof whose held pipe this service
+//! keeps no read end of are lost outright and deny until the attested reconcile frees one; and
+//! restart-left runs with no spawn recorded in every slot still deny.
 //!
 //! The waiting limit, with time passed as unix seconds to the `_at` reads and as ends planted in
 //! the records: restart-left runs waiting in every slot are waiting a second before the limit,
@@ -41,11 +42,11 @@
 //! intent goes once the sweep removes its run's record.
 
 use super::admission_tests::Harness;
-use super::admission_tests::OutputProbe;
+use super::admission_tests::{OutputProbe, closed_pipe};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives};
 use super::lost_slots::{AllLost, CLAIMS_UNREAD, SLOTS_COME_BACK, SlotsWait};
 use super::operator_job_tests::until;
-use super::reconcile_tests::{events, meta, reconcile};
+use super::reconcile_tests::{self, events, meta, reconcile};
 use super::*;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF};
 use crate::heavy_queue::store::{FailWrite, WriteStep};
@@ -735,6 +736,8 @@ fn runs_kept_for_no_eof_wait_within_the_waiting_limit_and_are_lost_past_it() {
     *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
     let (a, b) = two_running(&h);
     for (holder, id) in [("ada", a), ("bo", b)] {
+        // The held pipe already reads end of file, so only the group keeps the run.
+        h.runner.keep_pipe(id, closed_pipe());
         h.runner.finish_held(id, NO_EOF);
         assert!(matches!(h.wait(holder, id), Reply::End { .. }));
         let recorded = meta(&h, id);
@@ -801,6 +804,8 @@ fn runs_kept_for_no_eof_whose_output_an_outside_process_holds_in_every_slot_deny
     *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
     let (a, b) = two_running(&h);
     for (holder, id) in [("ada", a), ("bo", b)] {
+        // The held pipe already reads end of file, so only the output keeps the run.
+        h.runner.keep_pipe(id, closed_pipe());
         h.runner.finish_held(id, NO_EOF);
         assert!(matches!(h.wait(holder, id), Reply::End { .. }));
     }
@@ -840,6 +845,42 @@ fn runs_kept_for_no_eof_whose_output_an_outside_process_holds_in_every_slot_deny
     assert_eq!(h.wait_starts(3), vec![a, b, d], "a freed slot admits it");
     assert_eq!(events(&h, "all-slots-lost-ended").len(), 1);
     h.runner.finish(d);
+}
+
+#[test]
+fn runs_kept_for_no_eof_whose_held_pipe_is_not_kept_are_lost_outright_in_every_slot() {
+    let h = counted_ticking();
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let (a, b) = two_running(&h);
+    // Each run ends with no read end of its held pipe kept, as one whose watch failed does. Its
+    // child is gone, its group lists empty and its output reads free, but no reading here can
+    // show the pipe's end of file, so only an operator's act frees it.
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish_held(id, NO_EOF);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    let lost = episodes(&h);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0]["ids"], ids(&[a, b]));
+    assert_eq!(
+        lost[0]["runs"],
+        json!([
+            { "id": a.to_string(), "lost": "outright" },
+            { "id": b.to_string(), "lost": "outright" },
+        ])
+    );
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(meta(&h, b).lock_released_at.is_none());
+    assert_eq!(h.runner.starts(), vec![a, b], "nothing else started");
+
+    // The attested reconcile frees one, and the denial lifts.
+    let out = reconcile_tests::console(&h, &format!("reconcile {a} attest\n{a}\n"));
+    assert!(out.contains("recorded it free on your word"), "{out}");
+    let c = h.submit("cy", "k2");
+    assert_eq!(h.wait_starts(3), vec![a, b, c], "the freed slot admits it");
+    h.runner.finish(c);
 }
 
 #[test]

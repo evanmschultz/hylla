@@ -10,14 +10,17 @@
 //! locks when its record names none. A run that ended with its slot kept as `group-live`,
 //! `cancelled` or `cancelled; group-live`, with its pid, group and start time recorded, is freed
 //! once its group lists empty and no process has that pid with that start time. A run that ended
-//! with its slot kept because its output stayed open after its child was reaped (`no-eof` or
-//! `cancelled; no-eof`), with its pid, group and start time recorded, is freed on the proof a
-//! restart-left run needs: no process has that pid with that start time, its group lists empty,
-//! and no process holds its output file, which its identity file shows is the child's.
+//! under this service with its slot kept because its output stayed open after its child was
+//! reaped (`no-eof` or `cancelled; no-eof`), with its pid, group and start time recorded and the
+//! read end of its held pipe kept, is freed once no process has that pid with that start time,
+//! its group lists empty, no process holds its output file, which its identity file shows is the
+//! child's, and its held pipe reads end of file.
 //!
 //! Never here: a run held as not our child, as an uncertain watch, as a spawn not recorded, as an
 //! owner that failed, as a child the log does not account for or as a child that did not exit; a
-//! release that failed; a record with no exact slot and lock line; and an operator job's run.
+//! run kept for `no-eof` whose held pipe this service keeps no read end of (its watch failed at
+//! its end, or the service started again since); a release that failed; a record with no exact
+//! slot and lock line; and an operator job's run.
 //! Those wait for the console, and `held` there says which command applies.
 //!
 //! The candidates are kept in memory, so a tick reads only their records: a restart's ordinary
@@ -29,8 +32,10 @@
 //! recorded free; a replacement lock on the slot is never touched, and nothing is ever signalled.
 //! For a run a restart left or one kept for `no-eof`, a process that left the run's group is seen
 //! while it keeps the child's stdout, since that stdout carries the lock the service took on the
-//! output file; the tick frees the run once that process ends, and `reconcile <run id> attest` at
-//! the console frees it before then. An output file the probe cannot prove free (replaced, or
+//! output file; for one kept for `no-eof`, it is also seen while it keeps the held pipe. The tick
+//! frees the run once that process ends, and `reconcile <run id> attest` at the console frees it
+//! before then. A restart-left run's own free does not read the held pipe, since a restart has no
+//! read end of it. An output file the probe cannot prove free (replaced, or
 //! with no identity file) keeps the run for the console. For a run kept for its group, a process
 //! that left its group is not seen.
 //!
@@ -47,7 +52,7 @@ use super::*;
 pub(super) enum Proof {
     /// The run's recorded child is gone: its group lists empty, and no process has its pid with
     /// its start time. For a run a restart left or one kept for `no-eof`, no process holds its
-    /// output file either.
+    /// output file either, and for one kept for `no-eof`, its held pipe reads end of file.
     ChildGone,
     /// A restart found the run admitting, so it started nothing.
     StartedNothing,
@@ -68,7 +73,8 @@ pub(super) fn proof_of(shared: &Shared, inner: &Inner, meta: &Meta) -> Option<Pr
     let spawned = super::spawn_recorded(meta.child_pid, meta.pgid, meta.child_start_time);
     let exact = meta.slot.is_some() && meta.lock_line.is_some();
     let held = meta.held.as_deref();
-    let kept = group_kept(held) || output_kept(held);
+    // A claim kept for `no-eof` rests on its held pipe too, which only a read end kept here shows.
+    let kept = group_kept(held) || (output_kept(held) && inner.held_pipes.contains_key(&meta.id));
     match meta.interrupted {
         Some(State::Admitting) if exact || meta.lock_line.is_none() => Some(Proof::StartedNothing),
         Some(State::Spawning | State::Running) if spawned && exact => Some(Proof::ChildGone),

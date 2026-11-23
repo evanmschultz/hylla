@@ -36,9 +36,10 @@
 //! - A run that ended with its slot kept for its group (`group-live`, `cancelled`, a stop at the
 //!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A run that
 //!   ended with its slot kept because its output stayed open (`no-eof`, alone or after
-//!   `cancelled; `) is freed by the tick once its child is gone, its group lists empty and no
-//!   process holds its output file, on the proof a restart-left run's output gets. A release
-//!   that failed is freed by a plain reconcile. Every other kept reason the runners and the
+//!   `cancelled; `) lost its held pipe's read end with the service that ran it, so nothing can
+//!   show that pipe's end of file: neither the tick nor a plain reconcile frees it, and only
+//!   `reconcile <run> attest` does, as below. A release that failed is freed by a plain
+//!   reconcile. Every other kept reason the runners and the
 //!   service write has no recorded proof: a plain reconcile refuses and names
 //!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
 //!   frees the run's exact lock line once both are gone, or at once when no spawn was recorded.
@@ -449,18 +450,19 @@ impl KeptFor {
         }
     }
 
-    /// Whether the tick frees the kept slot once the run's group empties: for a run kept for
-    /// `no-eof`, once no process holds its output file too.
+    /// Whether the tick frees the kept slot once the run's group empties. A run kept for `no-eof`
+    /// is not among them after a restart: its held pipe's read end went with the service that ran
+    /// it, so nothing can show that pipe's end of file.
     const fn tick_frees(self) -> bool {
         match self {
             Self::GroupLive
             | Self::Cancelled
             | Self::CancelledGroupLive
             | Self::OutputStopped
-            | Self::RunLimited
-            | Self::NoEof
-            | Self::CancelledNoEof => true,
-            Self::NotExited
+            | Self::RunLimited => true,
+            Self::NoEof
+            | Self::CancelledNoEof
+            | Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
             | Self::WatchUncertain
@@ -479,10 +481,13 @@ impl KeptFor {
         }
     }
 
-    /// Whether only the attested form frees the kept slot: no recorded proof covers it.
+    /// Whether only the attested form frees the kept slot: no recorded proof covers it, or, for a
+    /// run kept for `no-eof`, no reading after a restart can complete its proof.
     const fn attest_frees(self) -> bool {
         match self {
-            Self::NotExited
+            Self::NoEof
+            | Self::CancelledNoEof
+            | Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
             | Self::WatchUncertain
@@ -502,10 +507,13 @@ impl KeptFor {
             | Self::CancelledGroupLive
             | Self::OutputStopped
             | Self::RunLimited
-            | Self::NoEof
-            | Self::CancelledNoEof
             | Self::ReleaseFailed => false,
         }
+    }
+
+    /// Whether the runner records this reason for a run kept because its output stayed open.
+    const fn kept_for_output(self) -> bool {
+        matches!(self, Self::NoEof | Self::CancelledNoEof)
     }
 }
 
@@ -1147,7 +1155,8 @@ fn ended_kept(why: KeptFor) {
     let recorded = meta(&h, a);
     assert_eq!(recorded.held, Some(why.held()), "{recorded:?}");
     let held = recorded.held.as_deref();
-    assert_eq!(group_kept(held) || output_kept(held), why.tick_frees());
+    assert_eq!(group_kept(held), why.tick_frees());
+    assert_eq!(output_kept(held), why.kept_for_output());
     restart_ticking(&mut h);
     let started = start_line(&h, a);
     assert!(
@@ -1174,8 +1183,9 @@ fn ended_kept(why: KeptFor) {
     h.runner.finish(b);
 }
 
-/// Ended run `id`, kept for `why` with no recorded proof: a plain reconcile refuses and names the
-/// attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
+/// Ended run `id`, kept for `why`, which only the attested form frees (no recorded proof covers it,
+/// or, for `no-eof`, no reading after a restart can complete its proof): a plain reconcile refuses
+/// and names the attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
 /// a member and while its child lives. Once both are gone, or at once when no spawn is recorded,
 /// it frees the run's exact lock line, and its slot admits.
 fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {

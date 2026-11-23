@@ -674,6 +674,13 @@ impl Completion {
         );
     }
 
+    /// Keeps `pipe`, the read end of this run's held pipe, as the runner hands it over before it
+    /// ends the run kept for `no-eof`: the tick and a plain reconcile free that claim only once
+    /// the pipe reads end of file ([`console`]).
+    pub(crate) fn keep_held_pipe(&self, pipe: super::command_runner::KeptPipe) {
+        self.shared.lock().held_pipes.insert(self.id, pipe);
+    }
+
     fn report(self, outcome: Outcome, slot: SlotEnd) {
         self.report_end(End { outcome, slot });
     }
@@ -957,6 +964,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             claims_unread: None,
             claims_seen: BTreeMap::new(),
             live: BTreeSet::new(),
+            held_pipes: HashMap::new(),
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -1094,6 +1102,17 @@ fn leftover_lines(
         lines.push(line + &past.named(id));
     }
     lines
+}
+
+/// Whether run `id`'s recorded end keeps its claim for `no-eof`, so its kept held pipe still
+/// serves a reading. An end the store could not record, or a record that cannot be read, keeps no
+/// pipe: no plain proof frees such a claim.
+fn keeps_pipe(inner: &Inner, id: RunId) -> bool {
+    !inner.unrecorded.contains_key(&id)
+        && matches!(
+            inner.store.meta(id),
+            Ok(Some(meta)) if meta.lock_open() && console::output_kept(meta.held.as_deref())
+        )
 }
 
 /// Whether a run's record names its child's pid, `pgid` group and `start` time.
@@ -1545,6 +1564,11 @@ struct Inner {
     /// The ordinary runs handed to the runner whose end this service has not yet taken: a slot one
     /// of them holds frees by itself when it ends.
     live: BTreeSet<RunId>,
+    /// The read end of the held pipe of each run whose recorded end keeps its claim for `no-eof`,
+    /// as its runner handed it over, so the tick and a plain reconcile can read that pipe's end of
+    /// file. One per such claim at most: an entry goes when its claim is freed, by any path, or at
+    /// an end that keeps no such claim. It lives in memory only, so a restart has none.
+    held_pipes: HashMap<RunId, super::command_runner::KeptPipe>,
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -2850,6 +2874,9 @@ impl Shared {
     fn end_locked(&self, inner: &mut Inner, id: RunId, end: End) {
         inner.live.remove(&id);
         self.try_end(inner, id, end);
+        if inner.held_pipes.contains_key(&id) && !keeps_pipe(inner, id) {
+            inner.held_pipes.remove(&id);
+        }
         self.changed.notify_all();
     }
 

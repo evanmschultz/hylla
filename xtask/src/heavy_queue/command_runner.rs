@@ -100,6 +100,13 @@
 //! code, but the slot stays held (`group-live`); a held pipe still open at the bound does the
 //! same (`no-eof`). A death by signal reports 128 plus the signal, as a shell does.
 //!
+//! A run that ends `no-eof` while its watch read no error hands a read end of its held pipe to
+//! the service ([`KeptPipe`], through [`RunReport::keep_held_pipe`]) before it reports its end. So
+//! the scheduler's tick and a reconcile can read that pipe's end of file later, which a process
+//! that left the group and closed its stdout and stderr still keeps from them. That read end is a
+//! copy the runner made close-on-exec before the spawn, so no child inherits it; each live run
+//! holds one, and the service keeps at most one per claim kept for `no-eof`.
+//!
 //! # Cancel
 //!
 //! [`Runner::cancel`] only posts to the run's owner, through the run's decision, as the fixture
@@ -240,7 +247,11 @@ const WATCH_BOUND: Duration = Duration::from_secs(1);
 
 /// Held from a run's held pipe to its spawn, across every runner in the process, so no child of
 /// this runner inherits another run's held pipe before close-on-exec is set on it.
-static SPAWNING: Mutex<()> = Mutex::new(());
+pub(super) static SPAWNING: Mutex<()> = Mutex::new(());
+
+/// The most bytes one reading of a [`KeptPipe`] drains: twice the largest pipe buffer, so a pipe
+/// whose writers are gone always reaches its end of file within one reading.
+const KEPT_PIPE_DRAIN: usize = 128 * 1024;
 
 /// A run's output bound: the most bytes its file may hold, and how often its owner reads the
 /// file's size.
@@ -347,6 +358,9 @@ pub(crate) trait RunReport: Report {
         held: Option<&'static str>,
         killed: bool,
     );
+    /// Keeps `pipe`, the read end of the held pipe of a run that ends `no-eof`, beside the run,
+    /// so a later reading can see its end of file. Heard at most once per run, before its end.
+    fn keep_held_pipe(&self, pipe: KeptPipe);
 }
 
 impl RunReport for Completion {
@@ -375,6 +389,10 @@ impl RunReport for Completion {
 
     fn killed(&self, cause: KillCause, tried: Result<KillProof, String>) {
         Completion::killed(self, cause, &tried);
+    }
+
+    fn keep_held_pipe(&self, pipe: KeptPipe) {
+        Completion::keep_held_pipe(self, pipe);
     }
 
     fn finish_run_limited(
@@ -570,6 +588,12 @@ impl CommandRunner {
         let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         let HeldPipe { read, write } =
             HeldPipe::new().map_err(|e| format!("cannot make the held pipe: {e}"))?;
+        // A copy made close-on-exec in one step, which a run that ends `no-eof` hands to the
+        // service while the watch keeps its own.
+        let held_read = read
+            .try_clone()
+            .map(OwnedFd::from)
+            .map_err(|e| format!("cannot copy the held pipe's read end: {e}"))?;
         let err_out = out
             .try_clone()
             .map_err(|e| format!("cannot copy the output file: {e}"))?;
@@ -661,6 +685,7 @@ impl CommandRunner {
             report,
             output_end,
             reader,
+            held_read: Some(held_read),
             output: held_output,
             limits: Limits {
                 group: self.group_bound,
@@ -839,6 +864,58 @@ fn hold_in_child(cmd: &mut Command, write: BorrowedFd<'_>) {
             }
             Ok(())
         });
+    }
+}
+
+/// The read end of a run's held pipe that the service keeps after the run ended `no-eof`, so a
+/// later reading can see the pipe's end of file: once it reads end of file, no process keeps a
+/// write end, wherever it went and whatever it did with its stdout and stderr. Its descriptor is
+/// close-on-exec, so no child inherits it, and its reads never wait.
+#[derive(Debug)]
+pub(crate) struct KeptPipe(File);
+
+impl KeptPipe {
+    /// Keeps `read`, a pipe's read end that is close-on-exec, and makes its reads non-blocking.
+    /// The flag is on the pipe's open description, which only this process holds. A watch of the
+    /// same pipe that still runs is not woken by it; nothing hears that watch any more.
+    pub(crate) fn new(read: OwnedFd) -> io::Result<Self> {
+        let fd = read.as_raw_fd();
+        // SAFETY: `fcntl` with F_GETFL reads only the flags of the descriptor it is given, which
+        // `read` owns and keeps open for the call.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fcntl` with F_SETFL changes only the status flags of the open description of
+        // `fd`, which `read` keeps open for the call.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(File::from(read)))
+    }
+
+    /// Whether the pipe reads end of file now: true once no process keeps a write end. False
+    /// while one does, which a read that would block shows. Bytes some process wrote are read and
+    /// dropped, so the answer comes from the read that ends the drain. A drain that passes
+    /// [`KEPT_PIPE_DRAIN`] reads as kept, so a writer that never stops cannot hold the caller. An
+    /// error the read gave otherwise.
+    pub(crate) fn at_eof(&self) -> io::Result<bool> {
+        let mut buf = [0u8; 4096];
+        let mut drained = 0usize;
+        loop {
+            match (&self.0).read(&mut buf) {
+                Ok(0) => return Ok(true),
+                Ok(n) => {
+                    drained += n;
+                    if drained > KEPT_PIPE_DRAIN {
+                        return Ok(false);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 
@@ -1217,6 +1294,8 @@ struct Ended {
     held: Option<&'static str>,
     /// The held-pipe watch has stopped, at end of file or on a read error, so it can be joined.
     reader_done: bool,
+    /// The held-pipe watch read no error, so the pipe's read end can still show its end of file.
+    pipe_readable: bool,
     signals: u32,
     kills: u32,
     /// The output bound sent the run's one SIGTERM.
@@ -1247,6 +1326,8 @@ struct OwnerTask {
     report: Box<dyn RunReport>,
     output_end: mpsc::Receiver<io::Result<()>>,
     reader: JoinHandle<()>,
+    /// The runner's own read end of the held pipe, handed to the service at a `no-eof` end.
+    held_read: Option<OwnedFd>,
     output: HeldOutput,
     limits: Limits,
     live: Arc<Mutex<HashMap<RunId, Live>>>,
@@ -1298,6 +1379,7 @@ impl OwnerTask {
                 },
                 held: Some(OWNER_FAILED),
                 reader_done: false,
+                pipe_readable: false,
                 signals: 0,
                 kills: 0,
                 bounded: false,
@@ -1328,6 +1410,15 @@ impl OwnerTask {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
+        // Before the end, so no reading of the kept claim finds it without its pipe. A read end
+        // that cannot be made non-blocking is dropped: only the attested form frees the claim.
+        if ended.held == Some(NO_EOF)
+            && ended.pipe_readable
+            && let Some(read) = self.held_read.take()
+            && let Ok(pipe) = KeptPipe::new(read)
+        {
+            self.report.keep_held_pipe(pipe);
+        }
         match ended.end {
             Final::Cancelled(code) if ended.bounded => {
                 let killed = ended.kills > 0;
@@ -1450,8 +1541,15 @@ fn own(
         Identity::Proven(info) if waited.is_ok() => Some(info.pgid),
         Identity::Proven(_) | Identity::Mismatch | Identity::Unreadable => None,
     };
-    let (eof, reader_done, group_empty) = settle(sys, pgid, output_end, output, limits.group);
-    let completed = completion(w, waited.is_ok(), code, uncertain, eof, group_empty);
+    let settled = settle(sys, pgid, output_end, output, limits.group);
+    let completed = completion(
+        w,
+        waited.is_ok(),
+        code,
+        uncertain,
+        settled.eof,
+        settled.group_empty,
+    );
     // Taken after all the evidence, so a cancel accepted at any moment before decides the end.
     let end = if sys.decision().settle() {
         Final::Cancelled(code)
@@ -1461,7 +1559,8 @@ fn own(
     Ended {
         end,
         held: held_reason(&completed),
-        reader_done,
+        reader_done: settled.reader_done,
+        pipe_readable: settled.readable,
         signals: seen.signals,
         kills: seen.kills,
         bounded: due.bounded,
@@ -1673,17 +1772,29 @@ fn exit_code(wait: Wait) -> Option<i32> {
     }
 }
 
+/// What [`settle`] found when it returned.
+struct Settled {
+    /// No process holds the output: the held pipe reached end of file and the output's lock is
+    /// free.
+    eof: bool,
+    /// The held-pipe watch has stopped, at end of file or on a read error.
+    reader_done: bool,
+    /// The last listing of the group read empty.
+    group_empty: bool,
+    /// The held-pipe watch read no error.
+    readable: bool,
+}
+
 /// Waits up to `bound` for no process to hold the output: the held pipe's end of file, then the
 /// output's lock free. When `pgid` is known it also waits for a listing of the group that reads
-/// empty, reading the group every [`GROUP_POLL`]. Whether no process holds the output, whether
-/// the watch has stopped, and whether the last listing read empty. It sends no signal.
+/// empty, reading the group every [`GROUP_POLL`]. It sends no signal.
 fn settle(
     sys: &mut dyn Sys,
     pgid: Option<i32>,
     output_end: &mpsc::Receiver<io::Result<()>>,
     output: &HeldOutput,
     bound: Duration,
-) -> (bool, bool, bool) {
+) -> Settled {
     let deadline = Instant::now() + bound;
     let mut closed = false;
     let mut reading = true;
@@ -1699,11 +1810,21 @@ fn settle(
         let eof = closed && output.is_free();
         let empty = pgid.is_some_and(|pgid| group_empty(sys, pgid) == Some(true));
         if eof && (empty || pgid.is_none()) {
-            return (eof, true, empty);
+            return Settled {
+                eof,
+                reader_done: true,
+                group_empty: empty,
+                readable: reading,
+            };
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return (eof, closed || !reading, empty);
+            return Settled {
+                eof,
+                reader_done: closed || !reading,
+                group_empty: empty,
+                readable: reading,
+            };
         }
         if closed || !reading {
             thread::sleep(left.min(GROUP_POLL));
@@ -2047,6 +2168,8 @@ mod tests {
     /// What the held pipe's watch tells an owner.
     type HeldEnd = mpsc::Receiver<io::Result<()>>;
     type Notes = Arc<Mutex<Noted>>;
+    /// The held pipe's read end a run handed over at its end, if it did.
+    type Kept = Arc<Mutex<Option<KeptPipe>>>;
 
     /// What a run's run limit and SIGKILL did, as its completion heard it.
     #[derive(Debug, Default)]
@@ -2070,6 +2193,7 @@ mod tests {
         ended: mpsc::Sender<Heard>,
         bounded: Bounded,
         notes: Notes,
+        pipe: Kept,
     }
 
     impl Report for Probe {
@@ -2125,6 +2249,12 @@ mod tests {
             self.notes.lock().unwrap().limited_end = Some(run_limited_reason(killed));
             let _ = self.ended.send((Final::Cancelled(code), held));
         }
+
+        fn keep_held_pipe(&self, pipe: KeptPipe) {
+            let mut kept = self.pipe.lock().unwrap();
+            assert!(kept.is_none(), "a run hands its pipe over once");
+            *kept = Some(pipe);
+        }
     }
 
     /// What a test reads of one started run.
@@ -2135,6 +2265,7 @@ mod tests {
         output: PathBuf,
         bounded: Bounded,
         notes: Notes,
+        pipe: Kept,
     }
 
     impl Started {
@@ -2186,6 +2317,7 @@ mod tests {
         let spawned = Record::default();
         let bounded = Bounded::default();
         let notes = Notes::default();
+        let pipe = Kept::default();
         let (tx, ended) = mpsc::channel();
         let probe = Probe {
             spawned: Arc::clone(&spawned),
@@ -2193,6 +2325,7 @@ mod tests {
             ended: tx,
             bounded: Arc::clone(&bounded),
             notes: Arc::clone(&notes),
+            pipe: Arc::clone(&pipe),
         };
         let result = runner.launch(run, Box::new(probe));
         Started {
@@ -2202,6 +2335,7 @@ mod tests {
             output,
             bounded,
             notes,
+            pipe,
         }
     }
 
@@ -2592,6 +2726,87 @@ mod tests {
         assert_eq!(runner.detached_readers(), 0, "the held pipe closed");
         wait_group_empty(started.pgid());
         wait_group_empty(left);
+    }
+
+    /// A process that left a run's group, ended with one SIGTERM to its own group when dropped,
+    /// whatever the test does. It is not this process's child, so its parent reaps it.
+    struct LeftHelper(i32);
+
+    impl Drop for LeftHelper {
+        fn drop(&mut self) {
+            let _ = terminate_group(self.0);
+        }
+    }
+
+    #[test]
+    fn a_helper_that_left_the_group_and_keeps_only_the_held_pipe_is_seen_by_the_kept_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let pid_file = dir.path().join("pid");
+        // The helper leads a session of its own, so it leaves the run's group, and its stdout and
+        // stderr go to /dev/null, so it holds nothing of the output; it keeps the held pipe it
+        // inherited. The child waits until the helper has left, then exits.
+        let script = format!(
+            "/usr/bin/perl -MPOSIX -e 'setsid() or die; open(my $f, \">\", $ARGV[0]) or die; \
+             close $f; sleep 30' '{ready}' >/dev/null 2>&1 & echo $! > '{pid}'; i=0; \
+             while [ ! -e '{ready}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            ready = ready.display(),
+            pid = pid_file.display(),
+        );
+        let bound = Duration::from_millis(500);
+        let runner = CommandRunner::new().with_group_bound(bound);
+        let started = start(&runner, &dir, &script);
+        started.result.as_ref().unwrap();
+        let ended = started.end();
+        let left: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let helper = LeftHelper(left);
+        // SAFETY: `getpgid` only reads the process table.
+        let left_group = unsafe { libc::getpgid(left) };
+        assert_eq!(left_group, left, "the helper leads a group of its own");
+        assert_eq!(ended, (Final::ExitHeld(0, NO_EOF), Some(NO_EOF)));
+        assert_eq!(
+            output_free_at(&started.output),
+            Ok(true),
+            "the output's probe alone reads free"
+        );
+        let pipe = started
+            .pipe
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the run handed its held pipe's read end over");
+        assert!(!pipe.at_eof().unwrap(), "the helper keeps the held pipe");
+
+        drop(helper);
+        let deadline = Instant::now() + PATIENCE;
+        while !pipe.at_eof().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "the held pipe never read end of file"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        runner.join_owners(PATIENCE).unwrap();
+        wait_group_empty(started.pgid());
+        wait_group_empty(left);
+    }
+
+    #[test]
+    fn a_run_whose_held_pipe_closed_hands_no_pipe_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "exit 0");
+        started.result.as_ref().unwrap();
+        assert_eq!(started.end(), (Final::Released(0), None));
+        finish(&runner, &started);
+        assert!(
+            started.pipe.lock().unwrap().is_none(),
+            "a released run keeps no pipe"
+        );
     }
 
     #[test]
