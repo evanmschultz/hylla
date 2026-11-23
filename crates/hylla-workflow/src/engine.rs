@@ -441,6 +441,11 @@ pub enum AgentSpawnError {
     /// bounded reap ran out). Never retried, because a second agent could run beside the first.
     #[error("agent end unknown, its process is not proven gone: {0}")]
     EndUnknown(String),
+    /// This spawner cannot start an agent of a type, and refused before any process started.
+    /// Never retried, because the same spawner refuses again, and never marked as an unknown
+    /// end, because nothing runs.
+    #[error("agent of a type not startable here: {0}")]
+    KindNotStartable(String),
 }
 
 /// The promoted child audit run id carried by a spawn RETURN (success or a
@@ -470,6 +475,23 @@ pub trait AgentSpawner: Send + Sync {
         req: AgentSpawnRequest,
         cancel: CancelToken,
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send;
+
+    /// Start one agent of the agent type `req.agent_type` names for one task, and drive it to
+    /// an outcome, cancellable via `cancel`. `req.agent_type` is a type's NAME, never a route
+    /// name, so an implementation must not answer it through [`Self::spawn`].
+    ///
+    /// The default refuses with [`AgentSpawnError::KindNotStartable`] before any process
+    /// starts, so a spawner that knows no agent types never runs the step as something else.
+    fn start_of_type(
+        &self,
+        req: AgentSpawnRequest,
+        _cancel: CancelToken,
+    ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
+        std::future::ready(Err(AgentSpawnError::KindNotStartable(format!(
+            "this spawner starts no agent of a type (step {:?}, type {:?})",
+            req.step_key, req.agent_type
+        ))))
+    }
 }
 
 /// The admission PROOF a [`RunSpec`] is minted from — the run's identity and its
@@ -890,15 +912,6 @@ pub enum EngineError {
         step_key: String,
         /// What invariant broke.
         detail: String,
-    },
-    /// A step of a kind this engine cannot run yet. The run fails at that step before
-    /// anything is spawned for it, rather than running it as some other kind.
-    #[error("step {step_key:?} is of kind {kind}, which cannot be run yet")]
-    StepKindNotRunnable {
-        /// The step's key.
-        step_key: String,
-        /// The step's declared kind.
-        kind: &'static str,
     },
     /// A workflow admission carrying no [`SpawnLineage`]. WHY its own variant
     /// rather than a defaulted depth: an unlineaged run treated as a NEW top-level
@@ -1383,6 +1396,11 @@ impl<S: AgentSpawner + 'static> Engine<S> {
 /// gone. Written by the leaf runner and read by [`refuse_unknown_end`].
 const END_UNKNOWN_KEY: &str = "end_unknown";
 
+/// The `step_failed` payload key the leaf runner sets to `true` when an agent of a type ended
+/// and its result could not be written. Read by [`logged_end`]: the step never runs again in
+/// that run, and the run is not refused at the door.
+const RESULT_LOST_KEY: &str = "result_lost";
+
 /// Refuses a drive of `run_id` when its log holds a `step_failed` marked `end_unknown: true`:
 /// that agent may still run, and another drive would start a second one beside it. A failed
 /// read refuses too.
@@ -1403,6 +1421,106 @@ pub async fn refuse_unknown_end(settings: &SettingsDb, run_id: &str) -> Result<(
             event: found.event_id,
         }),
     }
+}
+
+/// The payload key, and its value, that mark the `step_started` and `agent_spawned` of an agent
+/// of a type. An `agent` step's payloads carry no such key, so their bytes stay as they were.
+const KIND_KEY: &str = "kind";
+const AGENT_OF_TYPE_KIND: &str = "agent_of_type";
+
+/// The attempt index an agent of a type's `step_started`, `agent_spawned` and `step_completed`
+/// name, and every `step_retrying` names. `step_failed` names the count of attempts made instead.
+const ATTEMPT_KEY: &str = "attempt";
+
+/// What `run_id`'s log says about the earlier attempts of an agent of a type at one step: read
+/// on a cache miss, before either port is called.
+enum LoggedEnd {
+    /// No attempt is open and none lost its result: the step may start.
+    Clear,
+    /// The earliest attempt that started with no logged end, and the id of its `agent_spawned`.
+    Open { attempt: u64, spawned: String },
+    /// An attempt finished its task, after this many attempts, and the cache holds no result of
+    /// it: it could not be saved, or the saved entry is gone.
+    ResultLost { attempts: u64 },
+}
+
+/// What `run_id`'s log shows of the agent of a type at `step_key`, from one read of its events.
+///
+/// [`LoggedEnd::Open`] comes first. Attempt `a` opens at its `agent_spawned` marked
+/// [`AGENT_OF_TYPE_KIND`], the last event before the port is called: a `step_started` alone (a
+/// cancel before the permit or the port) opens nothing. Only a later event of the same step that
+/// names attempt `a` ends it: a `step_completed` with attempt `a`, a `step_failed` with `a + 1`
+/// attempts (a cancelled one too), or the `step_retrying` that queues attempt `a + 1`. An end of
+/// another attempt never closes it. A cached `step_completed` closes every attempt open before
+/// it: the replayed result proves the agent that wrote it ended.
+///
+/// With no attempt open, a `step_completed` of this step, or a `step_failed` marked
+/// [`RESULT_LOST_KEY`], gives [`LoggedEnd::ResultLost`] with the attempts of the first such
+/// row: that agent ran its task and the cache holds no result of it now (this is read on a cache
+/// miss), so this run never starts the step again, and no later event clears that. A cancelled
+/// `step_failed` and an unmarked final one only end their attempt, so a later drive of the same
+/// run may start the step again.
+///
+/// The read is this step's events alone, in log order ([`SettingsDb::events_of_step`]): another
+/// step's events never open or end an attempt here.
+///
+/// # Errors
+/// [`EngineError::EventLog`] when the log cannot be read.
+async fn logged_end(
+    settings: &SettingsDb,
+    run_id: &str,
+    step_key: &str,
+) -> Result<LoggedEnd, EngineError> {
+    let rows = settings
+        .events_of_step(run_id, step_key)
+        .await
+        .map_err(EngineError::EventLog)?;
+    let mut open: BTreeMap<u64, String> = BTreeMap::new();
+    let mut lost: Option<u64> = None;
+    for row in rows {
+        let number = |key: &str| row.payload.get(key).and_then(Value::as_u64);
+        let name = row.name.as_str();
+        let cached = row.payload.get("cached").and_then(Value::as_bool) == Some(true);
+        if cached && name == EventName::StepCompleted.wire() {
+            open.clear();
+            // A replayed result was this step's work: at least one attempt finished it.
+            lost.get_or_insert(1);
+            continue;
+        }
+        if name == EventName::AgentSpawned.wire() {
+            let marked = row.payload.get(KIND_KEY).and_then(Value::as_str);
+            if let (Some(AGENT_OF_TYPE_KIND), Some(attempt)) = (marked, number(ATTEMPT_KEY)) {
+                open.insert(attempt, row.id.clone());
+            }
+            continue;
+        }
+        let ended = if name == EventName::StepCompleted.wire() {
+            let attempt = number(ATTEMPT_KEY);
+            if let Some(attempt) = attempt {
+                lost.get_or_insert(attempt.saturating_add(1));
+            }
+            attempt
+        } else if name == EventName::StepFailed.wire() {
+            let made = number("attempts");
+            let marked = row.payload.get(RESULT_LOST_KEY).and_then(Value::as_bool);
+            if marked == Some(true) && lost.is_none() {
+                lost = Some(made.unwrap_or(0));
+            }
+            made.and_then(|made| made.checked_sub(1))
+        } else if name == EventName::StepRetrying.wire() {
+            number(ATTEMPT_KEY).and_then(|next| next.checked_sub(1))
+        } else {
+            None
+        };
+        if let Some(attempt) = ended {
+            open.remove(&attempt);
+        }
+    }
+    Ok(match (open.into_iter().next(), lost) {
+        (Some((attempt, spawned)), _) => LoggedEnd::Open { attempt, spawned },
+        (None, Some(attempts)) => LoggedEnd::ResultLost { attempts },
+        (None, None) => LoggedEnd::Clear,
+    })
 }
 
 /// Wall-clock Unix milliseconds — the clock gate deadlines are stated in.
@@ -1714,8 +1832,8 @@ fn run_graph<S: AgentSpawner + 'static>(
     })
 }
 
-/// Dispatch one node by kind: an `agent` leaf spawns an agent, an `agent_of_type` leaf
-/// fails as a kind that cannot run yet (its own `step_failed`, then the typed run error),
+/// Dispatch one node by kind: an `agent` leaf spawns an agent through its route, an
+/// `agent_of_type` leaf starts an agent of its type through [`AgentSpawner::start_of_type`],
 /// containers recurse.
 /// `handlers` are the dormant expiry handlers of `node`'s own scope.
 async fn run_node<S: AgentSpawner + 'static>(
@@ -1745,6 +1863,7 @@ async fn run_node<S: AgentSpawner + 'static>(
                 supplied: None,
                 step_def_hash,
                 for_each: for_each.map(|f| *f),
+                kind: LeafKind::Route,
             };
             let (output, done) =
                 run_leaf(ctx.clone(), key.clone(), leaf, scopes.clone(), cause).await?;
@@ -1761,22 +1880,25 @@ async fn run_node<S: AgentSpawner + 'static>(
                 }
             }
         }
-        // Refused before anything is spawned: starting an agent of a type has no runner yet.
-        // The step's own `step_failed` lets an event reader tie the failure to the step.
-        Node::AgentOfType { id, .. } => {
-            let step_key = base_key.push(StepSeg::Step(id)).render();
-            let err = EngineError::StepKindNotRunnable {
-                step_key: step_key.clone(),
-                kind: "agent_of_type",
+        // The cache key holds the step's definition and resolved inputs, not the agent type's
+        // settings row, so a finished attempt replays for its run even after that row is edited.
+        Node::AgentOfType {
+            id,
+            agent_type,
+            task,
+            inputs,
+        } => {
+            let key = base_key.push(StepSeg::Step(id));
+            let leaf = Leaf {
+                agent_type,
+                prompt: task,
+                inputs,
+                supplied: None,
+                step_def_hash,
+                for_each: None,
+                kind: LeafKind::OfType,
             };
-            ctx.emit_caused(
-                EventName::StepFailed,
-                cause,
-                Some(step_key),
-                json!({ "attempts": 0, "error": err.to_string() }),
-            )
-            .await?;
-            Err(StepOrEngine::Engine(err))
+            run_leaf(ctx, key, leaf, scopes, cause).await
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
@@ -2088,6 +2210,16 @@ struct Leaf {
     supplied: Option<Value>,
     step_def_hash: u64,
     for_each: Option<ForEach>,
+    kind: LeafKind,
+}
+
+/// Which port call starts a leaf's agent.
+#[derive(Clone, Copy)]
+enum LeafKind {
+    /// An `agent` step: [`AgentSpawner::spawn`] answers its route.
+    Route,
+    /// An `agent_of_type` step: [`AgentSpawner::start_of_type`] starts an agent of its type.
+    OfType,
 }
 
 /// A gated step that has completed, plus what settling its gate needs.
@@ -2295,6 +2427,7 @@ async fn take_expiry<S: AgentSpawner + 'static>(
         })),
         step_def_hash: handler_def_hash,
         for_each: for_each.map(|f| *f),
+        kind: LeafKind::Route,
     };
     let key = site.scope_key.push(StepSeg::Step(id));
     let (answer, handled) = run_leaf(ctx, key, leaf, scopes, cause).await?;
@@ -2319,6 +2452,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         supplied,
         step_def_hash,
         for_each,
+        kind,
     } = leaf;
     let key_str = key.render();
     let resolved = match supplied {
@@ -2340,6 +2474,46 @@ async fn run_leaf<S: AgentSpawner + 'static>(
     )
     .await?;
 
+    // An agent of a type whose start this run logged with no end may still run: its process is
+    // not proven gone, so the step fails with the unknown-end mark and starts no second agent.
+    // One whose end this run logged with its result lost already ran its task, so the step fails
+    // with the result-lost mark and starts nothing. A cache hit returned above, so a result
+    // written before the end was logged replays instead.
+    if matches!(kind, LeafKind::OfType) {
+        let failure = match logged_end(ctx.emitter.settings(), &ctx.run_id, &key_str).await? {
+            LoggedEnd::Clear => None,
+            LoggedEnd::Open { attempt, spawned } => {
+                let attempts = u32::try_from(attempt.saturating_add(1)).unwrap_or(u32::MAX);
+                let detail = format!(
+                    "agent end unknown, its process is not proven gone: attempt {attempt} of this \
+                     step started (event {spawned}) and its end was never logged"
+                );
+                let failed =
+                    json!({ "attempts": attempts, "error": detail, END_UNKNOWN_KEY: true });
+                Some((attempts, detail, failed))
+            }
+            LoggedEnd::ResultLost { attempts } => {
+                let attempts = u32::try_from(attempts).unwrap_or(u32::MAX);
+                let detail = "result lost: an earlier attempt of this run finished and its result \
+                              could not be saved or is no longer saved, so the step is not run \
+                              again"
+                    .to_string();
+                let failed =
+                    json!({ "attempts": attempts, "error": detail, RESULT_LOST_KEY: true });
+                Some((attempts, detail, failed))
+            }
+        };
+        if let Some((attempts, detail, failed)) = failure {
+            ctx.emit(EventName::StepFailed, Some(key_str.clone()), failed)
+                .await?;
+            return Err(StepOrEngine::Step(StepFailure {
+                step_key: key_str,
+                attempts,
+                detail,
+            }));
+        }
+    }
+
     // The first attempt is started by whatever reached this step; each retry
     // by the `step_retrying` that re-queued it.
     let mut start_cause = cause;
@@ -2348,12 +2522,16 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         if ctx.cancel.is_cancelled() {
             return Err(StepOrEngine::Cancelled);
         }
+        let started_payload = match kind {
+            LeafKind::Route => json!({ ATTEMPT_KEY: attempt }),
+            LeafKind::OfType => json!({ ATTEMPT_KEY: attempt, KIND_KEY: AGENT_OF_TYPE_KIND }),
+        };
         let started = ctx
             .emit_caused(
                 EventName::StepStarted,
                 start_cause.clone(),
                 Some(key_str.clone()),
-                json!({ "attempt": attempt }),
+                started_payload,
             )
             .await?;
 
@@ -2377,11 +2555,20 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         if ctx.cancel.is_cancelled() {
             return Err(StepOrEngine::Cancelled);
         }
+        // For an agent of a type this marks the attempt open: [`logged_end`] reads it.
+        let spawned = match kind {
+            LeafKind::Route => json!({ "agent_type": agent_type }),
+            LeafKind::OfType => json!({
+                "agent_type": agent_type,
+                KIND_KEY: AGENT_OF_TYPE_KIND,
+                ATTEMPT_KEY: attempt,
+            }),
+        };
         ctx.emit_caused(
             EventName::AgentSpawned,
             Some(started.clone()),
             Some(key_str.clone()),
-            json!({ "agent_type": agent_type }),
+            spawned,
         )
         .await?;
 
@@ -2401,7 +2588,10 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             inputs: resolved.clone(),
             for_each: for_each.clone(),
         };
-        let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
+        let res = match kind {
+            LeafKind::Route => ctx.spawner.spawn(req, ctx.cancel.clone()).await,
+            LeafKind::OfType => ctx.spawner.start_of_type(req, ctx.cancel.clone()).await,
+        };
         drop(_permit);
 
         // Transport the harness-returned promotion: exactly ONE
@@ -2409,12 +2599,17 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         // — success OR a terminal promoted failure. A cache hit returns earlier
         // (no spawn), so it can never reach here ⇒ NONE for cache hits (AC3).
         if let Some(audit_run_id) = returned_audit_run_id(&res) {
-            ctx.emit(
-                EventName::AgentPromotedToAudit,
-                Some(key_str.clone()),
-                json!({ "audit_run_id": audit_run_id }),
-            )
-            .await?;
+            let promoted = ctx
+                .emit(
+                    EventName::AgentPromotedToAudit,
+                    Some(key_str.clone()),
+                    json!({ "audit_run_id": audit_run_id }),
+                )
+                .await;
+            if let Err(e) = promoted {
+                let lost = res.is_ok();
+                return Err(end_after_failed_write(&ctx, kind, &key_str, attempt, lost, e).await);
+            }
         }
 
         match res {
@@ -2424,23 +2619,36 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     // Leaf steps run no hook — seed-independent identity.
                     hook_seed: None,
                 };
-                ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
+                if let Err(e) = ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await {
+                    let ended = end_after_failed_write(&ctx, kind, &key_str, attempt, true, e);
+                    return Err(ended.await);
+                }
+                let completed_payload = match kind {
+                    LeafKind::Route => json!({}),
+                    LeafKind::OfType => json!({ ATTEMPT_KEY: attempt }),
+                };
                 let completed = ctx
-                    .emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
+                    .emit(
+                        EventName::StepCompleted,
+                        Some(key_str.clone()),
+                        completed_payload,
+                    )
                     .await?;
                 return Ok((result.output, Some(completed)));
             }
-            // Terminal before the cancel check and before any retry: a retry could start a
-            // second agent beside one that may still run, and a cancel does not make the first
-            // one's end known, so this diagnosis outranks a plain cancellation.
-            Err(e @ AgentSpawnError::EndUnknown(_)) => {
+            // Terminal before the cancel check and before any retry. An unknown end: a retry
+            // could start a second agent beside one that may still run, and a cancel does not
+            // make the first one's end known, so this diagnosis outranks a plain cancellation.
+            // A kind this spawner cannot start: the same spawner refuses again, and nothing
+            // started, so the end is known and the step carries no unknown-end mark.
+            Err(e @ (AgentSpawnError::EndUnknown(_) | AgentSpawnError::KindNotStartable(_))) => {
                 let detail = e.to_string();
-                ctx.emit(
-                    EventName::StepFailed,
-                    Some(key_str.clone()),
-                    json!({ "attempts": attempt + 1, "error": detail, END_UNKNOWN_KEY: true }),
-                )
-                .await?;
+                let mut failed = json!({ "attempts": attempt + 1, "error": detail });
+                if matches!(e, AgentSpawnError::EndUnknown(_)) {
+                    failed[END_UNKNOWN_KEY] = json!(true);
+                }
+                ctx.emit(EventName::StepFailed, Some(key_str.clone()), failed)
+                    .await?;
                 return Err(StepOrEngine::Step(StepFailure {
                     step_key: key_str,
                     attempts: attempt + 1,
@@ -2452,9 +2660,20 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                 // is a CANCELLATION, not a retryable failure — never burn a
                 // retry (or a full backoff sleep) on it.
                 if ctx.cancel.is_cancelled() {
+                    // The port returned, so the agent's end is known. An agent of a type needs
+                    // that end logged: [`logged_end`] holds a marked `agent_spawned` with
+                    // no end open, and a later drive fails the step as an unknown end.
+                    if matches!(kind, LeafKind::OfType) {
+                        let error = e.to_string();
+                        let failed =
+                            json!({ "attempts": attempt + 1, "error": error, "cancelled": true });
+                        ctx.emit(EventName::StepFailed, Some(key_str.clone()), failed)
+                            .await?;
+                    }
                     return Err(StepOrEngine::Cancelled);
                 }
                 if attempt < ctx.retry.max_retries {
+                    let ended = attempt;
                     attempt += 1;
                     let retrying = ctx
                         .emit_caused(
@@ -2463,7 +2682,16 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                             Some(key_str.clone()),
                             json!({ "attempt": attempt }),
                         )
-                        .await?;
+                        .await;
+                    let retrying = match retrying {
+                        Ok(retrying) => retrying,
+                        Err(e) => {
+                            return Err(end_after_failed_write(
+                                &ctx, kind, &key_str, ended, false, e,
+                            )
+                            .await);
+                        }
+                    };
                     start_cause = Some(retrying);
                     // Cancel-aware backoff: a cancel during the sleep aborts the
                     // retry at once rather than stalling up to `max_backoff_ms`
@@ -2488,6 +2716,33 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             }
         }
     }
+}
+
+/// The error a leaf returns when a record write failed after its port returned. The agent's end
+/// is proven, so an agent of a type logs a `step_failed` for `attempt`. When the port returned
+/// a result (`result_lost`), that row is marked [`RESULT_LOST_KEY`]: the agent did its task, so
+/// the step is failed for good in this run and a later drive fails it again without calling
+/// either port. When the port returned an error there is no result to lose, and the row is the
+/// plain final failure of any failed agent. If that write fails too, the attempt stays open and a
+/// later drive fails the step as an unknown end, which is safe.
+async fn end_after_failed_write<S>(
+    ctx: &RunCtx<S>,
+    kind: LeafKind,
+    key_str: &str,
+    attempt: u32,
+    result_lost: bool,
+    err: EngineError,
+) -> StepOrEngine {
+    if matches!(kind, LeafKind::OfType) {
+        let mut failed = json!({ "attempts": attempt + 1, "error": err.to_string() });
+        if result_lost {
+            failed[RESULT_LOST_KEY] = json!(true);
+        }
+        let _ = ctx
+            .emit(EventName::StepFailed, Some(key_str.to_string()), failed)
+            .await;
+    }
+    StepOrEngine::Engine(err)
 }
 
 /// Resolve a leaf's `inputs` selectors into a JSON object by looking up completed
@@ -4986,26 +5241,742 @@ mod tests {
         );
     }
 
-    /// An `agent_of_type` step fails the run with the typed not-runnable error,
-    /// logs its own `step_failed` and spawns nothing for itself, while the route step
-    /// before it in the pipeline still ran.
+    /// Counts both port calls of the tests below and keeps every request. `start_of_type`
+    /// succeeds, or gives an unknown end when `end_unknown` is set; `spawn` always succeeds.
+    struct OfTypeSpawner {
+        counts: OfTypeCounts,
+        end_unknown: bool,
+    }
+
+    /// The counters several engines in one test share.
+    #[derive(Clone, Default)]
+    struct OfTypeCounts {
+        starts: Arc<AtomicUsize>,
+        spawns: Arc<AtomicUsize>,
+        started: Arc<Mutex<Vec<AgentSpawnRequest>>>,
+        spawned: Arc<Mutex<Vec<AgentSpawnRequest>>>,
+    }
+
+    impl OfTypeCounts {
+        fn spawner(&self, end_unknown: bool) -> OfTypeSpawner {
+            OfTypeSpawner {
+                counts: self.clone(),
+                end_unknown,
+            }
+        }
+
+        fn starts(&self) -> usize {
+            self.starts.load(Ordering::SeqCst)
+        }
+
+        fn spawns(&self) -> usize {
+            self.spawns.load(Ordering::SeqCst)
+        }
+
+        fn keys(list: &Mutex<Vec<AgentSpawnRequest>>) -> Vec<String> {
+            let list = list.lock().expect("requests");
+            list.iter().map(|r| r.step_key.clone()).collect()
+        }
+    }
+
+    impl AgentSpawner for OfTypeSpawner {
+        async fn spawn(
+            &self,
+            req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            self.counts.spawns.fetch_add(1, Ordering::SeqCst);
+            self.counts.spawned.lock().expect("spawned").push(req);
+            Ok(AgentOutcome {
+                output: json!({ "routed": true }),
+                audit_run_id: None,
+            })
+        }
+
+        async fn start_of_type(
+            &self,
+            req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            self.counts.starts.fetch_add(1, Ordering::SeqCst);
+            self.counts.started.lock().expect("started").push(req);
+            if self.end_unknown {
+                return Err(AgentSpawnError::EndUnknown(
+                    "the started agent was not seen to end".into(),
+                ));
+            }
+            Ok(AgentOutcome {
+                output: json!({ "built": true }),
+                audit_run_id: None,
+            })
+        }
+    }
+
+    fn of_type(id: &str, ty: &str) -> Node {
+        Node::AgentOfType {
+            id: id.into(),
+            agent_type: ty.into(),
+            task: PromptKey::new("g", ty, "build"),
+            inputs: Inputs::new(),
+        }
+    }
+
+    /// One `agent_of_type` step `build` of the type `researcher`.
+    fn of_type_def(id: &str) -> WorkflowDefinition {
+        def(
+            id,
+            Graph {
+                nodes: vec![of_type("build", "researcher")],
+                edges: vec![],
+            },
+        )
+    }
+
+    /// An `agent_of_type` step starts one agent through `start_of_type`, and a second drive of
+    /// the same run reuses the cached result. Fails without the arm that builds the leaf: the
+    /// run fails and nothing starts. Fails without the dispatch by kind: `spawn` is called.
+    /// Fails without the kind in `agent_spawned`: the payload holds no `kind`.
     #[tokio::test]
-    async fn an_agent_of_type_step_fails_loudly_and_spawns_nothing() {
-        let (_tmp, cache) = cache_dir();
+    async fn an_agent_of_type_step_starts_once_and_a_resume_reuses_it() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-once";
+        let first = stores
+            .engine(counts.spawner(false), 0)
+            .run(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Completed, "{first:?}");
+        assert_eq!(first.output["build"], json!({ "built": true }));
+        {
+            let started = counts.started.lock().expect("started");
+            assert_eq!(started.len(), 1);
+            assert_eq!(
+                started[0].agent_type, "researcher",
+                "the type's name is passed on"
+            );
+            assert_eq!(started[0].step_key, "build");
+            assert_eq!(
+                started[0].prompt,
+                Some(PromptKey::new("g", "researcher", "build"))
+            );
+        }
+        let rows = all_rows(&stores.db, run_id).await;
+        let started = row_for(&rows, "step_started", "build");
+        assert_eq!(
+            started.payload,
+            json!({ "attempt": 0, "kind": "agent_of_type" })
+        );
+        let spawned = row_for(&rows, "agent_spawned", "build");
+        assert_eq!(
+            spawned.payload,
+            json!({ "agent_type": "researcher", "kind": "agent_of_type", "attempt": 0 })
+        );
+
+        let second = stores
+            .engine(counts.spawner(false), 0)
+            .run(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await
+            .expect("second drive");
+        assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+        assert_eq!(counts.starts(), 1, "the resume starts no second agent");
+        assert_eq!(counts.spawns(), 0, "no route is ever called");
+        let rows = all_rows(&stores.db, run_id).await;
+        let completed: Vec<_> = rows
+            .iter()
+            .filter(|r| r.name == "step_completed" && r.step_key.as_deref() == Some("build"))
+            .collect();
+        assert_eq!(completed.len(), 2, "{completed:?}");
+        assert_eq!(completed[0].payload, json!({ "attempt": 0 }));
+        assert_eq!(completed[1].payload, json!({ "cached": true }));
+    }
+
+    /// Another run id misses the cache and starts its own agent. Fails if the cache key drops
+    /// the run id: the second run reuses the first run's result and `starts` stays 1.
+    #[tokio::test]
+    async fn another_run_of_an_agent_of_type_step_starts_its_own_agent() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        for run_id in ["run-of-type-a", "run-of-type-b"] {
+            let report = stores
+                .engine(counts.spawner(false), 0)
+                .run(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+                .await
+                .expect("drive");
+            assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+        }
+        assert_eq!(counts.starts(), 2);
+        assert_eq!(counts.spawns(), 0);
+    }
+
+    /// An unknown end from `start_of_type` fails the step at once, marked as such, and the run
+    /// is not driven again. Fails if that end is retried: three retries start four agents and
+    /// log `step_retrying`.
+    #[tokio::test]
+    async fn an_unknown_end_of_an_agent_of_type_is_never_retried_or_driven_again() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-end-unknown";
+        let first = stores
+            .engine(counts.spawner(true), 3)
+            .run(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Failed, "{first:?}");
+        assert_eq!(
+            counts.starts(),
+            1,
+            "one agent only, though three retries were left"
+        );
+        let rows = all_rows(&stores.db, run_id).await;
+        assert!(!rows.iter().any(|r| r.name == "step_retrying"), "{rows:?}");
+        let failed = row_for(&rows, "step_failed", "build");
+        assert_eq!(failed.payload["end_unknown"], json!(true));
+        assert_eq!(failed.payload["attempts"], json!(1));
+
+        let second = stores
+            .engine(counts.spawner(false), 3)
+            .drive(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await;
+        assert_eq!(second.start, RunStart::NotStarted, "{:?}", second.result);
+        assert!(
+            matches!(
+                &second.result,
+                Err(EngineError::EndUnknown { event, .. }) if *event == failed.id
+            ),
+            "{:?}",
+            second.result
+        );
+        assert_eq!(counts.starts(), 1, "no second agent");
+    }
+
+    /// Appends one event of `run_id` at `step`, as an earlier engine would have logged it.
+    async fn log_step_event(
+        stores: &SharedStores,
+        run_id: &str,
+        name: EventName,
+        step: &str,
+        payload: Value,
+    ) -> Event {
+        stores
+            .emitter
+            .emit_caused(
+                name,
+                None,
+                Some(run_id.to_string()),
+                Some("wf-of-type".to_string()),
+                Some(step.to_string()),
+                payload,
+            )
+            .await
+            .expect("append the event")
+    }
+
+    /// Logs attempt `attempt` of the step `build` started and its agent of a type spawned, as an
+    /// engine that stopped before the agent's end leaves them.
+    async fn log_open_start(stores: &SharedStores, run_id: &str, attempt: u32) {
+        let kind = AGENT_OF_TYPE_KIND;
+        let started = json!({ "attempt": attempt, "kind": kind });
+        log_step_event(stores, run_id, EventName::StepStarted, "build", started).await;
+        let spawned = json!({ "agent_type": "researcher", "kind": kind, "attempt": attempt });
+        log_step_event(stores, run_id, EventName::AgentSpawned, "build", spawned).await;
+    }
+
+    /// Drives `run_id` over `of_type_def` with a fresh engine on `stores`.
+    async fn drive_of_type(stores: &SharedStores, counts: &OfTypeCounts, run_id: &str) -> Driven {
+        stores
+            .engine(counts.spawner(false), 3)
+            .drive(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await
+    }
+
+    /// Asserts `driven` started and ended with `status`.
+    fn assert_driven(driven: &Driven, status: RunStatus) {
+        assert!(
+            matches!(driven.start, RunStart::Started(_)),
+            "{:?}",
+            driven.result
+        );
+        match &driven.result {
+            Ok(report) => assert_eq!(report.status, status, "{report:?}"),
+            Err(e) => panic!("expected a {status:?} run, got {e:?}"),
+        }
+    }
+
+    /// Asserts the log of `run_id` holds one unknown-end `step_failed` for `build` with
+    /// `attempts`, and that the next drive is refused at the door naming it, starting nothing.
+    async fn assert_unknown_end_then_refused(
+        stores: &SharedStores,
+        counts: &OfTypeCounts,
+        run_id: &str,
+        attempts: u32,
+    ) {
+        let rows = all_rows(&stores.db, run_id).await;
+        let marked: Vec<_> = rows
+            .iter()
+            .filter(|r| r.name == "step_failed" && r.step_key.as_deref() == Some("build"))
+            .filter(|r| r.payload[END_UNKNOWN_KEY] == json!(true))
+            .collect();
+        assert_eq!(marked.len(), 1, "{rows:?}");
+        let failed = marked[0].clone();
+        assert_eq!(failed.payload["attempts"], json!(attempts), "{failed:?}");
+        let again = drive_of_type(stores, counts, run_id).await;
+        assert_eq!(again.start, RunStart::NotStarted, "{:?}", again.result);
+        assert!(
+            matches!(
+                &again.result,
+                Err(EngineError::EndUnknown { step_key, event, .. })
+                    if step_key.as_deref() == Some("build") && *event == failed.id
+            ),
+            "{:?}",
+            again.result
+        );
+        assert_eq!(counts.starts(), 0, "no agent starts beside the open one");
+    }
+
+    /// A logged start of an agent of a type with no end and no cached result fails its step as
+    /// an unknown end without calling the port, and the next drive is refused at the door.
+    /// Fails without the open-start read in `run_leaf`: the drive starts an agent and completes.
+    #[tokio::test]
+    async fn an_open_start_of_an_agent_of_type_fails_its_step_and_refuses_the_next_drive() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-open";
+        log_open_start(&stores, run_id, 0).await;
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Failed);
+        assert_eq!(counts.starts(), 0);
+        assert_unknown_end_then_refused(&stores, &counts, run_id, 1).await;
+    }
+
+    /// An open start whose result reached the cache (an engine stopped after the cache write and
+    /// before `step_completed`) replays that result: nothing starts, the step completes cached,
+    /// and the run is not refused after. Once the cache entry is gone the finished task is not
+    /// run again: the step fails as a lost result, with no unknown-end mark. Fails if the
+    /// open-start read runs before the cache lookup: the step fails as an unknown end and the
+    /// third drive is refused. Fails if a cached `step_completed` closes no open attempt: the
+    /// drive after the cache entry is removed fails the step as an unknown end. Fails if a
+    /// completed step may start again on a cache miss: that drive starts a second agent.
+    #[tokio::test]
+    async fn an_open_start_with_a_cached_result_replays_it_and_starts_nothing() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-open-cached";
+        // Another engine, over its own log and the same cache, writes the leaf's cache entry.
+        let other_db = SettingsDb::open_in_memory()
+            .await
+            .expect("other settings db");
+        let other = Engine::new(
+            counts.spawner(false),
+            stores.cache.clone(),
+            Arc::new(EventEmitter::new(other_db, 4096)),
+            2,
+            RetryPolicy::none(),
+        );
+        let written = other
+            .run(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await
+            .expect("the run that writes the cache");
+        assert_eq!(written.status, RunStatus::Completed, "{written:?}");
+        assert_eq!(counts.starts(), 1);
+        log_open_start(&stores, run_id, 0).await;
+
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Completed);
+        assert_eq!(
+            counts.starts(),
+            1,
+            "the cached result replays; no agent starts"
+        );
+        let rows = all_rows(&stores.db, run_id).await;
+        let completed = row_for(&rows, "step_completed", "build");
+        assert_eq!(completed.payload, json!({ "cached": true }));
+        assert!(!rows.iter().any(|r| r.name == "step_failed"), "{rows:?}");
+
+        let again = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&again, RunStatus::Completed);
+        assert_eq!(counts.starts(), 1);
+
+        // A miss after the replay (the entry gone): the finished task is not run again.
+        std::fs::remove_dir_all(stores.cache.run_dir(run_id)).expect("remove the cache entry");
+        let missed = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&missed, RunStatus::Failed);
+        assert_eq!(counts.starts(), 1);
+        let rows = all_rows(&stores.db, run_id).await;
+        let failed = row_for(&rows, "step_failed", "build");
+        assert_eq!(failed.payload[RESULT_LOST_KEY], json!(true), "{failed:?}");
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.payload.get(END_UNKNOWN_KEY).is_some()),
+            "{rows:?}"
+        );
+    }
+
+    /// A step that completed and whose cache entry is gone is not run again in that run: its
+    /// task was done. Fails if a logged `step_completed` leaves the step free to start: the
+    /// second drive starts a second agent and completes.
+    #[tokio::test]
+    async fn a_completed_agent_of_type_whose_result_is_gone_is_not_run_again() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-completed-gone";
+        let first = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&first, RunStatus::Completed);
+        assert_eq!(counts.starts(), 1);
+        std::fs::remove_dir_all(stores.cache.run_dir(run_id)).expect("remove the cache entry");
+        let again = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&again, RunStatus::Failed);
+        assert_eq!(counts.starts(), 1);
+        let rows = all_rows(&stores.db, run_id).await;
+        let failed = row_for(&rows, "step_failed", "build");
+        assert_eq!(failed.payload[RESULT_LOST_KEY], json!(true), "{failed:?}");
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.payload.get(END_UNKNOWN_KEY).is_some()),
+            "{rows:?}"
+        );
+    }
+
+    /// An `agent` step's unmatched `agent_spawned` carries no kind and opens nothing. Fails if
+    /// the open-start read takes an unmarked `agent_spawned` as a start: the step fails as an
+    /// unknown end and nothing starts.
+    #[tokio::test]
+    async fn a_route_steps_open_spawn_does_not_refuse_an_agent_of_type() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-route-open";
+        let started = json!({ "attempt": 0 });
+        log_step_event(&stores, run_id, EventName::StepStarted, "build", started).await;
+        let spawned = json!({ "agent_type": "researcher" });
+        log_step_event(&stores, run_id, EventName::AgentSpawned, "build", spawned).await;
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Completed);
+        assert_eq!(counts.starts(), 1);
+    }
+
+    /// The end of an earlier attempt does not close a later one: attempt 0 ended by the
+    /// `step_retrying` that queued attempt 1, attempt 1 has no end, and a late `step_failed` of
+    /// attempt 0 comes after attempt 1's start. Fails if ends are not matched by attempt (one
+    /// open state per step, or any end closing every start): the late end closes attempt 1, and
+    /// the drive starts an agent and completes.
+    #[tokio::test]
+    async fn an_earlier_attempts_end_does_not_close_a_later_open_start() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-open-retry";
+        log_open_start(&stores, run_id, 0).await;
+        let retrying = json!({ "attempt": 1 });
+        log_step_event(&stores, run_id, EventName::StepRetrying, "build", retrying).await;
+        log_open_start(&stores, run_id, 1).await;
+        let late_end = json!({ "attempts": 1, "error": "attempt 0 failed" });
+        log_step_event(&stores, run_id, EventName::StepFailed, "build", late_end).await;
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Failed);
+        assert_eq!(counts.starts(), 0);
+        assert_unknown_end_then_refused(&stores, &counts, run_id, 2).await;
+    }
+
+    /// Another step's events between this step's start and its end neither open nor end an
+    /// attempt here: `build` attempt 0 starts, another step logs a marked `agent_spawned` of
+    /// attempt 1 and a `step_completed` of attempt 0, then `build` attempt 0 ends cancelled, and
+    /// the next drive starts `build`'s agent and completes. Fails if the read takes events of
+    /// another step: the other step's spawn holds attempt 1 open, the step fails as an unknown
+    /// end and nothing starts.
+    #[tokio::test]
+    async fn another_steps_events_between_a_start_and_its_end_do_not_count() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-other-step-between";
+        log_open_start(&stores, run_id, 0).await;
+        let kind = AGENT_OF_TYPE_KIND;
+        let spawned = json!({ "agent_type": "researcher", "kind": kind, "attempt": 1 });
+        log_step_event(&stores, run_id, EventName::AgentSpawned, "other", spawned).await;
+        let done = json!({ "attempt": 0 });
+        log_step_event(&stores, run_id, EventName::StepCompleted, "other", done).await;
+        let cancelled = json!({ "attempts": 1, "cancelled": true, "error": "cancelled" });
+        log_step_event(&stores, run_id, EventName::StepFailed, "build", cancelled).await;
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Completed);
+        assert_eq!(counts.starts(), 1);
+    }
+
+    /// A `step_started` of an agent of a type with no `agent_spawned` (a cancel before the port)
+    /// opens nothing: the next drive starts the agent. Fails if a marked `step_started` opens
+    /// an attempt: the step fails as an unknown end and nothing starts.
+    #[tokio::test]
+    async fn a_start_cancelled_before_the_port_does_not_refuse_the_next_drive() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-started-only";
+        let started = json!({ "attempt": 0, "kind": AGENT_OF_TYPE_KIND });
+        log_step_event(&stores, run_id, EventName::StepStarted, "build", started).await;
+        let driven = drive_of_type(&stores, &counts, run_id).await;
+        assert_driven(&driven, RunStatus::Completed);
+        assert_eq!(counts.starts(), 1);
+    }
+
+    /// Its first `start_of_type` holds the run's only permit until the other step of `p` has
+    /// logged its `step_started`, then cancels the run: that other step is cancelled while it
+    /// waits for the permit, before its port is called.
+    struct CancelBeforePortSpawner {
+        events: Mutex<Option<tokio::sync::broadcast::Receiver<Event>>>,
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl AgentSpawner for CancelBeforePortSpawner {
+        async fn spawn(
+            &self,
+            _req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            Err(AgentSpawnError::Failed(
+                "this test has no route step".into(),
+            ))
+        }
+
+        async fn start_of_type(
+            &self,
+            req: AgentSpawnRequest,
+            cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let events = self.events.lock().expect("events").take();
+            if let Some(mut events) = events {
+                let other = if req.step_key == "p/a" { "p/b" } else { "p/a" };
+                let seen = async {
+                    while let Ok(event) = events.recv().await {
+                        let other_started = event.name == EventName::StepStarted
+                            && event.step_key.as_deref() == Some(other);
+                        if other_started {
+                            break;
+                        }
+                    }
+                };
+                // Bounded: a step_started that never comes still cancels, and the asserts
+                // catch it.
+                let _ = tokio::time::timeout(Duration::from_secs(10), seen).await;
+                cancel.cancel();
+            }
+            Err(AgentSpawnError::Failed("reaped on cancel".into()))
+        }
+    }
+
+    /// A run cancelled while an agent of a type waits for its permit leaves that step started
+    /// with no `agent_spawned`, and a second drive of the run is not refused for it: both steps
+    /// start again. Fails if a cancel before the port leaves an open attempt: the second drive
+    /// fails that step as an unknown end.
+    #[tokio::test]
+    async fn a_run_cancelled_before_the_port_can_be_driven_again() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-of-type-cancel-before-port";
+        let d = || {
+            def(
+                "wf-of-type",
+                Graph {
+                    nodes: vec![Node::Parallel {
+                        id: "p".into(),
+                        body: Graph {
+                            nodes: vec![of_type("a", "builder"), of_type("b", "builder")],
+                            edges: vec![],
+                        },
+                    }],
+                    edges: vec![],
+                },
+            )
+        };
+        let starts = Arc::new(AtomicUsize::new(0));
+        let spawner = CancelBeforePortSpawner {
+            events: Mutex::new(Some(stores.emitter.subscribe())),
+            starts: starts.clone(),
+        };
+        let one_permit = Engine::new(
+            spawner,
+            stores.cache.clone(),
+            stores.emitter.clone(),
+            1,
+            RetryPolicy::none(),
+        );
+        let first = one_permit
+            .run(spec(run_id, d()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Cancelled, "{first:?}");
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "one port call only");
+        let rows = all_rows(&stores.db, run_id).await;
+        let spawned: Vec<_> = rows.iter().filter(|r| r.name == "agent_spawned").collect();
+        assert_eq!(spawned.len(), 1, "{rows:?}");
+        let ran = spawned[0].step_key.as_deref().expect("step key");
+        let waited = if ran == "p/a" { "p/b" } else { "p/a" };
+        let started = row_for(&rows, "step_started", waited);
+        assert_eq!(started.payload["kind"], json!(AGENT_OF_TYPE_KIND));
+        assert_eq!(
+            row_for(&rows, "step_failed", ran).payload["cancelled"],
+            json!(true)
+        );
+
+        let counts = OfTypeCounts::default();
+        let again = stores
+            .engine(counts.spawner(false), 0)
+            .drive(spec(run_id, d()), CancelToken::new())
+            .await;
+        assert_driven(&again, RunStatus::Completed);
+        assert_eq!(counts.starts(), 2, "both steps start again");
+    }
+
+    /// Gives a cache folder back its write permission when dropped, so a failed assert does not
+    /// leave a read-only folder behind for the temporary folder's removal.
+    #[cfg(unix)]
+    struct Writable(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// The agent's end is proven but its result cannot be written: the step fails for good in
+    /// this run with the result-lost mark. Once the fault clears, each later drive of the same run
+    /// is started, fails the step with that mark and starts no agent; no step carries the
+    /// unknown-end mark. Another run of the same definition starts its own agent. Fails without
+    /// the mark: the second drive starts the agent again. Fails without the `step_failed` in
+    /// `end_after_failed_write`: the attempt stays open and the second drive is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_proven_end_whose_result_cannot_be_written_fails_its_run_for_good() {
+        use std::os::unix::fs::PermissionsExt;
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
+        let run_id = "run-of-type-unwritable";
+        let dir = stores.cache.run_dir(run_id);
+        std::fs::create_dir_all(&dir).expect("run dir");
+        let writable = Writable(dir.clone());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))
+            .expect("read-only run dir");
+        let first = stores
+            .engine(counts.spawner(false), 0)
+            .run(spec(run_id, of_type_def("wf-of-type")), CancelToken::new())
+            .await;
+        drop(writable);
+        assert!(matches!(first, Err(EngineError::Cache { .. })), "{first:?}");
+        assert_eq!(counts.starts(), 1);
+        let rows = all_rows(&stores.db, run_id).await;
+        let failed = row_for(&rows, "step_failed", "build");
+        assert_eq!(failed.payload["attempts"], json!(1), "{failed:?}");
+        assert_eq!(failed.payload[RESULT_LOST_KEY], json!(true), "{failed:?}");
+        assert_eq!(failed.payload.get(END_UNKNOWN_KEY), None, "{failed:?}");
+
+        for drive in 2..=3 {
+            let again = drive_of_type(&stores, &counts, run_id).await;
+            assert_driven(&again, RunStatus::Failed);
+            let error = again.result.as_ref().ok().and_then(|r| r.error.clone());
+            let error = error.expect("failure detail");
+            assert!(
+                error.contains("could not be saved"),
+                "drive {drive}: {error}"
+            );
+            assert_eq!(counts.starts(), 1, "drive {drive} starts no agent");
+            let rows = all_rows(&stores.db, run_id).await;
+            let failed: Vec<_> = rows
+                .iter()
+                .filter(|r| r.name == "step_failed" && r.step_key.as_deref() == Some("build"))
+                .collect();
+            assert_eq!(failed.len(), drive, "{rows:?}");
+            for row in &failed {
+                assert_eq!(row.payload[RESULT_LOST_KEY], json!(true), "{row:?}");
+                assert_eq!(row.payload["attempts"], json!(1), "{row:?}");
+            }
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| r.payload.get(END_UNKNOWN_KEY).is_some()),
+                "{rows:?}"
+            );
+        }
+
+        let other = drive_of_type(&stores, &counts, "run-of-type-unwritable-other").await;
+        assert_driven(&other, RunStatus::Completed);
+        assert_eq!(counts.starts(), 2, "another run starts its own agent");
+    }
+
+    /// A spawner that does not override `start_of_type` refuses the step before anything
+    /// starts, and that refusal is never retried. The route step before it still ran, and the
+    /// logged `step_failed` ends the step, so a later drive is not refused. Fails if the refusal
+    /// is retried (`step_retrying` appears), if it carries the unknown-end mark, or if the step
+    /// is sent to `spawn` (a third request reaches the route).
+    #[tokio::test]
+    async fn a_spawner_that_starts_no_agent_of_a_type_refuses_the_step_once() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-of-type-default";
+        let d = || {
+            def(
+                "wf-of-type-default",
+                Graph {
+                    nodes: vec![Node::Pipeline {
+                        id: "p".into(),
+                        body: Graph {
+                            nodes: vec![
+                                agent("route", "enrichment", Inputs::new()),
+                                of_type("build", "builder"),
+                            ],
+                            edges: vec![],
+                        },
+                    }],
+                    edges: vec![],
+                },
+            )
+        };
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let received = fake.received.clone();
+        let report = stores
+            .engine(fake, 3)
+            .run(spec(run_id, d()), CancelToken::new())
+            .await
+            .expect("drive");
+        assert_eq!(report.status, RunStatus::Failed, "{report:?}");
+        let error = report.error.expect("failure detail");
+        assert!(error.contains("not startable"), "{error}");
+        assert_eq!(
+            OfTypeCounts::keys(&received),
+            ["p/route"],
+            "only the route step reaches spawn"
+        );
+        let rows = all_rows(&stores.db, run_id).await;
+        assert!(!rows.iter().any(|r| r.name == "step_retrying"), "{rows:?}");
+        let failed = row_for(&rows, "step_failed", "p/build");
+        assert_eq!(failed.payload["attempts"], json!(1));
+        assert_eq!(failed.payload.get("end_unknown"), None);
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let again = stores
+            .engine(fake, 0)
+            .drive(spec(run_id, d()), CancelToken::new())
+            .await;
+        assert!(
+            matches!(again.start, RunStart::Started(_)),
+            "{:?}",
+            again.result
+        );
+    }
+
+    /// A route named like the step's agent type is never asked to start that step. Fails if an
+    /// `agent_of_type` step goes to `spawn`: `p/build` appears among the route's requests.
+    #[tokio::test]
+    async fn an_agent_of_type_step_never_calls_a_route_of_the_same_name() {
+        let stores = SharedStores::new().await;
+        let counts = OfTypeCounts::default();
         let d = def(
-            "wf-agent-of-type",
+            "wf-of-type-route",
             Graph {
                 nodes: vec![Node::Pipeline {
                     id: "p".into(),
                     body: Graph {
                         nodes: vec![
-                            agent("route", "enrichment", Inputs::new()),
-                            Node::AgentOfType {
-                                id: "build".into(),
-                                agent_type: "builder".into(),
-                                task: PromptKey::new("g", "builder", "build"),
-                                inputs: Inputs::new(),
-                            },
+                            agent("route", "researcher", Inputs::new()),
+                            of_type("build", "researcher"),
                         ],
                         edges: vec![],
                     },
@@ -5013,42 +5984,104 @@ mod tests {
                 edges: vec![],
             },
         );
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let received = fake.received.clone();
-        let emitter = emitter().await;
-        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
-        let err = engine
-            .run(spec("run-agent-of-type", d), CancelToken::new())
+        let report = stores
+            .engine(counts.spawner(false), 0)
+            .run(spec("run-of-type-route", d), CancelToken::new())
             .await
-            .expect_err("an agent_of_type step must fail the run");
+            .expect("drive");
+        assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+        assert_eq!(OfTypeCounts::keys(&counts.spawned), ["p/route"]);
+        assert_eq!(OfTypeCounts::keys(&counts.started), ["p/build"]);
+    }
+
+    /// Its `start_of_type` runs until the run is cancelled; its `spawn` fails once that agent
+    /// runs, so the failure cancels the run while the agent of a type is in flight.
+    struct SiblingFailSpawner {
+        running: Arc<tokio::sync::Notify>,
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl AgentSpawner for SiblingFailSpawner {
+        async fn spawn(
+            &self,
+            _req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            // Bounded: a start that never comes still fails the route, and the asserts catch it.
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.running.notified()).await;
+            Err(AgentSpawnError::Failed("the route failed".into()))
+        }
+
+        async fn start_of_type(
+            &self,
+            _req: AgentSpawnRequest,
+            cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            self.running.notify_one();
+            let _ = tokio::time::timeout(Duration::from_secs(10), cancel.cancelled()).await;
+            Err(AgentSpawnError::Failed("reaped on cancel".into()))
+        }
+    }
+
+    /// A sibling's failure cancels an agent of a type in flight. Its port returned, so its end
+    /// is known and logged, and the run can be driven again. Fails without the `step_failed` on
+    /// the cancelled path: the attempt of `p/build` stays open, and the next drive fails that
+    /// step as an unknown end and starts nothing.
+    #[tokio::test]
+    async fn a_cancelled_agent_of_type_logs_its_end_and_the_run_can_be_driven_again() {
+        let stores = SharedStores::new().await;
+        let run_id = "run-of-type-sibling-fails";
+        let d = || {
+            def(
+                "wf-of-type-sibling",
+                Graph {
+                    nodes: vec![Node::Parallel {
+                        id: "p".into(),
+                        body: Graph {
+                            nodes: vec![
+                                agent("route", "enrichment", Inputs::new()),
+                                of_type("build", "builder"),
+                            ],
+                            edges: vec![],
+                        },
+                    }],
+                    edges: vec![],
+                },
+            )
+        };
+        let starts = Arc::new(AtomicUsize::new(0));
+        let spawner = SiblingFailSpawner {
+            running: Arc::new(tokio::sync::Notify::new()),
+            starts: starts.clone(),
+        };
+        let report = stores
+            .engine(spawner, 0)
+            .run(spec(run_id, d()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(report.status, RunStatus::Failed, "{report:?}");
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let rows = all_rows(&stores.db, run_id).await;
+        let failed = row_for(&rows, "step_failed", "p/build");
+        assert_eq!(failed.payload["cancelled"], json!(true));
+        assert_eq!(failed.payload.get(END_UNKNOWN_KEY), None);
+
+        let counts = OfTypeCounts::default();
+        let again = stores
+            .engine(counts.spawner(false), 0)
+            .drive(spec(run_id, d()), CancelToken::new())
+            .await;
         assert!(
-            matches!(
-                &err,
-                EngineError::StepKindNotRunnable { step_key, kind }
-                    if step_key == "p/build" && *kind == "agent_of_type"
-            ),
-            "{err:?}"
+            matches!(again.start, RunStart::Started(_)),
+            "{:?}",
+            again.result
         );
-        assert!(err.to_string().contains("cannot be run yet"), "{err}");
-        let spawned: Vec<String> = received
-            .lock()
-            .expect("received")
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(spawned, ["p/route"], "only the route step may spawn");
-        let evs = emitter
-            .events_after(Some("0"), Some("run-agent-of-type"), None)
-            .await
-            .expect("evs")
-            .items;
-        let failed = evs
-            .iter()
-            .find(|e| e.name == EventName::StepFailed)
-            .expect("step_failed emitted for the agent_of_type step");
-        assert_eq!(failed.step_key.as_deref(), Some("p/build"));
-        let error = failed.payload["error"].as_str().expect("error text");
-        assert!(error.contains("cannot be run yet"), "{error}");
+        assert_eq!(
+            counts.starts(),
+            1,
+            "the known end lets the step start again"
+        );
     }
 
     // ---- W5-fix / AC4 (real kill): re-exec self as a child, SIGKILL it mid-run

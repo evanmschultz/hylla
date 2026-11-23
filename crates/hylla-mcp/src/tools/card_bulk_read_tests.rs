@@ -4080,6 +4080,7 @@ async fn pending_survives_identity_writes_mid_read_and_refuses_a_name_change() {
         let external = hylla_settings::SettingsDb::open(&rig.settings_path)
             .await
             .expect("external handle");
+        let sessions = rig.settings_path.with_file_name("board-sessions");
         let mid_read: futures::future::BoxFuture<'static, ()> = Box::pin(async move {
             let written = match write {
                 MidReadWrite::Heartbeat => external
@@ -4092,9 +4093,12 @@ async fn pending_survives_identity_writes_mid_read_and_refuses_a_name_change() {
                     .map(drop),
                 MidReadWrite::AliasToReader | MidReadWrite::AliasBeforeFirstToken => {
                     external
-                        .board_aliases_set(&hylla_settings::BoardAliases {
-                            aliases: [("agent-old".to_owned(), AGENT.to_owned())].into(),
-                        })
+                        .board_aliases_set(
+                            sessions.as_std_path(),
+                            &hylla_settings::BoardAliases {
+                                aliases: [("agent-old".to_owned(), AGENT.to_owned())].into(),
+                            },
+                        )
                         .await
                 }
             };

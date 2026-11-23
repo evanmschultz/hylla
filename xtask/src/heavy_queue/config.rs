@@ -1,16 +1,17 @@
 //! The typed, exact parse of the main checkout's untracked `.hylla/heavy-queue.toml`.
 //!
-//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits, `run_env`
-//! and the operator tables (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is
-//! required and no other key is allowed. Every path is absolute with no `..` part: a relative
-//! path would mean a different place to each reader, so it is refused, never resolved. No path lies
-//! in a `.cargo` or `.rustup` folder: those are a Cargo or rustup home, most often the operator's,
-//! whose binaries, proxies and config neither the service nor its jobs may use. Two exceptions
-//! hold. `fixture_rustc` may name a binary inside one installed toolchain,
-//! `.rustup/toolchains/<name>/`: that compiler distribution is a read-only tool input, not personal
-//! state, and only its exact configured path is used. Under `run_env = "operator"` the `cargo`
-//! program and the `PATH` folders may lie in a Cargo or rustup home, since such a run uses the
-//! operator's own.
+//! Every key but the three `fixture_*` keys, `git_common_dir`, the admission limits,
+//! `max_run_secs`, `waiting_limit_secs`, `open_files`, `run_env` and the operator tables
+//! (`[operators]` and `[operator_jobs]`, see [`super::operator_job`]) is required and no other
+//! key is allowed. Every path is absolute with no `..` part: a relative path would mean a
+//! different place to each reader, so it is refused, never resolved. No path lies in a `.cargo`
+//! or `.rustup` folder: those are a Cargo or rustup home, most often the operator's, whose
+//! binaries, proxies and config neither the service nor its jobs may use. Two exceptions hold.
+//! `fixture_rustc` may name a binary inside one installed toolchain,
+//! `.rustup/toolchains/<name>/`: that compiler distribution is a read-only tool input, not
+//! personal state, and only its exact configured path is used. Under `run_env = "operator"` the
+//! `cargo` program and the `PATH` folders may lie in a Cargo or rustup home, since such a run
+//! uses the operator's own.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -79,6 +80,29 @@ pub struct Config {
     /// The 1-minute load average at or over which nothing is admitted.
     #[serde(default = "default_max_load_1m")]
     pub max_load_1m: u32,
+    /// How long an ordinary run may run, in seconds: [`MAX_RUN_SECS_MIN`] to
+    /// [`MAX_RUN_SECS_MAX`]. Absent means no limit. At the limit the run's owner sends the run's
+    /// group its one SIGTERM, and one SIGKILL after the grace if the run is still the service's
+    /// unreaped child ([`super::command_runner`]).
+    #[serde(default)]
+    pub max_run_secs: Option<u64>,
+    /// How long a slot claim the scheduler's tick would free by itself may wait for its run's
+    /// processes to end, in seconds: [`WAITING_LIMIT_SECS_MIN`] to [`WAITING_LIMIT_SECS_MAX`],
+    /// [`DEFAULT_WAITING_LIMIT_SECS`] when absent. It bounds a run a restart left and a run kept
+    /// for its group, counted from the end its record names. Past it the claim counts as lost for
+    /// admission only: nothing is signalled or freed, and the tick still frees it once its proof
+    /// holds. A binary older than this key refuses a config that names it, as an unknown field:
+    /// add the key only after the binary swap.
+    #[serde(default = "default_waiting_limit_secs")]
+    pub waiting_limit_secs: u64,
+    /// The least soft limit on open files every run and operator job starts with:
+    /// [`OPEN_FILES_MIN`] to [`OPEN_FILES_MAX`], [`DEFAULT_OPEN_FILES`] when absent. The service
+    /// (`heavy serve`) raises its own soft limit to it at start when lower, before anything spawns,
+    /// and never lowers one, so a run gets at least this value and a shell with a higher soft limit
+    /// passes that on. A binary older than this key refuses a config that names it, as an unknown
+    /// field: add the key only after the binary swap.
+    #[serde(default = "default_open_files")]
+    pub open_files: u64,
     /// What a run's environment is: sealed unless the operator's config says otherwise.
     #[serde(default)]
     pub run_env: RunEnv,
@@ -95,9 +119,36 @@ pub struct Config {
 
 /// The run count a config that names none gets.
 pub const DEFAULT_MAX_RUNS: u32 = 4;
+/// How long the gate marker holds ordinary admission when no operator job declares it as its
+/// marker: a gate round of up to three hours, plus the default held limit of one hour.
+pub const DEFAULT_GATE_MARKER_LIMIT_SECS: u64 = 4 * 3600;
 /// The load limit a config that names none gets: this Mac's 1-minute load sits near 37 with the
 /// gate and one app build running, so a lower limit would admit nothing.
 pub const DEFAULT_MAX_LOAD_1M: u32 = 48;
+
+/// The shortest `max_run_secs` a config may set: a shorter limit would stop an honest build.
+pub const MAX_RUN_SECS_MIN: u64 = 60;
+/// The longest `max_run_secs` a config may set: one day.
+pub const MAX_RUN_SECS_MAX: u64 = 86_400;
+
+/// The waiting limit a config that names none gets: one hour, heavy-run's own wait limit for
+/// the same kind of lock.
+pub const DEFAULT_WAITING_LIMIT_SECS: u64 = crate::heavy_run::STUCK_LIMIT.as_secs();
+/// The shortest `waiting_limit_secs` a config may set: a shorter one counts a run whose group is
+/// still ending as lost.
+pub const WAITING_LIMIT_SECS_MIN: u64 = 60;
+/// The longest `waiting_limit_secs` a config may set: one day.
+pub const WAITING_LIMIT_SECS_MAX: u64 = 86_400;
+
+/// The open-files limit a config that names none gets: enough for a gate round's tests, which
+/// fail with "Too many open files" under macOS's default soft limit of 256.
+pub const DEFAULT_OPEN_FILES: u64 = 65_536;
+/// The smallest `open_files` a config may set: a lower one leaves runs near macOS's default of
+/// 256, too few for the gate's tests.
+pub const OPEN_FILES_MIN: u64 = 1_024;
+/// The largest `open_files` a config may set. The kernel's per-process maximum is often lower;
+/// the service then refuses to start and says so.
+pub const OPEN_FILES_MAX: u64 = 1_048_576;
 
 fn default_max_runs() -> u32 {
     DEFAULT_MAX_RUNS
@@ -105,6 +156,14 @@ fn default_max_runs() -> u32 {
 
 fn default_max_load_1m() -> u32 {
     DEFAULT_MAX_LOAD_1M
+}
+
+fn default_waiting_limit_secs() -> u64 {
+    DEFAULT_WAITING_LIMIT_SECS
+}
+
+fn default_open_files() -> u64 {
+    DEFAULT_OPEN_FILES
 }
 
 /// What a run's environment is.
@@ -154,6 +213,24 @@ impl Config {
         Ok(self)
     }
 
+    /// How old the gate marker may grow and still hold ordinary admission, in seconds: the largest
+    /// `max_secs` plus `held_limit_secs` among the operator jobs whose marker is `gate_marker`, or
+    /// [`DEFAULT_GATE_MARKER_LIMIT_SECS`] when no job's marker is. Every job has a `max_secs` once
+    /// the config is checked; [`operator_job::MAX_SECS_MAX`] stands in only for a config built in
+    /// code and never checked. Every term is checked at load, so the sum is at most two days.
+    pub fn gate_marker_limit_secs(&self) -> u64 {
+        self.operator_jobs
+            .values()
+            .filter(|job| job.marker.as_deref() == Some(self.gate_marker.as_path()))
+            .map(|job| {
+                job.max_secs
+                    .unwrap_or(operator_job::MAX_SECS_MAX)
+                    .saturating_add(job.held_limit_secs)
+            })
+            .max()
+            .unwrap_or(DEFAULT_GATE_MARKER_LIMIT_SECS)
+    }
+
     /// Where the notices of `name`'s runs go: a holder's `[notices]` assignment or an operator's
     /// `[operators]` one.
     pub fn assignment(&self, name: &str) -> Option<&Assignment> {
@@ -192,6 +269,29 @@ impl Config {
         }
         if self.max_load_1m == 0 {
             return Err("has `max_load_1m` 0, which admits nothing".into());
+        }
+        if let Some(secs) = self.max_run_secs
+            && !(MAX_RUN_SECS_MIN..=MAX_RUN_SECS_MAX).contains(&secs)
+        {
+            return Err(format!(
+                "has `max_run_secs` {secs}, which is not {MAX_RUN_SECS_MIN} to \
+                 {MAX_RUN_SECS_MAX}; leave it out for no limit"
+            ));
+        }
+        if !(WAITING_LIMIT_SECS_MIN..=WAITING_LIMIT_SECS_MAX).contains(&self.waiting_limit_secs) {
+            return Err(format!(
+                "has `waiting_limit_secs` {}, which is not a whole number from \
+                 {WAITING_LIMIT_SECS_MIN} to {WAITING_LIMIT_SECS_MAX}; leave it out for \
+                 {DEFAULT_WAITING_LIMIT_SECS}",
+                self.waiting_limit_secs
+            ));
+        }
+        if !(OPEN_FILES_MIN..=OPEN_FILES_MAX).contains(&self.open_files) {
+            return Err(format!(
+                "has `open_files` {}, which is not a whole number from {OPEN_FILES_MIN} to \
+                 {OPEN_FILES_MAX}; leave it out for {DEFAULT_OPEN_FILES}",
+                self.open_files
+            ));
         }
         if let Some(rustc) = &self.fixture_rustc {
             if rustc.as_os_str().as_encoded_bytes().contains(&0) {
@@ -441,6 +541,42 @@ card = "lane-bo"
     }
 
     #[test]
+    fn the_gate_marker_limit_is_the_largest_of_the_jobs_that_write_it_or_the_default() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(
+            config.gate_marker_limit_secs(),
+            DEFAULT_GATE_MARKER_LIMIT_SECS
+        );
+        let job = |name: &str, marker: &str, extra: &str| {
+            format!(
+                "[operator_jobs.{name}]\ncwd = \"/repo/main\"\nargv = [\"/bin/{name}\"]\n\
+                 requesters = [\"orch\"]\nmarker = \"{marker}\"\n{extra}\n"
+            )
+        };
+        let gate = "/Volumes/HyllaGate/gate-e2e-running";
+        let text = format!(
+            "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"orch-session\"\n\
+             card = \"orch-card\"\n\n{}{}{}",
+            job("beside", gate, "max_secs = 10800\nbeside = true"),
+            job("strict", gate, "max_secs = 3600"),
+            job("other", "/Volumes/HyllaGate/other", "max_secs = 86400"),
+        );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.gate_marker_limit_secs(), 10800 + 3600);
+        let held = text.replacen(
+            "max_secs = 3600",
+            "max_secs = 3600\nheld_limit_secs = 86400",
+            1,
+        );
+        let config = Config::parse(&held).unwrap();
+        assert_eq!(
+            config.gate_marker_limit_secs(),
+            3600 + 86400,
+            "a job's held_limit_secs counts, and the largest sum wins"
+        );
+    }
+
+    #[test]
     fn the_admission_limits_default_and_are_checked() {
         let config = Config::parse(GOOD).unwrap();
         assert_eq!(config.max_runs, DEFAULT_MAX_RUNS);
@@ -454,6 +590,78 @@ card = "lane-bo"
         }
         let err = Config::parse(&format!("run_env = \"open\"\n{GOOD}")).unwrap_err();
         assert!(err.contains("run_env"), "{err}");
+    }
+
+    #[test]
+    fn a_durability_key_is_refused_as_unknown() {
+        for word in ["\"full\"", "\"tests-skip\""] {
+            let err = Config::parse(&format!("durability = {word}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("durability"), "{word}: {err}");
+        }
+    }
+
+    #[test]
+    fn max_run_secs_is_off_when_absent_and_refused_outside_60_to_86400() {
+        assert_eq!(Config::parse(GOOD).unwrap().max_run_secs, None);
+        for secs in [MAX_RUN_SECS_MIN, 3600, MAX_RUN_SECS_MAX] {
+            let set = Config::parse(&format!("max_run_secs = {secs}\n{GOOD}")).unwrap();
+            assert_eq!(set.max_run_secs, Some(secs));
+        }
+        for secs in [0, MAX_RUN_SECS_MIN - 1, MAX_RUN_SECS_MAX + 1] {
+            let err = Config::parse(&format!("max_run_secs = {secs}\n{GOOD}")).unwrap_err();
+            assert!(
+                err.contains("`max_run_secs`") && err.contains("60 to 86400"),
+                "{secs}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn waiting_limit_secs_defaults_to_3600_and_is_refused_outside_60_to_86400() {
+        let config = Config::parse(GOOD).unwrap();
+        assert_eq!(config.waiting_limit_secs, DEFAULT_WAITING_LIMIT_SECS);
+        assert_eq!(DEFAULT_WAITING_LIMIT_SECS, 3600);
+        for secs in [WAITING_LIMIT_SECS_MIN, 600, WAITING_LIMIT_SECS_MAX] {
+            let set = Config::parse(&format!("waiting_limit_secs = {secs}\n{GOOD}")).unwrap();
+            assert_eq!(set.waiting_limit_secs, secs);
+        }
+        for secs in [0, WAITING_LIMIT_SECS_MIN - 1, WAITING_LIMIT_SECS_MAX + 1] {
+            let err = Config::parse(&format!("waiting_limit_secs = {secs}\n{GOOD}")).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "has `waiting_limit_secs` {secs}, which is not a whole number from 60 to \
+                     86400; leave it out for 3600"
+                ),
+            );
+        }
+        for bad in ["-1", "\"3600\"", "3600.0"] {
+            let err = Config::parse(&format!("waiting_limit_secs = {bad}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("cannot be parsed"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn open_files_defaults_to_65536_and_is_refused_outside_its_bounds() {
+        assert_eq!(Config::parse(GOOD).unwrap().open_files, DEFAULT_OPEN_FILES);
+        assert_eq!(DEFAULT_OPEN_FILES, 65_536);
+        for n in [OPEN_FILES_MIN, 10_240, DEFAULT_OPEN_FILES, OPEN_FILES_MAX] {
+            let set = Config::parse(&format!("open_files = {n}\n{GOOD}")).unwrap();
+            assert_eq!(set.open_files, n);
+        }
+        for n in [0, OPEN_FILES_MIN - 1, OPEN_FILES_MAX + 1] {
+            let err = Config::parse(&format!("open_files = {n}\n{GOOD}")).unwrap_err();
+            assert!(
+                err.contains(&format!("has `open_files` {n}"))
+                    && err.contains("from 1024 to 1048576")
+                    && err.contains("leave it out for 65536"),
+                "{n}: {err}"
+            );
+        }
+        for bad in ["-1", "\"65536\"", "65536.0"] {
+            let err = Config::parse(&format!("open_files = {bad}\n{GOOD}")).unwrap_err();
+            assert!(err.contains("cannot be parsed"), "{bad}: {err}");
+        }
     }
 
     fn with(from: &str, to: &str) -> String {

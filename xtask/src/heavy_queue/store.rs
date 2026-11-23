@@ -2,7 +2,8 @@
 //! make a submit idempotent, restart recovery and the sweep.
 //!
 //! Layout under the config's `state_dir`: `state/next_id`, `state/epoch` (the epoch and the run
-//! number its counter had reached),
+//! number its counter had reached), `state/service_id` (the id every slot lock line of this
+//! service carries, [`ServiceId`]),
 //! `state/keys/<holder>/<key>.json`, and `runs/r<N>/` holding `meta.json` and the run's
 //! `output.log`. Every write a later step relies
 //! on is fsynced, and every rewrite goes through a temp file and a rename, so a crash leaves the old
@@ -15,6 +16,7 @@
 //! one writer. Nothing here starts a process or takes a slot lock: the caller
 //! does that and records it here. Every time is unix seconds the caller passes in, so tests need no clock.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
@@ -24,13 +26,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::durable;
 use super::identity::{GrantRef, grants_match};
 use super::outbox::NOTICES_DIR;
 use super::owned::OpenKey;
 use super::request::{Request, echo, valid_holder, valid_key};
+use crate::heavy_run::QueueName;
 
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
+/// Added to an output file's name to name the file beside it that holds the output file's device
+/// and inode. A side file, so the run record's format stays as an older binary reads it.
+const OUTPUT_ID_SUFFIX: &str = ".id";
 /// The folder of run folders, inside the state folder.
 const RUNS_DIR: &str = "runs";
 const META_FILE: &str = "meta.json";
@@ -42,6 +49,10 @@ const NEXT_ID_FILE: &str = "next_id";
 /// resumes numbering safely, or the next open renews the epoch.
 const EPOCH_FILE: &str = "epoch";
 const EPOCH_BYTES: usize = 16;
+/// The service's id: made once, read at every open, and written into every slot lock line the
+/// service takes, so a reader tells this service's locks from another's ([`ServiceId`]).
+pub const SERVICE_ID_FILE: &str = "service_id";
+const SERVICE_ID_BYTES: usize = 4;
 const TEMP_SUFFIX: &str = ".tmp";
 /// Held for a store's life, so a second service cannot recover runs the first still drives.
 const SERVE_LOCK_FILE: &str = "serve.lock";
@@ -71,10 +82,80 @@ impl fmt::Display for RunId {
     }
 }
 
+/// The id of a run service: four random bytes, shown as 8 lowercase hex digits. Every slot lock
+/// line the service takes carries it (`<holder> run=r<N> svc=<id>`), so the line says whose it is
+/// when another run service shares the lock folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ServiceId(pub u32);
+
+impl fmt::Display for ServiceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:08x}", self.0)
+    }
+}
+
+/// Whose a slot lock line is, as one store reads it: its service's id and its run counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mine {
+    pub service: ServiceId,
+    /// [`Store::issued_below`] when this was read.
+    pub issued_below: u64,
+}
+
+impl Mine {
+    /// Whether a whole holder line that names run `id`, with the service id `service` when it
+    /// carries one, is this store's own. A line with this service's id is, whatever its number:
+    /// only this service writes that id, so no counter guard is needed. A line with another id is
+    /// another service's. A line with no id, as this store wrote before its lines carried one,
+    /// cannot say whose it is, so it is this store's only when it names a number the store gave
+    /// out, below its counter.
+    pub fn owns(self, id: RunId, service: Option<u32>) -> bool {
+        match service {
+            Some(service) => service == self.service.0,
+            None => self.issued(id),
+        }
+    }
+
+    /// Whether this store gave out run `id`'s number: it is below the counter.
+    pub fn issued(self, id: RunId) -> bool {
+        id.0 < self.issued_below
+    }
+}
+
 impl RunId {
-    /// The holder text this run takes its slot under, so a restart can find its lock by line.
+    /// The holder text of this run with no service id: the form of a line this store wrote
+    /// before its lines carried one, which still reads as its own ([`Mine::owns`]).
     pub fn lock_holder(self, holder: &str) -> String {
         format!("{holder} run={self}")
+    }
+
+    /// The holder text this run takes its slot under, carrying `service`'s id, so a restart can
+    /// find its lock by line and a reader can tell it from another service's.
+    pub fn service_lock_holder(self, holder: &str, service: ServiceId) -> String {
+        format!("{} svc={service}", self.lock_holder(holder))
+    }
+
+    /// Whether `name` names this run: its number in the one spelling the store writes, so a
+    /// name with `r01` never names `r1`.
+    pub fn is_named_by(self, name: &QueueName<'_>) -> bool {
+        name.run.is_some_and(|run| run == self.0.to_string())
+    }
+
+    /// Whether `line` is a whole holder line of this run of `holder` that `mine` owns: one with
+    /// this service's id, or one with no id, as this store wrote before ([`Mine::owns`]). A line
+    /// with another service's id is that service's.
+    pub fn owns_line(self, line: &str, holder: &str, mine: Mine) -> bool {
+        lock_line_name(line).is_some_and(|name| {
+            name.holder == holder && self.is_named_by(&name) && mine.owns(self, name.service)
+        })
+    }
+
+    /// Whether `line` is a whole holder line of this run of `holder`, whatever service id it
+    /// carries. Only for the line a record of this store names: this store's own take wrote those
+    /// bytes, under its id of that time, which may since have been replaced. A line found by a
+    /// search of the locks needs [`RunId::owns_line`].
+    pub fn is_line_of(self, line: &str, holder: &str) -> bool {
+        lock_line_name(line).is_some_and(|name| name.holder == holder && self.is_named_by(&name))
     }
 
     fn from_folder_name(name: &str) -> Option<Self> {
@@ -98,11 +179,10 @@ pub enum State {
     Failed,
     Cancelled,
     Lost,
-    KilledAtStop,
 }
 
 impl State {
-    pub const ALL: [State; 9] = [
+    pub const ALL: [State; 8] = [
         State::Queued,
         State::Admitting,
         State::Spawning,
@@ -111,13 +191,12 @@ impl State {
         State::Failed,
         State::Cancelled,
         State::Lost,
-        State::KilledAtStop,
     ];
 
     pub fn is_finished(self) -> bool {
         matches!(
             self,
-            State::Ok | State::Failed | State::Cancelled | State::Lost | State::KilledAtStop
+            State::Ok | State::Failed | State::Cancelled | State::Lost
         )
     }
 
@@ -131,7 +210,6 @@ impl State {
             State::Failed => "failed",
             State::Cancelled => "cancelled",
             State::Lost => "lost",
-            State::KilledAtStop => "killed-at-stop",
         }
     }
 
@@ -147,18 +225,12 @@ impl State {
             // finished state needs the slot lock released first (`Store::set_state`).
             State::Admitting => matches!(
                 next,
-                State::Queued
-                    | State::Spawning
-                    | State::Cancelled
-                    | State::Lost
-                    | State::KilledAtStop
+                State::Queued | State::Spawning | State::Cancelled | State::Lost
             ),
             State::Spawning | State::Running => {
                 let ran = self == State::Running;
-                matches!(
-                    next,
-                    State::Failed | State::Cancelled | State::Lost | State::KilledAtStop
-                ) || (ran && next == State::Ok)
+                matches!(next, State::Failed | State::Cancelled | State::Lost)
+                    || (ran && next == State::Ok)
                     || (!ran && next == State::Running)
             }
             _ => false,
@@ -273,6 +345,11 @@ pub struct Meta {
     /// meta of any other run keeps the fields it had.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beside: bool,
+    /// The run is an operator job's. The job's first admitting write records it, so a restart
+    /// that finds the run admitting knows it is a job's even once its operator left the config.
+    /// It is left out when false, and a record written without it reads as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub job: bool,
 }
 
 impl Meta {
@@ -307,6 +384,7 @@ impl Meta {
             output_removed_at: None,
             texts: TEXTS,
             beside: false,
+            job: false,
         }
     }
 
@@ -407,6 +485,41 @@ pub struct KeyRecord {
     pub updated_at: u64,
 }
 
+/// A run folder whose record cannot be read or does not parse, such as a half-written file or
+/// one naming a state this binary does not know. It is set aside, never guessed and never
+/// deleted: its state is unknown, so its slot may be held, and its id and key stay taken until a
+/// person repairs or removes the record by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The run's id, from its folder's name.
+    pub id: RunId,
+    /// The record's path.
+    pub path: PathBuf,
+    /// Why the read failed, naming the path.
+    pub error: String,
+    /// The holder and key of the key record that names this run, when one does and parses. Only
+    /// [`Store::read_runs_owned`] reads it.
+    pub owner: Option<(String, String)>,
+}
+
+/// Every run folder's record, read at one moment, oldest id first. A caller that needs every
+/// record for safety reads `unreadable` too: `metas` alone is not complete while it has any.
+#[derive(Debug, Clone, Default)]
+pub struct Runs {
+    pub metas: Vec<Meta>,
+    pub unreadable: Vec<Unreadable>,
+}
+
+impl Runs {
+    /// Every run's id, readable or set aside.
+    pub fn ids(&self) -> impl Iterator<Item = RunId> + '_ {
+        self.metas
+            .iter()
+            .map(|meta| meta.id)
+            .chain(self.unreadable.iter().map(|bad| bad.id))
+    }
+}
+
 /// What a submit did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Submitted {
@@ -466,6 +579,8 @@ pub struct Change {
     pub evidence: Option<SlotEvidence>,
     /// Records the run as started beside: see [`Meta::beside`]. False leaves the record as it is.
     pub beside: bool,
+    /// Records the run as an operator job's: see [`Meta::job`]. False leaves the record as it is.
+    pub job: bool,
 }
 
 impl Change {
@@ -481,6 +596,7 @@ impl Change {
             held,
             evidence,
             beside,
+            job,
         } = self;
         if slot.is_some() {
             meta.slot = slot;
@@ -512,6 +628,9 @@ impl Change {
         if beside {
             meta.beside = true;
         }
+        if job {
+            meta.job = true;
+        }
     }
 }
 
@@ -524,7 +643,8 @@ pub struct Leftover {
     /// The live state the restart found it in, or the finished state of a run that ended but
     /// never released its lock.
     pub interrupted: State,
-    /// The holder text this run's slot was taken under; match a lock line with
+    /// The holder text this service takes this run's slot under now, with its id; a run taken
+    /// before lines carried one holds the same text with no ` svc=`. Match a lock line with
     /// [`Leftover::owns_lock_line`].
     pub lock_holder: String,
     pub lock_line: Option<String>,
@@ -532,36 +652,52 @@ pub struct Leftover {
     pub child_pid: Option<i32>,
     pub pgid: Option<i32>,
     pub child_start_time: Option<u64>,
+    /// Whose a lock line is, as the store that found this run reads it.
+    mine: Mine,
 }
 
 impl Leftover {
-    fn of(meta: &Meta) -> Self {
+    fn of(meta: &Meta, mine: Mine) -> Self {
         Self {
             id: meta.id,
             holder: meta.holder.clone(),
             interrupted: meta.interrupted.unwrap_or(meta.state),
-            lock_holder: meta.id.lock_holder(&meta.holder),
+            lock_holder: meta.id.service_lock_holder(&meta.holder, mine.service),
             lock_line: meta.lock_line.clone(),
             slot: meta.slot.clone(),
             child_pid: meta.child_pid,
             pgid: meta.pgid,
             child_start_time: meta.child_start_time,
+            mine,
         }
     }
 
     /// Whether a lock's holder line was written for this run, for a lock whose line meta missed.
-    /// Only a whole line in heavy-run's form for this run's holder text counts, so `r1` never
-    /// matches a line of `r12` and a line cut short is never taken as this run's.
+    /// Only a whole line in heavy-run's form for this run's holder, with this service's id or
+    /// none, counts, so `r1` never matches a line of `r12`, a line cut short is never taken as
+    /// this run's, and another service's line is never this run's.
     pub fn owns_lock_line(&self, line: &str) -> bool {
-        crate::heavy_run::is_holder_line_of(line, &self.lock_holder)
+        self.id.owns_line(line, &self.holder, self.mine)
     }
+}
+
+/// The queue name a whole holder line in heavy-run's form holds, read in its parts by
+/// [`QueueName::parse`]: the name before the line's ` pid=` and ` token=`. `None` for any
+/// other line, a line cut short among them.
+pub fn lock_line_name(line: &str) -> Option<QueueName<'_>> {
+    let (rest, _) = line.strip_suffix('\n')?.rsplit_once(" token=")?;
+    let (name, _) = rest.rsplit_once(" pid=")?;
+    if !crate::heavy_run::is_holder_line_of(line, name) {
+        return None;
+    }
+    QueueName::parse(name)
 }
 
 /// How long finished things stay, and the total the run folders may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub ok_keep_secs: u64,
-    /// Failed, lost, cancelled and killed-at-stop runs.
+    /// Failed, lost and cancelled runs.
     pub finished_keep_secs: u64,
     /// Key records, and the meta of a finished run once its lock is free.
     pub key_keep_secs: u64,
@@ -592,15 +728,34 @@ pub struct Swept {
     pub keys: Vec<(String, String)>,
 }
 
+/// How far above the counter a slot lock with this service's id may name a run and still move
+/// the counter there ([`Store::pass`]). The counter is written before a number is used, so such a
+/// lock names a number above it only when the counter, the epoch file, the run's folder and its
+/// notices were all lost, and then by at most the submits since the last of those marks. A million
+/// submits is years of every session's runs on one machine. A line further above was not written
+/// by this store's take, and moving the counter to it could use up every number left.
+pub const PASS_MAX: u64 = 1_000_000;
+
 pub struct Store {
     root: PathBuf,
     epoch: String,
     /// The lowest counter value this store may give out: every number below it was given out in
     /// this epoch, or was passed over when the epoch began.
     floor: u64,
+    /// This service's id, which every slot lock line it takes carries.
+    service: ServiceId,
+    /// Why the service id file was replaced with a new id at open, when it could not be read.
+    replaced_service_id: Option<String>,
+    /// Numbers at or above the counter a take passes over: a lock with this service's id names
+    /// each, too far above the counter for [`Store::pass`] to move it there. A run given one could
+    /// take that stale lock for its own. Held in memory only; each start reads the locks again.
+    skip: BTreeSet<u64>,
     /// The exclusive lock on `serve.lock`, unlocked when the store drops (an orderly release). A
     /// crash leaves it to the kernel, which frees it when the last copy of the descriptor closes.
     _serve_lock: ServeLock,
+    /// The set-aside records [`Store::newly_set_aside`] has reported while they stay set aside.
+    /// Held in memory only, so a new service reports each one again at its start.
+    reported_set_aside: BTreeSet<RunId>,
     /// Stops a submit after this step, as a crash would, so tests reach each point through the
     /// public path.
     #[cfg(test)]
@@ -707,12 +862,17 @@ impl Store {
             &state_dir.join(RUNS_DIR),
             &state_dir.join(NOTICES_DIR),
         )?;
+        let (service, replaced_service_id) = settle_service_id(&state)?;
         Ok(Locked {
             store: Self {
                 root: state_dir.to_path_buf(),
                 epoch: settled.epoch,
                 floor: settled.floor,
+                service,
+                replaced_service_id,
+                skip: BTreeSet::new(),
                 _serve_lock: serve_lock,
+                reported_set_aside: BTreeSet::new(),
                 #[cfg(test)]
                 crash_after: None,
                 #[cfg(test)]
@@ -743,6 +903,58 @@ impl Store {
     /// The epoch every new run of this store is submitted under.
     pub fn epoch(&self) -> &str {
         &self.epoch
+    }
+
+    /// The lowest run number this store has not given out: every number it gave out is below it. A
+    /// number at or above it was never this store's, so a slot lock that names one is another
+    /// holder's, such as another run service's on the same disk.
+    pub fn issued_below(&self) -> u64 {
+        self.floor
+    }
+
+    /// This service's id, which every slot lock line it takes carries.
+    pub fn service_id(&self) -> ServiceId {
+        self.service
+    }
+
+    /// Whose a slot lock line is, read now: this service's id and the counter.
+    pub fn mine(&self) -> Mine {
+        Mine {
+            service: self.service,
+            issued_below: self.floor,
+        }
+    }
+
+    /// Why the service id file was replaced with a new id at open, when it could not be read or
+    /// did not hold an id.
+    pub fn replaced_service_id(&self) -> Option<&str> {
+        self.replaced_service_id.as_deref()
+    }
+
+    /// Keeps every number of `ids` from being given out again. Each is a run a slot lock with
+    /// this service's id names, which this store gave out even when a lost counter and lost run
+    /// folders no longer show it; a run given that number again could take that stale lock for its
+    /// own. A number within [`PASS_MAX`] of the counter moves the counter past it, the epoch file
+    /// written first, as a take writes it. A number further above moves nothing: a take passes
+    /// over it instead, so a line any process can write never uses up the counter; so does the
+    /// counter's last number. Those numbers are given back, so the start can name each. No line
+    /// fails this: only a failed write does.
+    pub fn pass(&mut self, ids: &BTreeSet<RunId>) -> Result<Vec<RunId>> {
+        let base = self.floor;
+        let above: Vec<u64> = ids.iter().map(|id| id.0).filter(|&n| n >= base).collect();
+        let (near, far): (Vec<u64>, Vec<u64>) = above
+            .into_iter()
+            .partition(|&n| n - base <= PASS_MAX && n < u64::MAX);
+        self.skip.extend(far.iter().copied());
+        if let Some(after) = near.into_iter().max().map(|n| n + 1) {
+            write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, after)?;
+            write_atomic(
+                &self.state_dir().join(NEXT_ID_FILE),
+                format!("{after}\n").as_bytes(),
+            )?;
+            self.floor = after;
+        }
+        Ok(far.into_iter().map(RunId).collect())
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -776,6 +988,19 @@ impl Store {
     /// Answers a resubmit from its key record, or makes a new run in the fixed write order:
     /// counter, run folder, meta, key record. The caller queues the run and replies after.
     pub fn submit(&mut self, spec: &RunSpec, now: u64) -> Result<Submitted, SubmitError> {
+        self.submit_past(spec, now, &BTreeSet::new())
+    }
+
+    /// [`Store::submit`], whose take also passes over every number of `named`: the runs a
+    /// standing slot lock with this service's id names now. A run given such a number would share
+    /// it with that lock, which a line written after the start can name, so the caller reads the
+    /// locks just before. The set serves this take only, so it holds one number per lock.
+    pub fn submit_past(
+        &mut self,
+        spec: &RunSpec,
+        now: u64,
+        named: &BTreeSet<RunId>,
+    ) -> Result<Submitted, SubmitError> {
         if !valid_holder(&spec.holder) {
             return Err(SubmitError::Invalid(format!(
                 "holder {} is not 1 to 64 of [A-Za-z0-9._-] starting with no '-'",
@@ -798,7 +1023,7 @@ impl Store {
                 code: record.code,
             });
         }
-        let id = self.take_id()?;
+        let id = self.take_id(named)?;
         #[cfg(test)]
         self.crash_here(CrashPoint::Counter)?;
         self.create_run_dir(id)?;
@@ -846,8 +1071,8 @@ impl Store {
     /// counter below it, which renews the epoch at the next open. While the store is open, a
     /// counter that is missing, unreadable or below the epoch's mark (or below what this store
     /// already gave out) gives out nothing: only an open may renew the epoch, so numbering never
-    /// starts over inside one epoch.
-    fn take_id(&mut self) -> Result<RunId, SubmitError> {
+    /// starts over inside one epoch. A number in `skip` or in `named` is passed over.
+    fn take_id(&mut self, named: &BTreeSet<RunId>) -> Result<RunId, SubmitError> {
         let path = self.state_dir().join(NEXT_ID_FILE);
         let refuse = |why: String| {
             SubmitError::Numbering(format!(
@@ -886,15 +1111,23 @@ impl Store {
             )));
         }
         // No restore or restart helps here, so this refusal names no remedy.
-        let after = next.checked_add(1).ok_or_else(|| {
+        let at_limit = || {
             SubmitError::Numbering(format!(
                 "{} is at its limit; the store has no run number left to give",
                 path.display()
             ))
-        })?;
+        };
+        let mut next = next;
+        // At most one step per passed number: `pass` adds one per slot lock, and `named` holds
+        // one per slot lock.
+        while self.skip.contains(&next) || named.contains(&RunId(next)) {
+            next = next.checked_add(1).ok_or_else(at_limit)?;
+        }
+        let after = next.checked_add(1).ok_or_else(at_limit)?;
         write_epoch(&epoch_path, &self.epoch, after)?;
         write_atomic(&path, format!("{after}\n").as_bytes())?;
         self.floor = after;
+        self.skip.retain(|&skipped| skipped >= after);
         Ok(RunId(next))
     }
 
@@ -952,25 +1185,124 @@ impl Store {
         read_json(&self.meta_path(id))
     }
 
-    /// Every run with a meta, oldest id first.
+    /// Every run with a meta, oldest id first. Fails when the runs folder cannot be listed, and
+    /// when any record is set aside ([`Store::read_runs`]), with the first one's error, so it
+    /// never gives a partial list. Tests call it, where a set-aside record is a fault of the
+    /// test. A view or a safety check reads [`Store::read_runs`] instead: a view shows what
+    /// parses and names the rest, and a check that admits a run or frees a slot counts each
+    /// set-aside run as one that may hold a slot.
     pub fn runs(&self) -> Result<Vec<Meta>> {
-        let mut runs = Vec::new();
+        let runs = self.read_runs()?;
+        match runs.unreadable.first() {
+            Some(bad) => Err(anyhow!("{}", bad.error)),
+            None => Ok(runs.metas),
+        }
+    }
+
+    /// Every run folder's record, oldest id first, with each record that cannot be read or does
+    /// not parse set aside rather than failing the read. Fails only when the runs folder itself
+    /// cannot be listed. It reads no key record, so a set-aside run's owner stays unknown: a caller
+    /// that needs it reads [`Store::read_runs_owned`].
+    pub fn read_runs(&self) -> Result<Runs> {
+        let mut runs = Runs::default();
         for id in self.run_ids()? {
-            if let Some(meta) = self.meta(id)? {
-                runs.push(meta);
+            match self.meta(id) {
+                Ok(Some(meta)) => runs.metas.push(meta),
+                Ok(None) => {}
+                Err(e) => runs.unreadable.push(Unreadable {
+                    id,
+                    path: self.meta_path(id),
+                    error: format!("{e:#}"),
+                    owner: None,
+                }),
             }
         }
         Ok(runs)
     }
 
+    /// [`Store::read_runs`], with each set-aside run's owner read from the key records. That
+    /// scan reads every key record, so the claims count each tick does not take it.
+    pub fn read_runs_owned(&self) -> Result<Runs> {
+        let mut runs = self.read_runs()?;
+        if !runs.unreadable.is_empty() {
+            let owners = self.key_owners();
+            for bad in &mut runs.unreadable {
+                bad.owner = owners.get(&bad.id).cloned();
+            }
+        }
+        Ok(runs)
+    }
+
+    /// The set-aside records of `runs` this store has not reported before, with their owners read
+    /// from the key records, so a caller writes one audit line for each. A record that `runs`
+    /// no longer sets aside leaves the reported set, so a later fault in it is reported again.
+    /// `runs` must be a whole read ([`Store::read_runs`]): a record it leaves out counts as
+    /// readable again.
+    pub fn newly_set_aside(&mut self, runs: &Runs) -> Vec<Unreadable> {
+        self.reported_set_aside
+            .retain(|id| runs.unreadable.iter().any(|bad| bad.id == *id));
+        let mut new: Vec<Unreadable> = runs
+            .unreadable
+            .iter()
+            .filter(|bad| self.reported_set_aside.insert(bad.id))
+            .cloned()
+            .collect();
+        if new.iter().any(|bad| bad.owner.is_none()) {
+            let owners = self.key_owners();
+            for bad in new.iter_mut().filter(|bad| bad.owner.is_none()) {
+                bad.owner = owners.get(&bad.id).cloned();
+            }
+        }
+        new
+    }
+
+    /// The holder and key of each run a key record names. Read on a best effort: a folder or a
+    /// key record that cannot be read is passed over, and its run's owner stays unknown.
+    fn key_owners(&self) -> BTreeMap<RunId, (String, String)> {
+        let mut owners = BTreeMap::new();
+        let Ok(holders) = fs::read_dir(self.keys_dir()) else {
+            return owners;
+        };
+        for holder_entry in holders.flatten() {
+            let Some(holder) = holder_entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(records) = fs::read_dir(holder_entry.path()) else {
+                continue;
+            };
+            for entry in records.flatten() {
+                let name = entry.file_name();
+                let Some(key) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                    continue;
+                };
+                if let Ok(Some(record)) = read_json::<KeyRecord>(&entry.path()) {
+                    owners.insert(record.id, (holder.clone(), key.to_owned()));
+                }
+            }
+        }
+        owners
+    }
+
     /// The holder's run that is not finished, if any, passing over each run `ended` names: a run
-    /// that ended though its end could not be recorded.
+    /// that ended though its end could not be recorded. A set-aside run whose key record names
+    /// this holder counts too, since its state is unknown; one no key record names blocks no
+    /// holder, and its slot still counts as held.
     pub fn active_run(&self, holder: &str, ended: impl Fn(RunId) -> bool) -> Result<Option<RunId>> {
-        Ok(self
-            .runs()?
-            .into_iter()
+        let runs = self.read_runs_owned()?;
+        let live = runs
+            .metas
+            .iter()
             .find(|m| m.holder == holder && !m.state.is_finished() && !ended(m.id))
-            .map(|m| m.id))
+            .map(|m| m.id);
+        let unknown = || {
+            runs.unreadable
+                .iter()
+                .find(|bad| {
+                    bad.owner.as_ref().is_some_and(|(owner, _)| owner == holder) && !ended(bad.id)
+                })
+                .map(|bad| bad.id)
+        };
+        Ok(live.or_else(unknown))
     }
 
     fn run_ids(&self) -> Result<Vec<RunId>> {
@@ -1153,10 +1485,12 @@ impl Store {
     }
 
     /// A restart never replays: running and spawning become lost, admitting and queued become
-    /// cancelled. Returns every run that may still hold a slot or a process.
+    /// cancelled. Returns every run that may still hold a slot or a process. A set-aside record
+    /// ([`Store::read_runs`]) is left as it is; the caller reads those apart.
     fn recover(&mut self, now: u64) -> Result<Vec<Leftover>> {
+        let mine = self.mine();
         let mut leftovers = Vec::new();
-        for mut meta in self.runs()? {
+        for mut meta in self.read_runs()?.metas {
             let was = meta.state;
             let next = match was {
                 State::Running | State::Spawning => Some((State::Lost, RESTARTED)),
@@ -1177,7 +1511,7 @@ impl Store {
             // Includes a run that finished but whose lock the old service never released.
             let may_hold = meta.state == State::Lost || meta.lock_open();
             if may_hold && meta.lock_released_at.is_none() {
-                leftovers.push(Leftover::of(&meta));
+                leftovers.push(Leftover::of(&meta, mine));
             }
         }
         Ok(leftovers)
@@ -1187,13 +1521,21 @@ impl Store {
     /// output while the run folders pass `limits.total_bytes`. A finished run's meta stays as
     /// long as a key record would, so `result` and `list` still answer. A live run, or one whose
     /// lock is not yet free, keeps everything. A key record goes only by age, after its run
-    /// finished.
+    /// finished. A set-aside run ([`Store::read_runs`]) keeps its folder and its key record as
+    /// they are, and its bytes still count toward the total.
     pub fn sweep(&mut self, now: u64, limits: &Limits) -> Result<Swept> {
         let mut swept = Swept::default();
         // Each kept run with its folder's bytes and its output's bytes.
         let mut kept: Vec<(Meta, u64, u64)> = Vec::new();
+        let mut set_aside_bytes = 0;
         for id in self.run_ids()? {
-            let Some(mut meta) = self.meta(id)? else {
+            let Ok(meta) = self.meta(id) else {
+                // Its folder may not list either; then its bytes are not known, and the sweep
+                // still goes on, so one bad folder never stops the start.
+                set_aside_bytes += self.run_bytes(id).unwrap_or(0);
+                continue;
+            };
+            let Some(mut meta) = meta else {
                 self.remove_run(id)?;
                 swept.orphans.push(id);
                 continue;
@@ -1215,7 +1557,7 @@ impl Store {
             kept.push((meta, bytes, output));
         }
 
-        let mut total: u64 = kept.iter().map(|(_, bytes, _)| bytes).sum();
+        let mut total: u64 = set_aside_bytes + kept.iter().map(|(_, bytes, _)| bytes).sum::<u64>();
         if total > limits.total_bytes {
             let mut finished: Vec<(Meta, u64)> = kept
                 .into_iter()
@@ -1261,12 +1603,17 @@ impl Store {
                 let Some(key) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
                     continue;
                 };
-                let Some(record) = read_json::<KeyRecord>(&entry.path())? else {
+                // A key record that does not parse stays as it is, as a set-aside run does.
+                let Ok(Some(record)) = read_json::<KeyRecord>(&entry.path()) else {
                     continue;
                 };
-                // A run whose lock is open may still be live, so its key must not make a second
-                // run yet.
-                if self.meta(record.id)?.is_some_and(|m| m.lock_open()) {
+                // A run whose lock is open may still be live, and so may a set-aside one, so its
+                // key must not make a second run yet.
+                let may_be_live = match self.meta(record.id) {
+                    Ok(meta) => meta.is_some_and(|m| m.lock_open()),
+                    Err(_) => true,
+                };
+                if may_be_live {
                     continue;
                 }
                 let age = now.saturating_sub(record.updated_at);
@@ -1286,13 +1633,17 @@ impl Store {
         Ok(removed)
     }
 
-    /// Removes a finished run's output and records when, keeping its meta.
+    /// Removes a finished run's output and its identity file and records when, keeping its meta.
     fn remove_output(&self, meta: &mut Meta, now: u64) -> Result<()> {
         let path = self.output_path(meta.id);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("cannot remove {}", path.display())),
+        for path in [output_id_path(&path), path] {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("cannot remove {}", path.display()));
+                }
+            }
         }
         meta.output_removed_at = Some(now);
         // Also fsyncs the run folder, which makes the removal durable.
@@ -1363,12 +1714,19 @@ struct EpochRecord {
 
 /// Keeps the epoch while the run counter goes on from where the epoch file and the run folders
 /// saw it, and writes a new one otherwise: in a new state folder, or one whose counter was lost,
-/// set back or holds no number. A new epoch's counter starts past every run folder still on disk, so no run number in
-/// use is given out again; the counter is written after the epoch file, so a crash between the
-/// two only renews the epoch once more. A damaged epoch file is replaced, not fatal: a new epoch
-/// is always safe, because each run keeps the epoch it was submitted under. A notices file of the
-/// kept epoch names a run number given out under it, so a counter at or below one, even with the
-/// epoch file set back to match, renews the epoch too.
+/// set back or holds no number. A new epoch's counter starts past every number the store knows it
+/// gave out: the counter's own value, the epoch file's mark, every run folder still on disk and
+/// every notices file, whatever its epoch. A slot lock whose run's folder is gone then still
+/// names a number below the counter, so it reads as this store's claim with no record, not as
+/// another holder's. No lock is read: a line with no service id cannot say whose it is. The
+/// counter is written after the epoch file, so a crash between the two only renews the epoch once
+/// more. A damaged epoch file is replaced, not fatal: a new epoch is always safe, because each run
+/// keeps the epoch it was submitted under. Every epoch starts past every number known when it
+/// starts, so a notices file of any epoch names a number given out before, and a counter at or
+/// below one, even with the epoch file set back to match, renews the epoch too. Only a store
+/// that lost its counter, its epoch file, a run's folder and every notices file of that run, its
+/// own and every acts file, keeps no mark of its number, and then the number can be given out
+/// again.
 fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
     let counter_path = state.join(NEXT_ID_FILE);
     let counter = match fs::read_to_string(&counter_path) {
@@ -1386,12 +1744,8 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
     // The counter is written before a run's folder, so one at or below a folder's number was
     // set back too, even when the epoch file was set back with it.
     let past_runs = highest_run_folder(runs)?.map_or(1, |id| id.0.saturating_add(1));
-    let past_notices = match &record {
-        Some(record) => {
-            highest_notices_run(notices, &record.epoch)?.map_or(1, |id| id.0.saturating_add(1))
-        }
-        None => 1,
-    };
+    let past_notices = highest_notices_run(notices)?.map_or(1, |id| id.0.saturating_add(1));
+    let marked = record.as_ref().map_or(1, |record| record.counter);
     if let (Some(counter), Some(record)) = (counter, record)
         && counter >= record.counter
         && counter >= past_runs
@@ -1403,7 +1757,11 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
             floor: counter,
         });
     }
-    let floor = counter.unwrap_or(1).max(past_runs);
+    let floor = counter
+        .unwrap_or(1)
+        .max(marked)
+        .max(past_runs)
+        .max(past_notices);
     let epoch = random_hex(EPOCH_BYTES).context("cannot make a store epoch")?;
     write_epoch(&path, &epoch, floor)?;
     write_atomic(&counter_path, format!("{floor}\n").as_bytes())?;
@@ -1412,6 +1770,49 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
         replaced,
         floor,
     })
+}
+
+/// The service id kept in `state/service_id`, made and written when the file is missing, as in a
+/// new state folder. A file that cannot be read or does not hold an id is replaced with a new id,
+/// and the reason is given back, so the start can say so. A new id is safe: a run whose record
+/// names its lock line keeps its claim and its way out, since a recorded line is checked by holder
+/// form only ([`RunId::is_line_of`]); any other standing lock line with the old id reads as
+/// another service's, which this service frees only on the operator's word; it counts as a busy
+/// slot within the waiting limit, and `held` names its folder and its way out, so a person sees
+/// each one. Refusing to start would hold every session's runs until a person repaired the file,
+/// with no way out from the service. A crash before the new file's rename leaves the old file or
+/// none, and no lock carries an id before the open that settled it.
+fn settle_service_id(state: &Path) -> Result<(ServiceId, Option<String>)> {
+    let path = state.join(SERVICE_ID_FILE);
+    let replaced = match read_service_id(&path) {
+        Ok(Some(id)) => return Ok((id, None)),
+        Ok(None) => None,
+        Err(e) => Some(format!("{e:#}")),
+    };
+    let hex = random_hex(SERVICE_ID_BYTES).context("cannot make a service id")?;
+    let id = u32::from_str_radix(&hex, 16)
+        .map(ServiceId)
+        .context("cannot make a service id")?;
+    write_atomic(&path, format!("{id}\n").as_bytes())?;
+    Ok((id, replaced))
+}
+
+/// The service id the file at `path` holds, `None` when there is no file, or why it cannot be
+/// read: exactly 8 lowercase hex digits, with surrounding white space ignored.
+fn read_service_id(path: &Path) -> Result<Option<ServiceId>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let hex = text.trim();
+    let lower_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if hex.len() != SERVICE_ID_BYTES * 2 || !hex.bytes().all(lower_hex) {
+        bail!("{} does not hold a service id", path.display());
+    }
+    let id = u32::from_str_radix(hex, 16)
+        .with_context(|| format!("{} does not hold a service id", path.display()))?;
+    Ok(Some(ServiceId(id)))
 }
 
 /// The highest run number a folder under `runs` carries, if any.
@@ -1431,9 +1832,11 @@ fn highest_run_folder(runs: &Path) -> Result<Option<RunId>> {
     Ok(highest)
 }
 
-/// The highest run number a notices file of `epoch` under `notices` carries
-/// (`<epoch>-r<N>.json`), if any.
-fn highest_notices_run(notices: &Path, epoch: &str) -> Result<Option<RunId>> {
+/// The highest run number a notices file under `notices` carries, whatever its epoch, if any. It
+/// reads names only: a run's own file `<epoch>-r<N>.json` and an operator's acts file
+/// `<epoch>-r<N>-acts-<operator>-<tag>.json` both name their run. An epoch is hex, so the first
+/// `-` ends it, and the run number ends at the next `-` or at `.json`.
+fn highest_notices_run(notices: &Path) -> Result<Option<RunId>> {
     let entries = match fs::read_dir(notices) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -1443,10 +1846,9 @@ fn highest_notices_run(notices: &Path, epoch: &str) -> Result<Option<RunId>> {
     for entry in entries {
         let entry = entry.with_context(|| format!("cannot list {}", notices.display()))?;
         let run = entry.file_name().to_str().and_then(|name| {
-            name.strip_prefix(epoch)?
-                .strip_prefix('-')?
-                .strip_suffix(".json")
-                .and_then(RunId::from_folder_name)
+            let rest = name.split_once('-')?.1.strip_suffix(".json")?;
+            let run = rest.split_once('-').map_or(rest, |(run, _)| run);
+            RunId::from_folder_name(run)
         });
         highest = highest.max(run);
     }
@@ -1472,6 +1874,15 @@ pub fn output_path_in(state_dir: &Path, id: RunId) -> PathBuf {
         .join(RUNS_DIR)
         .join(id.to_string())
         .join(OUTPUT_FILE)
+}
+
+/// The identity file beside the output file `output`: the device and inode of the file the run's
+/// child got, written before the spawn, so a probe of the path can tell that file from one put
+/// there later.
+pub fn output_id_path(output: &Path) -> PathBuf {
+    let mut name = output.file_name().unwrap_or_default().to_os_string();
+    name.push(OUTPUT_ID_SUFFIX);
+    output.with_file_name(name)
 }
 
 fn read_epoch_file(path: &Path) -> Result<Option<EpochRecord>> {
@@ -1528,7 +1939,7 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .open(&temp)
         .with_context(|| format!("cannot write {}", temp.display()))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .with_context(|| format!("cannot write {}", temp.display()))?;
     fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))?;
     sync_dir(dir)
@@ -1569,9 +1980,7 @@ fn take_serve_lock(root: &Path) -> Result<ServeLock> {
 }
 
 pub(super) fn sync_dir(dir: &Path) -> Result<()> {
-    File::open(dir)
-        .and_then(|f| f.sync_all())
-        .with_context(|| format!("cannot sync {}", dir.display()))
+    durable::sync_dir(dir).with_context(|| format!("cannot sync {}", dir.display()))
 }
 
 /// Temp files a crash left mid-write; the real file beside each holds the last whole write.
@@ -1755,6 +2164,19 @@ mod tests {
     }
 
     #[test]
+    fn every_number_given_out_is_below_the_issued_bound_and_a_reopen_keeps_it() {
+        let (dir, mut store) = fresh();
+        assert_eq!(store.issued_below(), 1, "nothing given out yet");
+        let first = new_run(&mut store, "ada", "k1");
+        let second = new_run(&mut store, "ada", "k2");
+        assert_eq!(store.issued_below(), second.0 + 1);
+        assert!(first.0 < store.issued_below());
+        drop(store);
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.issued_below(), second.0 + 1);
+    }
+
+    #[test]
     fn a_submit_writes_meta_and_key_record_as_queued() {
         let (_dir, mut store) = fresh();
         let id = new_run(&mut store, "ada", "k1");
@@ -1823,6 +2245,49 @@ mod tests {
         assert!(matches!(err, SubmitError::KeyReused), "{err:?}");
         assert_eq!(err.to_string(), "key reused with a different request");
         assert_eq!(counter(&dir).as_deref(), Some("2\n"));
+    }
+
+    #[test]
+    fn a_pass_far_above_the_counter_keeps_it_and_the_take_passes_over_that_number() {
+        let (dir, mut store) = fresh();
+        let base = store.issued_below();
+        let far = [u64::MAX, u64::MAX - 1, base + PASS_MAX + 1];
+        let ids: BTreeSet<RunId> = far.iter().copied().map(RunId).collect();
+        let mut passed = store.pass(&ids).unwrap();
+        passed.sort();
+        let mut want: Vec<RunId> = far.iter().copied().map(RunId).collect();
+        want.sort();
+        assert_eq!(passed, want, "every far number is given back");
+        assert_eq!(store.issued_below(), base, "the counter stays");
+        assert_eq!(counter(&dir), Some(format!("{base}\n")));
+        let first = new_run(&mut store, "ada", "k1");
+        assert_eq!(first, RunId(base), "a submit still gets a number");
+
+        // Within the bound the counter moves past the number.
+        let near = RunId(store.issued_below() + PASS_MAX);
+        assert_eq!(store.pass(&BTreeSet::from([near])).unwrap(), Vec::new());
+        assert_eq!(store.issued_below(), near.0 + 1);
+
+        // Once the counter reaches a far number, the take passes over it.
+        let skipped = base + PASS_MAX + 1;
+        let (dir, mut store) = fresh();
+        assert_eq!(
+            store.pass(&BTreeSet::from([RunId(skipped)])).unwrap(),
+            vec![RunId(skipped)]
+        );
+        fs::write(
+            root(&dir).join("state").join(NEXT_ID_FILE),
+            format!("{skipped}\n"),
+        )
+        .unwrap();
+        let id = new_run(&mut store, "ada", "k1");
+        assert_eq!(
+            id,
+            RunId(skipped + 1),
+            "the number a standing lock names is never given"
+        );
+        assert_eq!(counter(&dir), Some(format!("{}\n", skipped + 2)));
+        assert_eq!(new_run(&mut store, "bo", "k1"), RunId(skipped + 2));
     }
 
     #[test]
@@ -1989,7 +2454,7 @@ mod tests {
 
     #[test]
     fn states_move_only_forward_through_the_run_order() {
-        let ends = [State::Cancelled, State::Lost, State::KilledAtStop];
+        let ends = [State::Cancelled, State::Lost];
         let allowed: Vec<(State, Vec<State>)> = vec![
             (
                 State::Queued,
@@ -2017,7 +2482,7 @@ mod tests {
                     .collect(),
             ),
         ];
-        // Every pair over all nine states; a finished state moves nowhere.
+        // Every pair over all eight states; a finished state moves nowhere.
         for from in State::ALL {
             let tos = allowed
                 .iter()
@@ -2036,7 +2501,6 @@ mod tests {
             let json = serde_json::to_string(&state).unwrap();
             assert_eq!(json, format!("\"{state}\""));
         }
-        assert_eq!(State::KilledAtStop.to_string(), "killed-at-stop");
     }
 
     /// Calls the public submit with a crash set after `point`, drops the store as a crash would,
@@ -2276,20 +2740,24 @@ mod tests {
         drive(&mut store, running, "cy", State::Running, T0);
         let queued = new_run(&mut store, "di", "k1");
         drop(store);
-        let (_store, leftovers) = reopen(&dir, T0 + 1);
+        let (store, leftovers) = reopen(&dir, T0 + 1);
         let by_id = |id: RunId| leftovers.iter().find(|l| l.id == id);
         assert_eq!(leftovers.len(), 3, "{leftovers:?}");
         assert!(by_id(queued).is_none());
 
         let a = by_id(admitting).unwrap();
         assert_eq!(a.interrupted, State::Admitting);
-        assert_eq!(a.lock_holder, "ada run=r1");
+        assert_eq!(
+            a.lock_holder,
+            format!("ada run=r1 svc={}", store.service_id())
+        );
         assert_eq!(a.lock_line, Some(lock_line(admitting, "ada")));
+        // The drive records a line in the form this store wrote before its lines carried an id.
         assert!(
             a.lock_line
                 .as_ref()
                 .unwrap()
-                .starts_with(&format!("{} ", a.lock_holder))
+                .starts_with(&format!("{} ", admitting.lock_holder("ada")))
         );
 
         let s = by_id(spawning).unwrap();
@@ -2332,7 +2800,7 @@ mod tests {
     #[test]
     fn restart_never_leaves_a_run_runnable() {
         let (dir, mut store) = fresh();
-        let holders = ["h0", "h1", "h2", "h3", "h4", "h5", "h6", "h7"];
+        let holders = ["h0", "h1", "h2", "h3", "h4", "h5", "h6"];
         for (holder, state) in holders.iter().zip([
             State::Queued,
             State::Admitting,
@@ -2341,7 +2809,6 @@ mod tests {
             State::Ok,
             State::Failed,
             State::Cancelled,
-            State::KilledAtStop,
         ]) {
             let id = new_run(&mut store, holder, "k1");
             if state.is_finished() {
@@ -2502,14 +2969,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_lost_cancelled_and_killed_runs_are_kept_72_hours() {
+    fn failed_lost_and_cancelled_runs_are_kept_72_hours() {
         let (_dir, mut store) = fresh();
         let mut ids = Vec::new();
         for (holder, state, code) in [
             ("ada", State::Failed, Some(3)),
             ("bo", State::Lost, None),
             ("cy", State::Cancelled, None),
-            ("di", State::KilledAtStop, None),
         ] {
             let id = new_run(&mut store, holder, "k1");
             finish(&mut store, id, holder, state, code, T0);
@@ -2735,25 +3201,87 @@ mod tests {
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
     }
 
+    /// Whose a line is for a store whose id is `0a1b2c3e` and that gave out runs below 2.
+    const MINE: Mine = Mine {
+        service: ServiceId(0x0a1b_2c3e),
+        issued_below: 2,
+    };
+
     #[test]
     fn a_leftover_owns_only_its_own_runs_lock_line() {
         let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
-        let leftover = Leftover::of(&meta);
+        let leftover = Leftover::of(&meta, MINE);
         assert!(leftover.owns_lock_line("ada run=r1 pid=7 token=00000000000000ff\n"));
+        assert!(
+            leftover.owns_lock_line("ada run=r1 svc=0a1b2c3e pid=7 token=00000000000000ff\n"),
+            "a line with this service's id"
+        );
         for line in [
             "ada run=r12 pid=7 token=00000000000000ff\n",
             "ada run=r1",
             "bo run=r1 pid=7 token=00000000000000ff\n",
             "ada run=r2 pid=7 token=00000000000000ff\n",
+            "ada run=r01 pid=7 token=00000000000000ff\n",
+            "ada run=r1 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
         ] {
             assert!(!leftover.owns_lock_line(line), "{line}");
         }
     }
 
     #[test]
+    fn a_recorded_line_is_the_runs_by_its_holder_form_whatever_service_id_it_carries() {
+        let id = RunId(1);
+        for line in [
+            "ada run=r1 pid=7 token=00000000000000ff\n",
+            "ada run=r1 svc=0a1b2c3e pid=7 token=00000000000000ff\n",
+            "ada run=r1 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+        ] {
+            assert!(id.is_line_of(line, "ada"), "{line}");
+        }
+        for line in [
+            "ada run=r12 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+            "ada run=r1",
+            "bo run=r1 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+            "ada run=r01 svc=0a1b2c3d pid=7 token=00000000000000ff\n",
+        ] {
+            assert!(!id.is_line_of(line, "ada"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_lock_line_gives_its_name_in_parts_and_only_the_stores_own_spelling_names_a_run() {
+        let line = "ada run=r12 svc=0a1b2c3d pid=7 token=00000000000000ff\n";
+        let named = lock_line_name(line).unwrap();
+        assert_eq!(
+            (named.holder, named.run, named.service),
+            ("ada", Some("12"), Some(0x0a1b_2c3d))
+        );
+        assert!(RunId(12).is_named_by(&named));
+        assert!(
+            !RunId(12).owns_line(line, "ada", MINE),
+            "a line with another service's id is that service's"
+        );
+        let own = "ada run=r12 svc=0a1b2c3e pid=7 token=00000000000000ff\n";
+        assert!(
+            RunId(12).owns_line(own, "ada", MINE),
+            "a line with this service's id is its own, whatever its number"
+        );
+        let padded = lock_line_name("ada run=r01 pid=7 token=00000000000000ff\n").unwrap();
+        assert_eq!(padded.run_number(), Some(1));
+        assert!(!RunId(1).is_named_by(&padded), "r01 is not r1");
+        assert!(RunId(1).owns_line("ada run=r1 pid=7 token=00000000000000ff\n", "ada", MINE));
+        for other in [
+            "ada run=r1 pid=7",
+            "ada run=r1 pid=7 token=00000000000000ff",
+        ] {
+            assert_eq!(lock_line_name(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
     fn a_leftover_refuses_a_lock_line_cut_short() {
         let meta = Meta::queued(RunId(1), &spec("ada", "k1", "h1"), "e", T0);
-        let leftover = Leftover::of(&meta);
+        let leftover = Leftover::of(&meta, MINE);
         let line = "ada run=r1 pid=7 token=00000000000000ff\n";
         for cut in 0..line.len() {
             assert!(!leftover.owns_lock_line(&line[..cut]), "{:?}", &line[..cut]);
@@ -2880,7 +3408,7 @@ mod tests {
 
     #[test]
     fn an_admission_cannot_end_while_its_slot_lock_is_open() {
-        for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
+        for end in [State::Cancelled, State::Lost] {
             let (dir, mut store) = fresh();
             let id = new_run(&mut store, "ada", "k1");
             // Admitting with no lock line yet: the lock may be taken but not recorded.
@@ -2913,7 +3441,7 @@ mod tests {
 
     #[test]
     fn an_admission_ends_once_its_release_is_recorded() {
-        for end in [State::Cancelled, State::KilledAtStop, State::Lost] {
+        for end in [State::Cancelled, State::Lost] {
             let (_dir, mut store) = fresh();
             let id = new_run(&mut store, "ada", "k1");
             store
@@ -3107,6 +3635,26 @@ mod tests {
         assert!(!meta.owned_by("", None));
     }
 
+    #[test]
+    fn the_job_mark_is_kept_once_written_and_left_out_of_any_other_record() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let path = store.run_dir(id).join(META_FILE);
+        let written = fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert!(value.get("job").is_none(), "{written}");
+        assert!(!store.meta(id).unwrap().unwrap().job);
+        let marked = Change {
+            job: true,
+            ..Change::default()
+        };
+        store.set_state(id, State::Admitting, marked, T0).unwrap();
+        store
+            .set_state(id, State::Spawning, Change::default(), T0)
+            .unwrap();
+        assert!(store.meta(id).unwrap().unwrap().job);
+    }
+
     fn grant(generation: u64) -> GrantRef {
         GrantRef {
             assignment_id: "a-ada".into(),
@@ -3210,6 +3758,79 @@ mod tests {
         );
     }
 
+    fn service_id_path(dir: &TempDir) -> PathBuf {
+        root(dir).join("state").join(SERVICE_ID_FILE)
+    }
+
+    #[test]
+    fn the_service_id_is_made_once_kept_in_its_file_and_read_back_at_every_open() {
+        let (dir, store) = fresh();
+        let id = store.service_id();
+        assert_eq!(
+            store.replaced_service_id(),
+            None,
+            "a new folder has no file to replace"
+        );
+        assert_eq!(
+            fs::read_to_string(service_id_path(&dir)).unwrap(),
+            format!("{id}\n")
+        );
+        assert_eq!(id.to_string().len(), 8);
+        assert_eq!(
+            store.mine(),
+            Mine {
+                service: id,
+                issued_below: store.issued_below()
+            }
+        );
+        drop(store);
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.service_id(), id, "the id is read, not made again");
+        assert_eq!(store.replaced_service_id(), None);
+    }
+
+    #[test]
+    fn a_service_id_temp_file_left_before_its_rename_is_replaced_by_a_written_id() {
+        let dir = TempDir::new().unwrap();
+        let state = root(&dir).join("state");
+        fs::create_dir_all(&state).unwrap();
+        let temp = state.join(format!("{SERVICE_ID_FILE}{TEMP_SUFFIX}"));
+        fs::write(&temp, b"0a1b2c3d\n").unwrap();
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.replaced_service_id(), None, "no id file stood");
+        assert_eq!(
+            fs::read_to_string(service_id_path(&dir)).unwrap(),
+            format!("{}\n", store.service_id())
+        );
+        assert!(!temp.exists(), "the write renamed its temp file into place");
+    }
+
+    #[test]
+    fn a_damaged_or_unreadable_service_id_file_is_replaced_with_a_new_id_and_named() {
+        for (bytes, why) in [
+            (&b"not-hex\n"[..], "does not hold a service id"),
+            (&b"0A1B2C3D\n"[..], "does not hold a service id"),
+            (&b"0a1b2c3\n"[..], "does not hold a service id"),
+            (&b"\xff\xfe\n"[..], "cannot read"),
+        ] {
+            let (dir, store) = fresh();
+            drop(store);
+            fs::write(service_id_path(&dir), bytes).unwrap();
+            let (store, _) = reopen(&dir, T0);
+            let replaced = store.replaced_service_id().unwrap().to_string();
+            assert!(replaced.contains(why), "{bytes:?}: {replaced}");
+            let id = store.service_id();
+            assert_eq!(
+                fs::read_to_string(service_id_path(&dir)).unwrap(),
+                format!("{id}\n")
+            );
+            drop(store);
+            let (store, _) = reopen(&dir, T0);
+            assert_eq!(store.service_id(), id, "{bytes:?}: the new id reads back");
+            assert_eq!(store.replaced_service_id(), None);
+        }
+    }
+
     #[test]
     fn a_counter_set_back_below_the_epochs_mark_gets_a_new_epoch() {
         let (dir, mut store) = fresh();
@@ -3255,12 +3876,61 @@ mod tests {
             "run numbers given out under it would come back"
         );
 
-        // Another epoch's notices file names no run of the kept epoch.
+        // A notices file of another epoch below the counter names a number the counter covers.
         let kept = store.epoch().to_string();
+        let counter = store.issued_below();
+        drop(store);
+        fs::write(notices.join(format!("{epoch}-r1.json")), b"{}").unwrap();
+        let (store, _) = reopen(&dir, T0);
+        assert_eq!(store.epoch(), kept);
+        assert_eq!(store.issued_below(), counter);
+
+        // One at or above the counter names a number given out under that epoch, so the counter
+        // goes past it.
         drop(store);
         fs::write(notices.join(format!("{epoch}-r9.json")), b"{}").unwrap();
         let (store, _) = reopen(&dir, T0);
-        assert_eq!(store.epoch(), kept);
+        assert_ne!(store.epoch(), kept);
+        assert!(store.issued_below() > 9, "{}", store.issued_below());
+    }
+
+    #[test]
+    fn an_acts_file_alone_keeps_its_run_number_from_coming_back() {
+        let (dir, mut store) = fresh();
+        let ids: Vec<RunId> = (1..=5)
+            .map(|k| new_run(&mut store, "ada", &format!("k{k}")))
+            .collect();
+        let last = ids[4];
+        assert_eq!(last, RunId(5));
+        let epoch = store.epoch().to_string();
+        drop(store);
+        // Counter, epoch file and every run folder are lost; one operator's acts on r5 stay.
+        let notices = root(&dir).join(NOTICES_DIR);
+        fs::create_dir_all(&notices).unwrap();
+        fs::write(
+            notices.join(format!("{epoch}-{last}-acts-orch-0a1b.json")),
+            b"{}",
+        )
+        .unwrap();
+        // Names that carry no run number are not read as one.
+        for name in [
+            "x-rabc.json",
+            "x-r50x.json",
+            "x-r60x-acts-orch-0a1b.json",
+            "r70.json",
+        ] {
+            fs::write(notices.join(name), b"{}").unwrap();
+        }
+        for id in ids {
+            fs::remove_dir_all(root(&dir).join("runs").join(id.to_string())).unwrap();
+        }
+        let state = root(&dir).join("state");
+        fs::remove_file(state.join(NEXT_ID_FILE)).unwrap();
+        fs::remove_file(state.join(EPOCH_FILE)).unwrap();
+
+        let (store, _) = reopen(&dir, T0);
+        assert!(store.issued_below() > 5, "{}", store.issued_below());
+        assert!(store.issued_below() <= 6, "{}", store.issued_below());
     }
 
     #[test]
@@ -3420,5 +4090,177 @@ mod tests {
         assert!(text.contains(r#""kind":"spawn-not-attempted""#), "{text}");
         assert_eq!(serde_json::from_str::<SlotEvidence>(&text).unwrap(), spawn);
         assert!(spawn.describe().contains("spawn not attempted"));
+    }
+
+    /// Writes `bytes` over run `id`'s record, as a crash mid-write or another binary would.
+    fn spoil_meta(store: &Store, id: RunId, bytes: &[u8]) {
+        fs::write(store.meta_path(id), bytes).unwrap();
+    }
+
+    #[test]
+    fn a_record_that_does_not_parse_is_set_aside_and_the_other_runs_recover_as_before() {
+        let (dir, mut store) = fresh();
+        let live = new_run(&mut store, "ada", "k1");
+        drive(&mut store, live, "ada", State::Running, T0);
+        let done = new_run(&mut store, "bo", "k1");
+        finish(&mut store, done, "bo", State::Ok, Some(0), T0);
+        // Finished, so only its being set aside keeps its key record at the late sweep below.
+        let bad = new_run(&mut store, "cy", "k1");
+        finish(&mut store, bad, "cy", State::Ok, Some(0), T0);
+        spoil_meta(&store, bad, b"{ \"id\": cut off");
+        drop(store);
+
+        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        assert_eq!(
+            leftovers.iter().map(|l| l.id).collect::<Vec<_>>(),
+            vec![live]
+        );
+        assert_eq!(store.meta(live).unwrap().unwrap().state, State::Lost);
+        assert_eq!(store.meta(done).unwrap().unwrap().state, State::Ok);
+        assert_eq!(store.read_runs().unwrap().unreadable[0].owner, None);
+        let runs = store.read_runs_owned().unwrap();
+        assert_eq!(
+            runs.metas.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![live, done]
+        );
+        assert_eq!(runs.unreadable.len(), 1, "{:?}", runs.unreadable);
+        let set_aside = &runs.unreadable[0];
+        assert_eq!(set_aside.id, bad);
+        assert_eq!(set_aside.path, store.run_dir(bad).join(META_FILE));
+        assert!(
+            set_aside.error.contains("is not valid"),
+            "{}",
+            set_aside.error
+        );
+        assert_eq!(set_aside.owner, Some(("cy".to_string(), "k1".to_string())));
+        assert_eq!(runs.ids().collect::<Vec<_>>(), vec![live, done, bad]);
+        let err = store.runs().unwrap_err();
+        assert!(err.to_string().contains("is not valid"), "{err}");
+
+        // Its state is unknown, so it counts as its own holder's run and no one else's.
+        assert_eq!(store.active_run("cy", |_| false).unwrap(), Some(bad));
+        assert_eq!(store.active_run("cy", |id| id == bad).unwrap(), None);
+        assert_eq!(store.active_run("ada", |_| false).unwrap(), None);
+
+        // The counter gives a new run a number above it.
+        let next = new_run(&mut store, "ada", "k2");
+        assert!(next > bad, "{next} after {bad}");
+
+        // Never deleted: a sweep long after keeps its folder, its record's bytes and its key.
+        let bytes = fs::read(store.meta_path(bad)).unwrap();
+        let swept = store.sweep(T0 + 1000 * HOUR, &Limits::default()).unwrap();
+        assert!(
+            !swept.runs.contains(&bad) && !swept.orphans.contains(&bad),
+            "{swept:?}"
+        );
+        assert!(
+            !swept.keys.contains(&("cy".to_string(), "k1".to_string())),
+            "{swept:?}"
+        );
+        assert_eq!(fs::read(store.meta_path(bad)).unwrap(), bytes);
+        assert_eq!(store.key_record("cy", "k1").unwrap().unwrap().id, bad);
+    }
+
+    #[test]
+    fn each_set_aside_record_is_reported_once_while_it_stays_set_aside() {
+        let (_dir, mut store) = fresh();
+        let a = new_run(&mut store, "ada", "k1");
+        let b = new_run(&mut store, "bo", "k1");
+        new_run(&mut store, "cy", "k1");
+        let a_bytes = fs::read(store.meta_path(a)).unwrap();
+        spoil_meta(&store, a, b"{ \"id\": cut off");
+        let reported = |store: &mut Store| -> Vec<(RunId, Option<(String, String)>)> {
+            let runs = store.read_runs().unwrap();
+            let new = store.newly_set_aside(&runs);
+            new.into_iter().map(|bad| (bad.id, bad.owner)).collect()
+        };
+        let owner = |holder: &str| Some((holder.to_string(), "k1".to_string()));
+
+        // The first read reports it with its owner; the next reads do not.
+        assert_eq!(reported(&mut store), vec![(a, owner("ada"))]);
+        assert_eq!(reported(&mut store), vec![]);
+
+        // A second record that stops parsing is reported alone.
+        spoil_meta(&store, b, b"not json");
+        assert_eq!(reported(&mut store), vec![(b, owner("bo"))]);
+        assert_eq!(reported(&mut store), vec![]);
+
+        // Repaired, it leaves the set; spoiled again, it is reported again.
+        fs::write(store.meta_path(a), a_bytes).unwrap();
+        assert_eq!(reported(&mut store), vec![]);
+        assert_eq!(store.read_runs().unwrap().metas.len(), 2);
+        spoil_meta(&store, a, b"{");
+        assert_eq!(reported(&mut store), vec![(a, owner("ada"))]);
+    }
+
+    #[test]
+    fn a_set_aside_record_no_key_record_names_blocks_no_holder() {
+        let (dir, mut store) = fresh();
+        let bad = new_run(&mut store, "cy", "k1");
+        fs::remove_file(store.key_path("cy", "k1")).unwrap();
+        spoil_meta(&store, bad, b"not json");
+        drop(store);
+
+        let (store, leftovers) = reopen(&dir, T0 + 1);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let runs = store.read_runs_owned().unwrap();
+        assert_eq!(runs.unreadable.len(), 1);
+        assert_eq!(runs.unreadable[0].owner, None);
+        assert_eq!(store.active_run("cy", |_| false).unwrap(), None);
+    }
+
+    /// Gives a run folder its mode back on drop, so the test's folder can be removed even if the
+    /// test panics.
+    struct ModeBack(PathBuf);
+
+    impl Drop for ModeBack {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[test]
+    fn a_run_folder_that_cannot_be_listed_is_set_aside_and_the_start_and_sweep_go_on() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "cy", "k1");
+        let ok = new_run(&mut store, "ada", "k1");
+        let locked = ModeBack(store.run_dir(id));
+        fs::set_permissions(&locked.0, fs::Permissions::from_mode(0o000)).unwrap();
+        drop(store);
+
+        let (mut store, leftovers) = reopen(&dir, T0 + 1);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let swept = store.sweep(T0 + 1, &Limits::default()).unwrap();
+        let kept = !swept.runs.contains(&id) && !swept.orphans.contains(&id);
+        assert!(kept, "{swept:?}");
+        let runs = store.read_runs().unwrap();
+        assert_eq!(runs.unreadable.len(), 1, "{:?}", runs.unreadable);
+        assert_eq!(runs.unreadable[0].id, id);
+        let good: Vec<RunId> = runs.metas.iter().map(|m| m.id).collect();
+        assert_eq!(good, vec![ok]);
+        drop(locked);
+    }
+
+    #[test]
+    fn a_record_in_the_old_killed_at_stop_state_is_set_aside_like_any_other() {
+        let (dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        let mut value = serde_json::to_value(store.meta(id).unwrap().unwrap()).unwrap();
+        value["state"] = serde_json::Value::from("killed-at-stop");
+        value["ended_at"] = serde_json::Value::from(T0);
+        spoil_meta(&store, id, &serde_json::to_vec_pretty(&value).unwrap());
+        drop(store);
+
+        let (store, leftovers) = reopen(&dir, T0 + 1);
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let runs = store.read_runs().unwrap();
+        assert!(runs.metas.is_empty(), "{:?}", runs.metas);
+        assert_eq!(runs.unreadable.len(), 1);
+        assert_eq!(runs.unreadable[0].id, id);
+        assert!(
+            runs.unreadable[0].error.contains("is not valid"),
+            "{}",
+            runs.unreadable[0].error
+        );
     }
 }

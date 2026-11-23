@@ -583,6 +583,26 @@ async fn build_parts(
     for row in &routes.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    let start_rows = settings
+        .seed_default_start_rows()
+        .await
+        .context("seed the shipped start components and start profiles")?;
+    for row in &start_rows.report.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
+    if let Some(held_back) = start_rows.held_back {
+        tracing::warn!("{}", held_back.warning());
+    }
+    // An agent record whose host process is gone is marked lost before this serve claims its
+    // own board name. A failure is logged and never stops the serve.
+    match settings
+        .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
+        .await
+    {
+        Ok(pass) if pass.needs_a_look() => tracing::warn!("{pass}"),
+        Ok(pass) => tracing::info!("{pass}"),
+        Err(e) => tracing::warn!(error = %e, "agent records whose host is gone were not checked"),
+    }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
     settings
@@ -711,13 +731,17 @@ async fn build_parts(
                     name = bound.author.as_str()
                 );
             }
-            // One live session per name: a second serve is refused here, by
-            // the name its alias means, never left to take the first's
+            // One live holder per name: a second serve, or an agent Hylla
+            // started under any name of this session, refuses this one here,
+            // by the name its alias means, never left to take the first's
             // items over.
-            let claim = hylla_settings::claim_board_name(
+            let claim = hylla_settings::claim_living_board_name(
+                &settings,
                 dirs.board_sessions().path.as_std_path(),
+                channel.author().as_str(),
                 bound.author.as_str(),
-            )?;
+            )
+            .await?;
             Some(channel.speaking_as(bound.author).holding(claim))
         }
         other => other,

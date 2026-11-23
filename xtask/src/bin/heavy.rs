@@ -29,14 +29,20 @@
 //! any holder, for a holder the service's config names in `[operators]`
 //! ([`xtask::heavy_queue::protocol::Op::OperatorAct`]). The actions are the service console's own
 //! commands, through its same checks: `clear-job` and `clear-job-attest`, `reconcile` and
-//! `reconcile-attest`, `stop-job`; and `cancel-run`, which ends a queued run cancelled, and
-//! `stop-run`, which asks the runner to end a running one with its one SIGTERM. The reason is
-//! required, 1 to 500 bytes with no control character; the service audits it whole and notices the
-//! act to the operator. It prints the console's line for the act and exits 0 when the act changed
-//! something or found it already done; a refusal prints the line as a denial and exits 77, and
-//! nothing changes. Any other requester is denied (77) with one fixed text. A service older than
-//! this op answers with its parse refusal, `heavy: error: not a request: ...`, exit 1, and
-//! nothing changes there.
+//! `reconcile-attest`, `stop-job`, which sends a running operator job its one SIGTERM, and one
+//! SIGKILL after its grace if its program is still the service's own unreaped child; and
+//! `cancel-run`, which ends a queued run cancelled, and `stop-run`, which asks the runner to end
+//! a running one with its one SIGTERM, and with one SIGKILL after its grace if the run is still
+//! the service's own unreaped child. Two more reach a run or an operator job that a restart found
+//! live, which the plain stops refuse since this service is not its parent: `stop-run-attest` and
+//! `stop-job-attest` send its recorded group one SIGTERM on the operator's word, only while the
+//! recorded leader's pid still has its recorded start time, once while the service runs, and never
+//! a SIGKILL. The reason is required, 1 to 500 bytes with no control character; the service audits
+//! it whole and notices the act to the operator. It prints the console's line for the act and exits
+//! 0 when the act changed something or found it already done; a refusal prints the line as a denial
+//! and exits 77, and nothing changes. Any other requester is denied (77) with one fixed text. A
+//! service older than this op, or than an action, answers with its parse refusal, `heavy: error:
+//! not a request: ...`, exit 1, and nothing changes there.
 //!
 //! `serve-fixture --config <toml>` is fixture proof only and needs no credential from outside: in
 //! one process it runs a private service with no socket, one in-memory requester and the fixture
@@ -121,7 +127,8 @@ mod cli {
   operator <action> <id> --holder <operator> --reason <text>
                                     (an operator's act; action is one of clear-job,
                                     clear-job-attest, cancel-run, reconcile,
-                                    reconcile-attest, stop-job, stop-run)
+                                    reconcile-attest, stop-job, stop-run,
+                                    stop-job-attest, stop-run-attest)
 Every command but serve, serve-fixture and accept reads the requester's credential from
 the owner-only file HEAVY_CREDENTIAL_FILE names.";
 
@@ -145,7 +152,8 @@ The config takes exactly these keys, each required; any other key is refused by 
   disk                  the mounted build volume; the empty folder hylla-build-hq-demo-<random>
                         is made on it for the worktree both runs use and removed at the end
   floor_gib             free space on disk below which nothing is admitted
-  gate_marker           the gate's marker; nothing is admitted while it exists
+  gate_marker           the gate's marker; nothing is admitted while it exists, until it is
+                        older than its time limit
   fixture_rustc         the pinned 1.99.0 toolchain's own bin/rustc
   fixture_rustc_sha256  the reviewed SHA-256 of that rustc
   fixture_cargo_sha256  the reviewed SHA-256 of the cargo beside it
@@ -840,9 +848,8 @@ folder's path (on stderr at the start).";
             Some(down) => println!("scheduler: {down}"),
             None => println!("scheduler: running"),
         }
-        match &view.hold {
-            Some(hold) => println!("held: {hold}"),
-            None => println!("held: no"),
+        for line in hold_lines(view.hold.as_deref()) {
+            println!("{line}");
         }
         for (title, rows) in [
             ("running", &view.running),
@@ -869,6 +876,18 @@ folder's path (on stderr at the start).";
         }
     }
 
+    /// The list's hold lines. A gate marker past its limit alone holds nothing, so it prints as a
+    /// note.
+    fn hold_lines(hold: Option<&str>) -> Vec<String> {
+        match hold {
+            Some(note) if note == xtask::heavy_queue::lock_slots::GATE_PAST_LIMIT => {
+                vec!["held: no".to_string(), format!("note: {note}")]
+            }
+            Some(hold) => vec![format!("held: {hold}")],
+            None => vec!["held: no".to_string()],
+        }
+    }
+
     fn row_line(row: &RunRow) -> String {
         let mut line = format!(
             "{} {} key {} {} age {}s",
@@ -884,5 +903,25 @@ folder's path (on stderr at the start).";
             line.push_str(&format!(" ({held})"));
         }
         line
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use xtask::heavy_queue::lock_slots::{GATE_ON, GATE_PAST_LIMIT};
+
+        use super::hold_lines;
+
+        #[test]
+        fn a_gate_marker_past_its_limit_alone_prints_as_a_note_and_not_as_held() {
+            let note = format!("note: {GATE_PAST_LIMIT}");
+            assert_eq!(
+                hold_lines(Some(GATE_PAST_LIMIT)),
+                ["held: no", note.as_str()]
+            );
+            assert_eq!(hold_lines(Some(GATE_ON)), [format!("held: {GATE_ON}")]);
+            let joined = format!("no free slot; {GATE_PAST_LIMIT}");
+            assert_eq!(hold_lines(Some(&joined)), [format!("held: {joined}")]);
+            assert_eq!(hold_lines(None), ["held: no"]);
+        }
     }
 }

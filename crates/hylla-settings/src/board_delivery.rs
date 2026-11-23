@@ -324,9 +324,13 @@ mod tests {
         .await
         .expect("delivery");
         moved("delivery", db.board_delivery_token().await.expect("t"));
-        db.board_aliases_set(&crate::BoardAliases {
-            aliases: [("agent-old".to_owned(), "agent-a".to_owned())].into(),
-        })
+        let sessions = tempfile::tempdir().expect("sessions");
+        db.board_aliases_set(
+            sessions.path(),
+            &crate::BoardAliases {
+                aliases: [("agent-old".to_owned(), "agent-a".to_owned())].into(),
+            },
+        )
         .await
         .expect("aliases");
         moved("aliases", db.board_delivery_token().await.expect("t"));

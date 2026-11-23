@@ -2489,6 +2489,21 @@ pub enum CardChangeError {
         /// Who holds its name, when it said.
         holder: Option<hylla_settings::BoardNameHolder>,
     },
+    /// An agent Hylla started holds the session's name, or another name of
+    /// it, in its record. Taken off, the agent's serve would bind the name
+    /// again under a new id, so one session would write under two.
+    #[error(
+        "{name} is held by an agent Hylla started, recorded as {record_name} (short id \
+         {short_id}), so it stays on the list. End that agent first."
+    )]
+    SessionHeldByAgent {
+        /// The session's name, as given.
+        name: String,
+        /// The name the agent's record holds.
+        record_name: String,
+        /// The agent's short id.
+        short_id: String,
+    },
     /// No session on the board goes by the name, as when a list read before
     /// it was taken off offers it again.
     #[error("No session called {name} is on the list now. It may have been taken off already.")]
@@ -2777,6 +2792,68 @@ pub(crate) mod scale;
 #[cfg(test)]
 #[path = "board_history_tests.rs"]
 mod history_tests;
+
+/// Agent records that hold a session's name, for this crate's removal tests.
+#[cfg(test)]
+pub(crate) mod agent_hold {
+    use hylla_settings::{
+        AgentTypeDeclaration, AgentTypeFreshOrKept, NewAgentRecord, SettingsDb, ShortId, WhenCutOff,
+    };
+
+    /// Saves a starting agent of a type of its own that holds `name`, and
+    /// answers its short id.
+    pub(crate) async fn held_by_agent(
+        settings: &SettingsDb,
+        short_id: &str,
+        name: &str,
+    ) -> ShortId {
+        let declared = AgentTypeDeclaration {
+            name: format!("holds-{short_id}"),
+            constitutions: Vec::new(),
+            lagom_limit: "builder".to_owned(),
+            profile: "start-builder".to_owned(),
+            prompt_parts: Vec::new(),
+            skills: Vec::new(),
+            naming_rule: "{type}-{n}".to_owned(),
+            start_folder_rule: "a fresh folder".to_owned(),
+            working_folder_rule: "a lent checkout".to_owned(),
+            when_cut_off: WhenCutOff::Offer,
+            fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+        };
+        let created = settings
+            .agent_type_upsert(None, &declared.stated())
+            .await
+            .expect("a stored type");
+        let short_id = ShortId::parse(short_id).expect("a short id");
+        settings
+            .agent_record_save(&NewAgentRecord {
+                short_id: short_id.clone(),
+                name: name.to_owned(),
+                type_id: created.id,
+                terminal: None,
+                start_folder: camino::Utf8PathBuf::from(format!("/agents/{short_id}")),
+                hylla_made_start_folder: true,
+                working_folder: None,
+                started_at: std::time::SystemTime::now().into(),
+                host: None,
+            })
+            .await
+            .expect("saved");
+        short_id
+    }
+
+    /// Marks the agent living, then ended, so it holds its name no more.
+    pub(crate) async fn end(settings: &SettingsDb, short_id: &ShortId) {
+        settings
+            .agent_record_mark_living(short_id)
+            .await
+            .expect("living");
+        settings
+            .agent_record_mark_ended(short_id, std::time::SystemTime::now().into())
+            .await
+            .expect("ended");
+    }
+}
 
 #[cfg(test)]
 #[path = "card_duties_tests.rs"]
@@ -3827,6 +3904,36 @@ mod tests {
             "a refused removal changes nothing"
         );
         drop(live);
+
+        // An agent Hylla started that holds the name keeps the session too,
+        // asked by its older name, and nothing changes. Once it ends, the
+        // session can be taken off.
+        let agent = super::agent_hold::held_by_agent(&settings, "aaaaaa", "orch").await;
+        let held_mark = kanban_board_mark(&work, &settings, dir)
+            .await
+            .expect("mark");
+        let held = remove("hylla-main").await.expect_err("held by an agent");
+        assert!(
+            matches!(
+                &held,
+                crate::work_board::CardChangeError::SessionHeldByAgent {
+                    name,
+                    record_name,
+                    short_id,
+                } if name == "hylla-main" && record_name == "orch" && short_id == "aaaaaa"
+            ),
+            "{held:?}"
+        );
+        assert!(held.to_string().contains("End that agent first"), "{held}");
+        assert_eq!(
+            kanban_board_mark(&work, &settings, dir)
+                .await
+                .expect("mark"),
+            held_mark,
+            "a refused removal changes nothing"
+        );
+        super::agent_hold::end(&settings, &agent).await;
+
         let ended = kanban_board_mark(&work, &settings, dir)
             .await
             .expect("mark");

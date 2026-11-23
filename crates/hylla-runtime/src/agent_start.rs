@@ -20,22 +20,26 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use hylla_config::DataDirs;
 use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
 use hylla_settings::{
-    NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
+    AgentHost, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError, StoredNameError,
     readable_name_from_stored, short_id as draw_short_id,
 };
-use hylla_work::queue_holder::HolderObservation;
+use hylla_work::queue_holder::{Admission, HolderObservation, HolderUnknown, admission_read};
 use hylla_work::{Author, EndedMarks, WorkGraph};
 use hylla_workflow::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, CancelToken};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::agent_end::{AgentEndError, AgentEnded, EndPolicy, agent_has_ended, record_has_ended};
+use crate::agent_end::{
+    AgentEndError, AgentEnded, BoardStepError, EndPolicy, agent_has_ended, ended_board_step,
+    record_has_ended,
+};
 
 /// How the agent's end is recorded once its process is gone. Each part is the caller's choice.
 pub(crate) struct EndTerms<L, C> {
@@ -67,6 +71,44 @@ pub(crate) enum EndMode<L> {
     RecordOnly,
 }
 
+/// One admission read's answer, given once its file system reads are done.
+pub(crate) type AdmissionAnswer = Pin<Box<dyn Future<Output = Admission> + Send>>;
+
+/// The start's read of the serves' locks for every spelling of a drawn name, kept apart from the
+/// end's lock read: [`board_admission`] makes the real one.
+pub(crate) type AdmissionRead = Box<dyn Fn(Vec<String>) -> AdmissionAnswer + Send + Sync>;
+
+/// The admission read over the board sessions folder of `dirs`, the data dirs whose root holds
+/// the settings the start saves in. It takes the folder from the same `board_sessions` a serve
+/// claims in, so no caller names a folder of its own. The folder is made here, as a serve's
+/// claim makes it, so a fresh root admits a name no serve ever claimed; the read itself makes
+/// nothing.
+///
+/// # Errors
+/// The folder could not be made.
+pub(crate) fn board_admission(dirs: &DataDirs) -> std::io::Result<AdmissionRead> {
+    let sessions = Arc::new(dirs.board_sessions().path.into_std_path_buf());
+    std::fs::create_dir_all(sessions.as_path())?;
+    Ok(Box::new(move |names: Vec<String>| -> AdmissionAnswer {
+        let sessions = Arc::clone(&sessions);
+        Box::pin(async move {
+            // The read makes blocking file system calls, so it runs off the async workers.
+            match tokio::task::spawn_blocking(move || admission_read(&sessions, &names)).await {
+                Ok(admission) => admission,
+                Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+                // A read the runtime dropped proved nothing free.
+                Err(_) => Admission::NotAdmitted {
+                    name: None,
+                    why: HolderUnknown::Io {
+                        operation: "join lock read",
+                        code: None,
+                    },
+                },
+            }
+        })
+    }))
+}
+
 /// One start: the stores, the route and the request an existing workflow path built, and the
 /// facts of the record that the caller gives.
 pub(crate) struct AgentStart<L, C> {
@@ -88,6 +130,12 @@ pub(crate) struct AgentStart<L, C> {
     /// group, as a stop through the handle does. Everything that shares the token stops with
     /// it, so a caller that wants to stop this agent alone passes a token of its own.
     pub(crate) cancel: CancelToken,
+    /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
+    pub(crate) admission: AdmissionRead,
+    /// The calling process's claim as a host of agents, as its slot keeps it. The record
+    /// stores it, and the supervisor holds a clone until its task ends, so the claim lives at
+    /// least as long as every agent that names it.
+    pub(crate) host: Arc<AgentHost>,
 }
 
 /// Why no agent was started. Each refusal comes before any process starts.
@@ -102,7 +150,8 @@ pub(crate) enum AgentStartError {
         /// The id the caller gave.
         type_id: String,
     },
-    /// The stored type, the given short ids or the held names could not be read.
+    /// The stored type, the given short ids, the held names or the board's names could not be
+    /// read. A record saved before the board's names were read was removed first.
     #[error("the stored agent facts could not be read")]
     Read(#[source] SettingsError),
     /// No free short id could be drawn.
@@ -114,14 +163,39 @@ pub(crate) enum AgentStartError {
     /// The record could not be saved. The prepared run was dropped, and its tree with it.
     #[error("the agent's record could not be saved")]
     Save(#[source] SettingsError),
-    /// Each save found the drawn name or short id taken by a start that saved first, as many
-    /// times as a start may save. The prepared run was dropped, and its tree with it.
+    /// Each save found the drawn name or short id taken by a start that saved first, or the name
+    /// held by a serve, as many times as a start may save. The prepared run was dropped, and its
+    /// tree with it.
     #[error("no free name or short id for agent type {type_id:?} after {tries} saves")]
     SavesUsedUp {
         /// The id of the agent type.
         type_id: String,
         /// How many saves were refused.
         tries: u32,
+    },
+    /// Who holds a spelling of the saved name could not be read, so the name is not proven
+    /// free. The record was removed, and the prepared run dropped, its tree with it.
+    #[error("who holds the name {name:?} could not be read ({why:?}), so no agent took it")]
+    NotAdmitted {
+        /// The drawn name.
+        name: String,
+        /// The spelling whose lock could not be read; `None` when the folder could not be.
+        spelling: Option<String>,
+        /// Why.
+        why: HolderUnknown,
+    },
+    /// A saved record whose name was not admitted could not be removed. Nothing was spawned and
+    /// nothing drawn again; the record may still read as starting. The prepared run was
+    /// dropped, and its tree with it.
+    #[error("the record of a start not admitted to the name {name:?} could not be removed")]
+    RemoveRefusedStart {
+        /// The drawn name.
+        name: String,
+        /// Why the name was not admitted: `None` when a serve held a spelling of it.
+        refusal: Option<Box<AgentStartError>>,
+        /// Why the removal failed.
+        #[source]
+        source: Box<SettingsError>,
     },
 }
 
@@ -148,9 +222,11 @@ pub(crate) struct AgentRunReport {
     /// The record write that failed, if one did.
     pub(crate) fault: Option<RecordFault>,
     /// What the end step returned, when it ran. Under [`EndMode::MarkBoard`] it is what
-    /// [`agent_has_ended`] returned: when its marks say the name is held again, nothing was
-    /// marked, so call it again later. Under [`EndMode::RecordOnly`] its marks are empty, since
-    /// the board was not read.
+    /// [`agent_has_ended`] returned first, with the marks of its last board try: a board step
+    /// that failed was tried again, up to [`BOARD_TRIES`] in all, and a failure left in the
+    /// marks is the last one. The record is ended then all the same, and the run's own result
+    /// stands. When the marks say the name is held again, nothing was marked, so call it again
+    /// later. Under [`EndMode::RecordOnly`] its marks are empty, since the board was not read.
     pub(crate) ended: Option<Result<AgentEnded, AgentEndError>>,
 }
 
@@ -211,9 +287,9 @@ impl AgentHandle {
 ///
 /// The run is prepared first; a failure there leaves no record and draws no short id. Then the
 /// stored type gives the name, a short id is drawn against every id given, and the record is
-/// saved as starting, as [`draw_and_save`] says. Its start folder is the prepared run's own
-/// workspace, which Hylla made for this run. The run's end removes or keeps that tree, so the
-/// stored path may name a folder that is gone.
+/// saved as starting and admitted against the serves' locks, as [`draw_and_save`] says. Its
+/// start folder is the prepared run's own workspace, which Hylla made for this run. The run's end
+/// removes or keeps that tree, so the stored path may name a folder that is gone.
 ///
 /// One supervisor task then owns the run. It marks the record living once the program spawned,
 /// and once the process is gone it records the agent's end as `start.end.mode` says. A start
@@ -239,6 +315,8 @@ where
         started_at,
         end,
         cancel,
+        admission,
+        host,
     } = start;
     let prepared = spawner
         .prepare_route(route, request)
@@ -261,6 +339,7 @@ where
         hylla_made_start_folder: true,
         working_folder: None,
         started_at: started_at.into(),
+        host: host.mark(),
     };
     let declared = &agent_type.declaration;
     let naming = Naming {
@@ -270,11 +349,12 @@ where
     };
     let mut draw = || Uuid::new_v4().as_fields().0;
     let NewAgentRecord { short_id, name, .. } =
-        draw_and_save(&settings, &naming, fill, &mut draw).await?;
+        draw_and_save(&settings, &naming, fill, &mut draw, &*admission).await?;
     let book = StoredBook {
         settings,
         work,
         end,
+        _host: host,
     };
     Ok(launch(
         book,
@@ -306,6 +386,12 @@ trait RecordStore {
 
     /// Saves the record as starting.
     async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError>;
+
+    /// Every spelling of `name`, as the board's names give it now.
+    async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError>;
+
+    /// Removes the starting record of a start whose name was not admitted.
+    async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError>;
 }
 
 impl RecordStore for SettingsDb {
@@ -317,6 +403,14 @@ impl RecordStore for SettingsDb {
 
     async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
         self.agent_record_save(record).await.map(|_saved| ())
+    }
+
+    async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+        Ok(self.board_names().await?.all_names_of(name))
+    }
+
+    async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
+        self.agent_record_remove_failed_start(short_id).await
     }
 }
 
@@ -330,49 +424,119 @@ struct Naming<'a> {
     type_name: &'a str,
 }
 
-/// Draws a short id and a name, and saves the record `fill` makes of them. Returns the saved
-/// record.
+/// Draws a short id and a name, saves the record `fill` makes of them, and admits the name
+/// through `admit`. Returns the saved record.
 ///
 /// Each try reads what is taken again first. A save refused because the drawn name or short id
 /// was taken by a start that saved first is tried again, at most [`SAVE_TRIES`] saves in all.
 /// Any other refusal returns at once. The caller starts nothing before this returns a saved
 /// record.
 ///
-/// A rule with no counter gives one name. Once a rival saved it, the next read finds it held,
-/// and the draw refuses with [`AgentStartError::Name`] before a second save.
+/// Once a save commits, the serves' locks are read for every spelling of the name, as
+/// [`admitted`] says. A name a serve holds is drawn again, as a taken name is; any other answer
+/// but a free name refuses the start. A refused record is removed first.
+///
+/// A name refused under another spelling, by a record or by a serve, is kept out of every later
+/// draw of this start: the held names a read gives do not show it.
+///
+/// A rule with no counter gives one name. Once a rival saved it or a serve holds it, the next
+/// draw refuses with [`AgentStartError::Name`] before a second save.
 ///
 /// # Errors
 /// [`AgentStartError::Read`], [`AgentStartError::ShortId`] or [`AgentStartError::Name`] when a
 /// read or a draw fails; [`AgentStartError::Save`] for a save refused for any other reason than a
-/// taken name or short id; [`AgentStartError::SavesUsedUp`] once every save was refused so.
-async fn draw_and_save<S, F>(
+/// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
+/// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
+/// [`AgentStartError::SavesUsedUp`] once every save was refused or found its name held.
+async fn draw_and_save<S, F, A, R>(
     store: &S,
     naming: &Naming<'_>,
     fill: F,
     draw: &mut impl FnMut() -> u32,
+    admit: &A,
 ) -> Result<NewAgentRecord, AgentStartError>
 where
     S: RecordStore,
     F: Fn(&ShortId, &str) -> NewAgentRecord,
+    A: Fn(Vec<String>) -> R + ?Sized,
+    R: Future<Output = Admission>,
 {
+    let mut refused = BTreeSet::new();
     for _ in 0..SAVE_TRIES {
-        let taken = store.taken().await.map_err(AgentStartError::Read)?;
+        let mut taken = store.taken().await.map_err(AgentStartError::Read)?;
+        taken.held.extend(refused.iter().cloned());
         let short_id = draw_short_id(&taken.given, draw)?;
         let name = readable_name_from_stored(naming.rule, naming.type_name, &taken.held)?;
         let record = fill(&short_id, &name);
         match store.save(&record).await {
-            Ok(()) => return Ok(record),
+            Ok(()) => {}
+            Err(SettingsError::AgentRecordTaken { field: "name", .. }) => {
+                refused.insert(name);
+                continue;
+            }
             Err(SettingsError::AgentRecordTaken {
-                field: "name" | "short_id",
-                ..
-            }) => {}
+                field: "short_id", ..
+            }) => continue,
             Err(err) => return Err(AgentStartError::Save(err)),
         }
+        if admitted(store, &record, admit).await? {
+            return Ok(record);
+        }
+        refused.insert(name);
     }
     Err(AgentStartError::SavesUsedUp {
         type_id: naming.type_id.to_owned(),
         tries: SAVE_TRIES,
     })
+}
+
+/// Reads the serves' locks for every spelling of the saved `record`'s name through `admit`.
+/// Answers `true` when no serve holds it, and `false` when one does, once the record is removed.
+/// A name the board knows as an older name of another session answers `false` the same way.
+///
+/// The record is committed before the locks are read, and a serve holds its lock before it reads
+/// the records, so of a start and a serve racing for one name at least one sees the other. Both
+/// may back off; both never go on.
+///
+/// # Errors
+/// [`AgentStartError::Read`] when the board's names could not be read, and
+/// [`AgentStartError::NotAdmitted`] when a lock could not be read, each once the record is
+/// removed; [`AgentStartError::RemoveRefusedStart`], carrying that refusal, when it could not
+/// be.
+async fn admitted<S, A, R>(
+    store: &S,
+    record: &NewAgentRecord,
+    admit: &A,
+) -> Result<bool, AgentStartError>
+where
+    S: RecordStore,
+    A: Fn(Vec<String>) -> R + ?Sized,
+    R: Future<Output = Admission>,
+{
+    let refusal = match store.names_of(&record.name).await {
+        Err(err) => Some(AgentStartError::Read(err)),
+        // The board's current name comes first. A drawn name that is an older name of another
+        // session resolves to that session and can never bind, so it is given up as a held
+        // name is, and no lock is read for it.
+        Ok(names) if names.first().is_some_and(|current| *current != record.name) => None,
+        Ok(names) => match admit(names).await {
+            Admission::Admitted => return Ok(true),
+            Admission::Held { .. } => None,
+            Admission::NotAdmitted { name, why } => Some(AgentStartError::NotAdmitted {
+                name: record.name.clone(),
+                spelling: name,
+                why,
+            }),
+        },
+    };
+    if let Err(source) = store.remove_failed_start(&record.short_id).await {
+        return Err(AgentStartError::RemoveRefusedStart {
+            name: record.name.clone(),
+            refusal: refusal.map(Box::new),
+            source: Box::new(source),
+        });
+    }
+    refusal.map_or(Ok(false), Err)
 }
 
 /// The record writes and the end step the supervisor makes. It is private so a test can stand
@@ -390,18 +554,40 @@ trait AgentBook: Send + Sync {
         short_id: &ShortId,
     ) -> impl Future<Output = Result<(), SettingsError>> + Send;
 
-    /// Records the agent's end once its process is gone.
+    /// Records the agent's end once its process is gone. A second call finds the record ended
+    /// and does the board step alone.
     fn has_ended(
         &self,
         short_id: &ShortId,
     ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send;
+
+    /// Runs the board step alone again for `ended`, the record a call of
+    /// [`AgentBook::has_ended`] already ended. It reads and writes no record.
+    fn board_step_again(
+        &self,
+        ended: &AgentEnded,
+    ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send;
+
+    /// How long the supervisor waits before it tries a failed board step again.
+    fn board_retry_wait(&self) -> Duration {
+        BOARD_RETRY_WAIT
+    }
 }
 
-/// The stores the record and the board live in, with the caller's terms for the end.
+/// How many times the supervisor runs the end's board step at most, the first included.
+const BOARD_TRIES: u32 = 3;
+
+/// How long the supervisor waits between two tries of the end's board step.
+const BOARD_RETRY_WAIT: Duration = Duration::from_millis(500);
+
+/// The stores the record and the board live in, with the caller's terms for the end, and the
+/// host claim the record names.
 struct StoredBook<L, C> {
     settings: SettingsDb,
     work: Arc<WorkGraph>,
     end: EndTerms<L, C>,
+    // Held, never read: the supervisor task owns the book, so the host's lock outlives the run.
+    _host: Arc<AgentHost>,
 }
 
 impl<L, C> AgentBook for StoredBook<L, C>
@@ -442,9 +628,35 @@ where
                 Ok(AgentEnded {
                     record,
                     record_end,
-                    marks: EndedMarks::default(),
+                    marks: Ok(EndedMarks::default()),
                 })
             }
+        }
+    }
+
+    async fn board_step_again(&self, ended: &AgentEnded) -> Result<EndedMarks, BoardStepError> {
+        match &self.end.mode {
+            EndMode::MarkBoard {
+                lock,
+                writer,
+                also_developer,
+            } => {
+                let policy = EndPolicy {
+                    writer,
+                    also_developer: *also_developer,
+                };
+                let agent = &ended.record.agent;
+                ended_board_step(
+                    &self.settings,
+                    &self.work,
+                    &agent.name,
+                    &agent.short_id,
+                    lock,
+                    policy,
+                )
+                .await
+            }
+            EndMode::RecordOnly => Ok(EndedMarks::default()),
         }
     }
 }
@@ -538,7 +750,7 @@ where
                 fault = Some(RecordFault::RemoveFailedStart(err));
             }
         }
-        AtFate::End => ended = Some(book.has_ended(short_id).await),
+        AtFate::End => ended = Some(end_with_board_tries(book, short_id).await),
         AtFate::Leave => {}
     }
     AgentRunReport {
@@ -547,6 +759,29 @@ where
         fault,
         ended,
     }
+}
+
+/// Records the agent's end, then, while the board step fails, waits and runs the board step alone
+/// again for the record the first call ended, up to [`BOARD_TRIES`] board steps in all. The record
+/// and how it ended come from the first call, the marks from the last board step. It reads the
+/// record once and never starts the run again.
+///
+/// # Errors
+/// The first call's [`AgentEndError`]: the record step refused and nothing was written.
+async fn end_with_board_tries<B>(book: &B, short_id: &ShortId) -> Result<AgentEnded, AgentEndError>
+where
+    B: AgentBook,
+{
+    let mut ended = book.has_ended(short_id).await?;
+    for _ in 1..BOARD_TRIES {
+        if ended.marks.is_ok() {
+            break;
+        }
+        tokio::time::sleep(book.board_retry_wait()).await;
+        let marks = book.board_step_again(&ended).await;
+        ended.marks = marks;
+    }
+    Ok(ended)
 }
 
 /// Where the one living write stands.
@@ -653,15 +888,31 @@ mod tests {
         HolderObservation::Held
     }
 
+    /// An admission read that admits every name.
+    fn admit_all(_: &[String]) -> Admission {
+        Admission::Admitted
+    }
+
+    /// The admission read a start takes, answering at once as `read` says.
+    fn admit_sync(read: fn(&[String]) -> Admission) -> AdmissionRead {
+        Box::new(move |names: Vec<String>| -> AdmissionAnswer {
+            Box::pin(std::future::ready(read(&names)))
+        })
+    }
+
     /// Real settings, a real work graph, a real audit database and a real spawner, all under one
     /// temp folder that is removed when this is dropped.
     struct Stores {
         dir: tempfile::TempDir,
+        /// The data dirs of the temp root.
+        dirs: DataDirs,
         settings: SettingsDb,
         work: Arc<WorkGraph>,
         limits: WorkLimits,
         spawner: WorkflowAgentSpawner,
         type_id: String,
+        /// This test's host claim, under the temp root's agent hosts folder.
+        host: Arc<AgentHost>,
     }
 
     impl Stores {
@@ -673,16 +924,39 @@ mod tests {
         }
     }
 
-    async fn stores() -> Stores {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = dir.path().to_str().expect("a utf8 temp folder").to_owned();
+    /// The type every test starts: `builder`, named `{type}-{n}`.
+    fn builder_type() -> AgentTypeDeclaration {
+        AgentTypeDeclaration {
+            name: "builder".to_owned(),
+            constitutions: Vec::new(),
+            lagom_limit: "builder".to_owned(),
+            profile: "start-builder".to_owned(),
+            prompt_parts: Vec::new(),
+            skills: Vec::new(),
+            naming_rule: "{type}-{n}".to_owned(),
+            start_folder_rule: "a fresh folder".to_owned(),
+            working_folder_rule: "a lent checkout".to_owned(),
+            when_cut_off: WhenCutOff::Offer,
+            fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
+        }
+    }
+
+    /// The configuration of a data root at `base`.
+    fn cascade_at(base: &str) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
         cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
         cascade.push(Layer::from_pairs(std::iter::once((
             "HYLLA_DATA_DIR".to_owned(),
-            base.clone(),
+            base.to_owned(),
         ))));
+        cascade
+    }
+
+    async fn stores() -> Stores {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().to_str().expect("a utf8 temp folder").to_owned();
+        let cascade = cascade_at(&base);
         let dirs = resolve_data_dirs(&cascade, None).expect("data dirs");
         let work = WorkGraph::open(&dirs, &cascade).await.expect("open work");
         let limits = WorkLimits::resolve(&cascade).expect("limits");
@@ -702,21 +976,8 @@ mod tests {
             )
             .await
             .expect("queue stored");
-        let declared = AgentTypeDeclaration {
-            name: "builder".to_owned(),
-            constitutions: Vec::new(),
-            lagom_limit: "builder".to_owned(),
-            profile: "start-builder".to_owned(),
-            prompt_parts: Vec::new(),
-            skills: Vec::new(),
-            naming_rule: "{type}-{n}".to_owned(),
-            start_folder_rule: "a fresh folder".to_owned(),
-            working_folder_rule: "a lent checkout".to_owned(),
-            when_cut_off: WhenCutOff::Offer,
-            fresh_or_kept: AgentTypeFreshOrKept::FollowBoard,
-        };
         let type_id = settings
-            .agent_type_upsert(None, &declared.stated())
+            .agent_type_upsert(None, &builder_type().stated())
             .await
             .expect("a stored type")
             .id;
@@ -734,13 +995,18 @@ mod tests {
             BTreeMap::new(),
             GateProgram::new(GATE).expect("absolute"),
         );
+        let host = Arc::new(
+            AgentHost::claim(dirs.agent_hosts().path.as_std_path()).expect("a host claim"),
+        );
         Stores {
             dir,
+            dirs,
             settings,
             work: Arc::new(work),
             limits,
             spawner,
             type_id,
+            host,
         }
     }
 
@@ -785,8 +1051,9 @@ mod tests {
     /// most 15 s, then wait 15 s.
     fn heartbeat(beat: &str) -> String {
         format!(
-            "( i=0; while [ \"$i\" -lt 75 ]; do echo beat >> '{beat}'; i=$((i+1)); sleep 0.2; \
-             done ) &\nsleep 15\n"
+            "sleep 15 & sleeper=$!\necho \"$sleeper\" > '{beat}.pid'\n\
+             ( i=0; while [ \"$i\" -lt 75 ]; do echo beat >> '{beat}'; i=$((i+1)); sleep 0.2; \
+             done ) &\nwait \"$sleeper\"\n"
         )
     }
 
@@ -890,7 +1157,7 @@ mod tests {
         start_under(stores, route, type_id, lock, CancelToken::new()).await
     }
 
-    /// Starts `route` as [`start`] does, under the caller's `cancel`.
+    /// Starts `route` as [`start`] does, under the caller's `cancel`, admitting every name.
     async fn start_under(
         stores: &Stores,
         route: AgentRoute,
@@ -898,7 +1165,20 @@ mod tests {
         lock: Lock,
         cancel: CancelToken,
     ) -> Result<AgentHandle, AgentStartError> {
-        start_with(stores, route, type_id, cancel, mark_board(lock)).await
+        let admission = admit_sync(admit_all);
+        start_admitted(stores, route, type_id, lock, cancel, admission).await
+    }
+
+    /// Starts `route` as [`start_under`] does, its names admitted by `admission`.
+    async fn start_admitted(
+        stores: &Stores,
+        route: AgentRoute,
+        type_id: &str,
+        lock: Lock,
+        cancel: CancelToken,
+        admission: AdmissionRead,
+    ) -> Result<AgentHandle, AgentStartError> {
+        start_with(stores, route, type_id, cancel, mark_board(lock), admission).await
     }
 
     /// The board-marking end, written as `queue` under `lock`, the developer not told.
@@ -911,13 +1191,14 @@ mod tests {
     }
 
     /// Starts `route` as an agent of `type_id`, its end written as `mode` says, under the
-    /// caller's `cancel`.
+    /// caller's `cancel`, its names admitted by `admission`.
     async fn start_with(
         stores: &Stores,
         route: AgentRoute,
         type_id: &str,
         cancel: CancelToken,
         mode: EndMode<Lock>,
+        admission: AdmissionRead,
     ) -> Result<AgentHandle, AgentStartError> {
         let end: EndTerms<Lock, Clock> = EndTerms {
             clock: end_clock,
@@ -934,6 +1215,8 @@ mod tests {
                 started_at: started_at(),
                 end,
                 cancel,
+                admission,
+                host: Arc::clone(&stores.host),
             },
         )
         .await
@@ -991,12 +1274,25 @@ mod tests {
         }
     }
 
-    /// The heartbeat has beaten, and stays unchanged for 1 s: no process of the agent is left.
+    /// Check the heartbeat writer and the separate sleeper: a quiet file alone cannot see the sleeper.
     async fn assert_quiet(path: &str) {
         let first = lines_in(path);
         assert!(first > 0, "control: the background child beat");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(lines_in(path), first, "a process outlived the agent's end");
+        let pid: u32 = std::fs::read_to_string(format!("{path}.pid"))
+            .expect("fixture recorded the sleeper before its first beat")
+            .trim()
+            .parse()
+            .expect("numeric sleeper pid");
+        let lookup = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .expect("look up the fixture sleeper");
+        assert!(
+            lookup.status.code() == Some(1) && lookup.stdout.is_empty() && lookup.stderr.is_empty(),
+            "sleeper {pid} still exists or its lookup failed: {lookup:?}"
+        );
     }
 
     /// The run trees left under the spawner's base.
@@ -1018,8 +1314,9 @@ mod tests {
         }
     }
 
-    /// The record reads living while the child runs, and ended once it is gone. Fails when the
-    /// start saves no record, or marks it living only at the end.
+    /// The record reads living while the child runs, and ended once it is gone; it names the
+    /// caller's host claim by id and lock identity. Fails when the start saves no record,
+    /// marks it living only at the end, or saves it without its host.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_record_is_living_while_the_child_runs() {
         let stores = stores().await;
@@ -1033,6 +1330,8 @@ mod tests {
         let living = until_state(&stores, &id, AgentState::Living).await;
         assert!(living.holds_name, "{living:?}");
         assert_eq!(living.agent.name, handle.name());
+        assert_eq!(living.agent.host, stores.host.mark());
+        assert!(living.agent.host.is_some() || !cfg!(unix), "{living:?}");
 
         std::fs::write(release, "go").expect("release the child");
         let report = handle.finished().await.expect("a report");
@@ -1060,7 +1359,8 @@ mod tests {
         let ended = report.ended.expect("the end ran").expect("ended");
         assert_eq!(ended.record.agent.short_id, id);
         assert_eq!(ended.record_end, RecordEnd::EndedNow);
-        assert!(!ended.marks.held_again, "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert!(!marks.held_again, "{marks:?}");
 
         let stored = record(&stores, &id).await;
         assert_eq!(stored.state, AgentState::Ended);
@@ -1299,8 +1599,9 @@ mod tests {
         let id = handle.short_id().clone();
         let report = handle.finished().await.expect("a report");
         let ended = report.ended.expect("the end ran").expect("ended");
-        assert!(ended.marks.held_again, "{:?}", ended.marks);
-        assert!(ended.marks.cards.is_empty(), "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert!(marks.held_again, "{marks:?}");
+        assert!(marks.cards.is_empty(), "{marks:?}");
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
@@ -1454,6 +1755,7 @@ mod tests {
             &stores.type_id,
             CancelToken::new(),
             EndMode::RecordOnly,
+            admit_sync(admit_all),
         )
         .await
         .expect("started");
@@ -1468,7 +1770,12 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         let ended = report.ended.expect("the end ran").expect("ended");
         assert_eq!(ended.record_end, RecordEnd::EndedNow);
-        assert_eq!(ended.marks, EndedMarks::default());
+        assert_eq!(
+            ended.marks.as_ref().ok(),
+            Some(&EndedMarks::default()),
+            "{:?}",
+            ended.marks
+        );
 
         assert_eq!(
             duty_on(&stores, &card).await,
@@ -1505,6 +1812,7 @@ mod tests {
             &stores.type_id,
             CancelToken::new(),
             mark_board(all_free),
+            admit_sync(admit_all),
         )
         .await
         .expect("started");
@@ -1517,7 +1825,8 @@ mod tests {
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         let ended = report.ended.expect("the end ran").expect("ended");
-        assert_eq!(ended.marks.cards.len(), 1, "{:?}", ended.marks);
+        let marks = ended.marks.as_ref().expect("the board step passed");
+        assert_eq!(marks.cards.len(), 1, "{marks:?}");
 
         let mark = duty_on(&stores, &card)
             .await
@@ -1545,6 +1854,7 @@ mod tests {
                 clock: end_clock,
                 mode,
             },
+            _host: Arc::clone(&stores.host),
         }
     }
 
@@ -1559,6 +1869,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: started_at().into(),
+            host: None,
         };
         stores
             .settings
@@ -1612,6 +1923,81 @@ mod tests {
         }
     }
 
+    /// The supervisor holds the host claim while its run goes on: with the caller's own handle
+    /// to the claim dropped, a lost pass in this process still finds the host alive and marks
+    /// nothing, and the claim goes only once the supervisor has ended. Fails when `launch`
+    /// lets the book go before the supervisor ends. That `start_agent` puts its own claim in
+    /// the book is held by the book's field, not by this test.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_supervisor_keeps_the_host_claim_while_the_run_goes_on() {
+        let stores = stores().await;
+        let hosts = stores.dirs.agent_hosts().path.into_std_path_buf();
+        let host = Arc::new(AgentHost::claim(&hosts).expect("claim"));
+        let agent = NewAgentRecord {
+            short_id: fake_id(),
+            name: DRAWN.to_owned(),
+            type_id: stores.type_id.clone(),
+            terminal: None,
+            start_folder: stores.path("runs/run/workspace").into(),
+            hylla_made_start_folder: true,
+            working_folder: None,
+            started_at: started_at().into(),
+            host: host.mark(),
+        };
+        stores
+            .settings
+            .agent_record_save(&agent)
+            .await
+            .expect("saved");
+        let book = StoredBook {
+            settings: stores.settings.clone(),
+            work: Arc::clone(&stores.work),
+            end: EndTerms {
+                clock: end_clock,
+                mode: EndMode::<Lock>::RecordOnly,
+            },
+            _host: Arc::clone(&host),
+        };
+        let (release, released) = oneshot::channel::<()>();
+        let handle = launch(
+            book,
+            fake_id(),
+            DRAWN.to_owned(),
+            CancelToken::new(),
+            |_, notice| async move {
+                notice
+                    .expect("a notice")
+                    .send(())
+                    .expect("the notice is heard");
+                // WHY ignored: a dropped sender lets the run end as a sent one does.
+                let _ = released.await;
+                run_end(ChildFate::Unconfirmed)
+            },
+        );
+        let claim = Arc::downgrade(&host);
+        drop(host);
+        assert!(claim.upgrade().is_some(), "the supervisor holds the claim");
+        let pass = stores
+            .settings
+            .agent_records_lost_pass(&hosts, None)
+            .await
+            .expect("pass");
+        assert!(pass.marked_lost.is_empty(), "{pass}");
+        assert_ne!(record(&stores, &fake_id()).await.state, AgentState::Lost);
+
+        release.send(()).expect("the run waits");
+        handle.finished().await.expect("a report");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while claim.upgrade().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "the claim outlived the supervisor"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        until_supervisor_gone(&stores).await;
+    }
+
     /// A start that never spawned has its record removed in either mode, and the board is not
     /// written. A control: the mode is read only inside the end, so this guards that the fate
     /// table still removes a failed start.
@@ -1653,16 +2039,20 @@ mod tests {
         Living,
         Removed,
         Ended,
+        BoardAgain,
     }
 
     /// A stand-in for the stores: it logs each call, tells the test of it, keeps the record's
-    /// state, and fails the first living write or the first removal when asked to.
+    /// state, fails the first living write or the first removal when asked to, and fails the
+    /// end's board step as many times as `board_fails` says. Each failure names its attempt.
     #[derive(Clone)]
     struct FakeBook {
         calls: Arc<Mutex<Vec<Call>>>,
         state: Arc<Mutex<Option<AgentState>>>,
         fail_living: Arc<AtomicBool>,
         fail_remove: Arc<AtomicBool>,
+        board_fails: Arc<AtomicUsize>,
+        board_attempts: Arc<AtomicUsize>,
         told: mpsc::UnboundedSender<Call>,
     }
 
@@ -1675,6 +2065,8 @@ mod tests {
                 state: Arc::new(Mutex::new(Some(AgentState::Starting))),
                 fail_living: Arc::new(AtomicBool::new(fail_living)),
                 fail_remove: Arc::new(AtomicBool::new(false)),
+                board_fails: Arc::new(AtomicUsize::new(0)),
+                board_attempts: Arc::new(AtomicUsize::new(0)),
                 told,
             };
             (book, hear)
@@ -1697,6 +2089,27 @@ mod tests {
 
         fn set(&self, state: Option<AgentState>) {
             *self.state.lock().expect("state") = state;
+        }
+
+        /// One board attempt: it fails while `board_fails` is above zero, naming its attempt.
+        fn board_attempt(&self) -> Result<EndedMarks, BoardStepError> {
+            let attempt = self.board_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let fails = self
+                .board_fails
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            if fails {
+                let why = format!("the stand-in queue does not read, attempt {attempt}");
+                Err(BoardStepError::Queue(SettingsError::CorruptRow(why)))
+            } else {
+                Ok(EndedMarks::default())
+            }
+        }
+
+        fn board_attempts(&self) -> usize {
+            self.board_attempts.load(Ordering::SeqCst)
         }
     }
 
@@ -1738,12 +2151,30 @@ mod tests {
             short_id: &ShortId,
         ) -> impl Future<Output = Result<AgentEnded, AgentEndError>> + Send {
             self.log(Call::Ended);
+            let record_end = if self.state() == Some(AgentState::Ended) {
+                RecordEnd::WasEnded
+            } else {
+                RecordEnd::EndedNow
+            };
             self.set(Some(AgentState::Ended));
+            let marks = self.board_attempt();
             std::future::ready(Ok(AgentEnded {
                 record: ended_record(short_id),
-                record_end: RecordEnd::EndedNow,
-                marks: EndedMarks::default(),
+                record_end,
+                marks,
             }))
+        }
+
+        fn board_step_again(
+            &self,
+            _ended: &AgentEnded,
+        ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send {
+            self.log(Call::BoardAgain);
+            std::future::ready(self.board_attempt())
+        }
+
+        fn board_retry_wait(&self) -> Duration {
+            Duration::from_millis(1)
         }
     }
 
@@ -1758,6 +2189,7 @@ mod tests {
                 hylla_made_start_folder: true,
                 working_folder: None,
                 started_at: OffsetDateTime::UNIX_EPOCH,
+                host: None,
             },
             state: AgentState::Ended,
             ended_at: Some(OffsetDateTime::UNIX_EPOCH),
@@ -1852,6 +2284,107 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+        assert_eq!(book.state(), Some(AgentState::Ended));
+    }
+
+    /// A board step that fails twice and then passes is tried three times, the record read once:
+    /// the report holds the first call's end and the passing marks. Fails when the supervisor does
+    /// not try the board step again, reads the record again for it, or keeps the first failure.
+    #[tokio::test]
+    async fn a_board_step_that_fails_twice_is_tried_again_until_it_passes() {
+        let (book, _told) = FakeBook::new(false);
+        book.board_fails.store(2, Ordering::SeqCst);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let handle = launch_fake(&book, move |_, notice| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(notice);
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the supervisor kept trying the board step")
+            .expect("a report");
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.result.is_ok(), "{:?}", report.result);
+        let ended = report.ended.expect("the end ran").expect("ended");
+        assert_eq!(
+            ended.record_end,
+            RecordEnd::EndedNow,
+            "the first call's end"
+        );
+        assert_eq!(
+            ended.marks.as_ref().ok(),
+            Some(&EndedMarks::default()),
+            "{:?}",
+            ended.marks
+        );
+        assert_eq!(
+            book.calls(),
+            [
+                Call::Living,
+                Call::Ended,
+                Call::BoardAgain,
+                Call::BoardAgain
+            ]
+        );
+        assert_eq!(book.board_attempts(), 3, "three board steps in all");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the run started once");
+        assert_eq!(book.state(), Some(AgentState::Ended));
+    }
+
+    /// A board step that always fails is tried three times and no more, the record read once: the
+    /// report holds the ended record and the third attempt's failure, the run's own result stands,
+    /// and the run is not started again. Fails when the supervisor tries without end, reads the
+    /// record again, turns the board failure into a failed run or a fault, or reports a failure
+    /// other than the last one.
+    #[tokio::test]
+    async fn a_board_step_that_always_fails_is_reported_after_three_tries() {
+        let (book, _told) = FakeBook::new(false);
+        book.board_fails.store(usize::MAX, Ordering::SeqCst);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let handle = launch_fake(&book, move |_, notice| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(notice);
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the supervisor kept trying the board step")
+            .expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.result.is_ok(), "{:?}", report.result);
+        let ended = report
+            .ended
+            .expect("the end ran")
+            .expect("the record step passed");
+        assert_eq!(ended.record_end, RecordEnd::EndedNow);
+        assert_eq!(ended.record.state, AgentState::Ended);
+        assert!(
+            matches!(
+                &ended.marks,
+                Err(BoardStepError::Queue(SettingsError::CorruptRow(why)))
+                    if why.ends_with("attempt 3")
+            ),
+            "the last attempt's failure: {:?}",
+            ended.marks
+        );
+        assert_eq!(
+            book.calls(),
+            [
+                Call::Living,
+                Call::Ended,
+                Call::BoardAgain,
+                Call::BoardAgain
+            ]
+        );
+        let calls = book.calls();
+        let reads = calls.iter().filter(|call| **call == Call::Ended).count();
+        assert_eq!(reads, 1, "the record was read once");
+        assert_eq!(book.board_attempts(), 3, "three board steps in all");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the run started once");
         assert_eq!(book.state(), Some(AgentState::Ended));
     }
 
@@ -2049,13 +2582,20 @@ mod tests {
     }
 
     /// A stand-in store for the draw. It answers the reads from its own sets, answers each save
-    /// as `answer` says for that save's number, and keeps every record it was asked to save. A
-    /// refused name or short id is added to its sets, as a rival's save would add it.
+    /// as `answer` says for that save's number, and keeps every record it was asked to save and
+    /// every short id it was asked to remove. A refused name or short id is added to its sets,
+    /// as a rival's save would add it, unless `other_spelling` says a rival holds the name under
+    /// another spelling, which the held names do not show.
     struct FakeStore<A> {
         taken: Mutex<Taken>,
         answer: A,
         saves: Mutex<Vec<NewAgentRecord>>,
         reads: AtomicUsize,
+        other_spelling: AtomicBool,
+        spellings: Mutex<BTreeMap<String, Vec<String>>>,
+        names_fail: AtomicBool,
+        removed: Mutex<Vec<ShortId>>,
+        remove_fails: AtomicBool,
     }
 
     impl<A> FakeStore<A>
@@ -2068,11 +2608,24 @@ mod tests {
                 answer,
                 saves: Mutex::new(Vec::new()),
                 reads: AtomicUsize::new(0),
+                other_spelling: AtomicBool::new(false),
+                spellings: Mutex::new(BTreeMap::new()),
+                names_fail: AtomicBool::new(false),
+                removed: Mutex::new(Vec::new()),
+                remove_fails: AtomicBool::new(false),
             }
         }
 
         fn saves(&self) -> Vec<NewAgentRecord> {
             self.saves.lock().expect("saves").clone()
+        }
+
+        fn names(&self) -> Vec<String> {
+            self.saves().into_iter().map(|r| r.name).collect()
+        }
+
+        fn removed(&self) -> Vec<ShortId> {
+            self.removed.lock().expect("removed").clone()
         }
 
         fn reads(&self) -> usize {
@@ -2102,6 +2655,7 @@ mod tests {
             if let SettingsError::AgentRecordTaken { field, .. } = &err {
                 let mut taken = self.taken.lock().expect("taken");
                 match *field {
+                    "name" if self.other_spelling.load(Ordering::SeqCst) => {}
                     "name" => {
                         taken.held.insert(record.name.clone());
                     }
@@ -2112,6 +2666,27 @@ mod tests {
                 }
             }
             Err(err)
+        }
+
+        async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+            if self.names_fail.load(Ordering::SeqCst) {
+                return Err(SettingsError::CorruptRow("board.aliases".to_owned()));
+            }
+            let spellings = self.spellings.lock().expect("spellings");
+            Ok(spellings
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| vec![name.to_owned()]))
+        }
+
+        async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
+            self.removed.lock().expect("removed").push(short_id.clone());
+            if self.remove_fails.load(Ordering::SeqCst) {
+                return Err(SettingsError::AgentRecordNotFound {
+                    short_id: short_id.as_str().to_owned(),
+                });
+            }
+            Ok(())
         }
     }
 
@@ -2134,26 +2709,62 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: OffsetDateTime::UNIX_EPOCH,
+            host: None,
         }
     }
 
     /// Draws and saves under `store` as a type named `builder` whose rule has a counter, with
-    /// draws that never repeat.
+    /// draws that never repeat, admitting every name.
     async fn draw_fake<A>(store: &FakeStore<A>) -> Result<NewAgentRecord, AgentStartError>
     where
         A: Fn(usize, &NewAgentRecord) -> Option<SettingsError>,
     {
+        draw_ruled(store, "{type}-{n}", &admit_all).await
+    }
+
+    /// Draws and saves under `store` as [`draw_fake`] does, under `rule`, admitting names
+    /// through `admit`.
+    async fn draw_ruled<S, D>(
+        store: &S,
+        rule: &str,
+        admit: &D,
+    ) -> Result<NewAgentRecord, AgentStartError>
+    where
+        S: RecordStore,
+        D: Fn(&[String]) -> Admission + ?Sized,
+    {
+        let at_once = |names: Vec<String>| std::future::ready(admit(&names));
+        draw_typed(store, "type", rule, &at_once).await
+    }
+
+    /// Draws and saves under `store` as [`draw_ruled`] does, for the stored type `type_id`,
+    /// admitting names through the async `admit`.
+    async fn draw_typed<S, D, R>(
+        store: &S,
+        type_id: &str,
+        rule: &str,
+        admit: &D,
+    ) -> Result<NewAgentRecord, AgentStartError>
+    where
+        S: RecordStore,
+        D: Fn(Vec<String>) -> R + ?Sized,
+        R: Future<Output = Admission>,
+    {
         let naming = Naming {
-            type_id: "type",
-            rule: "{type}-{n}",
+            type_id,
+            rule,
             type_name: "builder",
+        };
+        let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
+            type_id: type_id.to_owned(),
+            ..fill_fake(short_id, name)
         };
         let mut n = 0_u32;
         let mut draw = || {
             n += 1;
             n
         };
-        draw_and_save(store, &naming, fill_fake, &mut draw).await
+        draw_and_save(store, &naming, fill, &mut draw, admit).await
     }
 
     /// The save answers that the name is taken twice, then saves: three saves, each after a new
@@ -2262,7 +2873,8 @@ mod tests {
             n += 1;
             n
         };
-        let refused = draw_and_save(&store, &naming, fill_fake, &mut draw)
+        let admit = |_: Vec<String>| std::future::ready(Admission::Admitted);
+        let refused = draw_and_save(&store, &naming, fill_fake, &mut draw, &admit)
             .await
             .expect_err("the one name is taken");
         assert!(
@@ -2276,6 +2888,758 @@ mod tests {
         );
         assert_eq!(store.saves().len(), 1);
         assert_eq!(store.reads(), 2);
+    }
+
+    /// Admits every name but `builder-1`, which a serve holds.
+    fn builder_1_held(names: &[String]) -> Admission {
+        if names.iter().any(|n| n == "builder-1") {
+            Admission::Held {
+                name: "builder-1".to_owned(),
+            }
+        } else {
+            Admission::Admitted
+        }
+    }
+
+    /// A lock read that finds `builder-1`'s lock file is no regular file.
+    fn unreadable(_: &[String]) -> Admission {
+        Admission::NotAdmitted {
+            name: Some("builder-1".to_owned()),
+            why: HolderUnknown::NotRegular,
+        }
+    }
+
+    /// A counted name whose first number a serve holds: the saved record is removed, the next
+    /// number is drawn, and the held one is not drawn again. Fails when the start keeps a name
+    /// a serve holds, leaves the refused record, or draws the held name again.
+    #[tokio::test]
+    async fn a_name_a_serve_holds_is_removed_and_the_next_number_drawn() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        let saved = draw_ruled(&store, "{type}-{n}", &builder_1_held)
+            .await
+            .expect("the next number");
+        assert_eq!(saved.name, "builder-2");
+        assert_eq!(store.names(), ["builder-1", "builder-2"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(store.reads(), 2);
+    }
+
+    /// A rule with no counter whose one name a serve holds: one save, its record removed, then
+    /// the naming rule's own refusal, with no second save. Fails when such a start loops or
+    /// keeps the name.
+    #[tokio::test]
+    async fn a_one_name_rule_a_serve_holds_is_refused_after_one_save() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        let held = |_: &[String]| Admission::Held {
+            name: "builder".to_owned(),
+        };
+        let refused = draw_ruled(&store, "{type}", &held)
+            .await
+            .expect_err("the one name is held");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Name(StoredNameError::Name(hylla_settings::NameError::InUse {
+                    name
+                })) if name == "builder"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// A lock that cannot be read refuses the start, with no redraw, once its record is
+    /// removed. Fails when an unreadable lock admits, is drawn again, or leaves the record.
+    #[tokio::test]
+    async fn an_unreadable_lock_refuses_the_start_and_removes_its_record() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        let refused = draw_ruled(&store, "{type}-{n}", &unreadable)
+            .await
+            .expect_err("not proven free");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::NotAdmitted {
+                    name,
+                    spelling: Some(spelling),
+                    why: HolderUnknown::NotRegular,
+                } if name == "builder-1" && spelling == "builder-1"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder-1"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// A refused record whose removal fails stops the start with that fault: no redraw, and
+    /// nothing left to spawn. Fails when the fault is dropped and the start draws again.
+    #[tokio::test]
+    async fn a_failed_removal_stops_the_start_with_no_redraw() {
+        type Read<'a> = &'a dyn Fn(&[String]) -> Admission;
+        let refusals: [(Read<'_>, bool); 2] = [(&builder_1_held, false), (&unreadable, true)];
+        for (admit, unread) in refusals {
+            let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+            store.remove_fails.store(true, Ordering::SeqCst);
+            let refused = draw_ruled(&store, "{type}-{n}", admit)
+                .await
+                .expect_err("the removal failed");
+            let AgentStartError::RemoveRefusedStart {
+                name,
+                refusal,
+                source,
+            } = &refused
+            else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(name, "builder-1");
+            assert!(
+                matches!(**source, SettingsError::AgentRecordNotFound { .. }),
+                "{source:?}"
+            );
+            // The fault keeps why the name was not admitted; a held name needs no reason.
+            let kept = matches!(
+                refusal.as_deref(),
+                Some(AgentStartError::NotAdmitted {
+                    why: HolderUnknown::NotRegular,
+                    ..
+                })
+            );
+            assert_eq!(kept, unread, "{refusal:?}");
+            assert_eq!(refusal.is_none(), !unread, "{refusal:?}");
+            assert_eq!(store.names(), ["builder-1"]);
+            assert_eq!(store.removed().len(), 1);
+        }
+    }
+
+    /// The locks are read for every spelling of the drawn name, once its save committed. Fails
+    /// when only the drawn spelling is read.
+    #[tokio::test]
+    async fn the_locks_are_read_for_every_spelling_of_the_drawn_name() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        store.spellings.lock().expect("spellings").insert(
+            "builder-1".to_owned(),
+            vec!["builder-1".to_owned(), "b-old".to_owned()],
+        );
+        let read: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+        let admit = |names: &[String]| {
+            assert_eq!(
+                store.saves().len(),
+                1,
+                "the locks were read before the save"
+            );
+            read.lock().expect("read").push(names.to_vec());
+            Admission::Admitted
+        };
+        draw_ruled(&store, "{type}-{n}", &admit)
+            .await
+            .expect("admitted");
+        assert_eq!(
+            *read.lock().expect("read"),
+            [vec!["builder-1".to_owned(), "b-old".to_owned()]]
+        );
+    }
+
+    /// The spellings the board gives for a drawn name that is an older name of `fable4`.
+    fn older_name_of_fable4<A>(store: &FakeStore<A>, drawn: &str) {
+        store.spellings.lock().expect("spellings").insert(
+            drawn.to_owned(),
+            vec!["fable4".to_owned(), drawn.to_owned()],
+        );
+    }
+
+    /// A counted name whose first number is an older name of another session: the saved record
+    /// is removed, no lock is read for it, and the next number is drawn. Fails when a start is
+    /// admitted under a name the board resolves to another session.
+    #[tokio::test]
+    async fn a_drawn_name_that_is_another_sessions_older_name_is_given_up() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder-1");
+        let read: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+        let admit = |names: &[String]| {
+            read.lock().expect("read").push(names.to_vec());
+            Admission::Admitted
+        };
+        let saved = draw_ruled(&store, "{type}-{n}", &admit)
+            .await
+            .expect("the next number");
+        assert_eq!(saved.name, "builder-2");
+        assert_eq!(store.names(), ["builder-1", "builder-2"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(*read.lock().expect("read"), [vec!["builder-2".to_owned()]]);
+    }
+
+    /// A rule with no counter whose one name is an older name of another session: one save, its
+    /// record removed, then the naming rule's own refusal. Fails when such a start loops or
+    /// keeps the name.
+    #[tokio::test]
+    async fn a_one_name_rule_that_is_another_sessions_older_name_is_refused() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder");
+        let refused = draw_ruled(&store, "{type}", &admit_all)
+            .await
+            .expect_err("the one name is another session's");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Name(StoredNameError::Name(hylla_settings::NameError::InUse {
+                    name
+                })) if name == "builder"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// The record of a name given up as another session's older name could not be removed: the
+    /// start stops there, with no second draw. Fails when the start draws again past a record
+    /// it could not remove.
+    #[tokio::test]
+    async fn an_older_name_whose_record_cannot_be_removed_stops_the_start() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder-1");
+        store.remove_fails.store(true, Ordering::SeqCst);
+        let refused = draw_ruled(&store, "{type}-{n}", &admit_all)
+            .await
+            .expect_err("the record stays");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::RemoveRefusedStart { name, refusal: None, .. }
+                    if name == "builder-1"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder-1"]);
+    }
+
+    /// A save refused because a record holds the name under another spelling, which the held
+    /// names a read gives do not show: the next number is drawn, not the same name again. Fails
+    /// when the refused name is not kept out of the next draw.
+    #[tokio::test]
+    async fn a_name_held_under_another_spelling_is_not_drawn_again() {
+        let store = FakeStore::new(|at, record: &NewAgentRecord| {
+            (at == 0).then(|| taken_field("name", &record.name))
+        });
+        store.other_spelling.store(true, Ordering::SeqCst);
+        let saved = draw_fake(&store).await.expect("the next number");
+        assert_eq!(store.names(), ["builder-1", "builder-2"]);
+        assert_eq!(saved.name, "builder-2");
+        assert!(store.removed().is_empty(), "{:?}", store.removed());
+    }
+
+    /// Board names that cannot be read after the save refuse the start once its record is
+    /// removed, and no lock is read. Fails when a saved record is left behind.
+    #[tokio::test]
+    async fn board_names_that_cannot_be_read_refuse_and_remove_the_record() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        store.names_fail.store(true, Ordering::SeqCst);
+        let never = |_: &[String]| -> Admission { panic!("a lock was read without the names") };
+        let refused = draw_ruled(&store, "{type}-{n}", &never)
+            .await
+            .expect_err("the names could not be read");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Read(SettingsError::CorruptRow(_))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// A start whose every name a serve holds is refused before any process: the script never
+    /// ran, no record is left, and the prepared tree is gone. Fails when the start spawns
+    /// before its name is admitted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_whose_every_name_is_held_runs_nothing_and_leaves_no_record() {
+        let stores = stores().await;
+        let marker = stores.path("ran");
+        let body = format!(": > '{marker}'\n{}", answer());
+        let program = script(&stores, "agent.sh", &body);
+        let held = admit_sync(|names| Admission::Held {
+            name: names.join(" "),
+        });
+        let refused = start_admitted(
+            &stores,
+            route(&program, 30_000),
+            &stores.type_id,
+            all_free,
+            CancelToken::new(),
+            held,
+        )
+        .await
+        .expect_err("every name is held");
+        assert!(
+            matches!(&refused, AgentStartError::SavesUsedUp { tries: 5, .. }),
+            "{refused:?}"
+        );
+        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(records(&stores).await.is_empty());
+        assert_eq!(
+            run_trees(&stores),
+            0,
+            "the prepared tree outlived the refusal"
+        );
+    }
+
+    /// A start whose refused record cannot be removed stops with that fault before any
+    /// process: the script never ran, and the prepared tree is gone. Fails when the start
+    /// spawns, or draws again, once the removal failed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_removal_runs_nothing() {
+        let stores = stores().await;
+        let marker = stores.path("ran");
+        let body = format!(": > '{marker}'\n{}", answer());
+        let program = script(&stores, "agent.sh", &body);
+        let settings = stores.settings.clone();
+        // The read moves the saved record on to living, so its removal as a failed start is
+        // refused.
+        let held: AdmissionRead = Box::new(move |names: Vec<String>| -> AdmissionAnswer {
+            let settings = settings.clone();
+            Box::pin(async move {
+                let saved = settings
+                    .agent_record_holding_name("builder-1")
+                    .await
+                    .expect("records")
+                    .expect("the saved record");
+                settings
+                    .agent_record_mark_living(&saved.agent.short_id)
+                    .await
+                    .expect("living");
+                Admission::Held {
+                    name: names.join(" "),
+                }
+            })
+        });
+        let refused = start_admitted(
+            &stores,
+            route(&program, 30_000),
+            &stores.type_id,
+            all_free,
+            CancelToken::new(),
+            held,
+        )
+        .await
+        .expect_err("the removal failed");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::RemoveRefusedStart { name, refusal: None, .. }
+                    if name == "builder-1"
+            ),
+            "{refused:?}"
+        );
+        assert!(!Path::new(&marker).exists(), "the program ran");
+        let left: Vec<String> = records(&stores)
+            .await
+            .into_iter()
+            .map(|r| r.agent.name)
+            .collect();
+        assert_eq!(left, ["builder-1"], "a second name was drawn");
+        assert_eq!(
+            run_trees(&stores),
+            0,
+            "the prepared tree outlived the refusal"
+        );
+    }
+
+    /// With no lock answer on this platform, the real read over a start's data root refuses
+    /// every name. Fails when a platform with no answer is read as free.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn with_no_lock_answer_every_name_is_refused() {
+        let stores = stores().await;
+        let read = board_admission(&stores.dirs).expect("the folder");
+        assert_eq!(
+            read(vec!["builder-1".to_owned()]).await,
+            Admission::NotAdmitted {
+                name: None,
+                why: HolderUnknown::UnsupportedPlatform
+            }
+        );
+    }
+
+    /// The start against real serves' locks and a real store. The lock read answers only on
+    /// macOS.
+    #[cfg(target_os = "macos")]
+    mod locks {
+        use hylla_settings::{BoardNameClaimError, claim_board_name, claim_living_board_name};
+
+        use super::*;
+
+        /// A store with the `builder` type, and the real admission read over a board sessions
+        /// folder that [`board_admission`] made, all under one temp folder.
+        struct Real {
+            _dir: tempfile::TempDir,
+            sessions: std::path::PathBuf,
+            db: SettingsDb,
+            type_id: String,
+            admission: AdmissionRead,
+        }
+
+        async fn real() -> Real {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let base = dir.path().to_str().expect("a utf8 temp folder");
+            let dirs = resolve_data_dirs(&cascade_at(base), None).expect("data dirs");
+            let sessions = dirs.board_sessions().path.into_std_path_buf();
+            assert!(!sessions.exists(), "control: a fresh root has no folder");
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let type_id = db
+                .agent_type_upsert(None, &builder_type().stated())
+                .await
+                .expect("a stored type")
+                .id;
+            let admission = board_admission(&dirs).expect("the folder");
+            Real {
+                _dir: dir,
+                sessions,
+                db,
+                type_id,
+                admission,
+            }
+        }
+
+        /// Draws and saves under `store` as a `builder` under `rule`, through the real read.
+        async fn draw_real<S: RecordStore>(
+            store: &S,
+            real: &Real,
+            rule: &str,
+        ) -> Result<NewAgentRecord, AgentStartError> {
+            draw_typed(store, &real.type_id, rule, &*real.admission).await
+        }
+
+        async fn held(db: &SettingsDb) -> BTreeSet<String> {
+            db.agent_held_names().await.expect("held names")
+        }
+
+        fn free(real: &Real, name: &str) {
+            drop(claim_board_name(&real.sessions, name).expect("no lock is held"));
+        }
+
+        /// One hold point of a start: the start tells the test it got there, and waits until
+        /// the test lets it go on.
+        type Hook = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+        /// A hold point, and the test's ends of it: where it hears the start got there, and
+        /// where it lets the start go on.
+        fn hook() -> (Hook, (oneshot::Receiver<()>, oneshot::Sender<()>)) {
+            let (reached, heard) = oneshot::channel();
+            let (go, gone) = oneshot::channel();
+            ((reached, gone), (heard, go))
+        }
+
+        /// Waits at most 10 s for `signal`.
+        async fn wait(signal: oneshot::Receiver<()>) {
+            tokio::time::timeout(Duration::from_secs(10), signal)
+                .await
+                .expect("the other side never got there")
+                .expect("the other side went away");
+        }
+
+        /// The real store, holding the start at its hooks: once its save committed and before
+        /// it reads the locks, and before it removes a refused record. Each hook holds once.
+        struct Paused<'a> {
+            db: &'a SettingsDb,
+            before_read: Mutex<Option<Hook>>,
+            before_remove: Mutex<Option<Hook>>,
+        }
+
+        async fn hold(slot: &Mutex<Option<Hook>>) {
+            let hook = slot.lock().expect("hook").take();
+            if let Some((reached, go_on)) = hook {
+                reached.send(()).expect("the test listens");
+                wait(go_on).await;
+            }
+        }
+
+        impl RecordStore for Paused<'_> {
+            async fn taken(&self) -> Result<Taken, SettingsError> {
+                self.db.taken().await
+            }
+
+            async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError> {
+                self.db.save(record).await
+            }
+
+            async fn names_of(&self, name: &str) -> Result<Vec<String>, SettingsError> {
+                hold(&self.before_read).await;
+                self.db.names_of(name).await
+            }
+
+            async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError> {
+                hold(&self.before_remove).await;
+                RecordStore::remove_failed_start(self.db, short_id).await
+            }
+        }
+
+        /// A fresh data root admits a name no serve ever claimed, and the read leaves the
+        /// folder as the start's composition made it. Fails when the folder is not made before
+        /// the read, since an absent folder is not admitted.
+        #[tokio::test]
+        async fn a_fresh_root_admits_a_name_no_serve_ever_claimed() {
+            let real = real().await;
+            let saved = draw_real(&real.db, &real, "{type}-{n}")
+                .await
+                .expect("a fresh name starts");
+            assert_eq!(saved.name, "builder-1");
+            assert_eq!(
+                held(&real.db).await,
+                BTreeSet::from(["builder-1".to_owned()])
+            );
+            let left = std::fs::read_dir(&real.sessions)
+                .expect("the folder")
+                .count();
+            assert_eq!(left, 0, "the read made a file");
+        }
+
+        /// A serve bound first: a start drawing its name backs off and takes the next number.
+        /// Once the serve lets the name go, the next start takes it. Fails when a start keeps
+        /// a name a living serve holds, or a released name stays refused.
+        #[tokio::test]
+        async fn a_serve_bound_first_moves_the_start_on_and_a_released_name_is_taken() {
+            let real = real().await;
+            let serve = claim_living_board_name(&real.db, &real.sessions, "builder-1", "builder-1")
+                .await
+                .expect("the serve binds first");
+            let saved = draw_real(&real.db, &real, "{type}-{n}")
+                .await
+                .expect("the next number");
+            assert_eq!(saved.name, "builder-2");
+            assert_eq!(
+                held(&real.db).await,
+                BTreeSet::from(["builder-2".to_owned()])
+            );
+            drop(serve);
+            let saved = draw_real(&real.db, &real, "{type}-{n}")
+                .await
+                .expect("the released name");
+            assert_eq!(saved.name, "builder-1");
+        }
+
+        /// A name an ended record freed is taken again. Fails when an ended record keeps its
+        /// name from the admission.
+        #[tokio::test]
+        async fn a_name_freed_by_an_ended_record_is_taken_again() {
+            let real = real().await;
+            let first = draw_real(&real.db, &real, "{type}-{n}")
+                .await
+                .expect("the first start");
+            real.db
+                .agent_record_mark_living(&first.short_id)
+                .await
+                .expect("living");
+            real.db
+                .agent_record_mark_ended(&first.short_id, OffsetDateTime::UNIX_EPOCH)
+                .await
+                .expect("ended");
+            let again = draw_real(&real.db, &real, "{type}-{n}")
+                .await
+                .expect("the freed name");
+            assert_eq!(again.name, "builder-1");
+            assert_ne!(again.short_id, first.short_id);
+        }
+
+        /// A serve holding one spelling of a session stops a start under the other, both ways:
+        /// one started before the alias still holds the old name's lock. Fails when only the
+        /// drawn spelling's lock is read.
+        #[tokio::test]
+        async fn a_serve_under_one_spelling_stops_a_start_under_the_other() {
+            let real = real().await;
+            real.db
+                .setting_set(
+                    hylla_settings::BOARD_ALIASES_KEY,
+                    &json!({"aliases": {"b-old": "b-new"}}),
+                )
+                .await
+                .expect("aliases");
+            for (serve, rule) in [("b-old", "b-new"), ("b-new", "b-old")] {
+                let lock = claim_board_name(&real.sessions, serve).expect("the serve's lock");
+                let refused = draw_real(&real.db, &real, rule)
+                    .await
+                    .expect_err("another spelling is held");
+                assert!(
+                    matches!(
+                        &refused,
+                        AgentStartError::Name(StoredNameError::Name(
+                            hylla_settings::NameError::InUse { name }
+                        )) if name == rule
+                    ),
+                    "{serve} {rule}: {refused:?}"
+                );
+                assert!(held(&real.db).await.is_empty(), "{serve} {rule}");
+                drop(lock);
+            }
+        }
+
+        /// With the board's own alias resolution and every lock free: a rule that draws the
+        /// older name is refused and leaves no record, and a rule that draws the current name
+        /// of the same session is admitted. Fails when the older name is admitted, or when a
+        /// current name is refused only because it has an older one.
+        #[tokio::test]
+        async fn an_older_name_is_refused_and_its_current_name_is_admitted() {
+            let real = real().await;
+            real.db
+                .setting_set(
+                    hylla_settings::BOARD_ALIASES_KEY,
+                    &json!({"aliases": {"b-old": "b-new"}}),
+                )
+                .await
+                .expect("aliases");
+            let refused = draw_real(&real.db, &real, "b-old")
+                .await
+                .expect_err("an older name of another session");
+            assert!(
+                matches!(
+                    &refused,
+                    AgentStartError::Name(StoredNameError::Name(
+                        hylla_settings::NameError::InUse { name }
+                    )) if name == "b-old"
+                ),
+                "{refused:?}"
+            );
+            assert!(held(&real.db).await.is_empty());
+            let saved = draw_real(&real.db, &real, "b-new")
+                .await
+                .expect("the current name, every lock free");
+            assert_eq!(saved.name, "b-new");
+        }
+
+        /// A lock that cannot be read refuses the start and leaves no record. Fails when an
+        /// unreadable lock admits, or the refused record stays.
+        #[tokio::test]
+        async fn an_unreadable_lock_refuses_and_leaves_no_record() {
+            let real = real().await;
+            std::fs::create_dir(real.sessions.join("builder-1.lock")).expect("folder fixture");
+            let refused = draw_real(&real.db, &real, "{type}-{n}")
+                .await
+                .expect_err("not proven free");
+            assert!(
+                matches!(
+                    &refused,
+                    AgentStartError::NotAdmitted {
+                        why: HolderUnknown::NotRegular,
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+            let left = real.db.agent_record_list(None).await.expect("records");
+            assert!(left.items.is_empty(), "{:?}", left.items);
+        }
+
+        /// A serve that binds once a start's record is committed, before the start reads the
+        /// locks, is refused by the record and keeps no lock; the start then goes on. Fails
+        /// when a serve binds over a start's committed record.
+        #[tokio::test]
+        async fn a_serve_binding_after_a_start_saved_is_refused_and_the_start_goes_on() {
+            let real = real().await;
+            let (at_read, (saved, go)) = hook();
+            let paused = Paused {
+                db: &real.db,
+                before_read: Mutex::new(Some(at_read)),
+                before_remove: Mutex::new(None),
+            };
+            let serve = async {
+                wait(saved).await;
+                let bound =
+                    claim_living_board_name(&real.db, &real.sessions, "builder-1", "builder-1")
+                        .await;
+                go.send(()).expect("the start waits");
+                bound
+            };
+            let (started, bound) = tokio::join!(draw_real(&paused, &real, "{type}-{n}"), serve);
+            assert!(
+                matches!(
+                    &bound,
+                    Err(BoardNameClaimError::HeldByRecord { record_name, .. })
+                        if record_name == "builder-1"
+                ),
+                "{bound:?}"
+            );
+            assert_eq!(started.expect("the start goes on").name, "builder-1");
+            assert_eq!(
+                held(&real.db).await,
+                BTreeSet::from(["builder-1".to_owned()])
+            );
+            free(&real, "builder-1");
+        }
+
+        /// The true overlap: the start's record is committed and the serve's lock is taken
+        /// before either reads the other, so each sees the other and both back off on that
+        /// name, which is allowed; the start draws the next number. Both holding the name never
+        /// is. The serve's own hold point is private to the settings crate, so its two steps
+        /// are taken here as it takes them: its lock, then the records under every spelling.
+        /// Fails when the start keeps a name whose lock it found held, or reads the lock before
+        /// its record is committed.
+        #[tokio::test]
+        async fn a_start_and_a_serve_overlapping_never_both_hold_the_name() {
+            let real = real().await;
+            let (at_read, (saved, read_go)) = hook();
+            let (at_remove, (refused, remove_go)) = hook();
+            let paused = Paused {
+                db: &real.db,
+                before_read: Mutex::new(Some(at_read)),
+                before_remove: Mutex::new(Some(at_remove)),
+            };
+            let serve = async {
+                wait(saved).await;
+                let lock = claim_board_name(&real.sessions, "builder-1").expect("the serve's lock");
+                read_go.send(()).expect("the start waits");
+                wait(refused).await;
+                let names = real.db.board_names().await.expect("names");
+                let mut seen = Vec::new();
+                for spelling in names.all_names_of("builder-1") {
+                    let holder = real.db.agent_record_holding_name(&spelling).await;
+                    seen.extend(holder.expect("records"));
+                }
+                // The serve found the start's record, so it backs off and lets its lock go.
+                drop(lock);
+                remove_go.send(()).expect("the start waits");
+                seen
+            };
+            let (started, seen) = tokio::join!(draw_real(&paused, &real, "{type}-{n}"), serve);
+            let [seen] = seen.as_slice() else {
+                panic!("the serve did not see the start's record: {seen:?}");
+            };
+            assert_eq!(seen.agent.name, "builder-1");
+            let started = started.expect("the start drew the next number");
+            assert_eq!(started.name, "builder-2");
+            assert_ne!(started.short_id, seen.agent.short_id);
+            assert_eq!(
+                held(&real.db).await,
+                BTreeSet::from(["builder-2".to_owned()]),
+                "neither holds builder-1"
+            );
+            free(&real, "builder-1");
+        }
+
+        /// The real start through the real read: a name a serve holds is passed over, the
+        /// agent runs under the next one, and its record ends. Fails when the start does not
+        /// read the locks it is given.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_start_passes_over_a_name_a_serve_holds() {
+            let stores = stores().await;
+            let sessions = stores.dirs.board_sessions().path.into_std_path_buf();
+            let serve = claim_board_name(&sessions, "builder-1").expect("the serve's lock");
+            let program = script(&stores, "agent.sh", &answer());
+            let admission = board_admission(&stores.dirs).expect("the folder");
+            let handle = start_admitted(
+                &stores,
+                route(&program, 30_000),
+                &stores.type_id,
+                all_free,
+                CancelToken::new(),
+                admission,
+            )
+            .await
+            .expect("started");
+            assert_eq!(handle.name(), "builder-2");
+            let report = handle.finished().await.expect("a report");
+            report.ended.expect("the end ran").expect("ended");
+            drop(serve);
+        }
     }
 
     /// The decision table: only a start never spawned and never living is removed, only a

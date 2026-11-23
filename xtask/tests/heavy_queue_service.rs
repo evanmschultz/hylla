@@ -179,7 +179,8 @@ impl FakeSlots {
 
     /// The state in the meta of the run a lock holder text names (`<holder> run=r<N>`).
     fn recorded_state(&self, holder: &str) -> Option<String> {
-        let run = holder.split("run=").nth(1)?;
+        // The holder text is `<holder> run=r<N> svc=<id>`: the run's folder is the word after `run=`.
+        let run = holder.split("run=").nth(1)?.split(' ').next()?;
         let meta = self.state_dir.join("runs").join(run).join("meta.json");
         let meta: Value = serde_json::from_str(&fs::read_to_string(meta).ok()?).ok()?;
         meta["state"].as_str().map(str::to_string)
@@ -369,6 +370,8 @@ impl Harness {
             }
             None => ("", String::new()),
         };
+        // The state folder is thrown away, so its syncs need not reach the drive.
+        service::skip_syncs_for_this_test_process();
         let text = format!(
             "disk = \"{disk}\"\n\
              floor_gib = 25\n\
@@ -428,7 +431,8 @@ impl Harness {
 
     fn start(mut self, peer_uid: Option<u32>) -> Self {
         self.peer_uid = peer_uid;
-        // A stopped service's connection threads may hold its store for a moment after the stop.
+        // A stopped service's connection threads, or a child another test forked, may hold its
+        // store or its outbox for a moment after the stop, so only that refusal is tried again.
         let deadline = Instant::now() + PATIENCE;
         loop {
             match service::start(self.parts()) {
@@ -436,13 +440,13 @@ impl Harness {
                     self.service = Some(service);
                     return self;
                 }
-                Err(e) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the service never started: {e:#}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
+                Err(e)
+                    if format!("{e:#}").contains("another heavy queue service holds")
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
                 }
+                Err(e) => panic!("the service never started: {e:#}"),
             }
         }
     }
@@ -1876,6 +1880,62 @@ fn heavy_operator_cancel_run_by_an_operator_ends_a_queued_run_and_a_holder_is_re
     assert_eq!(intents[0]["reason"], reason);
     h.runner.finish(a, 0);
     assert_eq!(h.runner.starts(), 1, "the cancelled run never started");
+}
+
+#[test]
+fn the_heavy_client_takes_the_attested_stops_and_its_usage_names_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let credential = credential_file(tmp.path(), "unchecked");
+    let socket = tmp.path().join("sock");
+    for action in ["stop-run-attest", "stop-job-attest"] {
+        // The action's word is taken: what is missing is the reason.
+        let out = heavy_on(
+            &socket,
+            &credential,
+            &["operator", action, "r1", "--holder", "orch"],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(protocol::exit::USAGE), "{stderr}");
+        assert!(stderr.contains("operator needs --reason"), "{stderr}");
+        // Whole, it goes to the service, and none answers here.
+        let whole = [
+            "operator",
+            action,
+            "r1",
+            "--holder",
+            "orch",
+            "--reason",
+            "a restart left it",
+        ];
+        let out = heavy_on(&socket, &credential, &whole);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(protocol::exit::NO_SERVICE),
+            "{action}: {stderr}"
+        );
+    }
+    let out = heavy_on(
+        &socket,
+        &credential,
+        &[
+            "operator", "kill-run", "r1", "--holder", "orch", "--reason", "x",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(protocol::exit::USAGE), "{stderr}");
+    assert!(
+        stderr.contains(
+            "one of clear-job, clear-job-attest, cancel-run, reconcile, reconcile-attest, \
+             stop-job, stop-run, stop-job-attest, stop-run-attest"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("stop-job-attest, stop-run-attest)"),
+        "{stderr}"
+    );
+    assert!(!socket.exists(), "nothing made a socket");
 }
 
 /// Runs the heavy client on `socket` with `args`, as the holder whose credential is `credential`.

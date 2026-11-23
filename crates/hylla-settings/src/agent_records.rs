@@ -15,20 +15,26 @@
 //!   does not authenticate the caller.
 //! - `holds_name` guards the name index and the terminal index together: two
 //!   rows with `holds_name = 1` never share a name, and never share a
-//!   terminal. A row holds its name while it is starting or living.
+//!   terminal. A row holds its name while it is starting, living or lost. A save
+//!   is refused too when such a row holds another spelling of its name, as
+//!   the stored aliases give it.
 //! - Every write is one statement that carries the state it expects in its
 //!   `WHERE` clause, inside one immediate transaction. A write that finds
 //!   another state is refused with the state it found, and changes nothing.
 //! - Two processes on one machine that open the same database file are
 //!   covered by the write lock and the unique indexes. Two machines are out
 //!   of scope.
-//! - A row left in `starting` after a crash is not cleaned here.
+//! - A row names the host process that saved it. A starting or living row whose host is
+//!   proven gone is marked lost by [`crate::SettingsDb::agent_records_lost_pass`]; only its
+//!   state changes.
 
 use std::collections::BTreeSet;
 
 use camino::Utf8PathBuf;
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::agent_hosts::{AgentHostMark, HostLockIdentity, is_host_id};
+use crate::board_names::alias_names_in;
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::util::{self, Listing, list_drained};
@@ -46,6 +52,11 @@ pub enum AgentState {
     Living,
     /// Ended. Its name and terminal are free; its short id stays given.
     Ended,
+    /// The host process that saved the record is gone. The agent's process may still run.
+    /// The record keeps its name and terminal, because, in the developer's words, "after a
+    /// crash or a system restart, agents are picked up from that and started again by the
+    /// launcher". No write moves a lost record on.
+    Lost,
 }
 
 impl AgentState {
@@ -56,6 +67,7 @@ impl AgentState {
             AgentState::Starting => "starting",
             AgentState::Living => "living",
             AgentState::Ended => "ended",
+            AgentState::Lost => "lost",
         }
     }
 
@@ -66,6 +78,7 @@ impl AgentState {
             "starting" => Ok(AgentState::Starting),
             "living" => Ok(AgentState::Living),
             "ended" => Ok(AgentState::Ended),
+            "lost" => Ok(AgentState::Lost),
             _ => Err(SettingsError::UnknownAgentState {
                 short_id: short_id.to_owned(),
             }),
@@ -78,14 +91,14 @@ impl AgentState {
 pub struct NewAgentRecord {
     /// The agent's short id. It must never have been given before.
     pub short_id: ShortId,
-    /// The agent's readable name. Not empty, and held by no starting or
-    /// living agent.
+    /// The agent's readable name. Not empty, and held by no starting,
+    /// living or lost agent.
     pub name: String,
     /// The id of a stored agent type.
     pub type_id: String,
     /// The core's session string for the agent's terminal; `None` for an
-    /// agent with no terminal. When given: not empty, and held by no starting
-    /// or living agent.
+    /// agent with no terminal. When given: not empty, and held by no starting,
+    /// living or lost agent.
     pub terminal: Option<String>,
     /// The folder the agent starts in: an absolute path.
     pub start_folder: Utf8PathBuf,
@@ -95,6 +108,9 @@ pub struct NewAgentRecord {
     pub working_folder: Option<Utf8PathBuf>,
     /// When the agent was started. Stored in UTC.
     pub started_at: OffsetDateTime,
+    /// The host process that saves the record, as [`crate::AgentHost::mark`] gives it;
+    /// `None` for a record no host claims, which the lost pass never marks.
+    pub host: Option<AgentHostMark>,
 }
 
 /// One stored agent.
@@ -113,17 +129,19 @@ pub struct AgentRecord {
 /// The `SELECT` column list, in the order
 /// [`crate::agent_records::row_to_agent_record`] reads.
 const COLUMNS: &str = "short_id, name, type_id, terminal, start_folder, \
-     hylla_made_start_folder, working_folder, started_at, state, ended_at, holds_name";
+     hylla_made_start_folder, working_folder, started_at, state, ended_at, holds_name, host, \
+     host_lock";
 
 /// Binds the short id as `?1`.
 const GIVE_ID_SQL: &str = "INSERT INTO agent_short_ids_given (short_id) VALUES (?1)";
 
-/// Binds [`crate::NewAgentRecord`] as `?1..?8` and the starting state as
-/// `?9`. The caller appends `RETURNING` [`crate::agent_records::COLUMNS`].
+/// Binds [`crate::NewAgentRecord`] as `?1..?8`, the starting state as `?9`, and the
+/// host's id and lock identity as `?10` and `?11`. The caller appends `RETURNING`
+/// [`crate::agent_records::COLUMNS`].
 const INSERT_SQL: &str = "INSERT INTO agent_records (
         short_id, name, type_id, terminal, start_folder, hylla_made_start_folder,
-        working_folder, started_at, state, ended_at, holds_name
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 1)";
+        working_folder, started_at, state, ended_at, holds_name, host, host_lock
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 1, ?10, ?11)";
 
 impl SettingsDb {
     /// Records a new agent in the state [`crate::AgentState::Starting`], holding its
@@ -133,11 +151,12 @@ impl SettingsDb {
     ///
     /// # Errors
     /// [`crate::SettingsError::InvalidAgentRecord`] for an empty name or terminal, a
-    /// start or working folder that is not an absolute path, or a type id no
-    /// stored type has; [`crate::SettingsError::AgentRecordTaken`] for a short id
-    /// given before, or a name or terminal a starting or living agent holds;
-    /// timestamp, contention or driver failures. A refusal writes nothing:
-    /// neither the row nor the id.
+    /// start or working folder that is not an absolute path, a host id no claim gives, or a
+    /// type id no stored type has; [`crate::SettingsError::AgentRecordTaken`] for a short id
+    /// given before, a terminal a starting, living or lost agent holds, or a name one
+    /// holds under any spelling of it; [`crate::SettingsError::CorruptRow`] for
+    /// an aliases row that does not parse; timestamp, contention or driver
+    /// failures. A refusal writes nothing: neither the row nor the id.
     pub async fn agent_record_save(
         &self,
         agent: &NewAgentRecord,
@@ -200,7 +219,8 @@ impl SettingsDb {
     /// # Errors
     /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
     /// [`crate::SettingsError::AgentStateRefused`] with the state found when the
-    /// agent is not living (a starting agent is removed, not ended);
+    /// agent is not living (a starting agent is removed, not ended, and a lost one is left
+    /// as it is);
     /// [`crate::SettingsError::UnknownAgentState`] when the stored state is an
     /// unknown word; timestamp, contention or driver failures.
     pub async fn agent_record_mark_ended(
@@ -228,7 +248,7 @@ impl SettingsDb {
     /// # Errors
     /// [`crate::SettingsError::AgentRecordNotFound`] when no agent has `short_id`;
     /// [`crate::SettingsError::AgentStateRefused`] with the state found when the
-    /// agent is not starting, and the row is unchanged;
+    /// agent is not starting (a lost one included), and the row is unchanged;
     /// [`crate::SettingsError::UnknownAgentState`] when the stored state is an
     /// unknown word; contention or driver failures.
     pub async fn agent_record_remove_failed_start(
@@ -260,7 +280,7 @@ impl SettingsDb {
             .await
     }
 
-    /// The starting or living agent that holds `name`; `Ok(None)` when none
+    /// The starting, living or lost agent that holds `name`; `Ok(None)` when none
     /// does. The record's state says which.
     ///
     /// # Errors
@@ -273,7 +293,7 @@ impl SettingsDb {
             .await
     }
 
-    /// The starting or living agent that holds `terminal`; `Ok(None)` when
+    /// The starting, living or lost agent that holds `terminal`; `Ok(None)` when
     /// none does.
     ///
     /// # Errors
@@ -308,7 +328,7 @@ impl SettingsDb {
         .await
     }
 
-    /// The names starting and living agents hold, in the form
+    /// The names starting, living and lost agents hold, in the form
     /// [`crate::readable_name`] takes.
     ///
     /// # Errors
@@ -430,11 +450,20 @@ fn check_new(agent: &NewAgentRecord) -> Result<(), SettingsError> {
     {
         return invalid("working_folder", "not an absolute path");
     }
+    if agent
+        .host
+        .as_ref()
+        .is_some_and(|host| !is_host_id(&host.id))
+    {
+        return invalid("host", "not a host id");
+    }
     Ok(())
 }
 
 /// The first of the short id, the name and the terminal that is already
-/// taken, read in the writer's transaction.
+/// taken, read in the writer's transaction. The name is taken when a
+/// starting, living or lost agent holds it under any spelling the stored
+/// aliases give it.
 fn first_clash(
     tx: &Transaction,
     agent: &NewAgentRecord,
@@ -454,12 +483,16 @@ fn first_clash(
     )? {
         return Ok(taken("short_id", short_id));
     }
-    if any_row(
-        tx,
-        "SELECT 1 FROM agent_records WHERE name = ?1 AND holds_name = 1",
-        &agent.name,
-    )? {
+    let holds = "SELECT 1 FROM agent_records WHERE name = ?1 AND holds_name = 1";
+    if any_row(tx, holds, &agent.name)? {
         return Ok(taken("name", &agent.name));
+    }
+    // A message to any spelling of a session reaches one holder, so a record under another
+    // spelling holds this name too.
+    for spelling in alias_names_in(tx)?.all_names_of(&agent.name) {
+        if spelling != agent.name && any_row(tx, holds, &spelling)? {
+            return Ok(taken("name", &agent.name));
+        }
     }
     if let Some(terminal) = &agent.terminal
         && any_row(
@@ -523,6 +556,14 @@ fn insert_new(
         }),
         Value::Text(started_at),
         Value::Text(AgentState::Starting.as_str().to_owned()),
+        agent
+            .host
+            .as_ref()
+            .map_or(Value::Null, |host| Value::Text(host.id.clone())),
+        agent
+            .host
+            .as_ref()
+            .map_or(Value::Null, |host| Value::Text(host.lock.to_string())),
     ];
     let rows = tx
         .query(&format!("{INSERT_SQL} RETURNING {COLUMNS}"), params)
@@ -566,7 +607,7 @@ fn utc_rfc3339(at: OffsetDateTime) -> Result<String, SettingsError> {
 }
 
 /// Reads a stored short id back. The text is left out of the error.
-fn parse_short_id(raw: &str, table: &str) -> Result<ShortId, SettingsError> {
+pub(crate) fn parse_short_id(raw: &str, table: &str) -> Result<ShortId, SettingsError> {
     ShortId::parse(raw).map_err(|_| {
         SettingsError::CorruptRow(format!("{table}.short_id holds a malformed short id"))
     })
@@ -597,7 +638,10 @@ fn row_to_agent_record(row: &Row) -> Result<AgentRecord, SettingsError> {
     let state: String = row.get(8).seal()?;
     let ended_at: Option<String> = row.get(9).seal()?;
     let holds_name: i64 = row.get(10).seal()?;
+    let host: Option<String> = row.get(11).seal()?;
+    let host_lock: Option<String> = row.get(12).seal()?;
     let id = short_id.as_str().to_owned();
+    let host = host_of(host, host_lock.as_deref(), &id)?;
     Ok(AgentRecord {
         state: AgentState::parse(&state, &id)?,
         ended_at: ended_at.as_deref().map(util::parse_rfc3339).transpose()?,
@@ -611,8 +655,30 @@ fn row_to_agent_record(row: &Row) -> Result<AgentRecord, SettingsError> {
             name,
             type_id,
             terminal,
+            host,
         },
     })
+}
+
+/// Reads a stored host back: both columns or neither, the identity as `<dev>:<ino>`. The
+/// text is left out of the error.
+fn host_of(
+    host: Option<String>,
+    host_lock: Option<&str>,
+    short_id: &str,
+) -> Result<Option<AgentHostMark>, SettingsError> {
+    let corrupt = |what: &str| {
+        SettingsError::CorruptRow(format!("agent_records.host {what} for agent {short_id:?}"))
+    };
+    match (host, host_lock) {
+        (None, None) => Ok(None),
+        (Some(id), Some(lock)) => {
+            let lock = HostLockIdentity::parse(lock)
+                .ok_or_else(|| corrupt("has a lock identity that does not parse"))?;
+            Ok(Some(AgentHostMark { id, lock }))
+        }
+        _ => Err(corrupt("and host_lock are not both set or both empty")),
+    }
 }
 
 #[cfg(test)]
@@ -665,6 +731,7 @@ mod tests {
             hylla_made_start_folder: true,
             working_folder: Some(Utf8PathBuf::from(format!("/lanes/{short_id}"))),
             started_at: at(1_800_000_000),
+            host: None,
         }
     }
 
@@ -1195,6 +1262,131 @@ mod tests {
         assert_eq!(both_tables(&db).await, before, "a failed write wrote");
     }
 
+    /// A lost record reads back as lost, still holding its name and terminal, and keeps
+    /// them against a new save; marking it ended or removing it as a failed start is refused
+    /// with the state found and writes nothing. Fails when `lost` is not a known word, when a
+    /// name read skips a lost holder, or when either write accepts a lost record.
+    #[tokio::test]
+    async fn agent_record_a_lost_record_keeps_its_name_and_refuses_both_writes() {
+        let (db, type_id) = db_with_type().await;
+        let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&agent).await.expect("save");
+        db.conn()
+            .execute(
+                "UPDATE agent_records SET state = 'lost' WHERE short_id = 'aaaaaa'",
+                (),
+            )
+            .await
+            .expect("lost, as the pass writes it");
+        let before = both_tables(&db).await;
+
+        let read = db
+            .agent_record_get(&agent.short_id)
+            .await
+            .expect("get")
+            .expect("the record");
+        assert_eq!(read.state, AgentState::Lost);
+        assert!(read.holds_name && read.ended_at.is_none(), "{read:?}");
+        assert_eq!(AgentState::Lost.as_str(), "lost");
+        assert_eq!(
+            db.agent_record_holding_name("builder-1")
+                .await
+                .expect("by name"),
+            Some(read.clone())
+        );
+        assert_eq!(
+            db.agent_record_holding_terminal("term-1")
+                .await
+                .expect("by terminal"),
+            Some(read.clone())
+        );
+        assert_eq!(
+            db.agent_held_names().await.expect("held"),
+            BTreeSet::from(["builder-1".to_owned()])
+        );
+        let err = db
+            .agent_record_save(&new_agent("bbbbbb", "builder-1", &type_id, "term-2"))
+            .await
+            .expect_err("a lost record still holds its name");
+        assert_taken(&err, "name");
+
+        let err = db
+            .agent_record_mark_ended(&agent.short_id, at(1_800_000_100))
+            .await
+            .expect_err("a lost record is not ended");
+        assert_state_refused(&err, AgentState::Lost);
+        let err = db
+            .agent_record_remove_failed_start(&agent.short_id)
+            .await
+            .expect_err("a lost record is not removed");
+        assert_state_refused(&err, AgentState::Lost);
+        let err = db
+            .agent_record_mark_living(&agent.short_id)
+            .await
+            .expect_err("a lost record is not marked living");
+        assert_state_refused(&err, AgentState::Lost);
+        assert_eq!(both_tables(&db).await, before, "a refused write wrote");
+    }
+
+    /// A record saved with a host reads that host back, its id and its lock identity, from
+    /// both columns; one host column without the other, or an identity that does not parse,
+    /// fails the read. Fails when the save leaves either column out.
+    #[tokio::test]
+    async fn agent_record_the_saving_host_reads_back() {
+        let (db, type_id) = db_with_type().await;
+        let mut agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        agent.host = Some(AgentHostMark {
+            id: "123-456-0".to_owned(),
+            lock: HostLockIdentity { dev: 7, ino: 42 },
+        });
+        let saved = db.agent_record_save(&agent).await.expect("save");
+        assert_eq!(saved.agent, agent);
+        assert_eq!(
+            rows_of(
+                &db,
+                "SELECT host, host_lock FROM agent_records WHERE short_id = 'aaaaaa'"
+            )
+            .await,
+            vec![vec![
+                Value::Text("123-456-0".to_owned()),
+                Value::Text("7:42".to_owned())
+            ]]
+        );
+        assert_eq!(
+            db.agent_record_get(&agent.short_id).await.expect("get"),
+            Some(saved)
+        );
+
+        for corrupt in [
+            "UPDATE agent_records SET host_lock = NULL WHERE short_id = 'aaaaaa'",
+            "UPDATE agent_records SET host_lock = 'seven' WHERE short_id = 'aaaaaa'",
+        ] {
+            db.conn()
+                .execute(corrupt, ())
+                .await
+                .expect("written around the store");
+            let err = db
+                .agent_record_get(&agent.short_id)
+                .await
+                .expect_err("a broken host fails the read");
+            assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
+        }
+
+        let mut bad = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
+        bad.host = Some(AgentHostMark {
+            id: "../elsewhere".to_owned(),
+            lock: HostLockIdentity { dev: 7, ino: 42 },
+        });
+        let err = db
+            .agent_record_save(&bad)
+            .await
+            .expect_err("a host id no claim gives");
+        assert!(
+            matches!(err, SettingsError::InvalidAgentRecord { field: "host", .. }),
+            "{err:?}"
+        );
+    }
+
     /// Runs `setup` as plain SQL, then [`crate::agent_records::insert_or_refuse`]
     /// for `agent`, in one transaction that is rolled back, and returns the
     /// insert's refusal. The setup goes around the checks, so only the unique
@@ -1307,5 +1499,75 @@ mod tests {
             db.agent_short_ids_given().await.expect("given"),
             BTreeSet::from([id("aaaaaa"), id("bbbbbb")])
         );
+    }
+
+    /// A save is refused while a starting or living agent holds another
+    /// spelling of its name, from either side of an alias, and writes
+    /// nothing; once that agent ended, the name saves. Fails when the save
+    /// checks only the literal name.
+    #[tokio::test]
+    async fn agent_record_another_spelling_of_a_held_name_is_taken() {
+        let (db, type_id) = db_with_type().await;
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        for (holder, asked, ids) in [
+            ("b-old", "b-new", ("aaaaaa", "bbbbbb")),
+            ("b-new", "b-old", ("cccccc", "dddddd")),
+        ] {
+            let held = new_agent(ids.0, holder, &type_id, &format!("term-{}", ids.0));
+            db.agent_record_save(&held).await.expect("the holder saves");
+            let before = both_tables(&db).await;
+            let wanted = new_agent(ids.1, asked, &type_id, &format!("term-{}", ids.1));
+            let err = db
+                .agent_record_save(&wanted)
+                .await
+                .expect_err("another spelling is held");
+            assert_taken(&err, "name");
+            assert!(
+                matches!(&err, SettingsError::AgentRecordTaken { value, .. } if value == asked),
+                "{err:?}"
+            );
+            assert_eq!(both_tables(&db).await, before, "a refusal wrote");
+            db.agent_record_mark_living(&held.short_id)
+                .await
+                .expect("living");
+            db.agent_record_mark_ended(&held.short_id, at(1_800_000_100))
+                .await
+                .expect("ended");
+            db.agent_record_save(&wanted)
+                .await
+                .expect("the name is free once its holder ended");
+            db.agent_record_remove_failed_start(&wanted.short_id)
+                .await
+                .expect("cleared for the other side");
+        }
+        db.agent_record_save(&new_agent("eeeeee", "builder-1", &type_id, "term-e"))
+            .await
+            .expect("control: a name of no alias saves beside them");
+    }
+
+    /// An aliases row no reader takes says nothing of which spellings are
+    /// one name, so a save is refused and writes nothing. Fails when a row
+    /// that does not parse is read as no aliases.
+    #[tokio::test]
+    async fn agent_record_an_unreadable_aliases_row_refuses_the_save() {
+        let (db, type_id) = db_with_type().await;
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": 42}),
+        )
+        .await
+        .expect("a row no reader takes");
+        let before = both_tables(&db).await;
+        let err = db
+            .agent_record_save(&new_agent("aaaaaa", "builder-1", &type_id, "term-1"))
+            .await
+            .expect_err("refused");
+        assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
+        assert_eq!(both_tables(&db).await, before, "a refusal wrote");
     }
 }

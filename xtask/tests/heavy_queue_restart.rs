@@ -48,6 +48,8 @@ const LANE: &str = "wt-hq-restart";
 const CHECK: &[&str] = &["cargo", "check", "--locked", "-p", "xtask"];
 /// The first run of a new state folder.
 const RUN: RunId = RunId(1);
+/// The longest socket path macOS can bind: `sun_path` holds 104 bytes with its closing zero.
+const SOCKET_PATH_LIMIT: usize = 104;
 /// What the service prints for the holder's secret file, before its path.
 const CREDENTIAL_LINE: &str = "heavy: holder ada: HEAVY_CREDENTIAL_FILE=";
 /// The stand-in cargo: its pid first, then a line every 200 ms, for at most one minute, so a
@@ -320,6 +322,8 @@ impl Place {
         // The config's first PATH folder must name Python 3.14. The stand-in starts only
         // /bin/sleep, so that folder need not exist.
         let python = base.join("python@3.14").join("bin");
+        // The real binary has no way to skip a sync, so a restart reads a state whose every write
+        // was synced to the drive.
         let text = format!(
             "disk = \"{volume}\"\n\
              floor_gib = 0\n\
@@ -579,6 +583,16 @@ fn audit_lines(state: &Path, event: &str) -> Vec<Value> {
 fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
+    // Checked before the image is attached, so a too-long TMPDIR fails at once.
+    let socket = base.join("state").join(SOCKET_FILE);
+    assert!(
+        socket.as_os_str().len() < SOCKET_PATH_LIMIT,
+        "the service's socket path {} is {} bytes, and macOS binds a socket path only below {} \
+         bytes: run the test with a shorter TMPDIR",
+        socket.display(),
+        socket.as_os_str().len(),
+        SOCKET_PATH_LIMIT
+    );
     // Dropped in reverse order: each service, then the run's group, then the volume, then the
     // folder, so every process the test started is gone before its folder goes. On success the
     // volume is detached by its own step instead, which fails the test if it cannot.
@@ -591,7 +605,7 @@ fn a_run_outlives_a_stop_of_the_service_and_the_next_service_keeps_its_slot() {
     // Declared here so it drops after the services and before the volume. It is taken as soon as
     // the child's pid is known, so a failure after that still ends the child.
     let mut group: Option<Group> = None;
-    let socket = place.socket();
+    assert_eq!(place.socket(), socket);
     let output = place.output();
 
     let mut first = Serve::start(&place, &base, 1);

@@ -184,26 +184,42 @@ async fn resolve_corpus(
 }
 
 /// Resolve aliases before compiling the channel pin, without registering a mint that
-/// may still be refused.
-async fn bind_board_channel(env: &common::HostEnv, name: &str) -> anyhow::Result<String> {
+/// may still be refused. Answers the open `settings.db` with the current name, so the
+/// name's claim reads the same store.
+async fn bind_board_channel(
+    env: &common::HostEnv,
+    name: &str,
+) -> anyhow::Result<(hylla_settings::SettingsDb, String)> {
     hylla_config::validate_board_channel_author(name).context("bind --board-channel")?;
     let settings = common::open_settings_db(env).await?;
     let given = hylla_work::Author::named(name.to_owned())
         .with_context(|| format!("--board-channel {name:?} is not a board name"))?;
-    let bound = hylla_mcp::board_channel::board_name(&settings, &given)
-        .await
-        .with_context(|| format!("read the board name --board-channel {name:?} means"))?;
-    if let Some(alias) = &bound.alias {
+    let names = settings.board_names().await.context("read board names")?;
+    let current = session_channel_name(&names, given.as_str())?;
+    if name != current {
         eprintln!(
-            "hylla: --board-channel {alias} is an older name of {current}; this session is \
-             addressed as {current}",
-            current = bound.author.as_str()
+            "hylla: --board-channel {name} is an older name of {current}; this session is \
+             addressed as {current}"
         );
     }
-    if bound.author.as_str() == hylla_work::DEVELOPER {
-        bail!("--board-channel developer is the person, not a session");
+    Ok((settings, current.to_owned()))
+}
+
+fn session_channel_name<'a>(
+    names: &'a hylla_settings::BoardNames,
+    name: &'a str,
+) -> anyhow::Result<&'a str> {
+    let current = names.current(name);
+    if name == hylla_work::DEVELOPER
+        || current == hylla_work::DEVELOPER
+        || current == names.current(hylla_work::DEVELOPER)
+    {
+        bail!("--board-channel {name} is the person, not a session");
     }
-    Ok(bound.author.as_str().to_owned())
+    if !hylla_config::is_board_name(current) {
+        bail!("resolved --board-channel {current:?} is not a valid board name");
+    }
+    Ok(current)
 }
 
 /// A mint claims its own tree so a failed launch cannot remove another run's record.
@@ -327,18 +343,28 @@ pub async fn run(env: &common::HostEnv, args: PolicyMintArgs) -> anyhow::Result<
              minted."
         );
     }
-    let board_channel = match &args.board_channel {
-        Some(name) => Some(bind_board_channel(env, name).await?),
+    let bound = match &args.board_channel {
+        Some(given) => Some((given.as_str(), bind_board_channel(env, given).await?)),
         None => None,
     };
 
     let dirs = common::resolve_dirs(env).await?;
-    let _board_claim = board_channel
-        .as_deref()
-        .map(|name| {
-            hylla_settings::claim_board_name(dirs.board_sessions().path.as_std_path(), name)
-        })
-        .transpose()?;
+    // Held until the mint returns, and taken before the run folder is made or any name is
+    // registered: a live serve, or an agent Hylla started under any name of this session,
+    // refuses the mint with nothing left behind.
+    let _board_claim = match &bound {
+        Some((given, (settings, current))) => Some(
+            hylla_settings::claim_living_board_name(
+                settings,
+                dirs.board_sessions().path.as_std_path(),
+                given,
+                current,
+            )
+            .await?,
+        ),
+        None => None,
+    };
+    let board_channel = bound.map(|(_, (_, current))| current);
     // The root this mint resolved, which the session's server must open: it reads its settings
     // from the rows under that root, and the server starts from an environment of its own.
     let root = dirs.root.path.to_string();
@@ -462,6 +488,19 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn session_channel_excludes_the_persons_current_name() {
+        let names = hylla_settings::BoardNames::new(
+            hylla_settings::BoardAliases {
+                aliases: [("developer".to_owned(), "person-fixture".to_owned())].into(),
+            },
+            Vec::new(),
+        );
+        let refusal = session_channel_name(&names, "person-fixture").unwrap_err();
+        assert!(refusal.to_string().contains("is the person, not a session"));
+        assert_eq!(session_channel_name(&names, "builder").unwrap(), "builder");
+    }
 
     #[derive(Debug, Parser)]
     struct Harness {

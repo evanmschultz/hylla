@@ -1,7 +1,7 @@
 use hylla_settings::launcher_arguments::{
-    Argument, Component, Failure,
+    Argument, ArgumentError, Component, Failure, Location,
     Part::{Slot, Text},
-    Template, Values,
+    Template, Values, check_words,
 };
 
 const SCRIPT: &str = "if ! (set -o pipefail) 2>/dev/null; then printf '%s\\n' 'launcher requires pipefail' >&2; exit 1; fi\nset -e\nset -o pipefail\nhylla_setup() { eval \"$1\"; }\nhylla_setup \"$1\"\nshift\nexec \"$@\"";
@@ -56,12 +56,12 @@ fn author_profile_uses_positional_prompt() {
         components: &[
             required(&[&[Text("writer")]]),
             optional(&[&[Text("--model")], &[Slot("model")]]),
-            required(&[&[Text("-"), Text("-")], &[Slot("first_prompt")]]),
+            required(&[&[Text("-"), Text("-")], &[Slot("prompt")]]),
         ],
     };
     let values = Values {
         model: Some("large"),
-        first_prompt: Some("two\nlines"),
+        prompt: Some("two\nlines"),
         ..Values::default()
     };
     assert_eq!(
@@ -89,12 +89,12 @@ fn review_profile_attaches_prompt_to_literal_option() {
             &[Text("checker")],
             &[Text("review")],
             &[Slot("working_folder")],
-            &[Text("--prompt"), Text("="), Slot("first_prompt")],
+            &[Text("--prompt"), Text("="), Slot("prompt")],
         ])],
     };
     let values = Values {
         working_folder: Some("project files"),
-        first_prompt: Some("-notes"),
+        prompt: Some("-notes"),
         ..Values::default()
     };
     assert_eq!(
@@ -119,7 +119,7 @@ fn optional_components_distinguish_empty_from_missing() {
         before: "",
         components: &[
             required(&[&[Text("tool")]]),
-            optional(&[&[Text("--model")], &[Slot("model")], &[Slot("agent_name")]]),
+            optional(&[&[Text("--model")], &[Slot("model")], &[Slot("name")]]),
         ],
     };
     let mut values = Values {
@@ -127,7 +127,7 @@ fn optional_components_distinguish_empty_from_missing() {
         ..Values::default()
     };
     assert_eq!(&template.argv(&values).unwrap()[5..], ["tool"]);
-    values.agent_name = Some("name");
+    values.name = Some("name");
     assert_eq!(
         &template.argv(&values).unwrap()[5..],
         ["tool", "--model", "", "name"]
@@ -141,7 +141,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         components: &[
             required(&[&[Text("tool")]]),
             optional(&[&[Slot("model")], &[Text("--")]]),
-            optional(&[&[Slot("first_prompt")]]),
+            optional(&[&[Slot("prompt")]]),
         ],
     };
     assert_eq!(
@@ -152,13 +152,13 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         components: &[
             required(&[&[Text("tool")]]),
             optional(&[&[Slot("model")], &[Text("--")]]),
-            optional(&[&[Slot("first_prompt")], &[Slot("model")]]),
+            optional(&[&[Slot("prompt")], &[Slot("model")]]),
         ],
         ..template
     };
     let values = Values {
         model: Some("m"),
-        first_prompt: Some("p"),
+        prompt: Some("p"),
         ..Values::default()
     };
     assert_eq!(
@@ -169,8 +169,8 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
         before: "",
         components: &[
             required(&[&[Text("tool")]]),
-            optional(&[&[Slot("model")], &[Slot("agent_name")], &[Text("--")]]),
-            optional(&[&[Slot("first_prompt")], &[Slot("model")]]),
+            optional(&[&[Slot("model")], &[Slot("name")], &[Text("--")]]),
+            optional(&[&[Slot("prompt")], &[Slot("model")]]),
         ],
     };
     assert_eq!(
@@ -180,7 +180,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
     let together = Template {
         components: &[
             required(&[&[Text("tool")]]),
-            optional(&[&[Text("--")], &[Slot("first_prompt")]]),
+            optional(&[&[Text("--")], &[Slot("prompt")]]),
         ],
         ..implied
     };
@@ -191,7 +191,7 @@ fn save_requires_a_literal_guard_that_survives_with_the_prompt() {
 fn data_cannot_supply_the_guard_or_program() {
     let values = Values {
         model: Some("--"),
-        first_prompt: Some("notes"),
+        prompt: Some("notes"),
         ..Values::default()
     };
     let template = Template {
@@ -199,7 +199,7 @@ fn data_cannot_supply_the_guard_or_program() {
         components: &[required(&[
             &[Text("tool")],
             &[Slot("model")],
-            &[Slot("first_prompt")],
+            &[Slot("prompt")],
         ])],
     };
     assert_eq!(
@@ -207,7 +207,7 @@ fn data_cannot_supply_the_guard_or_program() {
         Failure::PromptPosition
     );
     for prefix in ["--", "--=", "---p=", "--p_q=", "--é=", "x--p="] {
-        let parts = [Text(prefix), Slot("first_prompt")];
+        let parts = [Text(prefix), Slot("prompt")];
         let words: [Argument<'_>; 2] = [&[Text("tool")], &parts];
         let t = Template {
             before: "",
@@ -255,7 +255,7 @@ fn mandatory_slots_and_setup_are_validated() {
         template.argv(&Values::default()).unwrap_err().failure,
         Failure::Missing
     );
-    for before in ["x\ry", "{first_prompt}", "x\0"] {
+    for before in ["x\ry", "{prompt}", "x\0"] {
         assert!(Template { before, ..template }.validate().is_err());
     }
 }
@@ -300,7 +300,7 @@ fn limits_charge_value_bytes_and_the_entire_terminated_vector() {
     }
     let over = format!("{value}x");
     let unused = Values {
-        board_connection_file: Some(&over),
+        board_config: Some(&over),
         ..Values::default()
     };
     let t = Template {
@@ -308,4 +308,28 @@ fn limits_charge_value_bytes_and_the_entire_terminated_vector() {
         components: &[required(&[&[Text("tool")]])],
     };
     assert_eq!(t.argv(&unused).unwrap_err().failure, Failure::ValueSize);
+}
+
+#[test]
+fn check_words_refuses_an_unknown_slot_and_a_nul_at_its_part() {
+    let unknown: [Argument<'_>; 2] = [&[Text("--x")], &[Text("--x="), Slot("nope")]];
+    assert_eq!(
+        check_words(&unknown),
+        Err(ArgumentError {
+            location: Location::Part(0, 1, 1),
+            failure: Failure::UnknownSlot,
+        })
+    );
+    let nul: [Argument<'_>; 1] = [&[Slot("model"), Text("a\0")]];
+    assert_eq!(
+        check_words(&nul),
+        Err(ArgumentError {
+            location: Location::Part(0, 0, 1),
+            failure: Failure::Nul,
+        })
+    );
+    // A lone component is no whole command: a leading dash, a slot first and
+    // an unguarded prompt all pass here and are judged only inside a profile.
+    let known: [Argument<'_>; 3] = [&[Text("-v")], &[Slot("prompt")], &[]];
+    assert_eq!(check_words(&known), Ok(()));
 }

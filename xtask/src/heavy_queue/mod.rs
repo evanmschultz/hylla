@@ -36,11 +36,17 @@
 //!    reads the reservation, which stays held for orch. That target sets `test = false` too; every
 //!    case in it is required: its result must read 0 failed and 0 ignored.
 //! 5. `cargo clippy --locked -p xtask --test heavy_queue_restart -- -D warnings`, then
-//!    `cargo test --locked -p xtask --test heavy_queue_restart -- --nocapture`, by name, on macOS,
-//!    with the gate's `gate-e2e-running` marker absent. It attaches a 16 MB disk image of its own
-//!    with `hdiutil`, stops and restarts a real `heavy serve` on one state folder, and detaches
-//!    the image by the device its attach named. That target sets `test = false` too; its one case
-//!    is required: its result must read 0 failed and 0 ignored.
+//!    `cargo test --locked -p xtask --test heavy_queue_restart -- --nocapture`, by name, on macOS.
+//!    The run service refuses `--nocapture` after `--`, so the test line goes through
+//!    `cargo xtask heavy-run ... --wait --`. No gate round runs it yet. The test reads only a
+//!    `gate-e2e-running` marker inside its own folder, so the gate's real marker does not change
+//!    its result. It attaches a 16 MB disk image of its own with `hdiutil`, stops and restarts a
+//!    real `heavy serve` on one state folder, and detaches the image by the device its attach
+//!    named. It uses no TCP port and writes, mounts and binds nothing outside its own temporary
+//!    folder, so two runs in a row, or a run beside other tests, do not meet. Admission still reads
+//!    the machine's real memory pressure: beside heavy runs, a critical pressure holds the run, and
+//!    the test fails at its patience. That target sets `test = false` too; its one case is required: its result
+//!    must read 0 failed and 0 ignored.
 //!
 //! What this shows is fixture proof only: not repository jobs, requester identity, the compiler
 //! driver library, same-user immutability or Ghostty timing. `heavy serve-fixture` (`demo`)
@@ -61,6 +67,10 @@ pub mod config;
 // requester and two runs of the fixture runner's fixed job, beside the macOS-only service.
 #[cfg(target_os = "macos")]
 pub mod demo;
+// The seam for the service's own fsyncs, counted and skipped in this crate's unit tests; the slot
+// lock writes in `crate::heavy_run` sync themselves.
+#[cfg(unix)]
+mod durable;
 // The production facts reader implements the macOS-only service's trait.
 #[cfg(target_os = "macos")]
 pub mod facts;

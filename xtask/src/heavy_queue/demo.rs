@@ -103,9 +103,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::config::{
-    Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, RunEnv, check_path, check_tool_path,
-    valid_sha256,
+    Assignment, Config, DEFAULT_MAX_LOAD_1M, DEFAULT_MAX_RUNS, DEFAULT_OPEN_FILES,
+    DEFAULT_WAITING_LIMIT_SECS, RunEnv, check_path, check_tool_path, valid_sha256,
 };
+use super::durable;
 use super::facts::GitFactsReader;
 use super::fixture_runner::{
     self, ChildLog, ChildReap, ChildStart, FixtureJob, FixtureRunner, Layout,
@@ -664,7 +665,7 @@ pub fn publish_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         .open(&temp)
         .map_err(|e| format!("cannot make {}: {e}", temp.display()))?;
     file.write_all(bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
     drop(file);
     let linked = fs::hard_link(&temp, &path).map_err(|e| match e.kind() {
@@ -675,9 +676,7 @@ pub fn publish_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         fs::remove_file(&temp).map_err(|e| format!("cannot remove {}: {e}", temp.display()));
     linked?;
     unlinked?;
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
+    durable::sync_dir(dir).map_err(|e| format!("cannot sync {}: {e}", dir.display()))
 }
 
 /// Makes the checkout, the build folder, the service config and the fixture job.
@@ -723,6 +722,9 @@ fn prepare(
         git_common_dir: None,
         max_runs: DEFAULT_MAX_RUNS,
         max_load_1m: DEFAULT_MAX_LOAD_1M,
+        max_run_secs: None,
+        waiting_limit_secs: DEFAULT_WAITING_LIMIT_SECS,
+        open_files: DEFAULT_OPEN_FILES,
         run_env: RunEnv::Sealed,
         operators: BTreeMap::new(),
         operator_jobs: BTreeMap::new(),
@@ -916,14 +918,21 @@ fn demo(config: &DemoConfig, roots: &Roots, kept: &mut Kept) -> Ending {
         |service, remains| {
             // A submit whose reply was lost may still have queued, or admitted, a run: every run
             // but those whose ids came back is such a run, and its claim is checked as well.
-            match service.runs() {
+            // A record set aside is named, not read: whether its submit queued it is unknown.
+            match service.read_runs() {
                 Ok(runs) => {
-                    for meta in runs.iter().filter(|meta| !ids.contains(&meta.id)) {
+                    for meta in runs.metas.iter().filter(|meta| !ids.contains(&meta.id)) {
                         remains.push(format!(
                             "{} was queued though its submit had no reply",
                             meta.id
                         ));
                         check_record(meta, slots.as_ref(), &mut failed, &mut *remains);
+                    }
+                    for bad in runs.unreadable.iter().filter(|bad| !ids.contains(&bad.id)) {
+                        remains.push(format!(
+                            "{} is set aside, so its claim is unknown: {}",
+                            bad.id, bad.error
+                        ));
                     }
                 }
                 Err(e) => remains.push(format!("the store's runs cannot be read: {e:#}")),

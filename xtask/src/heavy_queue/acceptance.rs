@@ -111,6 +111,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::heavy_queue::config::{personal_tool_state_in, valid_sha256};
+use crate::heavy_queue::durable;
 use crate::heavy_queue::fixture_runner::{check_digest, process_start_time, sha256_file};
 use crate::heavy_queue::lock_slots::{FLOOR_GIB, GIB, volume_free_bytes};
 use crate::heavy_run::{HOLDER_FILE, LOCK_DIRS};
@@ -261,9 +262,7 @@ impl Scratch {
         let parent = dir
             .parent()
             .ok_or_else(|| format!("{} has no parent folder", dir.display()))?;
-        File::open(parent)
-            .and_then(|p| p.sync_all())
-            .map_err(|e| format!("cannot sync {}: {e}", parent.display()))
+        durable::sync_dir(parent).map_err(|e| format!("cannot sync {}: {e}", parent.display()))
     }
 
     /// Makes the new file `path`, owner-only; one already there is an error.
@@ -292,7 +291,7 @@ impl Scratch {
         }
         let mut file = self.create_new(&temp)?;
         file.write_all(bytes)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| durable::sync_file(&file))
             .map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
         drop(file);
         let linked = fs::hard_link(&temp, &path).map_err(|e| match e.kind() {
@@ -302,9 +301,7 @@ impl Scratch {
         let unlinked = self.remove_file(&temp);
         linked?;
         unlinked?;
-        File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| format!("cannot sync {}: {e}", dir.display()))
+        durable::sync_dir(dir).map_err(|e| format!("cannot sync {}: {e}", dir.display()))
     }
 
     /// Makes the link `link` to `target`.
@@ -2773,6 +2770,51 @@ mod tests {
         assert_eq!(names_in(res).unwrap(), [HOLDER_FILE]);
         assert!(gone(&volume.join("beside")).unwrap());
         assert!(gone(&link).unwrap(), "a link is removed, never followed");
+    }
+
+    #[test]
+    fn a_published_record_with_real_syncs_flushes_the_file_and_its_folder() {
+        let scratch = TestDirs::new().unwrap();
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        scratch
+            .guard
+            .publish(&scratch.path, "record.json", b"{}")
+            .unwrap();
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                real_dirs: 1,
+                ..durable::Counts::default()
+            }
+        );
+        assert_eq!(fs::read(scratch.path.join("record.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn a_made_folder_with_real_syncs_flushes_its_parent() {
+        let scratch = TestDirs::new().unwrap();
+        let inner = scratch.path.join("inner");
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        scratch.guard.create_dir(&inner).unwrap();
+        let made = durable::since(before);
+        scratch.guard.sync_parent(&inner).unwrap();
+        let synced = durable::since(before);
+        let one_folder = durable::Counts {
+            real_dirs: 1,
+            ..durable::Counts::default()
+        };
+        assert_eq!(made, one_folder, "a made folder syncs its parent once");
+        assert_eq!(
+            synced,
+            durable::Counts {
+                real_dirs: 2,
+                ..durable::Counts::default()
+            },
+            "a parent sync alone adds one folder sync"
+        );
     }
 
     #[test]

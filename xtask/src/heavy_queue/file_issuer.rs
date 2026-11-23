@@ -26,6 +26,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
 use super::config::{Assignment, Config};
+use super::durable;
 use super::identity::{Credential, GrantRef, Issuer, Principal, Refused};
 use super::store::{private_dir, random_hex, sync_dir};
 
@@ -269,7 +270,7 @@ fn write_secret(path: &Path) -> Result<[u8; 32]> {
         .open(path)
         .with_context(|| format!("cannot make {}", path.display()))?;
     file.write_all(secret.as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| durable::sync_file(&file))
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(digest(secret.as_bytes()))
 }
@@ -367,6 +368,40 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         path
+    }
+
+    #[test]
+    fn a_secret_with_real_syncs_flushes_the_file() {
+        let dir = TempDir::new().unwrap();
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        write_secret(&dir.path().join(CREDENTIAL_FILE)).unwrap();
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: 1,
+                ..durable::Counts::default()
+            }
+        );
+    }
+
+    #[test]
+    fn create_with_real_syncs_flushes_each_secret_its_folder_the_grants_and_the_state() {
+        let dir = TempDir::new().unwrap();
+        let config = config(&dir);
+        let grants = (config.holders.len() + config.operators.len()) as u64;
+        assert!(grants > 0, "the config fixture names no holder");
+        let _real = durable::real_syncs();
+        let before = durable::counts();
+        FileIssuer::create(&config).unwrap();
+        assert_eq!(
+            durable::since(before),
+            durable::Counts {
+                real_files: grants,
+                real_dirs: grants + 2,
+                ..durable::Counts::default()
+            }
+        );
     }
 
     #[test]
