@@ -1056,7 +1056,9 @@ async fn a_live_board_name_cannot_be_minted_again() {
 /// A name an agent Hylla started holds in its record cannot be minted, by its own spelling or by
 /// an older name of it: the refusal names the record, and no identity and no run folder are
 /// left. Once the agent ends, the same mint passes. Fails when the mint claims only the name's
-/// lock, which an agent's record does not take.
+/// lock, which an agent's record does not take. Unix only: elsewhere no folder can be proven,
+/// so every claim refuses and the mint after the end would not pass.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_an_agent_record_holds_cannot_be_minted() {
     let fixture = Fixture::new().await;
