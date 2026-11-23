@@ -16,11 +16,11 @@
 //! clients, or a `serve` that is refused before it opens any state, so none of them writes a
 //! store. No config key, environment variable, flag or feature reaches the switch: only the
 //! harness's own hidden function in `service` names it. A test reads every `.rs` file under
-//! `xtask/src` and checks that, besides this file, only `heavy_queue/service.rs` names it, and
-//! only in its hidden `skip_syncs_for_this_test_process`. It reads the sources only, so a call
-//! through a macro or a generated name is not seen. Once set it holds for every store, outbox and
-//! run home of the process until it exits. The test build ignores it, so
-//! its per-thread counts stay exact.
+//! `xtask/src` and checks that only `heavy_queue/service.rs` names it, and only in its hidden
+//! `skip_syncs_for_this_test_process`, and that this file names it only where it defines it. It
+//! reads the sources only, so a call through a macro or a generated name is not seen. Once set it
+//! holds for every store, outbox and run home of the process until it exits. The test build
+//! ignores it, so its per-thread counts stay exact.
 //!
 //! The test build's switch and counts are per thread. A test reads only the syncs its own thread
 //! made, so a store write on another thread, an owner thread or a parallel test, never adds to
@@ -254,6 +254,10 @@ mod tests {
         assert_eq!(since(before).real_dirs, 0);
     }
 
+    /// Reads the crate's sources as text. Outside this file only the harness's hidden function in
+    /// `service.rs` names the switch. In this file only its definition does, leaving out comment
+    /// lines and `mod tests`, which ends the file. It cannot see a call through a macro or a
+    /// generated name, or code placed after `mod tests`.
     #[test]
     fn only_the_harness_function_in_service_names_the_sync_skip_in_the_crate_sources() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -301,6 +305,20 @@ mod tests {
                  durable::skip_syncs();\n}"
             ),
             "only the harness's own hidden function in service.rs turns the syncs off"
+        );
+        let own = std::fs::read_to_string(&durable).unwrap();
+        let (production, _) = own
+            .split_once("#[cfg(test)]\nmod tests {")
+            .expect("durable.rs keeps its tests in `mod tests`");
+        let uses: Vec<&str> = production
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| line.contains("skip_syncs"))
+            .collect();
+        assert_eq!(
+            uses,
+            ["pub(crate) fn skip_syncs() {"],
+            "durable.rs names the sync skip only where it defines it"
         );
     }
 

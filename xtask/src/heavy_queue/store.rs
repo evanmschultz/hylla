@@ -1571,8 +1571,9 @@ struct EpochRecord {
 /// keeps the epoch it was submitted under. Every epoch starts past every number known when it
 /// starts, so a notices file of any epoch names a number given out before, and a counter at or
 /// below one, even with the epoch file set back to match, renews the epoch too. Only a store
-/// that lost its counter, its epoch file, a run's folder and every notices file of that run keeps
-/// no mark of its number, and then the number can be given out again.
+/// that lost its counter, its epoch file, a run's folder and every notices file of that run, its
+/// own and every acts file, keeps no mark of its number, and then the number can be given out
+/// again.
 fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
     let counter_path = state.join(NEXT_ID_FILE);
     let counter = match fs::read_to_string(&counter_path) {
@@ -1635,8 +1636,10 @@ fn highest_run_folder(runs: &Path) -> Result<Option<RunId>> {
     Ok(highest)
 }
 
-/// The highest run number a notices file under `notices` carries (`<epoch>-r<N>.json`), whatever
-/// its epoch, if any. An epoch is hex, so the first `-` ends it.
+/// The highest run number a notices file under `notices` carries, whatever its epoch, if any. It
+/// reads names only: a run's own file `<epoch>-r<N>.json` and an operator's acts file
+/// `<epoch>-r<N>-acts-<operator>-<tag>.json` both name their run. An epoch is hex, so the first
+/// `-` ends it, and the run number ends at the next `-` or at `.json`.
 fn highest_notices_run(notices: &Path) -> Result<Option<RunId>> {
     let entries = match fs::read_dir(notices) {
         Ok(entries) => entries,
@@ -1647,10 +1650,9 @@ fn highest_notices_run(notices: &Path) -> Result<Option<RunId>> {
     for entry in entries {
         let entry = entry.with_context(|| format!("cannot list {}", notices.display()))?;
         let run = entry.file_name().to_str().and_then(|name| {
-            name.split_once('-')?
-                .1
-                .strip_suffix(".json")
-                .and_then(RunId::from_folder_name)
+            let rest = name.split_once('-')?.1.strip_suffix(".json")?;
+            let run = rest.split_once('-').map_or(rest, |(run, _)| run);
+            RunId::from_folder_name(run)
         });
         highest = highest.max(run);
     }
@@ -3539,6 +3541,45 @@ mod tests {
         let (store, _) = reopen(&dir, T0);
         assert_ne!(store.epoch(), kept);
         assert!(store.issued_below() > 9, "{}", store.issued_below());
+    }
+
+    #[test]
+    fn an_acts_file_alone_keeps_its_run_number_from_coming_back() {
+        let (dir, mut store) = fresh();
+        let ids: Vec<RunId> = (1..=5)
+            .map(|k| new_run(&mut store, "ada", &format!("k{k}")))
+            .collect();
+        let last = ids[4];
+        assert_eq!(last, RunId(5));
+        let epoch = store.epoch().to_string();
+        drop(store);
+        // Counter, epoch file and every run folder are lost; one operator's acts on r5 stay.
+        let notices = root(&dir).join(NOTICES_DIR);
+        fs::create_dir_all(&notices).unwrap();
+        fs::write(
+            notices.join(format!("{epoch}-{last}-acts-orch-0a1b.json")),
+            b"{}",
+        )
+        .unwrap();
+        // Names that carry no run number are not read as one.
+        for name in [
+            "x-rabc.json",
+            "x-r50x.json",
+            "x-r60x-acts-orch-0a1b.json",
+            "r70.json",
+        ] {
+            fs::write(notices.join(name), b"{}").unwrap();
+        }
+        for id in ids {
+            fs::remove_dir_all(root(&dir).join("runs").join(id.to_string())).unwrap();
+        }
+        let state = root(&dir).join("state");
+        fs::remove_file(state.join(NEXT_ID_FILE)).unwrap();
+        fs::remove_file(state.join(EPOCH_FILE)).unwrap();
+
+        let (store, _) = reopen(&dir, T0);
+        assert!(store.issued_below() > 5, "{}", store.issued_below());
+        assert!(store.issued_below() <= 6, "{}", store.issued_below());
     }
 
     #[test]

@@ -3510,7 +3510,7 @@ pub(crate) mod tests {
         );
         // A child that another test forks holds a copy of this process's descriptor of the
         // output until its exec closes it, and carries this program's name until then. The
-        // reading may name such a copy; it names no other program.
+        // reading may name such a copy; it names no other program. The copy is shown gone below.
         let own = std::env::current_exe().unwrap();
         let own = own.file_name().unwrap().to_string_lossy().into_owned();
         let readings = started.notes.lock().unwrap().holders.clone();
@@ -3531,6 +3531,22 @@ pub(crate) mod tests {
             Ok(true),
             "the output's probe alone reads free"
         );
+        // Free proves only that no descriptor of the locked open is left. A copy of another open
+        // of the file, this process's lockless read or a probe's, holds no lock, so the probe
+        // cannot see it. The runner's own reader, read again until it names nobody, shows every
+        // holder the first reading excused by name is gone.
+        let own_pid = i32::try_from(std::process::id()).unwrap();
+        let patience = Instant::now() + PATIENCE;
+        loop {
+            match lsof_holders(&started.output, own_pid) {
+                Ok(holders) if holders.named.is_empty() && holders.more == 0 => break,
+                reading => assert!(
+                    Instant::now() < patience,
+                    "a holder of the output stays: {reading:?}"
+                ),
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
         let pipe = started
             .pipe
             .lock()
@@ -5708,6 +5724,8 @@ pub(crate) mod tests {
     fn an_output_probe_gives_its_lock_back_while_a_duplicate_stays_open() {
         let dir = tempfile::tempdir().unwrap();
         let (output, held, _end) = held_file(&dir, 0);
+        // A child that another test forked may still hold a copy of the ended run's lock.
+        assert_eq!(output_free_once_copies_close(&output), Ok(true));
         // Each probe's descriptor stays open past its return, as in a child forked during it.
         forked_copies::arm();
         assert_eq!(output_free_at(&output), Ok(true), "a closed file is free");

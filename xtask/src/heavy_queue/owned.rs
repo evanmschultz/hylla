@@ -68,10 +68,14 @@ pub(crate) mod tests {
     /// What the store and the outbox say when another value holds their lock.
     const HELD: &str = "another heavy queue service holds";
 
-    /// What `open` makes once the lock a dropped value held is free. A child that another test
-    /// forks holds a copy of every open descriptor until its exec closes it, so a lock can read
-    /// held for a moment after its holder dropped. The open is tried again only on that refusal;
-    /// any other error panics, prefixed with `what`.
+    /// What `open` makes once the store's and the outbox's locks are free. Both locks unlock
+    /// before they close, so a copy of their descriptor in a forked child does not keep them held,
+    /// and a value dropped on the caller's own thread frees them at once. A holder on another
+    /// thread can still hold them for a moment: a stopped service's connection threads may keep
+    /// its store or its outbox after the stop returns, as the admission tests' `serve` meets. A
+    /// failed unlock leaves the close to free the lock, and then a forked copy holds it until its
+    /// exec. The open is tried again only on the refusal of a held lock; any other error panics,
+    /// prefixed with `what`.
     pub(crate) fn once_free<T>(what: &str, mut open: impl FnMut() -> Result<T>) -> T {
         let patience = Instant::now() + Duration::from_secs(10);
         loop {

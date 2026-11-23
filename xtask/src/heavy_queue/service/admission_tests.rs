@@ -812,8 +812,8 @@ impl Harness {
     }
 
     pub(super) fn serve(&mut self) {
-        // A stopped service's connection threads, or a child another test forked, may hold its
-        // store or its outbox for a moment after the stop.
+        // A stopped service's connection threads may hold its store or its outbox for a moment
+        // after the stop.
         let service = once_free("the service never started", || {
             start_reading(
                 self.parts(),

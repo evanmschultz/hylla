@@ -4812,11 +4812,14 @@ const AUDIT_LINE_START: &[u8] = b"{\"time\":";
 /// Whether `raw`, an audit line that does not parse, may hold a `spawned` or `ended` line of
 /// run `wanted`, the two kinds `Audit::spawn_of` reads. A torn write may be followed on the
 /// same line by the next whole line, so each part that starts as a line starts is judged alone.
-/// A part is not such a line only when its bytes prove it: its event, whole or cut, cannot be
-/// `spawned` or `ended`, or its run id, whole or cut, cannot be `wanted`. A part cut before
-/// its event or its id proves nothing, so it may be one. A cut value is judged by the bytes it
-/// kept, whatever follows them ([`field_value`]), so a tear followed by a zero-filled tail is
-/// judged as a tear at the end of the line.
+/// A part is ruled out when its bytes, as read, cannot be such a line: its event, whole or cut,
+/// cannot be `spawned` or `ended`, or its run id, whole or cut, cannot be `wanted`. A part cut before
+/// its event or its id proves nothing, so it may be one. A value runs to the first byte it cannot
+/// hold ([`field_value`]), so a tear followed by a zero-filled tail is judged as a tear at the
+/// end of the line. A tear followed by bytes a value can hold cannot be told from the value. The
+/// joined bytes are read as the value: a whole one when a quote follows (a cut `r1` and a
+/// following `2"` read as `r12`), a cut one otherwise. Either way the part is judged by those
+/// bytes, so such a part of run `r1` can be ruled out.
 fn may_be_runs_line(raw: &[u8], wanted: &[u8]) -> bool {
     let starts: Vec<usize> = std::iter::once(0)
         .chain((1..raw.len()).filter(|&at| raw[at..].starts_with(AUDIT_LINE_START)))
@@ -4845,7 +4848,9 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 /// there, or `None` when `key` is not. A quote inside a string value is escaped, so the bytes
 /// of a key never appear inside a value. The two values read, a run id and an event, hold only
 /// ASCII letters, digits, `_` and `-`, so a value is cut at the first other byte: when that byte
-/// is not the closing quote, the bytes from it on (a zero-filled tail, say) are not its own.
+/// is not the closing quote, the bytes from it on (a zero-filled tail, say) are not its own. Bytes
+/// a value can hold that a tear left after it are read as part of it: nothing in the bytes tells
+/// them apart, and a quote after them reads as the value's closing quote.
 fn field_value<'a>(part: &'a [u8], key: &[u8]) -> Option<(&'a [u8], bool)> {
     let start = part.windows(key.len()).position(|w| w == key)? + key.len();
     let rest = &part[start..];
