@@ -480,6 +480,7 @@ where
 
 /// Reads the serves' locks for every spelling of the saved `record`'s name through `admit`.
 /// Answers `true` when no serve holds it, and `false` when one does, once the record is removed.
+/// A name the board knows as an older name of another session answers `false` the same way.
 ///
 /// The record is committed before the locks are read, and a serve holds its lock before it reads
 /// the records, so of a start and a serve racing for one name at least one sees the other. Both
@@ -502,6 +503,10 @@ where
 {
     let refusal = match store.names_of(&record.name).await {
         Err(err) => Some(AgentStartError::Read(err)),
+        // The board's current name comes first. A drawn name that is an older name of another
+        // session resolves to that session and can never bind, so it is given up as a held
+        // name is, and no lock is read for it.
+        Ok(names) if names.first().is_some_and(|current| *current != record.name) => None,
         Ok(names) => match admit(names).await {
             Admission::Admitted => return Ok(true),
             Admission::Held { .. } => None,
@@ -2695,6 +2700,80 @@ mod tests {
         );
     }
 
+    /// The spellings the board gives for a drawn name that is an older name of `fable4`.
+    fn older_name_of_fable4<A>(store: &FakeStore<A>, drawn: &str) {
+        store.spellings.lock().expect("spellings").insert(
+            drawn.to_owned(),
+            vec!["fable4".to_owned(), drawn.to_owned()],
+        );
+    }
+
+    /// A counted name whose first number is an older name of another session: the saved record
+    /// is removed, no lock is read for it, and the next number is drawn. Fails when a start is
+    /// admitted under a name the board resolves to another session.
+    #[tokio::test]
+    async fn a_drawn_name_that_is_another_sessions_older_name_is_given_up() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder-1");
+        let read: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+        let admit = |names: &[String]| {
+            read.lock().expect("read").push(names.to_vec());
+            Admission::Admitted
+        };
+        let saved = draw_ruled(&store, "{type}-{n}", &admit)
+            .await
+            .expect("the next number");
+        assert_eq!(saved.name, "builder-2");
+        assert_eq!(store.names(), ["builder-1", "builder-2"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+        assert_eq!(*read.lock().expect("read"), [vec!["builder-2".to_owned()]]);
+    }
+
+    /// A rule with no counter whose one name is an older name of another session: one save, its
+    /// record removed, then the naming rule's own refusal. Fails when such a start loops or
+    /// keeps the name.
+    #[tokio::test]
+    async fn a_one_name_rule_that_is_another_sessions_older_name_is_refused() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder");
+        let refused = draw_ruled(&store, "{type}", &admit_all)
+            .await
+            .expect_err("the one name is another session's");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::Name(StoredNameError::Name(hylla_settings::NameError::InUse {
+                    name
+                })) if name == "builder"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder"]);
+        assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
+    }
+
+    /// The record of a name given up as another session's older name could not be removed: the
+    /// start stops there, with no second draw. Fails when the start draws again past a record
+    /// it could not remove.
+    #[tokio::test]
+    async fn an_older_name_whose_record_cannot_be_removed_stops_the_start() {
+        let store = FakeStore::new(|_, _: &NewAgentRecord| None);
+        older_name_of_fable4(&store, "builder-1");
+        store.remove_fails.store(true, Ordering::SeqCst);
+        let refused = draw_ruled(&store, "{type}-{n}", &admit_all)
+            .await
+            .expect_err("the record stays");
+        assert!(
+            matches!(
+                &refused,
+                AgentStartError::RemoveRefusedStart { name, refusal: None, .. }
+                    if name == "builder-1"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(store.names(), ["builder-1"]);
+    }
+
     /// A save refused because a record holds the name under another spelling, which the held
     /// names a read gives do not show: the next number is drawn, not the same name again. Fails
     /// when the refused name is not kept out of the next draw.
@@ -3052,6 +3131,39 @@ mod tests {
                 assert!(held(&real.db).await.is_empty(), "{serve} {rule}");
                 drop(lock);
             }
+        }
+
+        /// With the board's own alias resolution and every lock free: a rule that draws the
+        /// older name is refused and leaves no record, and a rule that draws the current name
+        /// of the same session is admitted. Fails when the older name is admitted, or when a
+        /// current name is refused only because it has an older one.
+        #[tokio::test]
+        async fn an_older_name_is_refused_and_its_current_name_is_admitted() {
+            let real = real().await;
+            real.db
+                .setting_set(
+                    hylla_settings::BOARD_ALIASES_KEY,
+                    &json!({"aliases": {"b-old": "b-new"}}),
+                )
+                .await
+                .expect("aliases");
+            let refused = draw_real(&real.db, &real, "b-old")
+                .await
+                .expect_err("an older name of another session");
+            assert!(
+                matches!(
+                    &refused,
+                    AgentStartError::Name(StoredNameError::Name(
+                        hylla_settings::NameError::InUse { name }
+                    )) if name == "b-old"
+                ),
+                "{refused:?}"
+            );
+            assert!(held(&real.db).await.is_empty());
+            let saved = draw_real(&real.db, &real, "b-new")
+                .await
+                .expect("the current name, every lock free");
+            assert_eq!(saved.name, "b-new");
         }
 
         /// A lock that cannot be read refuses the start and leaves no record. Fails when an
