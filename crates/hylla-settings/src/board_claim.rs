@@ -141,6 +141,16 @@ pub enum BoardNameClaimError {
         /// The current name it means now.
         now: String,
     },
+    /// The name means the person: the person's own board name, or the current name the
+    /// person goes by. The person is never a session.
+    #[error(
+        "--board-channel {name} is the person's board name, not a session's. Start this one \
+         under another name"
+    )]
+    Person {
+        /// The name as given.
+        name: String,
+    },
     /// The board's names were being changed for the whole bounded wait.
     #[error(
         "the board's names are being changed right now: the lock {path} stayed held. Try \
@@ -752,7 +762,9 @@ where
 /// [`BoardNameClaimError::NamesChanging`] when the admission lock stays
 /// held; [`BoardNameClaimError::Taken`] naming a live serve;
 /// [`BoardNameClaimError::IdentityChanged`] when `given` no longer means
-/// `resolved`; [`BoardNameClaimError::HeldByRecord`] naming the record that
+/// `resolved`; [`BoardNameClaimError::Person`] when `resolved` is the
+/// person's name, as the names read under the locks say;
+/// [`BoardNameClaimError::HeldByRecord`] naming the record that
 /// holds a name of the session; [`BoardNameClaimError::Store`] when the
 /// names or records cannot be read; [`BoardNameClaimError::Io`] when the
 /// folder or a file cannot be used, or when `dir` no longer names the
@@ -803,6 +815,14 @@ where
             given: given.to_owned(),
             was: resolved.to_owned(),
             now: now.to_owned(),
+        });
+    }
+    // Read under the locks: a caller's own check reads the names before them, and a rename
+    // between the two can make `resolved` the name the person goes by.
+    let person = hylla_config::BOARD_PERSON;
+    if resolved == person || resolved == names.current(person) {
+        return Err(BoardNameClaimError::Person {
+            name: given.to_owned(),
         });
     }
     for spelling in names.all_names_of(resolved) {
@@ -1288,6 +1308,45 @@ mod tests {
             other => panic!("expected IdentityChanged, got {other:?}"),
         }
         both_let_go(dir.path(), "a");
+    }
+
+    /// The person's name is refused to a claim, by the name itself and by the name a renamed
+    /// person goes by, and the claim holds no lock afterwards. The rename lands inside the
+    /// claim's hold, after the caller read the names and found no person. Fails when the claim
+    /// reads the person rule only before it holds the locks, as its caller does.
+    #[tokio::test]
+    async fn a_name_that_became_the_persons_inside_the_claim_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let dir = tempfile::tempdir().expect("tempdir");
+        match claim_living_board_name(&db, dir.path(), "developer", "developer").await {
+            Err(BoardNameClaimError::Person { name }) => assert_eq!(name, "developer"),
+            other => panic!("expected Person, got {other:?}"),
+        }
+        both_let_go(dir.path(), "developer");
+
+        let names = db.board_names().await.expect("names");
+        let resolved = names.current("evan").to_owned();
+        assert_ne!(
+            names.current(hylla_config::BOARD_PERSON),
+            resolved,
+            "the caller's read finds no person"
+        );
+        let rename = {
+            let db = db.clone();
+            move || async move {
+                db.setting_set(
+                    crate::BOARD_ALIASES_KEY,
+                    &serde_json::json!({"aliases": {"developer": "evan"}}),
+                )
+                .await
+                .expect("the person renamed");
+            }
+        };
+        match claim_living_with(&db, dir.path(), "evan", &resolved, || async {}, rename).await {
+            Err(BoardNameClaimError::Person { name }) => assert_eq!(name, "evan"),
+            other => panic!("expected Person, got {other:?}"),
+        }
+        both_let_go(dir.path(), "evan");
     }
 
     /// While the board's names are being changed for the whole wait, a bind
