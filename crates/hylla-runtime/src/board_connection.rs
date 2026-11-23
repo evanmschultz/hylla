@@ -12,6 +12,7 @@
 //! A type whose limit keeps a corpus tool needs a corpus pin, which this mint does not resolve;
 //! it is refused. A name an agent record holds is refused here as by every other claim.
 
+use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,7 +23,7 @@ use hylla_harness::{
     ToolDef, UpstreamCommand, compile_session_overlay, load_mint, mint_and_seed, verify_narrows,
     verify_session_pins,
 };
-use hylla_settings::{BoardNameClaimError, SettingsDb, SettingsError, ShortId};
+use hylla_settings::{BoardIdentity, BoardNameClaimError, SettingsDb, SettingsError, ShortId};
 use serde_json::{Map, Value, json};
 
 use crate::RuntimeError;
@@ -163,13 +164,14 @@ impl From<GateError> for BoardConnectionError {
 ///
 /// On success the caller holds the written entry, the kept run folder, and a bound identity.
 ///
-/// On any refusal or failure the caller holds nothing new: before the run folder is made
-/// (type, name, limit, claim, a run folder of that name already there), nothing was written but
-/// the name's lock file, whose hold ends when this returns; from
-/// the run folder on (probe, a corpus type, compile, mint, verify, entry write, identity bind),
-/// the run folder this call made is removed and no identity was bound. A run folder or an identity
-/// that existed before the call is never removed. Two harness limits hold: a seed that fails part
-/// way leaves the root it made, and a removal that fails is not reported.
+/// On a refusal or failure: before the run folder is made (type, name, limit, claim, a run
+/// folder of that name already there), nothing was written but the name's lock file, whose hold
+/// ends when this returns. From the run folder on (probe, a corpus type, compile, mint, verify,
+/// entry write, identity bind), no identity is bound, since the bind is the last step and stores
+/// its row in one transaction, and the run folder this call made is dropped, which removes it as
+/// best effort only: the harness does not report a removal that fails (a debug build asserts),
+/// and a seed that fails part way leaves the root it made. A run folder or an identity that
+/// existed before the call is never removed.
 ///
 /// # Errors
 /// [`BoardConnectionError::BlankServerName`], [`BoardConnectionError::UnknownAgentType`],
@@ -324,11 +326,32 @@ struct Publish<'a> {
 }
 
 /// Compiles, mints and verifies the pins over the probed `tools`, writes the entry, and binds the
-/// identity last. `run` is consumed: on any failure it drops and its tree is removed.
+/// identity last. `run` is consumed: on any failure it drops, and the harness removes its tree
+/// as best effort.
 async fn publish(
     run: SeededRunDir,
     p: &Publish<'_>,
 ) -> Result<BoardConnection, BoardConnectionError> {
+    let (settings, name) = (p.settings, p.name);
+    publish_with(run, p, move || async move {
+        settings
+            .board_identity_bind(name, &uuid::Uuid::new_v4().to_string())
+            .await
+    })
+    .await
+}
+
+/// [`publish`], with `bind` as its last step, so a test can make the bind fail once the entry
+/// is written.
+async fn publish_with<B, BFut>(
+    run: SeededRunDir,
+    p: &Publish<'_>,
+    bind: B,
+) -> Result<BoardConnection, BoardConnectionError>
+where
+    B: FnOnce() -> BFut,
+    BFut: Future<Output = Result<BoardIdentity, SettingsError>>,
+{
     let scope = SessionScope {
         session: run.run_id().to_owned(),
         corpus: None,
@@ -374,10 +397,9 @@ async fn publish(
         source,
     })?;
 
-    // Last, so a failure before it leaves no identity behind. A name bound before keeps its id.
-    p.settings
-        .board_identity_bind(p.name, &uuid::Uuid::new_v4().to_string())
-        .await?;
+    // Last, so a failure before it leaves no identity behind. A name bound before keeps its id,
+    // and a bind that fails stores nothing.
+    bind().await?;
     Ok(BoardConnection {
         config_path: config_path.into_std_path_buf(),
         run: run.into_kept(),
@@ -520,7 +542,8 @@ mod tests {
     }
 
     /// A type id no row has is refused before the claim and the run folder. Fails when anything
-    /// is made before the type is read.
+    /// is made before the type is read. It shows nothing of a type whose limit is unknown: the
+    /// store refuses to save a type whose limit no asset declares, so no such row can be made.
     #[tokio::test]
     async fn an_unknown_type_is_refused_with_nothing_made() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -648,6 +671,71 @@ mod tests {
                 .expect("identity"),
             Some(before),
             "the identity bound before is untouched"
+        );
+    }
+
+    /// A bind refused at its boundary, once the entry is written, leaves no identity for a fresh
+    /// name in the database file, leaves a name bound before with its identity as it was, and
+    /// drops the run folder this call made. Fails when the bind runs before the entry is written,
+    /// or the run folder is kept when the bind fails. The bind's own one-transaction rule is
+    /// guarded in the settings crate, not here.
+    #[tokio::test]
+    async fn a_bind_refused_after_the_entry_is_written_leaves_no_identity() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("settings.db");
+        let file = file.to_str().expect("utf8").to_owned();
+        let settings = SettingsDb::open(&file).await.expect("settings");
+        let before = settings
+            .board_identity_bind("builder-before", &uuid::Uuid::new_v4().to_string())
+            .await
+            .expect("an identity bound before");
+        let (base, tools) = board_limit();
+        let program = program();
+        for name in ["builder-fresh", "builder-before"] {
+            let run = seeded(&temp, &format!("agent-{name}")).await;
+            let root = run.root().to_owned();
+            let entry = run.claude().join(BOARD_CONFIG_FILE);
+            let db = &settings;
+            let err = publish_with(
+                run,
+                &publishing(&settings, name, &base, &tools, &program),
+                move || async move {
+                    assert!(
+                        entry.exists(),
+                        "{name}: the entry is written before the bind"
+                    );
+                    // The store's own bind, refused: a blank id is no id.
+                    db.board_identity_bind(name, " ").await
+                },
+            )
+            .await
+            .expect_err("the bind is refused");
+            assert!(
+                matches!(
+                    err,
+                    BoardConnectionError::Settings(SettingsError::InvalidBoardNames { .. })
+                ),
+                "{name}: {err:?}"
+            );
+            assert!(!root.exists(), "{name}: the run folder is removed");
+        }
+        drop(settings);
+        let reopened = SettingsDb::open(file).await.expect("settings again");
+        assert!(
+            reopened
+                .board_identity("builder-fresh")
+                .await
+                .expect("identity")
+                .is_none(),
+            "no identity is stored for the fresh name"
+        );
+        assert_eq!(
+            reopened
+                .board_identity("builder-before")
+                .await
+                .expect("identity"),
+            Some(before),
+            "the identity bound before keeps its id"
         );
     }
 

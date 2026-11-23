@@ -454,9 +454,10 @@ async fn a_type_over_another_ceiling_offers_that_set() {
 
 /// An unknown type and a corpus type are refused, and neither leaves a run folder or an
 /// identity. Fails when the mint writes before the type is read, or keeps the run folder of a
-/// refused corpus type.
+/// refused corpus type. A type whose limit is unknown is not among them: the store refuses to
+/// save such a type, so no such row can be made.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_type_the_mint_cannot_serve_leaves_nothing() {
+async fn a_type_the_mint_cannot_serve_leaves_no_run_or_identity() {
     let fixture = Fixture::new().await;
     let settings = fixture.settings().await;
     let err = fixture
@@ -532,8 +533,8 @@ async fn a_run_folder_made_before_is_refused_and_kept() {
 }
 
 /// Until slice 2: a name an agent record holds is refused by this mint as by every claim, and
-/// nothing is left. Fails when the mint takes only the name's lock, which a record does not
-/// hold. Unix only, as the claim proves a record's folder only there.
+/// no run folder or identity is made. Fails when the mint takes only the name's lock, which a
+/// record does not hold. Unix only, as the claim proves a record's folder only there.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_an_agent_record_holds_is_refused_until_slice_2() {
@@ -551,6 +552,7 @@ async fn a_name_an_agent_record_holds_is_refused_until_slice_2() {
             hylla_made_start_folder: true,
             working_folder: None,
             started_at: time::OffsetDateTime::now_utc(),
+            host: None,
         })
         .await
         .expect("an agent holds the name");
