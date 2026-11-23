@@ -1244,8 +1244,8 @@ fn a_stop_the_runner_could_not_enforce_is_audited_once_with_its_run_its_stop_and
         .expect("ada's run is running");
     let reason = row.reason.as_deref().unwrap_or_default();
     assert!(reason.contains(&format!("{bound}; {limit}")), "{row:?}");
-    // A later try that sends the SIGTERM clears that stop's note, and only that one.
-    h.runner.output_passed(a, 100, 10, true);
+    // A later try that ends the bound with no send clears that stop's note, and only that one.
+    h.runner.output_passed(a, 100, 10, false);
     let shown = console(&h, "held\n");
     assert!(shown.contains(&format!("{a} running: {limit}")), "{shown}");
     assert!(!shown.contains(bound), "{shown}");
@@ -1257,6 +1257,11 @@ fn a_stop_the_runner_could_not_enforce_is_audited_once_with_its_run_its_stop_and
         .expect("ada's run is running");
     let reason = row.reason.as_deref().unwrap_or_default();
     assert!(reason.contains(limit) && !reason.contains(bound), "{row:?}");
+    // A try that sends the run's SIGTERM clears every note: neither stop is tried after it.
+    h.runner.unenforced(a, Unenforced::OutputBound, 6);
+    h.runner.output_passed(a, 100, 10, true);
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("not enforced"), "{shown}");
     // Once the run ends, neither names it.
     h.runner.finish(a);
     h.wait("ada", a);

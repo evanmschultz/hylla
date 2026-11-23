@@ -75,7 +75,7 @@ use super::admission_tests::{OutputProbe, closed_pipe};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lost_slots::{
     AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, names_run,
-    set_aside_counts,
+    run_of_line, set_aside_counts,
 };
 use super::operator_job_tests::until;
 use super::reconcile_tests::{self, OTHER, console, events, meta, outcomes, reconcile};
@@ -1492,7 +1492,8 @@ fn a_record_that_does_not_parse_is_named_at_start_and_counts_as_a_lost_slot() {
     );
     assert!(
         line.ends_with(&format!(
-            "; to clear the record, repair or remove {} by hand, then restart the service",
+            "; to clear the record, repair or remove {} by hand, with no restart; once it is \
+             removed, a slot lock that still names {c} is freed only by reconcile {c} attest",
             path.display()
         )),
         "{line}"
@@ -1700,6 +1701,28 @@ fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
         !names_run("ada run=r1 run=r2 pid=1 token=0000000000000001\n", id),
         "not a holder's name"
     );
+}
+
+#[test]
+fn a_whole_holder_line_gives_its_run_and_holder_and_no_other_line_gives_one() {
+    assert_eq!(
+        run_of_line(&whole_line(RunId(2), "ada")),
+        Some((RunId(2), "ada"))
+    );
+    assert_eq!(
+        run_of_line(&whole_line(RunId(21), "bo")),
+        Some((RunId(21), "bo"))
+    );
+    for line in [
+        "ada run=r2 pid=1",
+        "ada pid=1 token=0000000000000001\n",
+        "ada run=r02 pid=1 token=0000000000000001\n",
+        "ada run=2 pid=1 token=0000000000000001\n",
+        "ada run=r1 run=r2 pid=1 token=0000000000000001\n",
+        OTHER,
+    ] {
+        assert_eq!(run_of_line(line), None, "{line:?}");
+    }
 }
 
 #[test]
@@ -2106,6 +2129,47 @@ fn an_attest_only_kept_end_is_never_freed_by_the_tick_and_the_attested_reconcile
     let shared = &h.service.as_ref().unwrap().shared;
     assert!(!shared.lock().unparsed_kept.contains_key(&a));
     h.runner.finish(b);
+}
+
+#[test]
+fn kept_ends_whose_records_are_gone_and_only_an_attest_frees_refuse_a_full_set_at_once() {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.leftover_tick = true;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.counted = true;
+        slots.whole_lines = true;
+    }
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    h.serve();
+    child_lives(&h);
+    let (a, b) = two_running(&h);
+    for id in [a, b] {
+        std::fs::remove_file(record_path(&h, id)).unwrap();
+        h.runner.finish_held(id, WATCH_UNCERTAIN);
+        let told = unreadable_end_lines(&h, id);
+        assert!(told.len() == 1 && told[0]["slot"] == "kept", "{told:?}");
+    }
+
+    // Held in memory only, each is lost: no tick frees it, so a full set is refused at once.
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    let lost = episodes(&h);
+    assert!(
+        lost.iter().any(|episode| episode["ids"] == ids(&[a, b])),
+        "{lost:?}"
+    );
+
+    // The attested reconcile frees one, and a run is admitted.
+    children_gone(&h);
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    let c = h.submit("cy", "k2");
+    assert_eq!(
+        h.wait_starts(3),
+        vec![a, b, c],
+        "the freed slot admits cy's run"
+    );
+    h.runner.finish(c);
 }
 
 #[test]

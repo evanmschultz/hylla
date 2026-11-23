@@ -73,8 +73,13 @@
 //!   while that line stands: the other slot admits at once, and once it is lost too every submit
 //!   is refused. The restart keeps nothing of the claim in memory, so the start line and `held`
 //!   name `reconcile <run> attest`, which frees the slot the lock names on the operator's word;
-//!   the record then counts only within the waiting limit, and the hand repair and the restart
-//!   clear it.
+//!   the record then counts only within the waiting limit, and the hand repair clears it with no
+//!   restart.
+//! - A set-aside record a person removed by hand, as its start line allows, leaves its lock naming
+//!   a run with no record. The restart's start line and `held` name the slot and `reconcile <run>
+//!   attest`; the claims count it as lost while the line stands, so once the other slot is lost
+//!   too every submit is refused at once; a plain reconcile refuses and names the attested form,
+//!   which releases the lock by its exact line, audited, and the slot admits at once.
 //! - Every such claim keeps one slot, so the other slot admits at once. A claim the tick frees by
 //!   itself once its run's processes end is waiting; every other one, and one whose group number
 //!   went to new processes, is lost. A waiting claim counts as lost for admission once
@@ -117,7 +122,7 @@
 use std::any::Any;
 use std::sync::atomic::AtomicU64;
 
-use super::admission_tests::{Harness, OutputProbe};
+use super::admission_tests::{Harness, OutputProbe, slot_path};
 use super::console::{OUTPUT_HELD, group_kept, output_kept};
 use super::leftover_tick_tests::{
     OutputHolder, PGID, PID, START, child_lives, grow_output, lost_run, tick,
@@ -125,7 +130,7 @@ use super::leftover_tick_tests::{
 use super::lock_slots_tests::{
     mounted, plenty, refuse_remove_dir, start_with, wait_for_hold, write_half_then_fail,
 };
-use super::lost_slots_tests::{denied, spoil_record, unreadable_end_lines};
+use super::lost_slots_tests::{denied, record_path, spoil_record, unreadable_end_lines};
 use super::operator_job_tests::{
     ORCH, accepted, active, exits_3, gated, harness_job, hold_at, job_holds, job_run_left_in,
     job_run_marked_in, job_waits, kept as kept_hold, leaves_its_marker, leaves_its_output_open,
@@ -204,6 +209,8 @@ enum Left {
     SetAsideKept,
     /// A live run whose record stopped parsing, which then ended cleanly, its slot freed.
     SetAsideReleased,
+    /// A slot lock that names a run whose record a person removed by hand.
+    RecordGone,
     /// An operator job's run, started strict or beside.
     Job(Job, JobForm),
 }
@@ -283,7 +290,7 @@ impl Left {
     /// The index of the first state after the kept ends.
     const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
     /// The index of the first operator job state.
-    const JOBS: usize = Self::AFTER_KEPT + 17;
+    const JOBS: usize = Self::AFTER_KEPT + 18;
     /// How many states the table lists.
     const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
 
@@ -318,6 +325,7 @@ impl Left {
             Self::HolderLeftConfigSlotless => Self::AFTER_KEPT + 14,
             Self::SetAsideKept => Self::AFTER_KEPT + 15,
             Self::SetAsideReleased => Self::AFTER_KEPT + 16,
+            Self::RecordGone => Self::AFTER_KEPT + 17,
             Self::Job(job, form) => {
                 let form = match form {
                     JobForm::Strict => 0,
@@ -361,7 +369,8 @@ impl Left {
             Self::HolderLeftConfig => Self::HolderLeftConfigSlotless,
             Self::HolderLeftConfigSlotless => Self::SetAsideKept,
             Self::SetAsideKept => Self::SetAsideReleased,
-            Self::SetAsideReleased => Self::Job(Job::Pending, JobForm::Strict),
+            Self::SetAsideReleased => Self::RecordGone,
+            Self::RecordGone => Self::Job(Job::Pending, JobForm::Strict),
             Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
             Self::Job(job, JobForm::Beside) => match job.next() {
                 Some(job) => Self::Job(job, JobForm::Strict),
@@ -609,7 +618,8 @@ impl Left {
             | Self::GateMarkerYoung
             | Self::GateMarkerPastLimit
             | Self::GateMarkerUnreadable
-            | Self::GateMarkerInFuture => Family::Slots,
+            | Self::GateMarkerInFuture
+            | Self::RecordGone => Family::Slots,
             Self::EndedKeptGroupReused
             | Self::SchedulerStoppedAdmitting
             | Self::ReleaseFailedNotSpawned
@@ -817,6 +827,7 @@ fn rows_of(state: State) -> &'static [Left] {
 /// Every state a record that parses can hold. A record that does not parse is set aside and has
 /// no state: the rows of a live run's end that found it so are walked here
 /// ([`Left::SetAsideKept`], [`Left::SetAsideReleased`]), and `lost_slots_tests` walks the rest.
+/// A record removed by hand has no state either: [`Left::RecordGone`] walks the lock it leaves.
 #[test]
 fn every_store_state_a_restart_can_find_has_walked_rows() {
     let walked: Vec<Left> =
@@ -871,6 +882,7 @@ fn walk(state: Left) {
         Left::HolderLeftConfigSlotless => holder_left_the_config_slotless(),
         Left::SetAsideKept => set_aside(false),
         Left::SetAsideReleased => set_aside(true),
+        Left::RecordGone => record_gone(),
         Left::Job(job, form) => job_walk(job, form),
     }
 }
@@ -1795,7 +1807,10 @@ fn set_aside(clean: bool) {
     assert!(
         started.contains("its record does not parse")
             && started.contains("counts as a held slot while a slot's lock names it")
-            && started.contains("by hand, then restart the service"),
+            && started.contains(&format!(
+                "by hand, with no restart; once it is removed, a slot lock that still names {a} \
+                 is freed only by reconcile {a} attest"
+            )),
         "{started}"
     );
     named_in_held(&h, a);
@@ -1849,6 +1864,132 @@ fn set_aside(clean: bool) {
         let c = admitted_at_once(&h, "cy", "k2");
         h.runner.finish(c);
     }
+}
+
+/// Ada's run, kept for its group while its record stopped parsing, whose set-aside record a person
+/// then removes by hand, as its start line allows. Its lock still names the run, and no record
+/// does. The start line and `held` name the slot and `reconcile <run> attest`, and the tick frees
+/// nothing. The claims count it as lost while the line stands, so once the other slot is lost too
+/// every submit, and a run queued before then, is refused at once, at and past the waiting limit
+/// too. The plain reconcile refuses and names the attested form, which
+/// releases the lock by its exact line with its three audit lines, and a run is admitted at once.
+fn record_gone() {
+    let mut h = ordinary();
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = h.slots.state.lock().unwrap().held[0].clone().unwrap();
+    spoil_record(&h, a);
+    h.runner.finish_held(a, fixture::GROUP_LIVE);
+    restart_ticking(&mut h);
+    let set_aside = start_line(&h, a);
+    let removal = format!("once it is removed, a slot lock that still names {a} is freed only by");
+    assert!(set_aside.contains(&removal), "{set_aside}");
+    fs::remove_file(record_path(&h, a)).unwrap();
+    restart_ticking(&mut h);
+
+    let started = start_line(&h, a);
+    let named = format!(
+        "{} is held by a line naming {a} (ada), which has no record: reconcile {a} attest frees it",
+        slot_path(0).display()
+    );
+    assert!(
+        started.starts_with("heavy: ") && started.contains(&named),
+        "{started}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(shown.contains(&named), "{shown}");
+    for _ in 0..3 {
+        tick(&h);
+    }
+    let held = h.slots.state.lock().unwrap().held[0].clone();
+    assert_eq!(
+        held.as_deref(),
+        Some(line.as_str()),
+        "the tick frees nothing"
+    );
+
+    // It counts as lost while its line stands: with the other slot lost too, every submit is
+    // refused at once.
+    let b = admitted_at_once(&h, "bo", "k1");
+    // A run queued while both slots are busy ends once the last one is lost, with no new submit.
+    let queued = h.submit("cy", "k3");
+    // Kept for no-eof with no held pipe, bo's claim is lost outright too.
+    h.runner.finish_held(b, fixture::NO_EOF);
+    until("the queued run's end", || {
+        events(&h, "dispatch-refused")
+            .iter()
+            .any(|row| row["id"] == queued.to_string() && row["reason"] == ALL_SLOTS_LOST)
+    });
+    assert_eq!(denied(&h, "cy", "k1"), ALL_SLOTS_LOST);
+    // No limit ends the count: it counts for as long as its line stands.
+    let limit = h.config.waiting_limit_secs;
+    let refused_at = |now: u64| {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        shared.slots_refusal_at(&mut inner, now)
+    };
+    for now in [unix_now() + limit.saturating_sub(1), unix_now() + limit] {
+        assert_eq!(
+            refused_at(now),
+            Some(ALL_SLOTS_LOST),
+            "at unix second {now}"
+        );
+    }
+    let lost = events(&h, "all-slots-lost");
+    assert!(
+        lost.iter()
+            .any(|episode| episode["ids"] == json!([a.to_string(), b.to_string()])),
+        "{lost:?}"
+    );
+
+    // The plain form refuses and names the attested one.
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!("only reconcile {a} attest frees the slot")),
+        "{out}"
+    );
+    let held = h.slots.state.lock().unwrap().held[0].clone();
+    assert_eq!(
+        held.as_deref(),
+        Some(line.as_str()),
+        "the plain form frees nothing"
+    );
+
+    // The attested form releases the lock by its exact line, audited in three lines.
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let of_a = |event: &str| -> Vec<Value> {
+        events(&h, event)
+            .into_iter()
+            .filter(|row| row["id"] == a.to_string())
+            .collect()
+    };
+    let intent = of_a("reconcile-intent");
+    assert_eq!(
+        intent.last().map(|row| row["attest"].clone()),
+        Some(json!(true))
+    );
+    let evidence = of_a("reconcile-evidence");
+    let evidence = evidence.last().expect("an evidence line");
+    assert_eq!(evidence["record"], "is gone", "{evidence}");
+    assert_eq!(evidence["lock_line"], line.as_str(), "{evidence}");
+    let outcome = of_a("reconcile-outcome");
+    let outcome = outcome.last().expect("an outcome line");
+    assert_eq!(outcome["outcome"], "released", "{outcome}");
+    assert_eq!(outcome["attested"], true, "{outcome}");
+
+    // The freed slot admits at once.
+    let c = admitted_at_once(&h, "cy", "k2");
+    h.runner.finish(c);
 }
 
 /// Takes on the production lock folders fail while set, leaving their folder.

@@ -5255,6 +5255,12 @@ mod tests {
             );
             if by_limit {
                 assert!(due.limited && due.term_at.is_none(), "{due:?}");
+                assert!(
+                    matches!(seen.kill_at, Some((_, KillCause::RunLimit))),
+                    "the late send arms the limit's SIGKILL: {:?}",
+                    seen.kill_at
+                );
+                assert!(!seen.kill_tried, "no SIGKILL was tried within the grace");
                 assert_eq!(
                     heard.limits,
                     [(false, false), (true, false)],

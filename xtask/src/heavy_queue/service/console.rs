@@ -115,9 +115,17 @@
 //! record with no spawn recorded: only the slot whose lock line names that run, found by a search
 //! of the slot locks, and it refuses while the locks cannot be searched whole or when no lock names
 //! the run. Its intent, evidence and outcome lines say the record does not parse, and the record
-//! stays set aside: a person repairs or removes it by hand and restarts the service to clear it.
+//! stays set aside: a person repairs or removes it by hand to clear it, with no restart.
 //! While this service still runs the run, both forms refuse: its end decides its slot. Every other
 //! act on a set-aside run refuses, since its state is unknown.
+//!
+//! A slot lock whose holder line names a run of this service that has no record, with nothing of
+//! it held in memory, is a claim whose record a person removed by hand. `held` and the start line
+//! name it, and the claims count it as lost while the line stands. The plain form refuses and names
+//! `reconcile <run id> attest`, which frees that lock by its exact line on the operator's word,
+//! with the same intent, evidence (its record "is gone") and outcome lines. It refuses while this
+//! service still runs the run, while not every lock reads, and when more than one lock names the
+//! run, since nothing but that line shows the claim. With no lock naming it, there is no such run.
 //!
 //! # The attested stop of a run or job a restart left
 //!
@@ -589,7 +597,8 @@ impl Shared {
     /// be read, the gate and operator lines, each live run's stop the runner could not enforce,
     /// then each ended run whose slot lock is still held, every session's, with why, its proof and
     /// whether a reconcile may free it, and its output's size when no owner reads it and it passed
-    /// the bound.
+    /// the bound; and each slot lock that names a run with no record, with the command that frees
+    /// it.
     pub(super) fn held_lines(&self) -> Vec<String> {
         let mut inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
@@ -621,12 +630,18 @@ impl Shared {
             let path = bad.path.display().to_string();
             lines.push(format!(
                 "{} set aside: its record does not parse ({}); it counts as a held slot \
-                 while a slot's lock names it; {}; to clear the record, repair or remove {path} \
-                 by hand, then restart the service",
+                 while a slot's lock names it; {}; {}",
                 bad.id,
                 cut_to(&bad.error.replacen(&path, "it", 1), SET_ASIDE_LINE_MAX),
-                self.unparsed_way_out(&inner, bad.id)
+                self.unparsed_way_out(&inner, bad.id),
+                clear_record(bad.id, &path)
             ));
+        }
+        // A lock that names a run with no record, and of which nothing is held in memory.
+        let names = super::lost_slots::lock_names(&*self.slots);
+        let recordless = self.recordless_claims(&inner, &runs, &names);
+        for &id in &recordless {
+            lines.push(super::lost_slots::recordless_line(&*self.slots, id));
         }
         // A kept claim whose record is gone is held in memory alone.
         let mut gone = 0usize;
@@ -646,7 +661,7 @@ impl Shared {
                 m.lock_open() && (m.state.is_finished() || inner.unrecorded.contains_key(&m.id))
             })
             .collect();
-        if held.is_empty() && runs.unreadable.is_empty() && gone == 0 {
+        if held.is_empty() && runs.unreadable.is_empty() && gone == 0 && recordless.is_empty() {
             lines.push("no held runs".to_string());
         }
         for meta in held {
@@ -874,6 +889,14 @@ impl Shared {
             Ok(None) if inner.unparsed_kept.contains_key(&id) => {
                 return self.reconcile_unparsed(inner, id, attest, None);
             }
+            // A lock that names a run with no record is a claim whose record went by hand.
+            Ok(None)
+                if super::lost_slots::lock_names(&*self.slots)
+                    .named
+                    .contains_key(&id) =>
+            {
+                return self.reconcile_unparsed(inner, id, attest, None);
+            }
             Ok(None) => return self.refuse(id, None, "no such run".to_string()),
             Err(e) => return self.reconcile_unparsed(inner, id, attest, Some(&e)),
         };
@@ -1024,11 +1047,13 @@ impl Shared {
     /// holds. With the claim its end kept
     /// in memory ([`Inner::unparsed_kept`]), either form reads, from that claim, the proofs a
     /// readable record with the same held reason needs, and refuses as that record's would. With
-    /// none (after a restart), only the attested form acts, and only on a run the store sets
-    /// aside: it frees the slot whose lock line names the run, found by a search of the slot
-    /// locks, on the operator's word alone, as it frees a readable record with no spawn recorded.
-    /// It refuses while this service still runs the run, while the locks cannot be searched
-    /// whole, and when no lock names the run. Nothing writes the record: it stays set aside.
+    /// none (after a restart, or a record removed by hand), only the attested form acts, and only
+    /// on a run the store sets aside or one with no record: it frees the slot whose lock line names
+    /// the run, found by a search of the slot locks, on the operator's word alone, as it frees a
+    /// readable record with no spawn recorded. It refuses while this service still runs the run,
+    /// while the locks cannot be searched whole, and when no lock names the run; for a run with no
+    /// record, also when more than one lock names it. Nothing writes the record: a set-aside one
+    /// stays set aside.
     fn reconcile_unparsed(
         &self,
         inner: &mut Inner,
@@ -1054,6 +1079,14 @@ impl Shared {
                 Ok(plan) => plan,
                 Err(why) => return self.refuse(id, Some(meta), why),
             },
+            // A set-aside record's words name the attested form; a gone one's do not.
+            None if !attest && error.is_none() => {
+                let why = format!(
+                    "{unread}; only reconcile {id} attest frees the slot a lock names for it, on \
+                     your word, once you checked by hand that none of its processes remain"
+                );
+                return self.refuse(id, None, why);
+            }
             None if !attest => return self.refuse(id, None, unread),
             None => match self.set_aside_lock(inner, id) {
                 Ok(lock) => Plan {
@@ -1107,9 +1140,10 @@ impl Shared {
         }
     }
 
-    /// The slot lock whose line names set-aside run `id`, or why the attested reconcile of a run
-    /// with no claim in memory refuses: the store does not list the run as set aside, the slot
-    /// locks cannot be searched whole, or no lock names it, so it holds no slot.
+    /// The slot lock whose line names set-aside run `id`, or run `id` with no record, or why the
+    /// attested reconcile of a run with no claim in memory refuses: the store lists the run with a
+    /// record that parses, the slot locks cannot be searched whole, or no lock names it, so it
+    /// holds no slot ([`Shared::recordless_lock`] for a run with no record).
     fn set_aside_lock(
         &self,
         inner: &Inner,
@@ -1117,6 +1151,7 @@ impl Shared {
     ) -> std::result::Result<(PathBuf, String), String> {
         match inner.store.read_runs() {
             Ok(runs) if runs.unreadable.iter().any(|bad| bad.id == id) => {}
+            Ok(runs) if !runs.ids().any(|known| known == id) => return self.recordless_lock(id),
             Ok(_) => {
                 return Err(format!(
                     "the store does not list it as set aside now, so nothing shows its claim; \
@@ -1143,6 +1178,28 @@ impl Shared {
             Err(e) => Err(format!(
                 "the slot locks cannot be searched for a lock that names it: {e}; type reconcile \
                  {id} attest again once they can be read"
+            )),
+        }
+    }
+
+    /// The one slot lock whose line names run `id`, which has no record, or why the attested
+    /// reconcile refuses. Nothing but that line shows the claim, so it refuses unless every lock
+    /// reads and exactly one names the run: a lock that cannot be read may name it too.
+    fn recordless_lock(&self, id: RunId) -> std::result::Result<(PathBuf, String), String> {
+        let names = super::lost_slots::lock_names(&*self.slots);
+        if let Err(e) = &names.whole {
+            return Err(format!(
+                "not every slot lock can be read ({e}), so another may name it too; type \
+                 reconcile {id} attest again once they can be read"
+            ));
+        }
+        let none = "no slot's lock names it now, so it holds no slot and nothing is freed";
+        match names.named.get(&id).copied().unwrap_or(0) {
+            0 => Err(none.to_string()),
+            1 => super::lost_slots::slot_naming(&*self.slots, id).ok_or_else(|| none.to_string()),
+            locks => Err(format!(
+                "{locks} slot locks name it, so its own cannot be told; no command here frees \
+                 them; check the slot locks by hand"
             )),
         }
     }
