@@ -863,7 +863,8 @@ fn remove_published(dir: &Path, lock: File) -> Result<bool, io::ErrorKind> {
     removed
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _};
     use std::process::{Command, Stdio};
