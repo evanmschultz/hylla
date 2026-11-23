@@ -15,7 +15,10 @@
 //! which command would free it; for a run kept for `no-eof`, also whether a process holds its
 //! output file now and whether its held pipe reads end of file now, and who the runner's one
 //! reading found holding its output file at its end (pid and program name), or why it was not
-//! read.
+//! read. It names each slot lock that is another holder's (a line with another run service's id,
+//! or one that names a run number this store never gave out): its folder, the run and holder its
+//! line names, its service id when it has one, that it counts as busy only, and the way out by
+//! hand if that holder is a run service that no longer runs.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
 //! proves nothing about the run. A reconcile frees the lock of a run that ended under this service
 //! only on proof the service recorded when it learned it: the runner was never invoked (the
@@ -633,8 +636,8 @@ impl Shared {
     /// be read, the gate and operator lines, each live run's stop the runner could not enforce,
     /// then each ended run whose slot lock is still held, every session's, with why, its proof and
     /// whether a reconcile may free it, and its output's size when no owner reads it and it passed
-    /// the bound; and each slot lock that names a run with no record, with the command that frees
-    /// it.
+    /// the bound; each slot lock that names a run with no record, with the command that frees
+    /// it; and each slot lock that is another holder's, with its folder and its way out by hand.
     pub(super) fn held_lines(&self) -> Vec<String> {
         let mut inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
@@ -679,6 +682,11 @@ impl Shared {
         for &id in &recordless {
             lines.push(super::lost_slots::recordless_line(&*self.slots, id));
         }
+        // A lock another holder took counts as busy only, and nothing here ends it.
+        let others =
+            super::lost_slots::others_held_lines(&*self.slots, &names, inner.store.issued_below());
+        let no_others = others.is_empty();
+        lines.extend(others);
         // A kept claim whose record is gone is held in memory alone.
         let mut gone = 0usize;
         for &id in inner.unparsed_kept.keys() {
@@ -697,7 +705,12 @@ impl Shared {
                 m.lock_open() && (m.state.is_finished() || inner.unrecorded.contains_key(&m.id))
             })
             .collect();
-        if held.is_empty() && runs.unreadable.is_empty() && gone == 0 && recordless.is_empty() {
+        if held.is_empty()
+            && runs.unreadable.is_empty()
+            && gone == 0
+            && recordless.is_empty()
+            && no_others
+        {
             lines.push("no held runs".to_string());
         }
         for meta in held {
@@ -927,7 +940,7 @@ impl Shared {
             }
             // A number this store never gave out names no claim of this service's.
             Ok(None) if id.0 >= inner.store.issued_below() => {
-                return self.refuse(id, None, never_given_out(id));
+                return self.refuse(id, None, self.unissued(id));
             }
             // A lock that names a run with no record is a claim whose record went by hand.
             Ok(None)
@@ -1289,7 +1302,7 @@ impl Shared {
         id: RunId,
     ) -> std::result::Result<(PathBuf, String), String> {
         if id.0 >= inner.store.issued_below() {
-            return Err(never_given_out(id));
+            return Err(self.unissued(id));
         }
         let names = super::lost_slots::lock_names(&*self.slots);
         if let Err(e) = &names.whole {
@@ -1307,6 +1320,16 @@ impl Shared {
                  them; check the slot locks by hand"
             )),
         }
+    }
+
+    /// Why a reconcile refuses run `id`, a number this store never gave out. A lock that carries
+    /// another service's id is named as that service's first, whatever its number; any other lock
+    /// that names it is another holder's, and the words name its folder.
+    fn unissued(&self, id: RunId) -> String {
+        self.foreign_lock(id).unwrap_or_else(|| {
+            let slot = super::lost_slots::slot_naming(&*self.slots, id).map(|(slot, _)| slot);
+            never_given_out(id, slot.as_deref())
+        })
     }
 
     /// Why the attested reconcile refuses run `id` when no lock in this service's form names it
@@ -2042,13 +2065,21 @@ fn attested_group_empty(
 
 /// Why a reconcile of run `id` refuses when this store never gave out its number: no run of this
 /// service has it, so a slot lock that names it is another holder's, such as another run
-/// service's on the same disk, and that holder frees it.
-fn never_given_out(id: RunId) -> String {
-    format!(
+/// service's on the same disk, and that holder frees it. A holder that no longer runs frees
+/// nothing, so the lock in `slot`, when a search found one, is named with the way out by hand.
+fn never_given_out(id: RunId, slot: Option<&Path>) -> String {
+    let refused = format!(
         "this service never gave out run {id}, so it has no such run; a slot lock that names it \
          is another holder's, such as another run service's on the same disk, and frees when \
-         that holder ends; no command here frees it"
-    )
+         that holder ends, if it still runs; no command here frees it"
+    );
+    match slot {
+        Some(slot) => format!(
+            "{refused}; {}",
+            super::lost_slots::dead_holder_way_out(slot)
+        ),
+        None => refused,
+    }
 }
 
 /// Why the attested form can never free ended run `meta`'s claim, whatever is read later: its

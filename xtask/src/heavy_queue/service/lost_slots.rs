@@ -12,14 +12,23 @@
 //! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line that
 //! names a run number this store never gave out, one at or above its counter
 //! ([`Store::issued_below`]), is another holder's, such as another run service's on the same
-//! disk: it counts as busy only, and frees by itself. The start never raises the counter past a
-//! lock, since a line with no service id cannot say whose it is. A line that carries a service id
-//! (`<holder> run=r<N> svc=<id>`) is another service's whatever its number, since this service
-//! writes none ([`run_of_line`]): it counts as busy only, the start line and `held` do not name
-//! it, a strict operator job does not wait on it, and `reconcile <run id> attest` refuses it and
-//! says so. Another service's line with no id that names a number below the counter, once this
-//! store's own record of it is swept, reads as this store's lost claim, and its attested reconcile
-//! frees it: nothing in that line tells the two apart.
+//! disk: it counts as busy only, and frees when its holder ends. A holder that is a run service
+//! that no longer runs never ends, so the attested reconcile's refusal of such a lock names its
+//! folder for a person to remove by hand, and `held` names it unasked: its folder, the run and
+//! holder its line names, its service id when it has one, that it counts as busy only, and that
+//! way out ([`others_held_lines`]). While every slot is busy, the hold every queued run hears
+//! adds how many busy slots are another holder's and points to `held` for their way out
+//! ([`Shared::with_slots_wait`]); with none, it keeps the slots' own words. The start never
+//! raises the counter past a lock, since a line with no service id cannot say whose it is; it
+//! starts past every number the store knows it gave out, so a lock of a run whose folder is gone
+//! still reads as this store's. A line that carries a service id (`<holder> run=r<N> svc=<id>`)
+//! is another service's whatever its number, since this service writes none ([`run_of_line`]):
+//! it counts as busy only, the start line does not name it, `held` names it as another holder's
+//! lock as above, a strict operator job does not wait on it, and `reconcile <run id> attest`
+//! refuses it and says so, whatever its number. Another service's
+//! line with no id that names a number below the counter, once this store's own record of it is
+//! swept, reads as this store's lost claim, and its attested reconcile frees it: nothing in that
+//! line tells the two apart.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
@@ -386,12 +395,24 @@ pub(super) fn foreign_naming(slots: &dyn Slots, id: RunId) -> Option<(PathBuf, u
 }
 
 /// Why the attested reconcile refuses run `id` when the lock in `slot` names it with the id of
-/// another service, `service`.
+/// another service, `service`. Nothing ends a holder that no longer runs, so it names the way
+/// out by hand.
 pub(super) fn foreign_lock(slot: &Path, id: RunId, service: u32) -> String {
     format!(
         "{} names {id} but carries another run service's id (svc={service:08x}); this service \
          writes no id, so that lock is the other service's, holds a busy slot only and frees \
-         when that holder ends; no command here frees it",
+         when that holder ends, if it still runs; no command here frees it; {}",
+        slot.display(),
+        dead_holder_way_out(slot)
+    )
+}
+
+/// The way out of a slot lock in `slot` that another holder took, when that holder is another
+/// run service that no longer runs: nothing ends it, so a person frees it by hand.
+pub(super) fn dead_holder_way_out(slot: &Path) -> String {
+    format!(
+        "if that holder is another run service that no longer runs, nothing ends it: once you \
+         checked by hand that none of its processes remain, remove the lock folder {} by hand",
         slot.display()
     )
 }
@@ -403,15 +424,21 @@ pub(super) struct LockNames {
     pub(super) named: BTreeMap<RunId, usize>,
     pub(super) whole: std::result::Result<(), String>,
     unnamed: SetAsideEvidence,
+    /// Every whole holder line in a run service's form, as read, with or without a service id.
+    lines: Vec<String>,
 }
 
 /// One search of `slots`' locks, with a panic caught. The search is offered every line and takes
 /// none, so it reads every lock: a lock it could not read is named in `whole`.
 pub(super) fn lock_names(slots: &dyn Slots) -> LockNames {
     let named = std::cell::RefCell::new(BTreeMap::new());
+    let lines = std::cell::RefCell::new(Vec::new());
     let owns = |line: &str| {
         if let Some((id, _)) = run_of_line(line) {
             *named.borrow_mut().entry(id).or_insert(0) += 1;
+        }
+        if line_run(line).is_some() {
+            lines.borrow_mut().push(line.to_string());
         }
         false
     };
@@ -426,6 +453,101 @@ pub(super) fn lock_names(slots: &dyn Slots) -> LockNames {
         named: named.into_inner(),
         whole,
         unnamed,
+        lines: lines.into_inner(),
+    }
+}
+
+/// A holder line of [`LockNames`] that is another holder's, as read: the run and holder it names,
+/// and the id of the service that wrote it, when it carries one.
+struct OtherLine<'a> {
+    line: &'a str,
+    id: RunId,
+    holder: &'a str,
+    service: Option<u32>,
+}
+
+/// The lines of `names` that are another holder's: one with a service id whatever its number,
+/// since this service writes none, and one with no id that names a number at or above
+/// `issued_below`, which this store never gave out.
+fn other_lines(names: &LockNames, issued_below: u64) -> impl Iterator<Item = OtherLine<'_>> {
+    names.lines.iter().filter_map(move |line| {
+        let (id, holder, service) = line_run(line)?;
+        (service.is_some() || id.0 >= issued_below).then_some(OtherLine {
+            line: line.as_str(),
+            id,
+            holder,
+            service,
+        })
+    })
+}
+
+/// How many locks of `names` are another holder's ([`other_lines`]), each distinct line counted
+/// once, as [`others_held_lines`] names them.
+pub(super) fn others_count(names: &LockNames, issued_below: u64) -> usize {
+    other_lines(names, issued_below)
+        .map(|other| other.line)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+/// What `held` says of each lock of `names` that is another holder's: its folder, the run and
+/// holder its line names, its service id when it has one, that it counts as busy only, and the
+/// way out by hand. The search that read `names` gives no folder, so each line is looked up once
+/// by its exact text; a lock gone since then is not named.
+pub(super) fn others_held_lines(
+    slots: &dyn Slots,
+    names: &LockNames,
+    issued_below: u64,
+) -> Vec<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for other in other_lines(names, issued_below) {
+        if seen.contains(&other.line) {
+            continue;
+        }
+        seen.push(other.line);
+        let exact = |line: &str| line == other.line;
+        let found = panic::catch_unwind(AssertUnwindSafe(|| slots.find_line(&exact)))
+            .ok()
+            .and_then(std::result::Result::ok)
+            .flatten();
+        if let Some((slot, _)) = found {
+            out.push(other_lock_line(&slot, &other));
+        }
+    }
+    out
+}
+
+/// The `held` line of the lock in `slot` whose line `other` is another holder's.
+fn other_lock_line(slot: &Path, other: &OtherLine<'_>) -> String {
+    let whose = match other.service {
+        Some(service) => format!("with another run service's id (svc={service:08x})"),
+        None => "a run number this store never gave out".to_string(),
+    };
+    format!(
+        "{} is another holder's lock: its line names {} ({}), {whose}; it counts as a busy slot \
+         only and frees when that holder ends, if it still runs; no command here frees it; {}",
+        slot.display(),
+        other.id,
+        other.holder,
+        dead_holder_way_out(slot)
+    )
+}
+
+/// What the hold of every slot busy adds when `others` of the busy slots are another holder's
+/// locks: their count, and where their way out is. Nothing when none is.
+fn others_shown(others: usize) -> Option<String> {
+    match others {
+        0 => None,
+        1 => Some(
+            "1 of them is another holder's lock, which counts as busy only; `held` at the \
+             console names its folder and its way out"
+                .to_string(),
+        ),
+        n => Some(format!(
+            "{n} of them are other holders' locks, which count as busy only; `held` at the \
+             console names their folders and their way out"
+        )),
     }
 }
 
@@ -1008,15 +1130,19 @@ impl Shared {
     /// claims while they cannot be read. While the slots say every slot is busy and no run this
     /// service started is live, the claims are read even when the tick has no candidates, so a
     /// read that fails there starts its stretch, and every slot lost there starts its episode.
+    /// While every slot is busy and some busy slots are another holder's locks, it adds their
+    /// count and points to `held`, which names each one's folder and way out; with none, the
+    /// slots' own words stay as they are.
     pub(super) fn with_slots_wait(&self, inner: &mut Inner, mut hold: Hold) -> Hold {
         let now = unix_now();
+        let all_busy = is_all_busy(&hold);
         let read_by_wait = self.frees_leftovers && !inner.leftovers.is_empty();
         if let Some(wait) = self.slots_wait_at(inner, now) {
             hold.reason = format!("{}; {}", hold.reason, wait.shown());
         } else if !read_by_wait
             && inner.claims_unread.is_none()
             && inner.live.is_empty()
-            && is_all_busy(&hold)
+            && all_busy
         {
             // A hand edit, such as a removed record, may have made every slot lost with no event
             // to say so: the episode starts here, so the next head look ends the queued run.
@@ -1025,6 +1151,12 @@ impl Shared {
         if let Some(unread) = &inner.claims_unread {
             let shown = unread.shown(self.config.waiting_limit_secs);
             hold.reason = format!("{}; {shown}", hold.reason);
+        }
+        if all_busy {
+            let others = others_count(&lock_names(&*self.slots), inner.store.issued_below());
+            if let Some(shown) = others_shown(others) {
+                hold.reason = format!("{}; {shown}", hold.reason);
+            }
         }
         hold
     }
