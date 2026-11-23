@@ -36,8 +36,13 @@ use crate::heavy_run::QueueName;
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
 /// Added to an output file's name to name the file beside it that holds the output file's device
-/// and inode. A side file, so the run record's format stays as an older binary reads it.
+/// and inode, and the hold file's. A side file, so the run record's format stays as an older
+/// binary reads it.
 const OUTPUT_ID_SUFFIX: &str = ".id";
+/// The run's hold file beside its output: an empty file whose read-only open the run's child
+/// inherits under a shared lock, so a later process can ask whether any copy of it still holds
+/// that lock ([`super::command_runner::hold_free_at`]).
+pub const HOLD_FILE: &str = "held.lock";
 /// The folder of run folders, inside the state folder.
 const RUNS_DIR: &str = "runs";
 const META_FILE: &str = "meta.json";
@@ -1633,10 +1638,12 @@ impl Store {
         Ok(removed)
     }
 
-    /// Removes a finished run's output and its identity file and records when, keeping its meta.
+    /// Removes a finished run's output, its identity file and its hold file, and records when,
+    /// keeping its meta. The sweep calls it only for a run whose slot is free ([`removable`]), so
+    /// the hold file goes when the output does.
     fn remove_output(&self, meta: &mut Meta, now: u64) -> Result<()> {
         let path = self.output_path(meta.id);
-        for path in [output_id_path(&path), path] {
+        for path in [output_id_path(&path), hold_path(&path), path] {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -1883,6 +1890,11 @@ pub fn output_id_path(output: &Path) -> PathBuf {
     let mut name = output.file_name().unwrap_or_default().to_os_string();
     name.push(OUTPUT_ID_SUFFIX);
     output.with_file_name(name)
+}
+
+/// The hold file in the folder of the output file `output` ([`HOLD_FILE`]).
+pub fn hold_path(output: &Path) -> PathBuf {
+    output.with_file_name(HOLD_FILE)
 }
 
 fn read_epoch_file(path: &Path) -> Result<Option<EpochRecord>> {
@@ -2929,6 +2941,45 @@ mod tests {
         assert_eq!(swept.outputs, [id]);
         assert!(swept.runs.is_empty());
         assert!(!store.output_path(id).exists());
+        assert!(store.meta(id).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_sweep_removes_the_hold_file_with_the_output_once_the_slot_is_released() {
+        let (_dir, mut store) = fresh();
+        let id = new_run(&mut store, "ada", "k1");
+        drive(&mut store, id, "ada", State::Running, T0);
+        let change = Change {
+            code: Some(0),
+            ..Change::default()
+        };
+        store.set_state(id, State::Ok, change, T0).unwrap();
+        write_output(&store, id, 10);
+        let output = store.output_path(id);
+        let beside = [output_id_path(&output), hold_path(&output)];
+        for path in &beside {
+            fs::write(path, b"").unwrap();
+        }
+        assert!(!store.ack(id, "ada", T0).unwrap());
+        store.sweep(T0, &Limits::default()).unwrap();
+        for path in &beside {
+            assert!(
+                path.exists(),
+                "kept while the slot is held: {}",
+                path.display()
+            );
+        }
+        store.mark_released(id, T0).unwrap();
+        let swept = store.sweep(T0, &Limits::default()).unwrap();
+        assert_eq!(swept.outputs, [id]);
+        assert!(!output.exists());
+        for path in &beside {
+            assert!(
+                !path.exists(),
+                "removed with the output: {}",
+                path.display()
+            );
+        }
         assert!(store.meta(id).unwrap().is_some());
     }
 

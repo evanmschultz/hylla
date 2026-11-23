@@ -152,6 +152,12 @@ q-orch-docs-constitution-folder-keep-and-correct-or-fold-into-the-rules-2026-11-
   name>. This is not the developer's answer. Replaced by <the new question, as a link>." Never
   correct or extend a question by a comment: he cannot read comments beside a question.
   (Developer, 2026-11-21.)
+- If orch has not answered within 30 minutes of your addressed line on a thing only orch can do (a
+  gate round, a branch, a landing, a merge of main into your lane), write one line on the progress
+  card, addressed to both orch and the developer, with a link to the card that holds your ask. This
+  is the one exception to the notify rule above. Write it once, and go on with your other work
+  meanwhile. (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23: "Yes. I need
+  to be contacted!")
 - When you got something wrong, "I messed up" alone means nothing. Say three things: what you got
   wrong, the fix you have already started, and what you changed so that it cannot happen again.
   Then make a card on which the developer says whether he agrees.
@@ -228,6 +234,10 @@ keys and his data folder.
 - We do not build telemetry into Hylla.
 - Never read or list the home folder, Documents, Downloads, Desktop, Mail or Messages. If macOS
   asks for access, the answer is deny.
+- Library source (a crate's or a package's) is read from a public download of the version the lock
+  file names, unpacked in your scratch folder and removed when the work is done; never from
+  `~/.cargo`, `~/.rustup` or another cache in the home folder. Orch says where to download from.
+  (Developer, 2026-11-23, on card q-retro-orch-three-proposals-2026-11-23.)
 
 <!-- constitution:shared:begin. Written by cargo xtask constitution install from constitutions/hylla.json. Edit the JSON, never these lines. -->
 
