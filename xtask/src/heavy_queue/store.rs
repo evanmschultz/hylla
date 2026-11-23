@@ -31,6 +31,9 @@ use super::request::{Request, echo, valid_holder, valid_key};
 
 /// A run's merged stdout and stderr, inside its run folder.
 pub const OUTPUT_FILE: &str = "output.log";
+/// Added to an output file's name to name the file beside it that holds the output file's device
+/// and inode. A side file, so the run record's format stays as an older binary reads it.
+const OUTPUT_ID_SUFFIX: &str = ".id";
 /// The folder of run folders, inside the state folder.
 const RUNS_DIR: &str = "runs";
 const META_FILE: &str = "meta.json";
@@ -1286,13 +1289,17 @@ impl Store {
         Ok(removed)
     }
 
-    /// Removes a finished run's output and records when, keeping its meta.
+    /// Removes a finished run's output and its identity file and records when, keeping its meta.
     fn remove_output(&self, meta: &mut Meta, now: u64) -> Result<()> {
         let path = self.output_path(meta.id);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("cannot remove {}", path.display())),
+        for path in [output_id_path(&path), path] {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("cannot remove {}", path.display()));
+                }
+            }
         }
         meta.output_removed_at = Some(now);
         // Also fsyncs the run folder, which makes the removal durable.
@@ -1472,6 +1479,15 @@ pub fn output_path_in(state_dir: &Path, id: RunId) -> PathBuf {
         .join(RUNS_DIR)
         .join(id.to_string())
         .join(OUTPUT_FILE)
+}
+
+/// The identity file beside the output file `output`: the device and inode of the file the run's
+/// child got, written before the spawn, so a probe of the path can tell that file from one put
+/// there later.
+pub fn output_id_path(output: &Path) -> PathBuf {
+    let mut name = output.file_name().unwrap_or_default().to_os_string();
+    name.push(OUTPUT_ID_SUFFIX);
+    output.with_file_name(name)
 }
 
 fn read_epoch_file(path: &Path) -> Result<Option<EpochRecord>> {

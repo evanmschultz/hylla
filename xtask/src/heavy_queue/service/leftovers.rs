@@ -4,8 +4,9 @@
 //!
 //! Three kinds qualify. A run a restart found spawning or running, with its pid, group and start
 //! time recorded, is freed once its group lists empty, no process has that pid with that start
-//! time, and no process holds its output file. A run a restart found admitting started nothing,
-//! since only the spawning write comes before a start; its lock is found by a search of the slot
+//! time, and no process holds its output file, which its identity file shows is the child's.
+//! A run a restart found admitting started nothing, since only the spawning write comes before
+//! a start; its lock is found by a search of the slot
 //! locks when its record names none. A run that ended with its slot kept as `group-live`,
 //! `cancelled` or `cancelled; group-live`, with its pid, group and start time recorded, is freed
 //! once its group lists empty and no process has that pid with that start time.

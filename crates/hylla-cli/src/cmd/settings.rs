@@ -653,7 +653,8 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             }
             if key == BOARD_ALIASES_KEY {
                 let db = common::open_settings_db(env).await?;
-                let stored = set_board_aliases(&db, &value)
+                let sessions = common::root_dirs(env)?.board_sessions();
+                let stored = set_board_aliases(&db, sessions.path.as_std_path(), &value)
                     .await
                     .with_context(|| format!("refused `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Set { key, stored });
@@ -853,7 +854,8 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     bail!("`{key}` is replaced whole; reset takes no field, not `{field}`");
                 }
                 let db = common::open_settings_db(env).await?;
-                db.board_aliases_set(&shipped_board_aliases()?)
+                let sessions = common::root_dirs(env)?.board_sessions();
+                db.board_aliases_set(sessions.path.as_std_path(), &shipped_board_aliases()?)
                     .await
                     .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::ResetToShipped { id: key });
@@ -1364,12 +1366,18 @@ async fn get_board_recipients(env: &common::HostEnv) -> anyhow::Result<RowEntry>
 }
 
 /// Stores the board's older names, a whole row, after the check every bind
-/// and send relies on: a name meaning two sessions writes nothing.
-async fn set_board_aliases(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
+/// and send relies on: a name meaning two sessions, or a held name whose
+/// meaning would change, writes nothing. `sessions` is the board sessions
+/// folder the serves hold their names in.
+async fn set_board_aliases(
+    db: &SettingsDb,
+    sessions: &std::path::Path,
+    value: &str,
+) -> anyhow::Result<Json> {
     let aliases: BoardAliases = serde_json::from_str(value).with_context(|| {
         format!("`{BOARD_ALIASES_KEY}` takes {{\"aliases\": {{\"<older name>\": \"<name>\"}}}}")
     })?;
-    db.board_aliases_set(&aliases).await?;
+    db.board_aliases_set(sessions, &aliases).await?;
     Ok(serde_json::to_value(db.board_aliases().await?)?)
 }
 

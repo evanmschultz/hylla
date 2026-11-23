@@ -67,6 +67,9 @@
 //! descriptor of the child's description is left. So a process that closes every descriptor
 //! above 2 but keeps its stdout or stderr, as a child of Python's `subprocess` does by default,
 //! still keeps the slot held. A path that is gone, or that names another file, counts as held.
+//! The output file's device and inode are written beside it before the spawn
+//! ([`store::output_id_path`]), so a service that did not start the run can tell the child's
+//! file from one put at the path later ([`output_free_at`]).
 //!
 //! The checks that make nothing outside the runner's own memory run first: the program is an
 //! absolute path to an executable regular file, the working directory is a folder, the kqueue can
@@ -139,6 +142,10 @@
 //! and who asked, the limit or the operator's act. A run killed at its limit ends with
 //! [`RUN_LIMIT_KILLED`]. Its slot is freed only on the evidence any cancelled run needs.
 //!
+//! Every one of these SIGKILLs goes through one call, a [`SendKill`], and only after its checks
+//! passed. The service uses [`REAL_KILL`], the real `killpg`; a test puts a stand-in in its
+//! place that sends nothing and counts each send.
+//!
 //! # What this proves, and what it does not
 //!
 //! The evidence covers only processes that stay in the run's process group or keep a descriptor
@@ -189,7 +196,7 @@ use super::fixture_runner::{
     Wait, Watch, cancelled_reason, check_children_kept,
 };
 use super::service::{Completion, Runner, StartError, StartRun};
-use super::store::RunId;
+use super::store::{self, RunId};
 
 /// How long an owner waits, after the reap, for the run's process group to empty and its output
 /// to close. A cargo build leaves nothing behind, so a group still live this long after its
@@ -397,6 +404,10 @@ pub struct CommandRunner {
     /// Each child starts with SIGTERM ignored, so a test's child ignores it from its first moment.
     #[cfg(test)]
     term_ignored: bool,
+    /// The signal that ended each reaped run's leader, `None` for an exit, in the order the owners
+    /// ended.
+    #[cfg(test)]
+    ended_by: Arc<Mutex<Vec<Option<i32>>>>,
 }
 
 impl Default for CommandRunner {
@@ -422,6 +433,8 @@ impl CommandRunner {
             kills: Arc::default(),
             #[cfg(test)]
             term_ignored: false,
+            #[cfg(test)]
+            ended_by: Arc::default(),
         }
     }
 
@@ -444,6 +457,16 @@ impl CommandRunner {
     pub(super) fn with_term_ignored(mut self) -> Self {
         self.term_ignored = true;
         self
+    }
+
+    /// The signal that ended each reaped run's leader, `None` for an exit, so a test tells a death
+    /// by SIGKILL from an exit with code 137.
+    #[cfg(test)]
+    pub(super) fn ended_by(&self) -> Vec<Option<i32>> {
+        self.ended_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// How long each owner waits after the reap for the group to empty and the held pipe to
@@ -515,8 +538,8 @@ impl CommandRunner {
         Ok(())
     }
 
-    /// Every error up to the held pipe affirms no spawn was attempted: none of those steps starts a
-    /// process or makes a file, and what they made is dropped on return, `report` with it. Every
+    /// Every error up to the output open affirms no spawn was attempted: none of those steps starts
+    /// a process or makes a file, and what they made is dropped on return, `report` with it. Every
     /// later error is uncertain.
     fn launch(&self, run: StartRun, report: Box<dyn RunReport>) -> Result<(), StartError> {
         let StartRun {
@@ -537,12 +560,13 @@ impl CommandRunner {
         if let Err(e) = check_children_kept(&mut sys) {
             return Err(StartError::SpawnNotAttempted(format!("{NOT_STARTED}: {e}")));
         }
-        let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let HeldPipe { read, write } = HeldPipe::new().map_err(|e| {
-            StartError::SpawnNotAttempted(format!("{NOT_STARTED}: cannot make the held pipe: {e}"))
-        })?;
-        // From here a folder, a file or a thread may exist, so every failure is uncertain.
+        // From here a folder, a file or a thread may exist, so every failure is uncertain. The
+        // output and its identity file are made before the spawn lock, so their syncs hold up no
+        // other start; std opens them close-on-exec, so no child of another start inherits them.
         let out = open_output(&output)?;
+        let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let HeldPipe { read, write } =
+            HeldPipe::new().map_err(|e| format!("cannot make the held pipe: {e}"))?;
         let err_out = out
             .try_clone()
             .map_err(|e| format!("cannot copy the output file: {e}"))?;
@@ -639,12 +663,15 @@ impl CommandRunner {
                 output: self.output_bound,
                 run: self.run_limit,
                 grace: self.kill_grace,
+                kill: kill_group_now,
             },
             live: Arc::clone(&self.live),
             detached: Arc::clone(&self.detached),
             unproven: Arc::clone(&self.unproven),
             signals: Arc::clone(&self.signals),
             kills: Arc::clone(&self.kills),
+            #[cfg(test)]
+            ended_by: Arc::clone(&self.ended_by),
         };
         let task = Arc::new(Mutex::new(Some(task)));
         let take = |task: &Mutex<Option<OwnerTask>>| {
@@ -839,14 +866,11 @@ impl HeldOutput {
 
     /// Whether no descriptor of the locked description is open in any process: an exclusive lock
     /// on a new open of the same file is granted at once. A path that cannot be opened without
-    /// following a symlink, or that names another file, says held. The probe's own lock goes
-    /// with its descriptor on return.
+    /// following a symlink, that names no regular file (a FIFO there opens at once and is
+    /// refused), or that names another file, says held. The probe's own lock goes with its
+    /// descriptor on return.
     pub(super) fn is_free(&self) -> bool {
-        let Ok(file) = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)
-        else {
+        let Ok(file) = open_regular(&self.path, File::options().read(true)) else {
             return false;
         };
         let same = file
@@ -902,16 +926,34 @@ fn open_regular(path: &Path, options: &mut fs::OpenOptions) -> io::Result<File> 
     Ok(file)
 }
 
+/// Why the output probe refuses a path that names another file than the run's child got.
+pub(super) const OUTPUT_REPLACED: &str =
+    "the run's output path names another file than the one its child got";
+/// Why the output probe refuses a run whose output has no identity file beside it.
+pub(super) const OUTPUT_ID_MISSING: &str = "the run's output identity file is missing, so the file at its path is not shown to be the \
+     one its child got";
+/// The most bytes an identity file is read for: two decimal numbers, a space and a newline.
+const OUTPUT_ID_MAX: u64 = 64;
+
 /// Whether no process holds a lock on the output file at `path`: an exclusive lock on a new
 /// open of it is granted at once. A run's child keeps the shared lock its service took on its
 /// stdout for as long as any process holds a descriptor of that open, so the lock outlives a
-/// restart of the service. `Ok(false)` when a lock is held; `Err` when the path is gone, is a
-/// symlink or names no regular file, or when the lock cannot be asked for. A gone file is not
-/// free: an unlinked file can still be held. The probe's own lock goes with its descriptor on
-/// return.
+/// restart of the service. The lock is asked for only once the file at the path has the device
+/// and inode its identity file records ([`store::output_id_path`]): a file put at the path later
+/// says nothing of the one the child got. `Ok(false)` when a lock is held; `Err` when the path is
+/// gone, is a symlink or names no regular file, when the identity file is missing, unreadable or
+/// names another file, or when the lock cannot be asked for. A gone file is not free: an unlinked
+/// file can still be held. The probe's own lock goes with its descriptor on return.
 pub(super) fn output_free_at(path: &Path) -> Result<bool, String> {
     let file = open_regular(path, File::options().read(true))
         .map_err(|e| format!("cannot open the run's output file: {e}"))?;
+    let (dev, ino) = read_output_id(path)?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot read the run's output file: {e}"))?;
+    if meta.dev() != dev || meta.ino() != ino {
+        return Err(OUTPUT_REPLACED.to_string());
+    }
     // SAFETY: `flock` reads only the descriptor it is given, which `file` keeps open for the
     // call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -941,18 +983,67 @@ pub(super) fn output_size_at(path: &Path) -> Result<Option<u64>, String> {
         .map_err(|e| format!("cannot read the size of the run's output file: {e}"))
 }
 
+/// The device and inode the identity file beside `output` records, read through an open that
+/// follows no symlink and never waits, only from a regular file.
+fn read_output_id(output: &Path) -> Result<(u64, u64), String> {
+    let path = store::output_id_path(output);
+    let file = match open_regular(&path, File::options().read(true)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(OUTPUT_ID_MISSING.to_string()),
+        Err(e) => return Err(format!("cannot open the run's output identity file: {e}")),
+    };
+    let mut text = String::new();
+    file.take(OUTPUT_ID_MAX)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("cannot read the run's output identity file: {e}"))?;
+    let parsed = text
+        .strip_suffix('\n')
+        .and_then(|line| line.split_once(' '))
+        .and_then(|(dev, ino)| Some((dev.parse().ok()?, ino.parse().ok()?)));
+    parsed.ok_or_else(|| {
+        "the run's output identity file does not hold a device and an inode".to_string()
+    })
+}
+
+/// Writes the device and inode of `out`, the output file just made at `output`, to the identity
+/// file beside it, made new with mode 0600, and syncs the file and its folder, so a later service
+/// reads it whatever happened since.
+fn write_output_id(output: &Path, out: &File) -> Result<(), String> {
+    let meta = out
+        .metadata()
+        .map_err(|e| format!("cannot read the output file: {e}"))?;
+    let path = store::output_id_path(output);
+    let mut file = File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    file.write_all(format!("{} {}\n", meta.dev(), meta.ino()).as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    match output.parent() {
+        Some(dir) => store::sync_dir(dir).map_err(|e| format!("{e:#}")),
+        None => Ok(()),
+    }
+}
+
 /// Opens a run's output file to append, made new with mode 0600; its folder is the run's own.
-/// A file or a symlink that already stands there is refused: it is not this run's.
+/// A file or a symlink that already stands there is refused: it is not this run's. Its identity
+/// file is written and synced before it returns, so before any child can get the file.
 pub(super) fn open_output(output: &Path) -> Result<File, String> {
     if let Some(dir) = output.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     }
-    File::options()
+    let file = File::options()
         .create_new(true)
         .append(true)
         .mode(0o600)
         .open(output)
-        .map_err(|e| format!("cannot open {}: {e}", output.display()))
+        .map_err(|e| format!("cannot open {}: {e}", output.display()))?;
+    write_output_id(output, &file)?;
+    Ok(file)
 }
 
 /// Spawns `cmd` with stdin null, in a session of its own (see [`own_session`]), with `out`, the
@@ -1096,16 +1187,20 @@ struct Ended {
     bounded: bool,
     /// The run limit sent the run's one SIGTERM.
     limited: bool,
+    /// The signal that ended the reaped leader; `None` for an exit or no reap.
+    #[cfg(test)]
+    signal: Option<i32>,
 }
 
 /// How long an owner waits for the group after the reap, its run's output bound, its run limit
-/// (`None` for none), and the grace before a SIGKILL.
+/// (`None` for none), the grace before a SIGKILL, and the call that sends that SIGKILL.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     group: Duration,
     output: OutputBound,
     run: Option<Duration>,
     grace: Duration,
+    kill: SendKill,
 }
 
 /// What an owner thread takes; held aside so a failed thread spawn can still run it in place.
@@ -1123,6 +1218,8 @@ struct OwnerTask {
     unproven: Arc<AtomicUsize>,
     signals: Arc<AtomicUsize>,
     kills: Arc<AtomicUsize>,
+    #[cfg(test)]
+    ended_by: Arc<Mutex<Vec<Option<i32>>>>,
 }
 
 impl OwnerTask {
@@ -1166,8 +1263,15 @@ impl OwnerTask {
                 kills: 0,
                 bounded: false,
                 limited: false,
+                #[cfg(test)]
+                signal: None,
             },
         };
+        #[cfg(test)]
+        self.ended_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ended.signal);
         if ended.reader_done || self.reader.is_finished() {
             let _ = self.reader.join();
         } else {
@@ -1313,6 +1417,11 @@ fn own(
         kills: seen.kills,
         bounded: due.bounded,
         limited: due.limited,
+        #[cfg(test)]
+        signal: match waited {
+            Ok(Wait::NotExited { signal, .. }) => signal,
+            Ok(Wait::Exited(_)) | Err(_) => None,
+        },
     }
 }
 
@@ -1377,7 +1486,7 @@ fn act_when_due(
     {
         seen.kill_at = None;
         seen.kill_tried = true;
-        match kill_group(sys, w, seen) {
+        match kill_group(sys, w, seen, limits.kill) {
             // The run ended by itself in the grace: nothing was sent, and nothing is said.
             Err(Signal::Exited) => {}
             tried => note(Note::Kill(cause, tried)),
@@ -1734,14 +1843,20 @@ fn signal_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Signal {
     }
 }
 
-/// Sends the run's process group its one SIGKILL: only after its one SIGTERM, only once, and only
-/// while every check of [`prove_leader`] holds again now. The proof it was sent on.
-fn kill_group(sys: &mut dyn Sys, w: &Watch, seen: &mut Seen) -> Result<KillProof, Signal> {
+/// Sends the run's process group its one SIGKILL through `send`: only after its one SIGTERM, only
+/// once, and only while every check of [`prove_leader`] holds again now. The proof it was sent
+/// on.
+fn kill_group(
+    sys: &mut dyn Sys,
+    w: &Watch,
+    seen: &mut Seen,
+    send: SendKill,
+) -> Result<KillProof, Signal> {
     if seen.signals != 1 || seen.kills > 0 {
         return Err(Signal::Refused);
     }
     let proof = prove_leader(sys, w, seen)?;
-    kill_group_now(proof.pgid).map_err(Signal::KillFailed)?;
+    send(proof.pgid).map_err(Signal::KillFailed)?;
     seen.kills += 1;
     Ok(proof)
 }
@@ -1758,12 +1873,14 @@ pub(super) enum KillWithheld {
 
 /// [`kill_group`] for an owner outside this runner: the one SIGKILL to the group of its child
 /// `pid`, after the child's one SIGTERM, on the same proof read now through `sys`, the owner's
-/// own exit watch. `recorded` is what the process table showed at the spawn. Only an owner that
-/// alone reaps the child, and has not yet, calls it. The proof it was sent on.
+/// own exit watch, sent through `send`. `recorded` is what the process table showed at the
+/// spawn. Only an owner that alone reaps the child, and has not yet, calls it. The proof it was
+/// sent on.
 pub(super) fn kill_proven_child(
     sys: &mut dyn Sys,
     pid: i32,
     recorded: ProcInfo,
+    send: SendKill,
 ) -> Result<KillProof, KillWithheld> {
     let w = Watch {
         pid,
@@ -1775,7 +1892,7 @@ pub(super) fn kill_proven_child(
         signals: 1,
         ..Seen::default()
     };
-    kill_group(sys, &w, &mut seen).map_err(|signal| match signal {
+    kill_group(sys, &w, &mut seen, send).map_err(|signal| match signal {
         Signal::Exited => KillWithheld::Exited,
         other => KillWithheld::Refused(other.withheld()),
     })
@@ -1792,7 +1909,16 @@ pub(super) fn terminate_group(pgid: i32) -> Result<(), i32> {
     }
 }
 
-/// `killpg(pgid, SIGKILL)`, for [`kill_group`] alone.
+/// The one call every SIGKILL of the service goes through: one SIGKILL to the process group
+/// `pgid`, sent only after [`kill_group`]'s checks passed. An error is the errno, and then nothing
+/// was sent. A test puts a stand-in in its place to count the sends.
+pub(super) type SendKill = fn(i32) -> Result<(), i32>;
+
+/// The [`SendKill`] the service uses: the real `killpg`. It is the only way another module
+/// reaches it, and only as the seam's value, so no caller sends the signal past the checks.
+pub(super) const REAL_KILL: SendKill = kill_group_now;
+
+/// `killpg(pgid, SIGKILL)`.
 fn kill_group_now(pgid: i32) -> Result<(), i32> {
     // SAFETY: killpg takes a group id and a signal and no pointers; the caller proved, with the
     // leader unreaped, that the group is the run's own and not ours.
@@ -1807,6 +1933,29 @@ fn errno() -> i32 {
     io::Error::last_os_error()
         .raw_os_error()
         .unwrap_or(libc::EIO)
+}
+
+/// A [`SendKill`] stand-in that sends nothing: it notes each group a SIGKILL was sent to, on the
+/// calling thread, and says it was sent. A test that calls a kill on its own thread reads every
+/// send there, and no other test's.
+#[cfg(test)]
+pub(super) mod counted_kills {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SENT: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes one SIGKILL to `pgid` on this thread, and sends nothing.
+    pub(in crate::heavy_queue) fn send(pgid: i32) -> Result<(), i32> {
+        SENT.with(|sent| sent.borrow_mut().push(pgid));
+        Ok(())
+    }
+
+    /// The groups this thread's sends went to, in order.
+    pub(in crate::heavy_queue) fn sent() -> Vec<i32> {
+        SENT.with(|sent| sent.borrow().clone())
+    }
 }
 
 #[cfg(test)]
@@ -2059,6 +2208,58 @@ mod tests {
         let (end, _) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGTERM)));
         finish(&runner, &started);
+    }
+
+    #[test]
+    fn a_run_reports_the_open_files_limit_it_got() {
+        use crate::heavy_queue::serve::{OpenFiles, OpenFilesOps, raise_open_files};
+        let before = (OpenFilesOps::SYSTEM.get)().unwrap();
+        let kernel = (OpenFilesOps::SYSTEM.kernel_max)().unwrap();
+        // One above the soft limit where the hard limit and the kernel leave room, so the raise
+        // acts; never below the soft limit, so nothing is lowered. Raising this process's own soft
+        // limit is harmless to the other tests in it: each may only open more descriptors, and
+        // none reads or counts the limit.
+        let declared = before
+            .soft
+            .saturating_add(1)
+            .min(before.hard)
+            .min(kernel)
+            .max(before.soft);
+        let got = raise_open_files(declared, OpenFilesOps::SYSTEM).unwrap();
+        let after = (OpenFilesOps::SYSTEM.get)().unwrap();
+        assert_eq!(after.hard, before.hard, "the hard limit is kept");
+        match got {
+            OpenFiles::Raised { from, to } => {
+                assert_eq!((from, to, after.soft), (before.soft, declared, declared));
+            }
+            OpenFiles::Found {
+                soft,
+                declared: asked,
+            } => {
+                // Found only where no raise was possible: the soft limit already stood at it.
+                assert_eq!(
+                    declared, before.soft,
+                    "a raise was possible, yet none was made"
+                );
+                assert_eq!(
+                    (soft, asked, after.soft),
+                    (before.soft, declared, before.soft)
+                );
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let started = start(&runner, &dir, "ulimit -n");
+        started.result.as_ref().unwrap();
+        assert_eq!(started.end(), (Final::Released(0), None));
+        let reported = started.output();
+        finish(&runner, &started);
+        let expected = if after.soft == libc::RLIM_INFINITY {
+            "unlimited".to_string()
+        } else {
+            after.soft.to_string()
+        };
+        assert_eq!(reported.trim(), expected, "the run's own soft limit");
     }
 
     #[test]
@@ -2480,6 +2681,11 @@ mod tests {
         started.result.as_ref().unwrap();
         let (end, held) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGKILL)));
+        assert_eq!(
+            runner.ended_by(),
+            [Some(libc::SIGKILL)],
+            "it died by the SIGKILL"
+        );
         assert_eq!(held, None, "the run's own evidence proved its group empty");
         assert!(
             began.elapsed() >= LIMIT + GRACE,
@@ -2612,6 +2818,11 @@ mod tests {
         runner.cancel(ID).unwrap();
         let (end, _) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGKILL)));
+        assert_eq!(
+            runner.ended_by(),
+            [Some(libc::SIGKILL)],
+            "it died by the SIGKILL"
+        );
         assert!(
             cancelled.elapsed() >= GRACE,
             "the SIGKILL waited out the grace"
@@ -2652,6 +2863,11 @@ mod tests {
         started.result.as_ref().unwrap();
         let (end, _) = started.end();
         assert_eq!(end, Final::Cancelled(Some(128 + libc::SIGKILL)));
+        assert_eq!(
+            runner.ended_by(),
+            [Some(libc::SIGKILL)],
+            "it died by the SIGKILL"
+        );
         assert!(
             started.bounded.lock().unwrap().1,
             "the end is the bound's stop"
@@ -2696,8 +2912,9 @@ mod tests {
 
     /// A stand-in kernel for one owner: its events come in order, and it counts its timed waits.
     /// Its process table gives `table` for every pid (none by default), its child runs for
-    /// `running` reaps that do not wait, and it never signals: the owner signals only through
-    /// `killpg`, which here could reach only [`NO_PID`].
+    /// `running` reaps that do not wait, and it never signals: the owner's SIGTERM goes to
+    /// `killpg`, which here could reach only [`NO_PID`], and its SIGKILL to the stand-in the test
+    /// gives it.
     struct Kernel {
         events: Vec<Option<Event>>,
         decision: Decision,
@@ -2797,6 +3014,7 @@ mod tests {
             },
             run: None,
             grace: RUN_KILL_GRACE,
+            kill: counted_kills::send,
         };
         let mut heard = Vec::new();
         let noted = Cell::new(None);
@@ -2978,9 +3196,15 @@ mod tests {
             signals: 1,
             ..Seen::default()
         };
-        assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Exited));
+        assert_eq!(
+            kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
         assert!(seen.exit);
-        assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Exited));
+        assert_eq!(
+            kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
         assert_eq!(seen.kills, 0);
         // Before the run's one SIGTERM, or after its one SIGKILL, nothing is tried.
         for (signals, kills) in [(0, 0), (1, 1)] {
@@ -2991,7 +3215,10 @@ mod tests {
                 kills,
                 ..Seen::default()
             };
-            assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Refused));
+            assert_eq!(
+                kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+                Err(Signal::Refused)
+            );
             assert_eq!(seen.kills, kills);
         }
         // A leader whose start time changed is not the run's.
@@ -3001,8 +3228,149 @@ mod tests {
             signals: 1,
             ..Seen::default()
         };
-        assert_eq!(kill_group(&mut sys, &w, &mut seen), Err(Signal::Refused));
+        assert_eq!(
+            kill_group(&mut sys, &w, &mut seen, counted_kills::send),
+            Err(Signal::Refused)
+        );
         assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    /// A proven stand-in run that had its one SIGTERM.
+    const PROVEN: Watch = Watch {
+        pid: NO_PID,
+        identity: Identity::Proven(INFO),
+        recorded: true,
+        watch: Ok(()),
+    };
+
+    /// Limits under which only an armed SIGKILL acts: no output read, no run limit, and the
+    /// counting stand-in for the send.
+    const KILL_ONLY: Limits = Limits {
+        group: Duration::from_secs(5),
+        output: OutputBound {
+            max: u64::MAX,
+            poll: Duration::ZERO,
+        },
+        run: None,
+        grace: RUN_KILL_GRACE,
+        kill: counted_kills::send,
+    };
+
+    /// An owner's timed acts with only the armed SIGKILL left.
+    fn kill_due_only() -> Due {
+        Due {
+            next_read: None,
+            term_at: None,
+            bounded: false,
+            limited: false,
+        }
+    }
+
+    /// The owner's look at its armed SIGKILL once the grace is over: what `note` heard of it.
+    fn look_at_the_kill(
+        sys: &mut Kernel,
+        seen: &mut Seen,
+        output: &HeldOutput,
+    ) -> Vec<(KillCause, Result<KillProof, Signal>)> {
+        let mut heard = Vec::new();
+        let mut hear = |note: Note| {
+            if let Note::Kill(cause, tried) = note {
+                heard.push((cause, tried));
+            }
+        };
+        let mut due = kill_due_only();
+        act_when_due(sys, &PROVEN, seen, output, KILL_ONLY, &mut due, &mut hear);
+        heard
+    }
+
+    #[test]
+    fn a_leader_reaped_before_the_graces_end_gets_no_sigkill_and_nothing_is_sent() {
+        // The owner saw the exit, as it does just before the reap, and the table still proves the
+        // leader, as it would for a pid reused at once.
+        let mut sys = Kernel::new(&[]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            exit: true,
+            signals: 1,
+            ..Seen::default()
+        };
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, counted_kills::send),
+            Err(Signal::Exited)
+        );
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+        // The same through the call an operator job's thread makes, with the exit pending.
+        let mut sys = Kernel::new(&[Some(Event::Exit)]);
+        sys.table = Ok(INFO);
+        assert_eq!(
+            kill_proven_child(&mut sys, NO_PID, INFO, counted_kills::send),
+            Err(KillWithheld::Exited)
+        );
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn an_exit_pending_when_the_grace_ends_withholds_the_armed_sigkill_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        // The exit came during the grace; the table still proves the leader.
+        let mut sys = Kernel::new(&[Some(Event::Exit)]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            kill_at: Some((Instant::now(), KillCause::RunLimit)),
+            ..Seen::default()
+        };
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(
+            heard.is_empty(),
+            "an exit is not a refusal to report: {heard:?}"
+        );
+        assert!(seen.exit, "the look found the exit");
+        assert!(seen.kill_tried && seen.kill_at.is_none(), "{seen:?}");
+        assert_eq!(seen.kills, 0);
+        assert!(counted_kills::sent().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn an_unreaped_leader_past_its_grace_gets_exactly_one_sigkill_to_its_group_and_no_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, output, _) = held_file(&dir, 0);
+        // No exit is pending, and the table proves the leader: the checks hold.
+        let mut sys = Kernel::new(&[None]);
+        sys.table = Ok(INFO);
+        let mut seen = Seen {
+            signals: 1,
+            kill_at: Some((Instant::now(), KillCause::RunLimit)),
+            ..Seen::default()
+        };
+        let heard = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        let (cause, tried) = &heard[0];
+        assert_eq!(*cause, KillCause::RunLimit);
+        let proof = tried.as_ref().expect("the SIGKILL was sent");
+        assert_eq!((proof.pid, proof.pgid, proof.ppid), (NO_PID, NO_PID, 100));
+        assert_eq!(
+            counted_kills::sent(),
+            [NO_PID],
+            "one SIGKILL, to the run's group"
+        );
+        assert_eq!(seen.kills, 1);
+        // A second look, a second try and a new arming send nothing more.
+        let again = look_at_the_kill(&mut sys, &mut seen, &output);
+        assert!(again.is_empty(), "{again:?}");
+        assert_eq!(
+            kill_group(&mut sys, &PROVEN, &mut seen, counted_kills::send),
+            Err(Signal::Refused)
+        );
+        arm_kill(&mut seen, KillCause::StopRun, Duration::ZERO);
+        assert!(
+            seen.kill_at.is_none(),
+            "a tried SIGKILL is never armed again"
+        );
+        assert_eq!(counted_kills::sent(), [NO_PID], "still one SIGKILL");
     }
 
     #[test]
@@ -3032,6 +3400,7 @@ mod tests {
             },
             run: None,
             grace: RUN_KILL_GRACE,
+            kill: counted_kills::send,
         };
         let mut due = Due {
             next_read: None,
@@ -3139,5 +3508,88 @@ mod tests {
             output_free_at(&gone).is_err(),
             "a gone file is not proven free"
         );
+    }
+
+    #[test]
+    fn the_output_identity_is_written_before_the_spawn_and_names_the_output_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CommandRunner::new();
+        let id_path = store::output_id_path(&dir.path().join("run").join("output.log"));
+        // The child prints the identity file, so it stood whole before the child ran.
+        let started = start(&runner, &dir, &format!("cat '{}'", id_path.display()));
+        started.result.as_ref().unwrap();
+        started.end();
+        runner.join_owners(PATIENCE).unwrap();
+        let out = fs::metadata(&started.output).unwrap();
+        let recorded = format!("{} {}\n", out.dev(), out.ino());
+        assert!(
+            started.output().contains(&recorded),
+            "the child read the identity: {}",
+            started.output()
+        );
+        assert_eq!(fs::read_to_string(&id_path).unwrap(), recorded);
+        let id = fs::symlink_metadata(&id_path).unwrap();
+        assert!(id.is_file());
+        assert_eq!(id.permissions().mode() & 0o777, 0o600, "owner only");
+        assert_eq!(output_free_at(&started.output), Ok(true));
+    }
+
+    #[test]
+    fn the_output_probe_refuses_a_replaced_file_and_a_missing_or_damaged_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.log");
+        drop(open_output(&output).unwrap());
+        // A process still holds the child's file, under the lock, after the path names a new one.
+        // Kept open, the old file keeps its inode, so the new one has another.
+        let old = File::open(&output).unwrap();
+        // SAFETY: `flock` reads only the descriptor it is given, which `old` keeps open.
+        assert_eq!(
+            unsafe { libc::flock(old.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
+            0
+        );
+        fs::remove_file(&output).unwrap();
+        fs::write(&output, "").unwrap();
+        assert_eq!(
+            output_free_at(&output),
+            Err(OUTPUT_REPLACED.to_string()),
+            "the new file says nothing of the held one"
+        );
+        drop(old);
+        assert_eq!(
+            output_free_at(&output),
+            Err(OUTPUT_REPLACED.to_string()),
+            "never free on a guess"
+        );
+
+        let id_path = store::output_id_path(&output);
+        fs::remove_file(&id_path).unwrap();
+        assert_eq!(output_free_at(&output), Err(OUTPUT_ID_MISSING.to_string()));
+        fs::write(&id_path, "not numbers\n").unwrap();
+        assert!(
+            output_free_at(&output).is_err_and(|e| e.contains("does not hold a device")),
+            "a damaged identity is not free"
+        );
+    }
+
+    #[test]
+    fn is_free_on_a_fifo_at_the_output_path_says_held_at_once() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (path, held, _end) = held_file(&dir, 0);
+        fs::remove_file(&path).unwrap();
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid C string that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // On a thread, so an open that blocked on the FIFO fails here instead of hanging the test.
+        let (sent, got) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sent.send(held.is_free());
+        });
+        let free = got
+            .recv_timeout(PATIENCE)
+            .expect("is_free blocked on a FIFO");
+        assert!(!free, "a FIFO at the path is not the locked file");
     }
 }
