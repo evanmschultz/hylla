@@ -594,6 +594,12 @@ pub trait Processes: Send + Sync {
     /// Whether no process holds a lock on the run output file at `path`, as
     /// `command_runner::output_free_at` reads it.
     fn output_free(&self, path: &Path) -> std::result::Result<bool, String>;
+    /// Whether no open copy of the hold file of the run whose output is at `path` holds a lock, as
+    /// `command_runner::hold_free_at` reads it. Nothing decides on it yet. The real probe by
+    /// default, so a stand-in that does not fake it reads the real file.
+    fn hold_free(&self, path: &Path) -> std::result::Result<bool, String> {
+        super::command_runner::hold_free_at(path)
+    }
     /// One SIGTERM to process group `pgid`; the errno when it was not sent.
     fn terminate_group(&self, pgid: i32) -> std::result::Result<(), i32>;
 }
