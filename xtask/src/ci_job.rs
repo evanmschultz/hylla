@@ -112,6 +112,18 @@ pub const PYTHON: Tool = Tool {
     hint: "install CPython 3.14.10 and put it first on PATH as python3",
 };
 
+const NODE: Tool = Tool {
+    what: "node",
+    probe: Probe::OnPath(&["node"]),
+    hint: "install the Node version app/package.json's engines declare",
+};
+
+const MOBILE_VITEST: Tool = Tool {
+    what: "mobile/node_modules/.bin/vitest",
+    probe: Probe::File("mobile/node_modules/.bin/vitest"),
+    hint: "cd mobile && pnpm install --frozen-lockfile",
+};
+
 /// The crates the Tauri suites build, each with the `CARGO_TARGET_DIR` suffix that keeps it off
 /// the workspace's artifacts. Both are excluded from the workspace, so every `--workspace` tool
 /// is blind to them and whatever reaches them has to name them here.
@@ -196,6 +208,8 @@ pub const JOBS: &[Job] = &[
             CARGO_DENY,
             CARGO_SHEAR,
             PYTHON,
+            NODE,
+            MOBILE_VITEST,
         ],
     },
     Job {
@@ -230,21 +244,13 @@ pub const JOBS: &[Job] = &[
         host: Host::Any,
         per_push: true,
         tools: &[
-            Tool {
-                what: "node",
-                probe: Probe::OnPath(&["node"]),
-                hint: "install the Node version app/package.json's engines declare",
-            },
+            NODE,
             Tool {
                 what: "app/node_modules/.bin/vitest",
                 probe: Probe::File("app/node_modules/.bin/vitest"),
                 hint: "cd app && pnpm install --frozen-lockfile",
             },
-            Tool {
-                what: "mobile/node_modules/.bin/vitest",
-                probe: Probe::File("mobile/node_modules/.bin/vitest"),
-                hint: "cd mobile && pnpm install --frozen-lockfile",
-            },
+            MOBILE_VITEST,
         ],
     },
     Job {
