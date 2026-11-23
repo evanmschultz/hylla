@@ -5556,10 +5556,19 @@ mod tests {
         );
 
         let held = File::open(&output).unwrap();
+        // A child that another test forks holds a copy of the probe's locked descriptor until its
+        // exec closes it, so the shared lock is tried until that copy is gone.
+        let patience = Instant::now() + Duration::from_secs(10);
         // SAFETY: `flock` reads only the descriptor it is given, which `held` keeps open.
+        let shared = || unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        let mut locked = shared();
+        while locked != 0 && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(5));
+            locked = shared();
+        }
         assert_eq!(
-            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) },
-            0
+            locked, 0,
+            "the shared lock is taken once no copy holds the file"
         );
         assert_eq!(
             output_free_at(&output),
