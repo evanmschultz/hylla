@@ -16,9 +16,9 @@
 //! output file now and whether its held pipe reads end of file now, and who the runner's one
 //! reading found holding its output file at its end (pid and program name), or why it was not
 //! read. It names each slot lock that is another holder's (a line with another run service's id,
-//! or one that names a run number this store never gave out): its folder, the run and holder its
-//! line names, its service id when it has one, that it counts as busy only, and the way out by
-//! hand if that holder is a run service that no longer runs.
+//! or one with no id that names a run number this store never gave out): its folder, the run and
+//! holder its line names, its service id when it has one, that it counts as busy only, and the
+//! way out by hand if that holder is a run service that no longer runs.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
 //! proves nothing about the run. A reconcile frees the lock of a run that ended under this service
 //! only on proof the service recorded when it learned it: the runner was never invoked (the
@@ -137,8 +137,12 @@
 //! with the same intent, evidence (its record "is gone") and outcome lines. It refuses while this
 //! service still runs the run, while not every lock reads, and when more than one lock names the
 //! run, since nothing but that line shows the claim. With no lock naming it, there is no such run.
-//! A lock whose line carries a service id is another service's, since this one writes none: the
-//! attested form refuses it and says it carries another service's id, whatever its number.
+//! A lock whose line carries another service's id is that service's, whatever its number: the
+//! attested form refuses it and says it carries another service's id. A lock whose line carries
+//! this service's own id is its own whatever its number, and one with no id is its own only below
+//! the counter, as `super::lost_slots` says. A run's recorded lock line is its own take's bytes,
+//! so its check asks only for the run's holder form, whatever service id it carries: a run
+//! recorded before the service id was replaced keeps its way out.
 //!
 //! # The attested stop of a run or job a restart left
 //!
@@ -170,6 +174,7 @@ use super::*;
 use crate::heavy_queue::command_runner::KeptPipe;
 use crate::heavy_queue::fixture_runner as fixture;
 use crate::heavy_queue::operator_job::{self, StopBy};
+use crate::heavy_queue::store::Mine;
 
 const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run id> attest | \
                     stop-job <run id> [attest] | clear-job <run id> [attest] | help | quit";
@@ -678,13 +683,14 @@ impl Shared {
         }
         // A lock that names a run with no record, and of which nothing is held in memory.
         let names = super::lost_slots::lock_names(&*self.slots);
+        let mine = inner.store.mine();
         let recordless = self.recordless_claims(&inner, &runs, &names);
         for &id in &recordless {
-            lines.push(super::lost_slots::recordless_line(&*self.slots, id));
+            lines.push(super::lost_slots::recordless_line(&*self.slots, id, mine));
         }
         // A lock another holder took counts as busy only, and nothing here ends it.
-        let others =
-            super::lost_slots::others_held_lines(&*self.slots, &names, inner.store.issued_below());
+        let recorded = super::lost_slots::recorded_lines(&runs);
+        let others = super::lost_slots::others_held_lines(&*self.slots, &names, mine, &recorded);
         let no_others = others.is_empty();
         lines.extend(others);
         // A kept claim whose record is gone is held in memory alone.
@@ -938,21 +944,21 @@ impl Shared {
             Ok(None) if inner.unparsed_kept.contains_key(&id) => {
                 return self.reconcile_unparsed(inner, id, attest, None);
             }
-            // A number this store never gave out names no claim of this service's.
-            Ok(None) if id.0 >= inner.store.issued_below() => {
-                return self.refuse(id, None, self.unissued(id));
-            }
-            // A lock that names a run with no record is a claim whose record went by hand.
+            // A lock that names a run with no record in a line this service owns is a claim whose
+            // record went by hand, whatever its number when the line carries this service's id.
             Ok(None)
-                if super::lost_slots::lock_names(&*self.slots)
-                    .named
-                    .contains_key(&id) =>
+                if super::lost_slots::lock_names(&*self.slots).naming(id, inner.store.mine())
+                    > 0 =>
             {
                 return self.reconcile_unparsed(inner, id, attest, None);
             }
+            // A number this store never gave out names no claim of this service's.
+            Ok(None) if !inner.store.mine().issued(id) => {
+                return self.refuse(id, None, self.unissued(inner, id));
+            }
             Ok(None) => {
                 let why = self
-                    .foreign_lock(id)
+                    .foreign_lock(inner, id)
                     .unwrap_or_else(|| "no such run".to_string());
                 return self.refuse(id, None, why);
             }
@@ -1264,11 +1270,15 @@ impl Shared {
             ));
         }
         let none = "no slot's lock names it now, so it holds no slot and nothing is freed";
-        let (slot, line) = match names.named.get(&id).copied().unwrap_or(0) {
-            0 => return Err(self.foreign_lock(id).unwrap_or_else(|| none.to_string())),
-            1 => {
-                super::lost_slots::slot_naming(&*self.slots, id).ok_or_else(|| none.to_string())?
+        let mine = inner.store.mine();
+        let (slot, line) = match names.naming(id, mine) {
+            0 => {
+                return Err(self
+                    .foreign_lock(inner, id)
+                    .unwrap_or_else(|| none.to_string()));
             }
+            1 => super::lost_slots::slot_naming(&*self.slots, id, mine)
+                .ok_or_else(|| none.to_string())?,
             locks => {
                 return Err(format!(
                     "{locks} slot locks name it, so its own cannot be told; no command here frees \
@@ -1293,17 +1303,15 @@ impl Shared {
 
     /// The one slot lock whose line names run `id`, which has no record, or why the attested
     /// reconcile refuses. Nothing but that line shows the claim, so it refuses unless every lock
-    /// reads and exactly one names the run: a lock that cannot be read may name it too. A number
-    /// this store never gave out names no claim of its own; a lower number another service's line
-    /// names cannot be told from this store's own.
+    /// reads and exactly one names the run in a line this service owns: a lock that cannot be read
+    /// may name it too. A line with this service's id names its own run whatever its number; a
+    /// number this store never gave out that no such line names is no claim of its own; a lower
+    /// number another service's line with no id names cannot be told from this store's own.
     fn recordless_lock(
         &self,
         inner: &Inner,
         id: RunId,
     ) -> std::result::Result<(PathBuf, String), String> {
-        if id.0 >= inner.store.issued_below() {
-            return Err(self.unissued(id));
-        }
         let names = super::lost_slots::lock_names(&*self.slots);
         if let Err(e) = &names.whole {
             return Err(format!(
@@ -1312,9 +1320,14 @@ impl Shared {
             ));
         }
         let none = "no slot's lock names it now, so it holds no slot and nothing is freed";
-        match names.named.get(&id).copied().unwrap_or(0) {
-            0 => Err(self.foreign_lock(id).unwrap_or_else(|| none.to_string())),
-            1 => super::lost_slots::slot_naming(&*self.slots, id).ok_or_else(|| none.to_string()),
+        let mine = inner.store.mine();
+        match names.naming(id, mine) {
+            0 if !mine.issued(id) => Err(self.unissued(inner, id)),
+            0 => Err(self
+                .foreign_lock(inner, id)
+                .unwrap_or_else(|| none.to_string())),
+            1 => super::lost_slots::slot_naming(&*self.slots, id, mine)
+                .ok_or_else(|| none.to_string()),
             locks => Err(format!(
                 "{locks} slot locks name it, so its own cannot be told; no command here frees \
                  them; check the slot locks by hand"
@@ -1322,21 +1335,26 @@ impl Shared {
         }
     }
 
-    /// Why a reconcile refuses run `id`, a number this store never gave out. A lock that carries
-    /// another service's id is named as that service's first, whatever its number; any other lock
-    /// that names it is another holder's, and the words name its folder.
-    fn unissued(&self, id: RunId) -> String {
-        self.foreign_lock(id).unwrap_or_else(|| {
-            let slot = super::lost_slots::slot_naming(&*self.slots, id).map(|(slot, _)| slot);
+    /// Why a reconcile refuses run `id`, a number this store never gave out that no line with
+    /// this service's id names. A lock that carries another service's id is named as that
+    /// service's first, whatever its number; any other lock that names it is another holder's,
+    /// and the words name its folder.
+    fn unissued(&self, inner: &Inner, id: RunId) -> String {
+        self.foreign_lock(inner, id).unwrap_or_else(|| {
+            let mine = inner.store.mine();
+            let slot =
+                super::lost_slots::other_naming(&*self.slots, id, mine).map(|(slot, _)| slot);
             never_given_out(id, slot.as_deref())
         })
     }
 
-    /// Why the attested reconcile refuses run `id` when no lock in this service's form names it
-    /// but one names it with another service's id, or `None` when none does.
-    fn foreign_lock(&self, id: RunId) -> Option<String> {
-        super::lost_slots::foreign_naming(&*self.slots, id)
-            .map(|(slot, service)| super::lost_slots::foreign_lock(&slot, id, service))
+    /// Why the attested reconcile refuses run `id` when no lock this service owns names it but
+    /// one names it with another service's id, or `None` when none does.
+    fn foreign_lock(&self, inner: &Inner, id: RunId) -> Option<String> {
+        let mine = inner.store.mine();
+        super::lost_slots::foreign_naming(&*self.slots, id, mine).map(|(slot, service)| {
+            super::lost_slots::foreign_lock(&slot, id, service, mine.service)
+        })
     }
 
     fn refuse(&self, id: RunId, meta: Option<&Meta>, why: String) -> Reconciled {
@@ -1776,13 +1794,14 @@ fn assess_restarted(
              clear-job {id} owns its hold"
         ));
     }
+    // The recorded line is this store's own take's bytes, whatever service id it carries.
     if let Some(line) = &meta.lock_line
-        && !id.owns_line(line, &meta.holder)
+        && !id.is_line_of(line, &meta.holder)
     {
         return Err(NOT_HOLDER_LINE.to_string());
     }
     if was == State::Admitting {
-        return assess_never_spawned(shared, meta);
+        return assess_never_spawned(shared, meta, inner.store.mine());
     }
     let (Some(slot), Some(line)) = (meta.slot.clone(), meta.lock_line.clone()) else {
         return Err(format!(
@@ -1864,6 +1883,7 @@ fn assess_attested(
             "it is an operator job's run, so clear-job {id} owns its hold"
         ));
     }
+    let mine = inner.store.mine();
     if let Some(why) = attest_bar(meta) {
         return Err(why.to_string());
     }
@@ -1877,7 +1897,7 @@ fn assess_attested(
     }
     let (lock, searched) = match (&meta.slot, &meta.lock_line) {
         (Some(slot), Some(line)) => (Some((slot.clone(), line.clone())), false),
-        _ => match search_own_line(shared, meta) {
+        _ => match search_own_line(shared, meta, mine) {
             Ok(found) => (found, true),
             Err(e) => {
                 return Err(format!(
@@ -1917,9 +1937,10 @@ fn assess_attested(
     })
 }
 
-/// The holder the slot lock's `line` names, when it is a whole holder line the service wrote.
+/// The holder the slot lock's `line` names, when it is a whole holder line in a run service's
+/// form. The caller chose the line as this service's own.
 fn lock_holder(line: &str) -> Option<&str> {
-    super::lost_slots::run_of_line(line).map(|(_, holder)| holder)
+    super::lost_slots::line_run(line).map(|(_, holder, _)| holder)
 }
 
 /// The slot lock an attested reconcile of a run with no claim in memory frees, its slot and exact
@@ -2083,22 +2104,26 @@ fn never_given_out(id: RunId, slot: Option<&Path>) -> String {
 }
 
 /// Why the attested form can never free ended run `meta`'s claim, whatever is read later: its
-/// recorded lock line is not in its holder form, or the record names a line but no slot.
+/// recorded lock line is not in its holder form, or the record names a line but no slot. The
+/// recorded line is this store's own take's bytes, so any service id it carries is this store's,
+/// of now or of before a replaced id ([`RunId::is_line_of`]).
 fn attest_bar(meta: &Meta) -> Option<&'static str> {
     match (&meta.slot, &meta.lock_line) {
-        (_, Some(line)) if !meta.id.owns_line(line, &meta.holder) => Some(NOT_HOLDER_LINE),
+        (_, Some(line)) if !meta.id.is_line_of(line, &meta.holder) => Some(NOT_HOLDER_LINE),
         (None, Some(_)) => Some(LINE_NO_SLOT),
         _ => None,
     }
 }
 
-/// The slot lock whose line is a whole holder line this service writes for run `meta`, found by
-/// a search of every slot lock, or none; or why the search could not read every lock.
+/// The slot lock whose line is a whole holder line of run `meta` that `mine` owns, found by a
+/// search of every slot lock, or none; or why the search could not read every lock. A line with
+/// another service's id is never this run's.
 fn search_own_line(
     shared: &Shared,
     meta: &Meta,
+    mine: Mine,
 ) -> std::result::Result<Option<(PathBuf, String)>, String> {
-    let owns = |line: &str| meta.id.owns_line(line, &meta.holder);
+    let owns = |line: &str| meta.id.owns_line(line, &meta.holder, mine);
     panic::catch_unwind(AssertUnwindSafe(|| shared.slots.find_line(&owns)))
         .unwrap_or_else(|_| Err("searching the slot locks panicked".to_string()))
 }
@@ -2309,12 +2334,16 @@ fn pipe_reading(inner: &Inner, id: RunId) -> String {
 
 /// The lock of run `meta`, which a restart found admitting, so it started nothing: the lock
 /// its record names, or the one a search of the slot locks finds with a line in its holder form,
-/// or none when no lock carries such a line.
-fn assess_never_spawned(shared: &Shared, meta: &Meta) -> std::result::Result<Plan, String> {
+/// or none when no lock carries such a line that `mine` owns.
+fn assess_never_spawned(
+    shared: &Shared,
+    meta: &Meta,
+    mine: Mine,
+) -> std::result::Result<Plan, String> {
     let id = meta.id;
     let (lock, searched) = match (&meta.slot, &meta.lock_line) {
         (Some(slot), Some(line)) => (Some((slot.clone(), line.clone())), false),
-        (_, None) => match search_own_line(shared, meta) {
+        (_, None) => match search_own_line(shared, meta, mine) {
             Ok(found) => (found, true),
             Err(e) => {
                 return Err(format!(

@@ -358,10 +358,10 @@ impl Hold {
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
     fn hold(&self) -> Option<Hold>;
-    /// Takes a free slot for `holder` (the text [`RunId::lock_holder`] gives) and returns the
-    /// slot and the exact line written into its lock, or `None` when every slot is busy or a hold
-    /// set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing and
-    /// ends the admission with no claim; a [`TakeError::Failed`] took nothing and holds the run
+    /// Takes a free slot for `holder` (the text [`RunId::service_lock_holder`] gives) and returns
+    /// the slot and the exact line written into its lock, or `None` when every slot is busy or a
+    /// hold set since the hold check, and nothing was taken. A [`TakeError::Refused`] took nothing
+    /// and ends the admission with no claim; a [`TakeError::Failed`] took nothing and holds the run
     /// with its reason; a [`TakeError::Uncertain`] may have left a lock in place, so the run's
     /// claim is kept.
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError>;
@@ -917,6 +917,14 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             json!({ "reason": cut_to(reason, AUDIT_DETAIL_MAX), "epoch": store.epoch() }),
         );
     }
+    let replaced_service_id = store.replaced_service_id().map(|why| {
+        let service = store.service_id().to_string();
+        audit.write(
+            "service-id-replaced",
+            json!({ "reason": cut_to(why, AUDIT_DETAIL_MAX), "service_id": &service }),
+        );
+        lost_slots::service_id_replaced_line(&cut_to(why, AUDIT_DETAIL_MAX), &service)
+    });
     for left in &leftovers {
         audit.write(
             "leftover",
@@ -998,6 +1006,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let unslotted = held_without_slot(&store, &leftovers);
     let mut leftover_lines =
         leftover_lines(&config, &leftovers, &unslotted, frees_leftovers, &past);
+    leftover_lines.extend(replaced_service_id);
     let recovered_job = operator::recovered(&config, &mut store, &leftovers, &audit, now);
     leftover_lines.extend(recovered_job.as_ref().map(operator::recovered_line));
     leftover_lines.extend(at_start.unreadable.iter().map(set_aside_line));
@@ -1005,11 +1014,17 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let runs = store.read_runs()?;
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
-    let recordless = lost_slots::recordless(&runs, &names, store.issued_below());
+    // A lock with this service's id names a number it gave out, so that number is never given
+    // out again, even when the counter lost it.
+    if let Some(own) = names.highest_own(store.service_id()) {
+        store.pass(own)?;
+    }
+    let mine = store.mine();
+    let recordless = lost_slots::recordless(&runs, &names, mine);
     leftover_lines.extend(
         recordless
             .iter()
-            .map(|&id| format!("heavy: {}", lost_slots::recordless_line(&*slots, id))),
+            .map(|&id| format!("heavy: {}", lost_slots::recordless_line(&*slots, id, mine))),
     );
     // A set-aside run's claim may be open, as may one a lock names with no record, so their
     // folders stay.
@@ -2638,7 +2653,7 @@ impl Shared {
                 return Admission::Next;
             }
         };
-        let holder = id.lock_holder(&meta.holder);
+        let holder = id.service_lock_holder(&meta.holder, inner.store.service_id());
         let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(|| self.slots.take(&holder))) else {
             // The take may have left its lock in place, so the claim is kept; a slot set that
             // panics is not trusted with the next run.

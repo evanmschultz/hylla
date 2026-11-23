@@ -112,15 +112,18 @@ use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lost_slots::{
-    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, names_run,
-    run_of_line, set_aside_counts,
+    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, line_run,
+    names_run, run_of_line, set_aside_counts,
 };
-use super::operator_job_tests::until;
+use super::operator_job_tests::{
+    ORCH, accepted, active, exits_3, harness as job_harness, job_waits, until,
+};
 use super::reconcile_tests::{self, OTHER, console, events, meta, outcomes, reconcile};
+use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
 use crate::heavy_queue::lock_slots::all_busy;
-use crate::heavy_queue::store::{FailWrite, WriteStep};
+use crate::heavy_queue::store::{FailWrite, Mine, ServiceId, WriteStep};
 
 /// The harness with its two slots counted.
 fn counted() -> Harness {
@@ -1633,9 +1636,37 @@ fn sighting(h: &Harness, id: RunId) -> Option<u64> {
     inner.claims_seen.get(&id).copied()
 }
 
-/// The whole holder line a take writes for run `id` of `holder`.
+/// The whole holder line of run `id` of `holder` with no service id, as this store wrote before
+/// its lines carried one.
 fn whole_line(id: RunId, holder: &str) -> String {
     format!("{} pid=1 token=0000000000000001\n", id.lock_holder(holder))
+}
+
+/// Whose a line is for a store whose id is `0a1b2c3e` and that gave out runs below 100, so
+/// `foreign_line`'s `0a1b2c3d` is another service's.
+const MINE: Mine = Mine {
+    service: ServiceId(0x0a1b_2c3e),
+    issued_below: 100,
+};
+
+/// Whose a line is for the harness's running service, read now.
+fn mine_of(h: &Harness) -> Mine {
+    h.service.as_ref().unwrap().shared.lock().store.mine()
+}
+
+/// The whole holder line the harness's take writes for run `id` of `holder` under the service id
+/// `service`.
+fn own_line(id: RunId, holder: &str, service: ServiceId) -> String {
+    format!(
+        "{} pid=1 token=0000000000000001\n",
+        id.service_lock_holder(holder, service)
+    )
+}
+
+/// The whole holder line the harness's take writes for run `id` of `holder` under the running
+/// service's id, as a real take leaves it in its slot.
+fn taken_line(h: &Harness, id: RunId, holder: &str) -> String {
+    own_line(id, holder, mine_of(h).service)
 }
 
 #[test]
@@ -1725,18 +1756,30 @@ fn set_aside_runs_stay_lost_past_the_waiting_limit_while_the_slot_locks_cannot_b
 #[test]
 fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
     let id = RunId(2);
-    assert!(names_run(&whole_line(id, "ada"), id));
-    assert!(names_run(&whole_line(id, "bo"), id), "whatever its holder");
-    assert!(!names_run(&whole_line(RunId(21), "ada"), id), "another run");
-    assert!(!names_run(&whole_line(RunId(12), "ada"), id), "another run");
-    assert!(!names_run(&whole_line(id, "ada"), RunId(1)), "another run");
-    assert!(!names_run("ada run=r2 pid=1", id), "not whole");
+    assert!(names_run(&whole_line(id, "ada"), id, MINE));
     assert!(
-        !names_run("ada pid=1 token=0000000000000001\n", id),
+        names_run(&whole_line(id, "bo"), id, MINE),
+        "whatever its holder"
+    );
+    assert!(
+        !names_run(&whole_line(RunId(21), "ada"), id, MINE),
+        "another run"
+    );
+    assert!(
+        !names_run(&whole_line(RunId(12), "ada"), id, MINE),
+        "another run"
+    );
+    assert!(
+        !names_run(&whole_line(id, "ada"), RunId(1), MINE),
+        "another run"
+    );
+    assert!(!names_run("ada run=r2 pid=1", id, MINE), "not whole");
+    assert!(
+        !names_run("ada pid=1 token=0000000000000001\n", id, MINE),
         "the old locks' form"
     );
     assert!(
-        !names_run("ada run=r1 run=r2 pid=1 token=0000000000000001\n", id),
+        !names_run("ada run=r1 run=r2 pid=1 token=0000000000000001\n", id, MINE),
         "not a holder's name"
     );
 }
@@ -1744,11 +1787,11 @@ fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
 #[test]
 fn a_whole_holder_line_gives_its_run_and_holder_and_no_other_line_gives_one() {
     assert_eq!(
-        run_of_line(&whole_line(RunId(2), "ada")),
+        run_of_line(&whole_line(RunId(2), "ada"), MINE),
         Some((RunId(2), "ada"))
     );
     assert_eq!(
-        run_of_line(&whole_line(RunId(21), "bo")),
+        run_of_line(&whole_line(RunId(21), "bo"), MINE),
         Some((RunId(21), "bo"))
     );
     for line in [
@@ -1759,7 +1802,7 @@ fn a_whole_holder_line_gives_its_run_and_holder_and_no_other_line_gives_one() {
         "ada run=r1 run=r2 pid=1 token=0000000000000001\n",
         OTHER,
     ] {
-        assert_eq!(run_of_line(line), None, "{line:?}");
+        assert_eq!(run_of_line(line, MINE), None, "{line:?}");
     }
 }
 
@@ -1826,7 +1869,7 @@ fn may_hold_at(h: &Harness, ids: &[RunId], now: u64) -> Vec<RunId> {
 fn a_live_run_whose_record_stops_parsing_frees_its_slot_at_a_clean_end_and_another_is_admitted() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     assert_eq!(
         h.slots.state.lock().unwrap().held[0].as_deref(),
         Some(line.as_str())
@@ -1882,7 +1925,7 @@ fn a_live_run_whose_record_stops_parsing_frees_its_slot_at_a_clean_end_and_anoth
 fn a_live_run_whose_record_is_removed_frees_its_slot_at_a_clean_end() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     std::fs::remove_file(record_path(&h, a)).unwrap();
     h.runner.finish(a);
 
@@ -1909,7 +1952,7 @@ fn a_live_run_whose_record_is_removed_frees_its_slot_at_a_clean_end() {
 fn a_live_run_whose_record_stops_parsing_keeps_its_slot_when_the_release_fails() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.slots.state.lock().unwrap().fail_release_once = true;
     h.runner.finish(a);
@@ -1939,7 +1982,7 @@ fn a_live_run_whose_record_stops_parsing_keeps_its_slot_when_the_release_fails()
 fn a_live_run_whose_record_stops_parsing_keeps_its_slot_at_a_kept_end() {
     let h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
 
@@ -1997,7 +2040,7 @@ fn kept_unparsed(h: &Harness, held: &str) -> (RunId, String) {
     child_lives(h);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    let line = whole_line(a, "ada");
+    let line = taken_line(h, a, "ada");
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
     spoil_record(h, a);
     h.runner.finish_held(a, held);
@@ -2222,7 +2265,7 @@ fn a_kept_unparsed_claim_whose_record_is_repaired_by_hand_keeps_its_way_out() {
     child_lives(&h);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
     let good = std::fs::read(record_path(&h, a)).unwrap();
     spoil_record(&h, a);
@@ -2277,7 +2320,7 @@ fn a_kept_unparsed_claim_whose_record_is_repaired_by_hand_keeps_its_way_out() {
 fn after_a_restart_the_attested_reconcile_frees_the_slot_a_lock_names_for_a_set_aside_run() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2448,7 +2491,7 @@ fn after_a_restart_the_attested_reconcile_reads_the_spawn_line_of_a_run_with_no_
         let mut h = spawning_whole();
         let a = h.submit("ada", "k1");
         assert_eq!(h.wait_starts(1), vec![a]);
-        let line = whole_line(a, "ada");
+        let line = taken_line(&h, a, "ada");
         if gone {
             std::fs::remove_file(record_path(&h, a)).unwrap();
         } else {
@@ -2515,7 +2558,7 @@ fn after_a_restart_the_attested_reconcile_reads_the_spawn_line_of_a_run_with_no_
 fn the_attested_reconcile_reads_no_spawn_line_of_another_holders_run_of_the_same_number() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2559,7 +2602,7 @@ fn the_attested_reconcile_reads_no_spawn_line_of_another_holders_run_of_the_same
 fn the_attested_reconcile_reads_a_spawn_line_that_names_no_holder_when_its_holder_has_none() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2624,7 +2667,7 @@ fn append_audit(h: &Harness, bytes: &[u8]) {
 /// started again. Returns ada's run and its lock line.
 fn set_aside_after_restart(h: &mut Harness) -> (RunId, String) {
     let (a, b) = two_running(h);
-    let line = whole_line(a, "ada");
+    let line = taken_line(h, a, "ada");
     spoil_record(h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -2749,7 +2792,7 @@ fn the_attested_reconcile_checks_an_untied_spawn_line_of_another_epochs_run_of_i
 fn the_attested_reconcile_of_a_set_aside_run_needs_one_lock_naming_it_and_names_an_unknown_owner() {
     let mut h = counted_whole();
     let (a, b) = two_running(&h);
-    let own = whole_line(a, "ada");
+    let own = taken_line(&h, a, "ada");
     spoil_record(&h, a);
     h.runner.finish_held(a, GROUP_LIVE);
     h.runner.finish(b);
@@ -3183,23 +3226,48 @@ fn foreign_line(id: RunId, holder: &str) -> String {
 }
 
 #[test]
-fn a_line_with_a_service_id_names_no_run_of_this_service_and_r01_names_no_run_1() {
+fn a_line_with_another_services_id_names_no_run_of_this_service_and_r01_names_no_run_1() {
     let line = |name: &str| format!("{name} pid=1 token=0000000000000001\n");
     for id in [RunId(1), RunId(2)] {
         let foreign = foreign_line(id, "ada");
-        assert!(!names_run(&foreign, id), "{foreign:?}");
-        assert_eq!(run_of_line(&foreign), None, "{foreign:?}");
+        assert!(!names_run(&foreign, id, MINE), "{foreign:?}");
+        assert_eq!(run_of_line(&foreign, MINE), None, "{foreign:?}");
     }
-    for padded in [line("ada run=r01"), line("ada run=r01 svc=0a1b2c3d")] {
-        assert!(!names_run(&padded, RunId(1)), "{padded:?}");
-        assert_eq!(run_of_line(&padded), None, "{padded:?}");
+    for padded in [
+        line("ada run=r01"),
+        line("ada run=r01 svc=0a1b2c3d"),
+        line("ada run=r01 svc=0a1b2c3e"),
+    ] {
+        assert!(!names_run(&padded, RunId(1), MINE), "{padded:?}");
+        assert_eq!(run_of_line(&padded, MINE), None, "{padded:?}");
     }
     assert_eq!(
-        run_of_line(&line("ada run=r1")),
+        run_of_line(&line("ada run=r1"), MINE),
         Some((RunId(1), "ada")),
         "a line with no id is read as before"
     );
-    assert!(names_run(&line("ada run=r1"), RunId(1)));
+    assert!(names_run(&line("ada run=r1"), RunId(1), MINE));
+}
+
+#[test]
+fn a_line_with_this_services_id_is_its_own_whatever_its_number_and_round_trips() {
+    for id in [
+        RunId(1),
+        RunId(MINE.issued_below),
+        RunId(MINE.issued_below + 100),
+    ] {
+        let own = own_line(id, "ada", MINE.service);
+        assert_eq!(
+            own,
+            format!("ada run={id} svc=0a1b2c3e pid=1 token=0000000000000001\n")
+        );
+        assert_eq!(line_run(&own), Some((id, "ada", Some(0x0a1b_2c3e))));
+        assert_eq!(run_of_line(&own, MINE), Some((id, "ada")), "{own:?}");
+        assert!(names_run(&own, id, MINE), "{own:?}");
+    }
+    // With no id, the counter still decides.
+    let above = whole_line(RunId(MINE.issued_below), "ada");
+    assert_eq!(run_of_line(&above, MINE), None, "{above:?}");
 }
 
 #[test]
@@ -3269,7 +3337,10 @@ fn lines_with_another_services_id_are_another_holders_even_below_this_stores_cou
     {
         let slots = h.slots.state.lock().unwrap();
         assert!(
-            slots.releases.iter().all(|line| !line.contains("svc=")),
+            slots
+                .releases
+                .iter()
+                .all(|line| !line.contains("svc=0a1b2c3d")),
             "{:?}",
             slots.releases
         );
@@ -3325,7 +3396,7 @@ fn a_kept_claim_whose_record_was_removed_and_put_back_by_hand_keeps_its_way_out(
     child_lives(&h);
     let a = h.submit("ada", "k1");
     assert_eq!(h.wait_starts(1), vec![a]);
-    let line = whole_line(a, "ada");
+    let line = taken_line(&h, a, "ada");
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
     let good = std::fs::read(record_path(&h, a)).unwrap();
     std::fs::remove_file(record_path(&h, a)).unwrap();
@@ -3412,4 +3483,187 @@ fn a_start_that_cannot_read_every_slot_lock_sweeps_no_run_home() {
     h.restart();
     assert!(home.root.exists(), "{}", home.root.display());
     assert_eq!(events(&h, "home-sweep-skipped").len(), 1);
+}
+
+#[test]
+fn the_line_a_take_writes_carries_this_services_id_and_the_record_keeps_its_exact_bytes() {
+    let h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let mine = mine_of(&h);
+    let line = h.slots.state.lock().unwrap().held[0].clone().unwrap();
+    assert_eq!(line, own_line(a, "ada", mine.service));
+    assert_eq!(line_run(&line), Some((a, "ada", Some(mine.service.0))));
+    assert_eq!(run_of_line(&line, mine), Some((a, "ada")));
+    assert_eq!(
+        meta(&h, a).lock_line.as_deref(),
+        Some(line.as_str()),
+        "the record keeps the bytes the take wrote"
+    );
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    assert!(
+        h.slots.state.lock().unwrap().releases.contains(&line),
+        "the release names those bytes"
+    );
+}
+
+#[test]
+fn a_lock_with_no_id_this_store_wrote_before_still_reads_as_its_own_and_its_claim_frees() {
+    let mut h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let mine = mine_of(&h);
+    h.runner.finish_held(a, WATCH_UNCERTAIN);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let path = record_path(&h, a);
+    h.service.take().unwrap().stop();
+    // The record and the lock as a service that wrote no id left them.
+    let old = whole_line(a, "ada");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let id = format!(" svc={}", mine.service);
+    assert!(text.contains(&id), "{text}");
+    std::fs::write(&path, text.replace(&id, "")).unwrap();
+    h.slots.state.lock().unwrap().held[0] = Some(old.clone());
+    h.serve();
+    assert!(a.0 < mine_of(&h).issued_below);
+    assert_eq!(meta(&h, a).lock_line.as_deref(), Some(old.as_str()));
+
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("another holder's lock"), "{shown}");
+    assert!(!shown.contains("which has no record"), "{shown}");
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&old));
+    assert!(meta(&h, a).lock_released_at.is_some());
+}
+
+#[test]
+fn a_lock_with_this_services_id_and_no_record_is_its_own_lost_claim_whatever_its_number() {
+    let mut h = counted_whole();
+    let mine = mine_of(&h);
+    let x = RunId(mine.issued_below + 100);
+    let line = own_line(x, "ada", mine.service);
+    h.service.take().unwrap().stop();
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    h.serve();
+    assert_eq!(mine_of(&h).service, mine.service, "the id is read back");
+
+    let named = format!(
+        "{} is held by a line naming {x} (ada), which has no record: reconcile {x} attest frees it",
+        super::admission_tests::slot_path(0).display()
+    );
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(
+        started.iter().any(|line| line.contains(&named)),
+        "{started:?}"
+    );
+    let shown = console(&h, "held\n");
+    assert!(shown.contains(&named), "{shown}");
+    assert!(!shown.contains("another holder's lock"), "{shown}");
+    // It is lost, not busy: with the other slot lost too, every submit is refused.
+    h.slots.state.lock().unwrap().held[1] = Some(own_line(RunId(x.0 + 1), "bo", mine.service));
+    assert_eq!(refusal_at(&h, unix_now()), Some(ALL_SLOTS_LOST));
+    h.slots.state.lock().unwrap().held[1] = None;
+
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().held[0], None);
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+}
+
+#[test]
+fn a_start_moves_the_counter_past_a_lock_carrying_this_services_id() {
+    let mut h = counted_whole();
+    let mine = mine_of(&h);
+    let x = RunId(mine.issued_below + 100);
+    h.service.take().unwrap().stop();
+    h.slots.state.lock().unwrap().held[0] = Some(own_line(x, "ada", mine.service));
+    h.serve();
+    assert_eq!(
+        mine_of(&h).issued_below,
+        x.0 + 1,
+        "the counter goes past the lock's number"
+    );
+    let b = h.submit("bo", "k1");
+    assert!(b.0 > x.0, "{b} is not past {x}");
+    assert_eq!(h.wait_starts(1), vec![b], "bo's run takes the other slot");
+    h.runner.finish(b);
+}
+
+#[test]
+fn a_strict_job_waits_on_a_lock_with_this_services_id_and_no_record_until_it_is_freed() {
+    let h = job_harness(exits_3, false);
+    let mine = mine_of(&h);
+    let x = RunId(mine.issued_below + 100);
+    let line = own_line(x, "ada", mine.service);
+    h.slots.state.lock().unwrap().held[0] = Some(line.clone());
+    let job = accepted(&h, "k1");
+    let waits_on = format!("slot locks name runs {x} that have no record");
+    until("the job's wait on the lock", || {
+        job_waits(&h) && active(&h).is_some_and(|held| held.detail().contains(&waits_on))
+    });
+
+    // The way out: the attested reconcile frees the lock, and the job starts at the next look.
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: released its lock on your word")),
+        "{out}"
+    );
+    {
+        let shared = &h.service.as_ref().unwrap().shared;
+        let mut inner = shared.lock();
+        shared.start_pending_job(&mut inner);
+    }
+    assert!(
+        matches!(h.wait(ORCH, job), Reply::End { code: Some(3), .. }),
+        "the job starts and runs to its own exit"
+    );
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+}
+
+#[test]
+fn a_reconcile_of_a_run_with_a_record_never_frees_another_services_lock_of_its_number() {
+    let h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = h.slots.state.lock().unwrap().held[0].clone().unwrap();
+    let foreign = foreign_line(a, "ada");
+    h.slots.state.lock().unwrap().held[1] = Some(foreign.clone());
+    h.runner.finish_held(a, WATCH_UNCERTAIN);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+
+    // Its record names its slot and its exact line: only those are released.
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0], None);
+    assert_eq!(slots.held[1].as_deref(), Some(foreign.as_str()));
+    assert!(slots.releases.contains(&line), "{:?}", slots.releases);
+    assert!(!slots.releases.contains(&foreign), "{:?}", slots.releases);
+}
+
+#[test]
+fn a_run_found_admitting_with_no_line_recorded_never_takes_another_services_line_as_its_own() {
+    let mut h = Harness::start(&["ada", "bo"]);
+    let (a, a_line) = cut_off_admitting(&mut h, AT_LOCK_LINE);
+    assert!(meta(&h, a).lock_line.is_none());
+    let mine = mine_of(&h);
+    assert_eq!(a_line, own_line(a, "ada", mine.service));
+    // Its own lock went, and another service's line names its number in that slot.
+    let foreign = foreign_line(a, "ada");
+    h.slots.state.lock().unwrap().held[0] = Some(foreign.clone());
+
+    // The search skips the other service's line, so the run holds no lock: only its record is
+    // freed, and the other service's lock stays.
+    let out = reconcile(&h, a);
+    assert!(!out.contains("refused, nothing changed"), "{out}");
+    assert!(meta(&h, a).lock_released_at.is_some());
+    let slots = h.slots.state.lock().unwrap();
+    assert_eq!(slots.held[0].as_deref(), Some(foreign.as_str()));
+    assert!(!slots.releases.contains(&foreign), "{:?}", slots.releases);
 }

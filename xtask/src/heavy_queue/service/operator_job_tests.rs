@@ -2969,7 +2969,8 @@ fn a_strict_job_behind_a_live_run_whose_record_does_not_parse_drains_until_its_m
     h.runner.finish(second);
 }
 
-/// The whole holder line a take writes for run `id` of `holder`.
+/// The whole holder line of run `id` of `holder` with no service id, as this store wrote before
+/// its lines carried one.
 fn holder_line(id: RunId, holder: &str) -> String {
     format!("{} pid=1 token=0000000000000001\n", id.lock_holder(holder))
 }
