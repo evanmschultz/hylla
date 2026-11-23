@@ -275,11 +275,13 @@ Every agreed step, finding or promise becomes a card with a named owner in the s
 
 No agent sits idle behind a block. Tell orch the exact block at once. If only the developer can lift it, ask him on your own Q card too, and link it for orch. Orch reads the queue and board, then dispatches the blocking work to that agent or another builder. A block does not grant permission to change scope, bypass a guard or start unauthorized work.
 
+An agent that the developer stops by hand (an interrupt or a typed stop in its terminal) posts one line at once on the progress card, the pinned card whose title starts PROGRESS, addressed to orch: "stopped by the developer's hand, waiting for his word". It starts no work after that until he speaks in its terminal. This stop is not a block: orch dispatches nothing for it.
+
 Archive a Done card once all connected work is finished. Check that it has no open question; every child and linked card is Done, Archived or Deferred; and no live lane, unlanded branch or Running card names it. Whoever closes the last connected item checks these conditions and archives the completed parent in the same turn. Unknown or truncated connection or lane evidence does not establish that the check passed.
 
 Archive preserves history, never proves completion, deletes content or hides owed work. Name replacements. Do not rewrite a title or body the developer wrote without his yes; comment instead.
 
-Source: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”.
+Source: developer's INGESTION ruling “archiving things when all the things connected to it are done”, relayed on done-column-archive-sweep-2026-10-23; developer ruling “Agents don’t stay idle from blocks”; developer’s “Yes” on card q-retro-fable4-two-proposals-2026-11-22 (an agent stopped by his hand says so).
 
 ## shared: ask once with a clear decision
 
