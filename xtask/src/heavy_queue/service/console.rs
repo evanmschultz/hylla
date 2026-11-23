@@ -15,7 +15,10 @@
 //! which command would free it; for a run kept for `no-eof`, also whether a process holds its
 //! output file now and whether its held pipe reads end of file now, and who the runner's one
 //! reading found holding its output file at its end (pid and program name), or why it was not
-//! read.
+//! read. It names each slot lock that is another holder's (a line with another run service's id,
+//! or one that names a run number this store never gave out): its folder, the run and holder its
+//! line names, its service id when it has one, that it counts as busy only, and the way out by
+//! hand if that holder is a run service that no longer runs.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
 //! proves nothing about the run. A reconcile frees the lock of a run that ended under this service
 //! only on proof the service recorded when it learned it: the runner was never invoked (the
@@ -633,8 +636,8 @@ impl Shared {
     /// be read, the gate and operator lines, each live run's stop the runner could not enforce,
     /// then each ended run whose slot lock is still held, every session's, with why, its proof and
     /// whether a reconcile may free it, and its output's size when no owner reads it and it passed
-    /// the bound; and each slot lock that names a run with no record, with the command that frees
-    /// it.
+    /// the bound; each slot lock that names a run with no record, with the command that frees
+    /// it; and each slot lock that is another holder's, with its folder and its way out by hand.
     pub(super) fn held_lines(&self) -> Vec<String> {
         let mut inner = self.lock();
         let mut lines = vec![match self.scheduler_down() {
@@ -679,6 +682,11 @@ impl Shared {
         for &id in &recordless {
             lines.push(super::lost_slots::recordless_line(&*self.slots, id));
         }
+        // A lock another holder took counts as busy only, and nothing here ends it.
+        let others =
+            super::lost_slots::others_held_lines(&*self.slots, &names, inner.store.issued_below());
+        let no_others = others.is_empty();
+        lines.extend(others);
         // A kept claim whose record is gone is held in memory alone.
         let mut gone = 0usize;
         for &id in inner.unparsed_kept.keys() {
@@ -697,7 +705,12 @@ impl Shared {
                 m.lock_open() && (m.state.is_finished() || inner.unrecorded.contains_key(&m.id))
             })
             .collect();
-        if held.is_empty() && runs.unreadable.is_empty() && gone == 0 && recordless.is_empty() {
+        if held.is_empty()
+            && runs.unreadable.is_empty()
+            && gone == 0
+            && recordless.is_empty()
+            && no_others
+        {
             lines.push("no held runs".to_string());
         }
         for meta in held {

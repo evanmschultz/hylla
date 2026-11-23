@@ -80,8 +80,13 @@
 //! both count as lost claims, and once a person removes one lock a new run gets a number past both.
 //! Lines that name run numbers this store never gave out, at or above its counter, are another
 //! holder's: they keep their slots busy, so a submit queues behind them, they start no episode,
-//! `held` does not name them, and the attested reconcile refuses them and names the lock folder a
-//! person removes by hand if that holder is a run service that no longer runs. Lines that carry
+//! `held` names none as this store's claim, and the attested reconcile refuses them and names the
+//! lock folder a person removes by hand if that holder is a run service that no longer runs.
+//! `held` names each lock another holder took, with an id or above the counter, by its folder,
+//! its run and holder, its id when it has one, and the same way out; a lock of this store's own
+//! live run gets none of those words. With every slot busy and one of them another holder's, the
+//! queued run's hold names the count and points to `held`; with none, it is the slots' own words.
+//! Lines that carry
 //! another service's id are another holder's the same way, even when their numbers are below this
 //! store's counter and have no record, and the start line names none; the attested reconcile says
 //! they carry another service's id, at or above the counter too, and names the same way out. The
@@ -3026,6 +3031,125 @@ fn lines_that_name_run_numbers_this_store_never_gave_out_are_another_holders() {
         assert!(!out.contains("frees when that holder ends;"), "{out}");
     }
     assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+#[test]
+fn held_names_each_lock_another_holder_took_with_its_folder_and_the_way_out() {
+    let h = counted_whole();
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    // The line with no id names the counter's own number: the lowest this store never gave out.
+    let (x, y) = (RunId(issued_below + 100), RunId(issued_below));
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(foreign_line(x, "ada"));
+        slots.held[1] = Some(whole_line(y, "bo"));
+    }
+
+    let shown = console(&h, "held\n");
+    let slot = |i: usize| super::admission_tests::slot_path(i).display().to_string();
+    assert!(
+        shown.contains(&format!(
+            "{} is another holder's lock: its line names {x} (ada), with another run service's \
+             id (svc=0a1b2c3d); it counts as a busy slot only",
+            slot(0)
+        )),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "{} is another holder's lock: its line names {y} (bo), a run number this store never \
+             gave out; it counts as a busy slot only",
+            slot(1)
+        )),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&way_out(0)) && shown.contains(&way_out(1)),
+        "{shown}"
+    );
+    assert!(!shown.contains("which has no record"), "{shown}");
+    assert!(!shown.contains("no held runs"), "{shown}");
+    assert!(h.slots.state.lock().unwrap().releases.is_empty());
+}
+
+#[test]
+fn held_gives_a_lock_of_this_stores_own_live_run_no_way_out_words() {
+    let h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("another holder's lock"), "{shown}");
+    assert!(
+        !shown.contains(&way_out(0)) && !shown.contains(&way_out(1)),
+        "{shown}"
+    );
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+}
+
+#[test]
+fn every_slot_busy_with_one_another_holders_lock_names_the_count_and_points_to_held() {
+    let h = counted_whole();
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(whole_line(RunId(issued_below + 100), "ada"));
+        slots.held[1] = Some(OTHER.into());
+    }
+
+    let c = h.submit("cy", "k1");
+    let shown = "all 2 slots busy; 1 of them is another holder's lock, which counts as busy only; \
+                 `held` at the console names its folder and its way out";
+    assert_eq!(head_hold_with(&h, "another holder's lock"), shown);
+    assert_eq!(h.list_as("cy").hold.as_deref(), Some(shown));
+    assert_eq!(meta(&h, c).state, State::Queued);
+    assert!(
+        !h.runner.starts().contains(&c),
+        "the run queues behind the busy slots"
+    );
+}
+
+#[test]
+fn every_slot_busy_with_two_other_holders_locks_counts_both_forms() {
+    let h = counted_whole();
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(foreign_line(RunId(issued_below), "ada"));
+        slots.held[1] = Some(whole_line(RunId(issued_below + 100), "bo"));
+    }
+
+    let c = h.submit("cy", "k1");
+    let shown = "all 2 slots busy; 2 of them are other holders' locks, which count as busy \
+                 only; `held` at the console names their folders and their way out";
+    assert_eq!(head_hold_with(&h, "other holders' locks"), shown);
+    assert_eq!(meta(&h, c).state, State::Queued);
+}
+
+#[test]
+fn every_slot_busy_with_no_other_holders_lock_keeps_the_slots_own_words() {
+    let h = counted_whole();
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held = [Some(OTHER.into()), Some(OTHER.into())];
+    }
+
+    let c = h.submit("cy", "k1");
+    let shared = &h.service.as_ref().unwrap().shared;
+    until("the head's hold", || shared.lock().hold.is_some());
+    assert_eq!(shared.lock().hold.as_deref(), Some("all 2 slots busy"));
+    assert_eq!(h.list_as("cy").hold.as_deref(), Some("all 2 slots busy"));
+    assert_eq!(meta(&h, c).state, State::Queued);
 }
 
 #[test]
