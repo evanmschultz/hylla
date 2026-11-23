@@ -18,12 +18,14 @@
 //! text. The reconcile and spawn-not-attempted tests share this harness.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::heavy_queue::command_runner::KeptPipe;
 use crate::heavy_queue::config::RunEnv;
 use crate::heavy_queue::facts::GitFactsReader;
 use crate::heavy_queue::identity::testing::TestIssuer;
@@ -202,6 +204,17 @@ impl KeepRunner {
         done.output_passed(size, bound, signalled, None);
     }
 
+    /// Has a live run's completion keep `pipe` as the read end of its held pipe, as the command
+    /// runner hands it over before it ends a run kept for `no-eof`. A run ended kept for `no-eof`
+    /// with no pipe kept stands for one whose watch failed at its end.
+    pub(super) fn keep_pipe(&self, id: RunId, pipe: KeptPipe) {
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
+        done.keep_held_pipe(pipe);
+        self.live.lock().unwrap().insert(id, done);
+    }
+
     /// Lets go of a live run's completion with no end reported, as a runner that drops it does.
     pub(super) fn drop_live(&self, id: RunId) {
         drop(self.take(id));
@@ -215,6 +228,28 @@ impl KeepRunner {
             .unwrap_or_else(|| panic!("run {id} is not live"));
         done.spawned(7, 7, 1)
     }
+}
+
+/// The read end of a new pipe whose only write end is already closed, so it reads end of file at
+/// once, as a run's held pipe does once nothing keeps it.
+/// It is made under the runner's spawn lock, so no run's child inherits its write end before
+/// close-on-exec is set on it.
+pub(super) fn closed_pipe() -> KeptPipe {
+    let spawning = crate::heavy_queue::command_runner::SPAWNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (read, write) = std::io::pipe().unwrap();
+    drop(write);
+    drop(spawning);
+    KeptPipe::new(OwnedFd::from(read)).unwrap()
+}
+
+/// The runs whose held pipe the service keeps a read end of.
+pub(super) fn kept_pipes(h: &Harness) -> Vec<RunId> {
+    let shared = &h.service.as_ref().unwrap().shared;
+    let mut kept: Vec<RunId> = shared.lock().held_pipes.keys().copied().collect();
+    kept.sort();
+    kept
 }
 
 /// Two slots that are only names, with every take and release recorded.

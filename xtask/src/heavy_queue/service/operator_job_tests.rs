@@ -52,10 +52,10 @@ use crate::heavy_queue::config::{Assignment, RunEnv};
 use crate::heavy_queue::operator_job::{
     DEFAULT_HELD_LIMIT_SECS, DEFAULT_MAX_DRAIN_SECS, DEFAULT_MAX_WAIT_SECS,
     ENDED_BY_EXIT_AND_MARKER, Form, Held, JOB_BUSY, JOB_CLEARED, JOB_DRAINED_TOO_LONG,
-    JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS, JOB_WAITS_BESIDE,
-    KILLED_BY_OPERATOR, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob, Phase,
-    STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, STOPPED_BY_OPERATOR, Spawned, TEST_KILL_GRACE_MS,
-    drain_hold,
+    JOB_MARKER_ENV, JOB_MARKER_HOLDS, JOB_NOT_STARTED, JOB_RUNS, JOB_WAITED_TOO_LONG, JOB_WAITS,
+    JOB_WAITS_BESIDE, KILLED_BY_OPERATOR, MARKER_STANDS, NO_SUCH_JOB, OUTPUT_OPEN, OperatorJob,
+    Phase, STOPPED_AT_CONSOLE, STOPPED_AT_MAX_SECS, STOPPED_BY_OPERATOR, Spawned,
+    TEST_KILL_GRACE_MS, drain_hold,
 };
 use crate::heavy_queue::protocol::{CAPACITY_HELD, OperatorAction};
 use crate::heavy_queue::request::{BASE_ENV, OPERATOR_ENV};
@@ -632,11 +632,7 @@ fn the_jobs_environment_holds_its_fixed_values_and_no_key_a_request_could_add() 
             ..
         }
     ));
-    let output = {
-        let service = h.service.as_ref().unwrap();
-        let path = service.shared.lock().store.output_path(id);
-        fs::read_to_string(path).unwrap()
-    };
+    let output = output_of(&h, id);
     let env: BTreeMap<&str, &str> = output
         .lines()
         .filter_map(|line| line.split_once('='))
@@ -659,6 +655,50 @@ fn the_jobs_environment_holds_its_fixed_values_and_no_key_a_request_could_add() 
         assert!(protocol::parse::<Op>(&line).is_err(), "{line}");
     }
     assert!(protocol::parse::<Op>(&format!("{SUBMIT_JOB}}}")).is_ok());
+}
+
+/// A job that prints the marker path its environment names, or `unset`.
+fn prints_its_marker(_: &Path) -> Vec<String> {
+    sh(&format!(
+        "printf 'marker=%s\\n' \"${{{JOB_MARKER_ENV}-unset}}\""
+    ))
+}
+
+/// The output of finished job run `id`.
+fn output_of(h: &Harness, id: RunId) -> String {
+    let service = h.service.as_ref().unwrap();
+    let path = service.shared.lock().store.output_path(id);
+    fs::read_to_string(path).unwrap()
+}
+
+/// A job that declares a marker gets its path in [`JOB_MARKER_ENV`]; a job with none gets no such
+/// key.
+#[test]
+fn the_jobs_program_hears_its_declared_marker_and_only_then() {
+    for declared in [true, false] {
+        let h = harness(prints_its_marker, declared);
+        let (id, _) = start(&h, "k1");
+        assert!(
+            matches!(
+                h.wait(ORCH, id),
+                Reply::End {
+                    state: State::Ok,
+                    ..
+                }
+            ),
+            "declared {declared}"
+        );
+        let want = if declared {
+            root(&h).join("job-marker").display().to_string()
+        } else {
+            "unset".to_string()
+        };
+        assert_eq!(
+            output_of(&h, id),
+            format!("marker={want}\n"),
+            "declared {declared}"
+        );
+    }
 }
 
 /// A job that notes its start, then exits 0 at a SIGTERM, or 3 once `go` comes, waiting at most
@@ -950,9 +990,12 @@ fn an_operators_stop_job_kills_a_job_that_ignores_sigterm_once_after_the_grace()
     let evidence = audit_lines(&h, "job-stop-evidence");
     assert_eq!(evidence[0]["sigkill_armed"], true, "{evidence:?}");
     assert_eq!(evidence[0]["sigkill_grace_ms"], 200);
+    // The service's own record of the kill, so a program that merely exits 137 cannot pass.
     let ended = audit_lines(&h, "operator-job-ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["stopped_by"], "operator", "{ended:?}");
     assert_eq!(ended[0]["sigkill_sent"], true);
+    assert_eq!(ended[0]["proof"], KILLED_BY_OPERATOR);
 }
 
 #[test]
@@ -1052,7 +1095,8 @@ fn an_operators_stop_job_after_the_max_secs_sigterm_kills_a_job_that_ignores_it(
     assert_eq!(kills[0]["outcome"], "sigkill-sent");
     assert_eq!(kills[0]["by"], format!("operator:{ORCH}"));
     assert_eq!(kills[0]["reason"], KILL_WHY);
-    // The end's audit keeps who sent the SIGTERM the SIGKILL followed.
+    // The end's audit keeps who sent the SIGTERM the SIGKILL followed, and the service's own
+    // record of the kill, so a program that merely exits 137 cannot pass.
     let ended = audit_lines(&h, "operator-job-ended");
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["stopped_by"], "max-secs");
@@ -2058,6 +2102,54 @@ fn a_kept_hold_whose_operator_left_the_config_stays_strict_after_a_restart() {
     assert_eq!(h.wait_starts(1), vec![run]);
     assert!(meta(&h, job).lock_released_at.is_some());
     h.runner.finish(run);
+}
+
+/// A waiting job that `clear-job` cancelled leaves a record that is ended and free, with no slot,
+/// no lock line, no job hold text and no beside mark. Once its operator and its job left the
+/// config, nothing on that record names it a job's run, yet a restarted service still says a
+/// repeated clear finds it already cleared.
+#[test]
+fn a_freed_job_whose_operator_left_the_config_is_already_cleared_after_a_restart() {
+    let mut h = harness_job(exits_3, false, |root, job| {
+        job.floor_volume = Some(root.to_path_buf());
+        job.floor_gib = Some(u64::MAX);
+    });
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let out = console(&h, &format!("clear-job {job}\n{job}\n"));
+    assert!(out.contains("cancelled, and the hold lifted"), "{out}");
+    assert!(matches!(
+        h.wait(ORCH, job),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    assert!(!job_holds(&h));
+    let record = meta(&h, job);
+    assert!(record.state.is_finished(), "{record:?}");
+    assert!(record.lock_released_at.is_some(), "{record:?}");
+    assert_eq!(record.slot, None, "{record:?}");
+    assert_eq!(record.lock_line, None, "{record:?}");
+    assert_eq!(record.held, None, "{record:?}");
+    assert!(!record.beside, "{record:?}");
+    h.config.operators.clear();
+    h.config.operator_jobs.clear();
+    h.restart();
+    assert!(!job_holds(&h));
+    let out = console(&h, &format!("clear-job {job}\n{job}\n"));
+    assert!(!out.contains(&format!("run {job}: refused")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "{job}: it holds nothing; its hold is already lifted and its record free; \
+             nothing changed"
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        outcomes(&h, "job-clear", job),
+        ["cancelled-pending", "already-cleared"]
+    );
 }
 
 /// The kept hold of the operator job the service keeps now.
