@@ -207,7 +207,7 @@ pub const PROBE_LIMIT: Duration = Duration::from_secs(30);
 /// The end of every uncertain error of a bounded child, which [`is_uncertain`] looks for.
 const NO_FILE_REMOVED: &str = "; no file removed";
 
-/// Held reasons, as the end of a run records them.
+/// Held reasons, as the end of a run records them. [`HeldReason::text`] names each one.
 pub const NOT_EXITED: &str = "not-exited";
 pub const NOT_OUR_CHILD: &str = "not-our-child";
 pub const NO_EOF: &str = "no-eof";
@@ -219,18 +219,111 @@ pub const WATCH_UNCERTAIN: &str = "watch-uncertain";
 pub const SPAWN_UNRECORDED: &str = "spawn-unrecorded";
 pub const CANCELLED: &str = "cancelled";
 pub const OWNER_FAILED: &str = "owner-failed";
-/// Every held reason above, so a test can tell that each one has its row.
-pub const HELD_REASONS: &[&str] = &[
-    NOT_EXITED,
-    NOT_OUR_CHILD,
-    NO_EOF,
-    GROUP_LIVE,
-    CHILD_UNLOGGED,
-    WATCH_UNCERTAIN,
-    SPAWN_UNRECORDED,
-    CANCELLED,
-    OWNER_FAILED,
-];
+
+/// Every reason the runners write into a record's `held`, alone or after `cancelled; `. The
+/// texts are the constants above, so an older record still reads.
+///
+/// [`HeldReason::text`], `HeldReason::index` and `HeldReason::next` match every variant
+/// with no wildcard, so a new variant does not compile until each names it. [`HeldReason::ALL`]
+/// is the walk along `next` from the first variant, and the build fails unless that walk meets
+/// each index once, in order, and [`HeldReason::COUNT`] reasons in all; a free const after the
+/// impl evaluates it in every build. A variant `next` never reaches is missing from `ALL`; the
+/// restart table's own match with no wildcard still forces its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldReason {
+    NotExited,
+    NotOurChild,
+    NoEof,
+    GroupLive,
+    ChildUnlogged,
+    WatchUncertain,
+    SpawnUnrecorded,
+    Cancelled,
+    OwnerFailed,
+}
+
+impl HeldReason {
+    /// How many held reasons there are.
+    pub const COUNT: usize = 9;
+    /// Every held reason, in the walk's order.
+    pub const ALL: [Self; Self::COUNT] = Self::walk();
+
+    /// The reason whose text is `text`, or `None` for a text no reason carries.
+    pub fn from_text(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.text() == text)
+    }
+
+    /// The text a record's `held` carries for this reason.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::NotExited => NOT_EXITED,
+            Self::NotOurChild => NOT_OUR_CHILD,
+            Self::NoEof => NO_EOF,
+            Self::GroupLive => GROUP_LIVE,
+            Self::ChildUnlogged => CHILD_UNLOGGED,
+            Self::WatchUncertain => WATCH_UNCERTAIN,
+            Self::SpawnUnrecorded => SPAWN_UNRECORDED,
+            Self::Cancelled => CANCELLED,
+            Self::OwnerFailed => OWNER_FAILED,
+        }
+    }
+
+    /// This reason's place in [`Self::ALL`].
+    const fn index(self) -> usize {
+        match self {
+            Self::NotExited => 0,
+            Self::NotOurChild => 1,
+            Self::NoEof => 2,
+            Self::GroupLive => 3,
+            Self::ChildUnlogged => 4,
+            Self::WatchUncertain => 5,
+            Self::SpawnUnrecorded => 6,
+            Self::Cancelled => 7,
+            Self::OwnerFailed => 8,
+        }
+    }
+
+    /// The reason after this one in [`Self::ALL`], or `None` after the last.
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::NotExited => Some(Self::NotOurChild),
+            Self::NotOurChild => Some(Self::NoEof),
+            Self::NoEof => Some(Self::GroupLive),
+            Self::GroupLive => Some(Self::ChildUnlogged),
+            Self::ChildUnlogged => Some(Self::WatchUncertain),
+            Self::WatchUncertain => Some(Self::SpawnUnrecorded),
+            Self::SpawnUnrecorded => Some(Self::Cancelled),
+            Self::Cancelled => Some(Self::OwnerFailed),
+            Self::OwnerFailed => None,
+        }
+    }
+
+    /// [`Self::ALL`], walked from the first reason; evaluated at build time, so a walk that skips
+    /// or repeats an index, or meets other than [`Self::COUNT`] reasons, fails the build.
+    const fn walk() -> [Self; Self::COUNT] {
+        let mut all = [Self::NotExited; Self::COUNT];
+        let mut met = 0;
+        let mut next = Some(Self::NotExited);
+        while let Some(reason) = next {
+            assert!(
+                met < Self::COUNT,
+                "the walk meets more than COUNT held reasons"
+            );
+            assert!(reason.index() == met, "a held reason is out of its place");
+            all[met] = reason;
+            met += 1;
+            next = reason.next();
+        }
+        assert!(
+            met == Self::COUNT,
+            "the walk meets fewer than COUNT held reasons"
+        );
+        all
+    }
+}
+
+/// Evaluated in every build, so a broken walk fails the build.
+const _: [HeldReason; HeldReason::COUNT] = HeldReason::ALL;
 
 /// The dispatch checks, as a start error names them.
 pub const CHECK_CARGO_CONFIG: &str = "cargo-config";
@@ -1676,12 +1769,28 @@ pub(crate) struct Watch {
 }
 
 /// How a run ends, as its owner reports it.
+///
+/// A held end carries a [`HeldReason`], so every reason it can record has its row in the restart
+/// table, and its text comes only from [`HeldReason::text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Final {
     Released(i32),
-    ExitHeld(i32, &'static str),
-    FailedHeld(&'static str),
+    /// An exit with its code whose claim the reason keeps.
+    ExitHeld(i32, HeldReason),
+    /// A run with no exit code whose claim the reason keeps.
+    FailedHeld(HeldReason),
     Cancelled(Option<i32>),
+}
+
+impl Final {
+    /// The reason this end keeps the claim, or `None` for a release.
+    pub(crate) const fn held(&self) -> Option<HeldReason> {
+        match self {
+            Self::Released(_) => None,
+            Self::ExitHeld(_, reason) | Self::FailedHeld(reason) => Some(*reason),
+            Self::Cancelled(_) => Some(HeldReason::Cancelled),
+        }
+    }
 }
 
 /// What an owner came to.
@@ -1690,7 +1799,7 @@ pub(crate) struct Owned {
     pub(crate) end: Final,
     /// Why the run's own evidence keeps the claim, whether or not a cancel won; `None` only when
     /// A1 to A3 all held.
-    pub(crate) held: Option<&'static str>,
+    pub(crate) held: Option<HeldReason>,
     /// Nothing of the run is seen still running: the leader was reaped, the output reached end of
     /// file and the group scan was clean (with a child log, also read empty). A run that is not quiet may have a child still using its
     /// folders.
@@ -1716,14 +1825,23 @@ struct Seen {
 pub(crate) trait Report: Send {
     fn spawned(&self, pid: i32, pgid: i32, start_time: u64) -> Result<(), String>;
     /// Reports `end`; `held` is [`Owned::held`], which a cancelled end names too.
-    fn finish(self: Box<Self>, end: Final, held: Option<&'static str>);
+    fn finish(self: Box<Self>, end: Final, held: Option<HeldReason>);
 }
 
 /// The held reason of a cancelled run: `cancelled`, then the run's own reason when its evidence
 /// would keep the claim too, so an operator still sees why it is held.
+///
+/// It takes the recorded text, since the service's tests build records from texts too; a debug
+/// build stops on a text no [`HeldReason`] carries, as that text has no row in the restart table.
 pub(crate) fn cancelled_reason(held: Option<&str>) -> String {
     match held {
-        Some(reason) => format!("{CANCELLED}; {reason}"),
+        Some(reason) => {
+            debug_assert!(
+                HeldReason::from_text(reason).is_some(),
+                "held reason {reason:?} is no HeldReason"
+            );
+            format!("{CANCELLED}; {reason}")
+        }
         None => CANCELLED.to_string(),
     }
 }
@@ -1733,13 +1851,15 @@ impl Report for Completion {
         Completion::spawned(self, pid, pgid, start_time)
     }
 
-    fn finish(self: Box<Self>, end: Final, held: Option<&'static str>) {
+    fn finish(self: Box<Self>, end: Final, held: Option<HeldReason>) {
         let done = *self;
         match end {
             Final::Released(code) => done.exited_released(code),
-            Final::ExitHeld(code, reason) => done.exited_held(code, reason),
-            Final::FailedHeld(reason) => done.failed_held(reason),
-            Final::Cancelled(code) => done.cancelled_held(code, cancelled_reason(held)),
+            Final::ExitHeld(code, reason) => done.exited_held(code, reason.text()),
+            Final::FailedHeld(reason) => done.failed_held(reason.text()),
+            Final::Cancelled(code) => {
+                done.cancelled_held(code, cancelled_reason(held.map(HeldReason::text)));
+            }
         }
     }
 }
@@ -1923,21 +2043,12 @@ fn own_noting(
     };
     Owned {
         end,
-        held: held_reason(&completed),
+        held: completed.held(),
         quiet: proven_group,
         eof: seen.eof,
         signals: seen.signals,
         wait: Some(waited),
         group_empty,
-    }
-}
-
-/// The reason `end` keeps the claim, or `None` for a release.
-fn held_reason(end: &Final) -> Option<&'static str> {
-    match end {
-        Final::Released(_) => None,
-        Final::ExitHeld(_, reason) | Final::FailedHeld(reason) => Some(*reason),
-        Final::Cancelled(_) => Some(CANCELLED),
     }
 }
 
@@ -1952,41 +2063,48 @@ fn completion(
     clean_group: bool,
 ) -> Final {
     if waited.is_err() {
-        Final::FailedHeld(NOT_OUR_CHILD)
+        Final::FailedHeld(HeldReason::NotOurChild)
     } else if w.identity == Identity::Mismatch {
         // Never signalled; an accepted cancel of it still ends cancelled, through the decision.
         match code {
-            Some(code) => Final::ExitHeld(code, NOT_OUR_CHILD),
-            None => Final::FailedHeld(NOT_OUR_CHILD),
+            Some(code) => Final::ExitHeld(code, HeldReason::NotOurChild),
+            None => Final::FailedHeld(HeldReason::NotOurChild),
         }
     } else if !w.recorded {
-        Final::FailedHeld(SPAWN_UNRECORDED)
+        Final::FailedHeld(HeldReason::SpawnUnrecorded)
     } else if let Some(code) = code {
         if uncertain {
-            Final::ExitHeld(code, WATCH_UNCERTAIN)
+            Final::ExitHeld(code, HeldReason::WatchUncertain)
         } else if !eof {
-            Final::ExitHeld(code, NO_EOF)
+            Final::ExitHeld(code, HeldReason::NoEof)
         } else if !clean_group {
-            Final::ExitHeld(code, GROUP_LIVE)
+            Final::ExitHeld(code, HeldReason::GroupLive)
         } else {
             Final::Released(code)
         }
     } else {
-        Final::FailedHeld(NOT_EXITED)
+        Final::FailedHeld(HeldReason::NotExited)
     }
 }
 
 /// `end` and its held reason once a logged run's child record is known: a run whose start or reap
 /// record was not persisted is never released, since the log does not account for its child.
+/// A cancel that won over such a run takes `child-unlogged` as its held reason only when its own
+/// evidence gave none (`held` is `None`), so the record reads `cancelled; child-unlogged` and the
+/// group's proof alone does not free it; a cancel that already names a reason keeps that one.
 /// Every other end stands.
 fn unlogged_end(
     end: Final,
-    held: Option<&'static str>,
+    held: Option<HeldReason>,
     unlogged: bool,
-) -> (Final, Option<&'static str>) {
+) -> (Final, Option<HeldReason>) {
     match end {
         Final::Released(code) if unlogged => {
-            (Final::ExitHeld(code, CHILD_UNLOGGED), Some(CHILD_UNLOGGED))
+            let reason = HeldReason::ChildUnlogged;
+            (Final::ExitHeld(code, reason), Some(reason))
+        }
+        Final::Cancelled(code) if unlogged && held.is_none() => {
+            (Final::Cancelled(code), Some(HeldReason::ChildUnlogged))
         }
         end => (end, held),
     }
@@ -2016,9 +2134,9 @@ pub(crate) fn own_guarded_logged(
             end: if sys.decision().settle() {
                 Final::Cancelled(noted.get())
             } else {
-                Final::FailedHeld(OWNER_FAILED)
+                Final::FailedHeld(HeldReason::OwnerFailed)
             },
-            held: Some(OWNER_FAILED),
+            held: Some(HeldReason::OwnerFailed),
             quiet: false,
             eof: false,
             signals: 0,

@@ -560,6 +560,26 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     for row in &agent_types.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    let start_rows = settings
+        .seed_default_start_rows()
+        .await
+        .context("seed the shipped start components and start profiles")?;
+    for row in &start_rows.report.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
+    if let Some(held_back) = start_rows.held_back {
+        tracing::warn!("{}", held_back.warning());
+    }
+    // An agent record whose host process is gone is marked lost before this serve claims its
+    // own board name. A failure is logged and never stops the serve.
+    match settings
+        .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
+        .await
+    {
+        Ok(pass) if pass.needs_a_look() => tracing::warn!("{pass}"),
+        Ok(pass) => tracing::info!("{pass}"),
+        Err(e) => tracing::warn!(error = %e, "agent records whose host is gone were not checked"),
+    }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
     settings

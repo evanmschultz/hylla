@@ -5,7 +5,18 @@
 //! process id and a fresh token. A take is heavy-run's own atomic folder creation and a release is
 //! heavy-run's own release, so the queue and `heavy-run` exclude each other and
 //! `heavy-run --status` names a queued run as the holder. A folder with no holder file or another
-//! holder's line is busy: it is never taken and never removed.
+//! holder's line is busy: it is never taken. Its holder frees it; when that holder no longer runs,
+//! the console's attested `free-lock` frees it on the operator's word, or a person removes it by
+//! hand.
+//!
+//! That free takes the folder by its name and its folder id, read at one look ([`Slots::look`]),
+//! in one of the shapes a take or a free leaves: its holder file alone, freed through heavy-run's
+//! own free, which moves the file aside and compares it again; `holder.part` alone, left by a take
+//! cut off after it opened that file; one `holder.freeing-<token>` alone, left by a free cut off
+//! midway; or nothing, left by a take cut off between making the folder and opening its file. A
+//! half-made folder's file goes only while it reads the looked-at bytes, and the folder only while
+//! it is empty and still the folder that was looked at. Any other content is refused with a list
+//! of what is there.
 //!
 //! The lock root is the one the main checkout's `.hylla/heavy-run.toml` declares, read by
 //! heavy-run's own parser, so both tools always name one place. The queue config refuses a
@@ -64,10 +75,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::heavy_run::{self, HOLDER_FILE, LOCK_DIRS, LockOps, Release, TakeOutcome};
+use crate::heavy_run::{
+    self, Freed, HOLDER_FILE, HOLDER_TEMP, LOCK_DIRS, LockOps, ProcTable, RealProcTable, Release,
+    TakeOutcome, Verdict,
+};
 
 use super::config::Config;
-use super::service::{Hold, Slots, TakeError};
+use super::service::{
+    Hold, HolderRead, LockContent, LockFreed, LockLook, LockLookRead, OldRouteVerdict, SearchError,
+    Slots, Standing, StandingRead, TakeError,
+};
 
 /// Bytes in one GiB, as the floor and the free-space detail count them.
 pub const GIB: u64 = 1 << 30;
@@ -573,7 +590,7 @@ impl Slots for LockSlots {
         if taken < LOCK_DIRS.len() {
             return None;
         }
-        Some(Hold::new(format!("all {} slots busy", LOCK_DIRS.len())))
+        Some(all_busy(LOCK_DIRS.len() as u64))
     }
 
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
@@ -604,6 +621,13 @@ impl Slots for LockSlots {
         self.find_in(&self.dirs(), owns)
     }
 
+    fn search_line(
+        &self,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(PathBuf, String)>, SearchError> {
+        self.search_in(&self.dirs(), owns)
+    }
+
     fn gate_past_limit(&self) -> Option<GatePastLimit> {
         self.gate_note()
     }
@@ -614,6 +638,18 @@ impl Slots for LockSlots {
 
     fn count(&self) -> Option<usize> {
         Some(LOCK_DIRS.len())
+    }
+
+    fn standing(&self) -> Option<StandingRead> {
+        Some(self.standing_in(&self.dirs(), &RealProcTable))
+    }
+
+    fn look(&self, name: &str) -> LockLookRead {
+        self.look_in(&self.dirs(), name, &RealProcTable)
+    }
+
+    fn free_looked(&self, look: &LockLook) -> LockFreed {
+        self.free_looked_in(&self.dirs(), look)
     }
 }
 
@@ -627,35 +663,243 @@ impl LockSlots {
         dirs: &[PathBuf],
         owns: &dyn Fn(&str) -> bool,
     ) -> Result<Option<(PathBuf, String)>, String> {
-        self.volume_ready().map_err(|doubt| doubt.named())?;
+        self.search_in(dirs, owns).map_err(|e| e.why)
+    }
+
+    /// [`LockSlots::find_in`], whose error names every lock folder that stopped the search; a
+    /// volume that is not ready names none.
+    pub(super) fn search_in(
+        &self,
+        dirs: &[PathBuf],
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(PathBuf, String)>, SearchError> {
+        let not_ready = |doubt: Doubt| SearchError::unnamed(doubt.named());
+        self.volume_ready().map_err(not_ready)?;
         let mut unknown = Vec::new();
+        let mut folders = Vec::new();
         for slot in dirs {
             let holder = slot.join(HOLDER_FILE);
-            match fs::read_to_string(&holder) {
+            let stopped = match fs::read_to_string(&holder) {
                 Ok(found) if owns(&found) => return Ok(Some((slot.clone(), found))),
-                Ok(_) => {}
+                Ok(_) => None,
                 Err(e) if e.kind() == ErrorKind::NotFound => match fs::symlink_metadata(slot) {
                     // A take cut off before its holder file may be the one sought.
-                    Ok(_) => unknown.push(format!(
+                    Ok(_) => Some(format!(
                         "the lock folder {} stands with no holder file, so whose it is cannot be \
                          told",
                         slot.display()
                     )),
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => unknown.push(format!("cannot read {}: {e}", slot.display())),
+                    Err(e) if e.kind() == ErrorKind::NotFound => None,
+                    Err(e) => Some(format!("cannot read {}: {e}", slot.display())),
                 },
-                Err(e) => unknown.push(format!("cannot read {}: {e}", holder.display())),
+                Err(e) => Some(format!("cannot read {}: {e}", holder.display())),
+            };
+            if let Some(why) = stopped {
+                unknown.push(why);
+                folders.push(slot.clone());
             }
         }
         if !unknown.is_empty() {
-            return Err(format!(
-                "no readable lock carries the line, and the search is not complete: {}",
-                unknown.join("; ")
-            ));
+            return Err(SearchError {
+                why: format!(
+                    "no readable lock carries the line, and the search is not complete: {}",
+                    unknown.join("; ")
+                ),
+                folders,
+            });
         }
         // A volume that went away during the reads also reads as no lock.
-        self.volume_ready().map_err(|doubt| doubt.named())?;
+        self.volume_ready().map_err(not_ready)?;
         Ok(None)
+    }
+
+    /// Every folder of `dirs` that stands, as [`Slots::standing`] gives it: its holder file's
+    /// text, or that it has none or cannot be read, that file's modified time through the gate
+    /// clock, and, for one of heavy-run's own lock folders, what heavy-run's rule reads of its line
+    /// against `table`. A folder that cannot be told standing or gone, or a volume not ready, makes
+    /// the read not whole, so no sighting is dropped on it.
+    pub(super) fn standing_in(&self, dirs: &[PathBuf], table: &dyn ProcTable) -> StandingRead {
+        if let Err(doubt) = self.volume_ready() {
+            return StandingRead {
+                folders: Vec::new(),
+                whole: Err(doubt.named()),
+            };
+        }
+        let mut folders = Vec::new();
+        let mut unknown = Vec::new();
+        for slot in dirs {
+            match fs::symlink_metadata(slot) {
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => {
+                    unknown.push(format!("cannot read {}: {e}", slot.display()));
+                    continue;
+                }
+            }
+            let file = slot.join(HOLDER_FILE);
+            let holder = match fs::read_to_string(&file) {
+                Ok(text) => HolderRead::Line(text),
+                Err(e) if e.kind() == ErrorKind::NotFound => HolderRead::NoHolder,
+                Err(e) => HolderRead::Unreadable(format!("cannot read {}: {e}", file.display())),
+            };
+            let modified = match holder {
+                HolderRead::NoHolder => None,
+                HolderRead::Line(_) | HolderRead::Unreadable(_) => {
+                    (self.gate_clock.modified)(&file).ok().map(unix_secs)
+                }
+            };
+            let old_route = slot
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| LOCK_DIRS.contains(&name))
+                .then(|| old_route_verdict(&holder, table));
+            folders.push(Standing {
+                slot: slot.clone(),
+                holder,
+                modified,
+                old_route,
+            });
+        }
+        let whole = if unknown.is_empty() {
+            self.volume_ready().map_err(|doubt| doubt.named())
+        } else {
+            Err(unknown.join("; "))
+        };
+        StandingRead { folders, whole }
+    }
+
+    /// The folder of `dirs` named `name`, as [`Slots::look`] gives it: its folder id, the one
+    /// file it holds with that file's exact text and its modified time through the gate clock, or
+    /// that it holds nothing, and, for one of heavy-run's own lock folders, what heavy-run's rule
+    /// reads of that text against `table`. Any other content is refused with a list of what is
+    /// there, and so is a folder that changed while it was read.
+    pub(super) fn look_in(
+        &self,
+        dirs: &[PathBuf],
+        name: &str,
+        table: &dyn ProcTable,
+    ) -> LockLookRead {
+        let Some(slot) = dirs
+            .iter()
+            .find(|dir| dir.file_name().is_some_and(|found| found == name))
+        else {
+            return LockLookRead::NotKnown;
+        };
+        if let Err(doubt) = self.volume_ready() {
+            return LockLookRead::Refused(doubt.named());
+        }
+        match fs::symlink_metadata(slot) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return LockLookRead::Refused(format!(
+                    "{} is not a folder of its own (a link or a file stands there); a person must \
+                     check it",
+                    slot.display()
+                ));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return LockLookRead::Gone,
+            Err(e) => return LockLookRead::Refused(format!("cannot read {}: {e}", slot.display())),
+        }
+        let Some(folder) = heavy_run::folder_id(slot) else {
+            if fs::symlink_metadata(slot).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                return LockLookRead::Gone;
+            }
+            return LockLookRead::Refused(format!(
+                "{} gives no folder identity, so a free could not tell it from a folder made \
+                 again in its place",
+                slot.display()
+            ));
+        };
+        let names = match names_in(slot) {
+            Ok(names) => names,
+            Err(e) if e.kind() == ErrorKind::NotFound => return LockLookRead::Gone,
+            Err(e) => return LockLookRead::Refused(format!("listing {}: {e}", slot.display())),
+        };
+        let read = |file: &str| -> Result<(String, Option<u64>), String> {
+            let path = slot.join(file);
+            let text = fs::read_to_string(&path).map_err(|e| {
+                if e.kind() == ErrorKind::NotFound {
+                    format!(
+                        "{} changed while it was read; nothing was removed",
+                        slot.display()
+                    )
+                } else {
+                    format!("cannot read {}: {e}", path.display())
+                }
+            })?;
+            let modified = (self.gate_clock.modified)(&path).ok().map(unix_secs);
+            Ok((text, modified))
+        };
+        let shape = match names.as_slice() {
+            [] => Ok((LockContent::Empty, None)),
+            [one] if one == HOLDER_FILE => {
+                read(one.as_str()).map(|(text, modified)| (LockContent::Holder(text), modified))
+            }
+            [one] if one == HOLDER_TEMP => {
+                read(one.as_str()).map(|(text, modified)| (LockContent::Part(text), modified))
+            }
+            [one] if is_freeing(one) => read(one.as_str()).map(|(text, modified)| {
+                let name = one.clone();
+                (LockContent::Freeing { name, text }, modified)
+            }),
+            _ => Err(format!(
+                "{} holds {}; free-lock frees only a folder that holds nothing, or one file alone: \
+                 {HOLDER_FILE}, {HOLDER_TEMP} or {FREEING}<token>; a person must check it",
+                slot.display(),
+                names.join(", ")
+            )),
+        };
+        let (content, modified) = match shape {
+            Ok(shape) => shape,
+            Err(why) => return LockLookRead::Refused(why),
+        };
+        if heavy_run::folder_id(slot) != Some(folder) || names_in(slot).ok() != Some(names) {
+            return LockLookRead::Refused(format!(
+                "{} changed while it was read; nothing was removed",
+                slot.display()
+            ));
+        }
+        let old_route = is_old_route(slot).then(|| match content.file() {
+            Some((_, text)) => old_route_verdict(&HolderRead::Line(text.to_string()), table),
+            None => OldRouteVerdict::Unproven("it holds no file".to_string()),
+        });
+        LockLookRead::Found(LockLook {
+            slot: slot.clone(),
+            folder,
+            content,
+            modified,
+            old_route,
+        })
+    }
+
+    /// Frees the folder `look` found, one of `dirs`, as [`Slots::free_looked`] says: a holder file
+    /// through heavy-run's own free, which moves it aside and compares it again; a half-made
+    /// folder's one file only while it still reads the looked-at bytes, then the folder, which a
+    /// remove refuses while anything else is inside. Each step checks the folder id the look read.
+    pub(super) fn free_looked_in(&self, dirs: &[PathBuf], look: &LockLook) -> LockFreed {
+        if !dirs.contains(&look.slot) {
+            return LockFreed::Failed(format!(
+                "{} is not one of the lock folders under the lock root {}",
+                look.slot.display(),
+                self.lock_root.display()
+            ));
+        }
+        if let Err(doubt) = self.volume_ready() {
+            return LockFreed::Failed(doubt.named());
+        }
+        let slot = &look.slot;
+        match &look.content {
+            LockContent::Holder(text) => match heavy_run::free(slot, text, look.folder) {
+                Freed::Removed => LockFreed::Removed,
+                Freed::Changed => LockFreed::Changed,
+                Freed::Failed(why) => LockFreed::Failed(why),
+            },
+            LockContent::Part(text) => free_half(slot, HOLDER_TEMP, text, look.folder, &self.ops),
+            LockContent::Freeing { name, text } => {
+                free_half(slot, name, text, look.folder, &self.ops)
+            }
+            LockContent::Empty => free_empty(slot, look.folder, None, &self.ops),
+        }
     }
 
     /// Whether the lock at `slot` still carries exactly `line`, for a slot its caller has checked
@@ -715,6 +959,140 @@ pub(super) fn take_from(
     }
 }
 
+/// What heavy-run's own rule reads of `holder`, one of its own lock folders' holder files, against
+/// `table`. A folder with no holder line is never proven live or ended.
+fn old_route_verdict(holder: &HolderRead, table: &dyn ProcTable) -> OldRouteVerdict {
+    match holder {
+        HolderRead::Line(text) => match heavy_run::judge(text, table) {
+            Verdict::Live => OldRouteVerdict::Live,
+            Verdict::Ended => OldRouteVerdict::Ended,
+            Verdict::Idle(why) | Verdict::Unsure(why) => OldRouteVerdict::Unproven(why),
+            Verdict::Service(pid) => OldRouteVerdict::Unproven(format!(
+                "a run service's line whose process {pid} is gone, while its run may still build"
+            )),
+        },
+        HolderRead::NoHolder => OldRouteVerdict::Unproven("it has no holder file".to_string()),
+        HolderRead::Unreadable(why) => OldRouteVerdict::Unproven(why.clone()),
+    }
+}
+
+/// The start of the name of a holder file heavy-run's free moved aside; 16 hex digits follow.
+const FREEING: &str = "holder.freeing-";
+
+/// Whether `name` is a holder file heavy-run's free moved aside: [`FREEING`] and a 16-digit
+/// lowercase hex token.
+fn is_freeing(name: &str) -> bool {
+    name.strip_prefix(FREEING).is_some_and(|token| {
+        token.len() == 16
+            && token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether `slot` is one of heavy-run's own lock folders.
+fn is_old_route(slot: &Path) -> bool {
+    slot.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| LOCK_DIRS.contains(&name))
+}
+
+/// The names in the folder `dir`, in order.
+fn names_in(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Frees the half-made lock folder `slot`, still the folder `folder`, whose one file `name` still
+/// reads exactly `text`: that file, then the folder through `ops`. Anything changed removes
+/// nothing.
+fn free_half(
+    slot: &Path,
+    name: &str,
+    text: &str,
+    folder: heavy_run::FolderId,
+    ops: &LockOps,
+) -> LockFreed {
+    if heavy_run::folder_id(slot) != Some(folder) {
+        return LockFreed::Changed;
+    }
+    match names_in(slot) {
+        Ok(names) if names == [name] => {}
+        Ok(_) => return LockFreed::Changed,
+        Err(e) if e.kind() == ErrorKind::NotFound => return LockFreed::Changed,
+        Err(e) => return LockFreed::Failed(format!("listing {}: {e}", slot.display())),
+    }
+    let file = slot.join(name);
+    match fs::read(&file) {
+        Ok(found) if found == text.as_bytes() => {}
+        Ok(_) => return LockFreed::Changed,
+        Err(e) if e.kind() == ErrorKind::NotFound => return LockFreed::Changed,
+        Err(e) => return LockFreed::Failed(format!("reading {}: {e}", file.display())),
+    }
+    if heavy_run::folder_id(slot) != Some(folder) {
+        return LockFreed::Changed;
+    }
+    match fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return LockFreed::Changed,
+        Err(e) => return LockFreed::Failed(format!("removing {}: {e}", file.display())),
+    }
+    free_empty(slot, folder, Some(&file), ops)
+}
+
+/// Removes the lock folder `slot` while it is still the folder `folder` and empty, after `removed`,
+/// its one file, when a half-made folder held one, through `ops`' folder remove. Once that file
+/// is gone the folder stays only on a failure, which says so; a folder another remover took first
+/// is gone, as freed.
+fn free_empty(
+    slot: &Path,
+    folder: heavy_run::FolderId,
+    removed: Option<&Path>,
+    ops: &LockOps,
+) -> LockFreed {
+    let after = |why: String| match removed {
+        Some(file) => LockFreed::Failed(format!(
+            "{} was removed, but {why}, so the folder stays",
+            file.display()
+        )),
+        None => LockFreed::Changed,
+    };
+    if heavy_run::folder_id(slot) != Some(folder) {
+        // Another remover took the folder after its one file was removed here: the lock is gone.
+        let taken = matches!(fs::symlink_metadata(slot), Err(e) if e.kind() == ErrorKind::NotFound);
+        if removed.is_some() && taken {
+            return LockFreed::Removed;
+        }
+        return after(format!(
+            "{} is no longer the folder that was read",
+            slot.display()
+        ));
+    }
+    match (ops.remove_dir)(slot) {
+        Ok(()) => {
+            heavy_run::sync_root_after_removal(slot, heavy_run::sync_dir);
+            LockFreed::Removed
+        }
+        // Another free removed it first: with its one file removed here, the lock is gone.
+        Err(e) if e.kind() == ErrorKind::NotFound => match removed {
+            Some(_) => LockFreed::Removed,
+            None => LockFreed::Changed,
+        },
+        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => after(format!(
+            "{} holds something written since the look",
+            slot.display()
+        )),
+        Err(e) => match removed {
+            Some(_) => after(format!("removing {}: {e}", slot.display())),
+            None => LockFreed::Failed(format!("removing {}: {e}", slot.display())),
+        },
+    }
+}
+
 /// Frees `slot` only if its lock still carries `line`, as heavy-run releases one.
 pub(super) fn release_slot(slot: &Path, line: &str) -> Result<(), String> {
     let slot_shown = slot.display();
@@ -765,6 +1143,27 @@ pub(super) const UNREADABLE: &str = "cannot be read";
 /// never a path.
 fn held(what: &str, why: &str) -> String {
     format!("{what} {why}, so nothing is admitted")
+}
+
+/// The words before and after the count in the hold of slots that are all taken.
+const ALL_BUSY: (&str, &str) = ("all ", " slots busy");
+
+/// The hold of slots whose every one of `count` slots is taken. The lock slots and the measured
+/// slots both build it here, so [`is_all_busy`] recognises exactly what they say.
+pub(super) fn all_busy(count: u64) -> Hold {
+    let (head, tail) = ALL_BUSY;
+    Hold::new(format!("{head}{count}{tail}"))
+}
+
+/// Whether `hold` is the slots' own word that every slot is busy, as [`all_busy`] builds it.
+/// The service bounds unread slot claims only while it holds, so it reads the same words the
+/// slots write.
+pub(super) fn is_all_busy(hold: &Hold) -> bool {
+    let (head, tail) = ALL_BUSY;
+    hold.reason
+        .strip_prefix(head)
+        .and_then(|rest| rest.strip_suffix(tail))
+        .is_some_and(|count| !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A hold for a check that failed with `e`: fixed words for every session, the system error for
@@ -1002,6 +1401,25 @@ mod tests {
         assert_eq!(hold_of(&p, &s), None);
         let (again, _) = s.take("cy run=r3").unwrap().unwrap();
         assert_eq!(again, dirs[0], "the freed first slot is taken first");
+    }
+
+    #[test]
+    fn the_hold_of_every_slot_taken_is_the_one_the_service_recognises_as_all_busy() {
+        let p = place();
+        let s = slots(&p);
+        let dirs = s.dirs();
+        held_by(&dirs[0], "other pid=1 token=x\n");
+        let (b, b_line) = s.take("bo run=r2").unwrap().unwrap();
+        let hold = s.hold().expect("every slot is taken");
+        assert!(is_all_busy(&hold), "{hold:?}");
+        assert_eq!(hold, all_busy(LOCK_DIRS.len() as u64));
+
+        s.release(&b, &b_line).unwrap();
+        assert_eq!(s.hold(), None, "one slot is free");
+        assert!(!is_all_busy(&Hold::new(GATE_ON)));
+        assert!(!is_all_busy(&Hold::new("all  slots busy")));
+        assert!(!is_all_busy(&Hold::new("all 2 slots busy; more")));
+        assert!(!is_all_busy(&below_floor(0)));
     }
 
     #[test]
@@ -2025,5 +2443,61 @@ mod tests {
         s.release(&a, &a_line).unwrap();
         s.release(&b, &b_line).unwrap();
         assert!(!a.exists() && !b.exists());
+    }
+
+    #[test]
+    fn a_half_made_folder_another_remover_took_after_its_file_went_is_reported_gone() {
+        let p = place();
+        let slot = p.locks.join("slot-1");
+        fs::create_dir(&slot).unwrap();
+        let folder = heavy_run::folder_id(&slot).unwrap();
+        let file = slot.join(HOLDER_TEMP);
+        fs::remove_dir(&slot).unwrap();
+        let ops = LockOps::SYSTEM;
+        assert_eq!(
+            free_empty(&slot, folder, Some(&file), &ops),
+            LockFreed::Removed
+        );
+        assert_eq!(
+            free_empty(&slot, folder, None, &ops),
+            LockFreed::Changed,
+            "an empty folder gone before this free removed nothing here"
+        );
+    }
+
+    /// Removes the folder, then answers that it is gone, as a remove does when another free took
+    /// the folder between this free's last check and its own remove.
+    fn removed_by_another(dir: &Path) -> io::Result<()> {
+        fs::remove_dir(dir)?;
+        Err(io::Error::from(ErrorKind::NotFound))
+    }
+
+    #[test]
+    fn a_half_made_folder_whose_remove_finds_it_gone_after_its_file_went_is_reported_removed() {
+        let p = place();
+        let ops = LockOps {
+            remove_dir: removed_by_another,
+            ..LockOps::SYSTEM
+        };
+        let slot = p.locks.join("slot-1");
+        fs::create_dir(&slot).unwrap();
+        let text = "bo run=r2 pid=1 token=0000000000000001\n";
+        fs::write(slot.join(HOLDER_TEMP), text).unwrap();
+        let folder = heavy_run::folder_id(&slot).unwrap();
+        assert_eq!(
+            free_half(&slot, HOLDER_TEMP, text, folder, &ops),
+            LockFreed::Removed,
+            "its one file was removed here, so the lock is gone"
+        );
+        assert!(!slot.exists());
+
+        fs::create_dir(&slot).unwrap();
+        let folder = heavy_run::folder_id(&slot).unwrap();
+        assert_eq!(
+            free_empty(&slot, folder, None, &ops),
+            LockFreed::Changed,
+            "an empty folder another free removed was not removed here"
+        );
+        assert!(!slot.exists());
     }
 }

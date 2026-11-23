@@ -2,16 +2,23 @@
 //! tests' setups. Every requester that is not an operator hears one fixed text for every action and
 //! changes nothing, and a bad reason is refused before any run is read. `cancel-run` ends any
 //! holder's queued run and refuses a running one; `stop-run` asks the runner once and refuses a
-//! queued run; its SIGKILL is audited in one `run-kill` line with the operator's name and reason,
-//! and a run a restart left gets nothing from it; `reconcile` frees a run a restart left only
+//! queued run, and one the runner accepted whose wake of the run's owner failed is still asked
+//! and keeps its intent; its SIGKILL is audited in one `run-kill` line with the operator's name
+//! and reason, and a run a restart left gets nothing from it; `stop-run-attest` sends a run a
+//! restart left one SIGTERM, once, only while its leader's pid has its recorded start time, and
+//! frees nothing, and refuses a gone or replaced leader, a run this service runs, an ended run
+//! and a record with no spawn; `reconcile` frees a run a restart left only
 //! where the console would, refusing with the console's own text, and `reconcile-attest` frees
 //! one whose spawn was never recorded, or one that ended kept with no recorded proof, and refuses
-//! a holder that is not an operator;
+//! a holder that is not an operator; at the console it refuses a waiting job whose record does
+//! not parse, since its clear-job owns the job's hold;
 //! `clear-job` cancels a job that waits to start, and `clear-job-attest` lifts a hold no evidence
 //! can lift; `stop-job` sends a running job its one SIGTERM. Each act that changed something
 //! writes its intent line with the whole reason, the operator, the session and the peer, and is
 //! noticed to the operator's own assignment; the same act again answers that it is already done
-//! and sends nothing more.
+//! and sends nothing more. Every act on a run whose record does not parse is refused, and `held`
+//! names that run. The attested SIGTERM goes through the stand-in table, which counts each send
+//! and passes it on only to a group of the test's own.
 
 use super::admission_tests::Harness;
 use super::operator_act::{ACT_REASON_MAX, OPERATOR_ONLY};
@@ -177,6 +184,8 @@ fn a_holder_is_refused_with_one_text_for_every_action_and_nothing_changes() {
         "job-stop",
         "run-cancel",
         "run-stop",
+        "run-stop-attest",
+        "job-stop-attest",
     ] {
         assert!(
             audit_lines(&h, &format!("{what}-intent")).is_empty(),
@@ -365,6 +374,72 @@ fn stop_run_of_a_run_that_ignores_sigterm_is_killed_and_audited_as_the_operators
 }
 
 #[test]
+fn a_stop_run_whose_wake_of_the_owner_failed_is_accepted_and_its_sigkill_names_the_operator() {
+    use super::console::{Actor, Asker};
+    use super::operator_act::Acted;
+    use crate::heavy_queue::command_runner::{
+        CANCEL_UNWOKEN, KillCause, KillProof, unwoken_cancel,
+    };
+    let h = harness(gated, false);
+    *h.runner.spawn.lock().unwrap() = Some((PID, PGID, START));
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    until("the run's start record", || {
+        meta(&h, a).state == State::Running
+    });
+    let session = format!("{ORCH}-session");
+    let asker = Asker {
+        holder: ORCH,
+        session: &session,
+        reason: WHY,
+        peer_uid: effective_uid(),
+        peer_pid: None,
+    };
+    let shared = &h.service.as_ref().unwrap().shared;
+    // The runner accepted the cancel, and its post to the run's owner failed.
+    let failed = std::io::Error::from_raw_os_error(libc::EBADF);
+    let (acted, text) = shared.stop_run_with(a, Actor::Operator(&asker), |id| {
+        Err(unwoken_cancel(id, &failed))
+    });
+    assert_eq!(acted, Acted::Changed, "{text}");
+    assert!(text.contains("asked its runner to end it"), "{text}");
+    assert!(
+        text.contains("its wake of the run's owner failed, so the owner takes it at its next look"),
+        "{text}"
+    );
+    assert!(
+        shared.lock().run_stops.contains_key(&a),
+        "the operator's intent stays with the run"
+    );
+    let outcomes = audit_lines(&h, "run-stop-outcome");
+    let last = outcomes.last().expect("an outcome line");
+    assert_eq!(last["outcome"], "cancel-asked", "{last}");
+    let reason = last["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with(CANCEL_UNWOKEN), "{last}");
+    // The owner found the run still its unreaped child at the grace's end.
+    let proof = KillProof {
+        pid: PID,
+        pgid: PGID,
+        recorded_start: START,
+        start_now: START,
+        ppid: 1234,
+    };
+    h.runner.killed(a, KillCause::StopRun, &Ok(proof));
+    h.runner.finish_cancelled(a, Some(128 + libc::SIGKILL));
+    assert!(matches!(
+        h.wait("ada", a),
+        Reply::End {
+            state: State::Cancelled,
+            ..
+        }
+    ));
+    let kills = audit_lines(&h, "run-kill");
+    assert_eq!(kills.len(), 1, "{kills:?}");
+    assert_eq!(kills[0]["by"], format!("operator:{ORCH}"), "{kills:?}");
+    assert_eq!(kills[0]["reason"], WHY, "{kills:?}");
+}
+
+#[test]
 fn stop_run_of_a_run_a_restart_left_sends_nothing_and_says_why() {
     let mut h = harness(gated, false);
     let (a, _) = lost_run(&mut h, Some((PID, PGID, START)));
@@ -378,6 +453,321 @@ fn stop_run_of_a_run_a_restart_left_sends_nothing_and_says_why() {
     );
     assert!(audit_lines(&h, "run-kill").is_empty());
     assert_eq!(outcomes_of(&h, "run-stop", a), ["refused"]);
+}
+
+/// A child of this test, `sleep` in a process group of its own, standing in for a run's leader.
+/// Dropped while it still runs, it is killed and reaped.
+struct OwnChild(std::process::Child);
+
+impl OwnChild {
+    fn spawn() -> Self {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+
+    fn pid(&self) -> i32 {
+        i32::try_from(self.0.id()).unwrap()
+    }
+
+    /// The signal that ended it, once it ended.
+    fn ended_by(&mut self) -> Option<i32> {
+        use std::os::unix::process::ExitStatusExt;
+        let mut status = None;
+        until("the child's end", || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap().signal()
+    }
+}
+
+impl Drop for OwnChild {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[test]
+fn stop_run_attest_sends_a_run_a_restart_left_one_sigterm_once_and_frees_nothing() {
+    let mut h = harness(gated, false);
+    let mut child = OwnChild::spawn();
+    let pid = child.pid();
+    {
+        let mut state = h.processes.state.lock().unwrap();
+        state.starts.insert(pid, START);
+        state.own.push(pid);
+    }
+    let (a, _) = lost_run(&mut h, Some((pid, pid, START)));
+    // The plain stop names the attested one for a run a restart left.
+    let why = refused(act(&h, OperatorAction::StopRun, a));
+    assert!(why.contains(&format!("stop-run-attest {a}")), "{why}");
+
+    let text = acted(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(
+        text.contains(&format!("{a}: sent group {pid} one SIGTERM on your word")),
+        "{text}"
+    );
+    assert!(text.contains("no SIGKILL follows"), "{text}");
+    assert_eq!(child.ended_by(), Some(libc::SIGTERM));
+    let again = acted(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(again.contains("already sent"), "{again}");
+    assert!(again.contains("after another restart"), "{again}");
+    assert_eq!(
+        h.processes.state.lock().unwrap().terms,
+        [pid],
+        "one SIGTERM"
+    );
+    assert_eq!(
+        outcomes_of(&h, "run-stop-attest", a),
+        ["sigterm-sent", "already-sent"]
+    );
+    let sent = &audit_lines(&h, "run-stop-attest-outcome")[0];
+    assert_eq!(sent["sent"], true, "{sent}");
+    assert_eq!(
+        (&sent["pid"], &sent["pgid"]),
+        (&json!(pid), &json!(pid)),
+        "{sent}"
+    );
+    assert_eq!(sent["recorded_start"], START, "{sent}");
+    assert_eq!(sent["start_now"], START, "{sent}");
+    let repeat = &audit_lines(&h, "run-stop-attest-outcome")[1];
+    assert_eq!(repeat["sent"], false, "{repeat}");
+    operator_intents(&h, "run-stop-attest", a, 2);
+    noticed(&h, &[(OperatorAction::StopRunAttest, a)]);
+    assert!(releases(&h).is_empty(), "the act frees nothing");
+    assert!(meta(&h, a).lock_released_at.is_none());
+    assert!(audit_lines(&h, "run-kill").is_empty(), "no SIGKILL");
+}
+
+#[test]
+fn stop_run_attest_sends_nothing_when_the_leader_is_gone_or_has_another_start_time() {
+    let mut h = harness(gated, false);
+    // The recorded group is the test's own child, and the stand-in only counts a send to it.
+    let mut child = OwnChild::spawn();
+    let pid = child.pid();
+    // Its group still lists a member, which may be a new process's once the leader is gone.
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .groups
+        .insert(pid, vec![pid + 1]);
+    let (a, _) = lost_run(&mut h, Some((pid, pid, START)));
+    let why = refused(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(why.contains("refused, nothing sent"), "{why}");
+    assert!(why.contains(&format!("pid {pid}, is gone")), "{why}");
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the leader got no signal"
+    );
+    assert!(why.contains("only a check by hand"), "{why}");
+    assert!(why.contains(&format!("reconcile {a} attest")), "{why}");
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .starts
+        .insert(pid, START + 1);
+    let why = refused(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(why.contains("so it is another process"), "{why}");
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the leader got no signal"
+    );
+    assert_eq!(
+        outcomes_of(&h, "run-stop-attest", a),
+        ["refused", "refused"]
+    );
+    assert!(
+        h.processes.state.lock().unwrap().terms.is_empty(),
+        "nothing was sent"
+    );
+    let other = &audit_lines(&h, "run-stop-attest-outcome")[1];
+    assert_eq!(other["sent"], false, "{other}");
+    assert_eq!(other["start_now"], START + 1, "{other}");
+    assert_eq!(other["recorded_start"], START, "{other}");
+    operator_intents(&h, "run-stop-attest", a, 2);
+    assert!(act_notices(&h).is_empty(), "a refusal is noticed to no one");
+}
+
+#[test]
+fn stop_run_attest_refuses_a_run_this_service_runs_an_ended_run_and_a_holder() {
+    let h = harness(gated, false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let why = refused(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(why.contains(&format!("stop-run {a} stops it")), "{why}");
+    let why = refused(act(&h, OperatorAction::StopJobAttest, a));
+    assert!(why.contains("not an operator job's run"), "{why}");
+    assert_eq!(
+        refused(act_as(&h, "ada", OperatorAction::StopRunAttest, a, WHY)),
+        OPERATOR_ONLY
+    );
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let why = refused(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(why.contains("no restart found it live"), "{why}");
+    assert_eq!(
+        outcomes_of(&h, "run-stop-attest", a),
+        ["refused", "refused"]
+    );
+    assert_eq!(outcomes_of(&h, "job-stop-attest", a), ["refused"]);
+    operator_intents(&h, "run-stop-attest", a, 2);
+    assert!(act_notices(&h).is_empty());
+}
+
+#[test]
+fn stop_run_attest_refuses_a_run_a_restart_left_with_no_recorded_spawn() {
+    let mut h = harness(gated, false);
+    let (a, _) = lost_run(&mut h, None);
+    let why = refused(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(why.contains("no spawn of run"), "{why}");
+    assert_eq!(outcomes_of(&h, "run-stop-attest", a), ["refused"]);
+}
+
+#[test]
+fn stop_run_attest_at_the_console_asks_for_the_id_again_and_shows_its_limit() {
+    let mut h = harness(gated, false);
+    // The recorded group is the test's own child, and the stand-in only counts a send to it.
+    let mut child = OwnChild::spawn();
+    let pid = child.pid();
+    let (a, _) = lost_run(&mut h, Some((pid, pid, START)));
+    let out = console(&h, &format!("stop-run {a} attest\nr999\n"));
+    assert!(
+        out.contains("LIMIT: this service is not the parent"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{a}: not confirmed; nothing changed")),
+        "{out}"
+    );
+    assert_eq!(outcomes_of(&h, "run-stop-attest", a), ["not-confirmed"]);
+    let out = console(&h, &format!("stop-run {a} attest\n{a}\n"));
+    assert!(out.contains(&format!("pid {pid}, is gone")), "{out}");
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the leader got no signal"
+    );
+    assert!(
+        h.processes.state.lock().unwrap().terms.is_empty(),
+        "nothing was sent"
+    );
+    let intents = audit_lines(&h, "run-stop-attest-intent");
+    assert_eq!(intents.last().unwrap()["by"], "console", "{intents:?}");
+}
+
+#[test]
+fn stop_run_attest_sends_nothing_while_the_leader_cannot_be_read_and_sends_once_it_can() {
+    let mut h = harness(gated, false);
+    let mut child = OwnChild::spawn();
+    let pid = child.pid();
+    {
+        let mut state = h.processes.state.lock().unwrap();
+        state.starts.insert(pid, START);
+        state.own.push(pid);
+    }
+    let (a, _) = lost_run(&mut h, Some((pid, pid, START)));
+    h.processes
+        .state
+        .lock()
+        .unwrap()
+        .start_errnos
+        .insert(pid, libc::EPERM);
+    let why = refused(act(&h, OperatorAction::StopRunAttest, a));
+    let unread = format!("pid {pid} cannot be read (errno {})", libc::EPERM);
+    assert!(why.contains(&unread), "{why}");
+    assert!(
+        h.processes.state.lock().unwrap().terms.is_empty(),
+        "nothing was sent"
+    );
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the leader got no signal"
+    );
+    let first = &audit_lines(&h, "run-stop-attest-outcome")[0];
+    assert_eq!(first["sent"], false, "{first}");
+    assert_eq!(first["read_errno"], libc::EPERM, "{first}");
+    assert_eq!(first["start_now"], Value::Null, "{first}");
+
+    // A reading that failed is not the one SIGTERM, so a later reading still sends it.
+    h.processes.state.lock().unwrap().start_errnos.clear();
+    let text = acted(act(&h, OperatorAction::StopRunAttest, a));
+    assert!(
+        text.contains(&format!("{a}: sent group {pid} one SIGTERM on your word")),
+        "{text}"
+    );
+    assert_eq!(child.ended_by(), Some(libc::SIGTERM));
+    assert_eq!(
+        h.processes.state.lock().unwrap().terms,
+        [pid],
+        "one SIGTERM"
+    );
+    assert_eq!(
+        outcomes_of(&h, "run-stop-attest", a),
+        ["refused", "sigterm-sent"]
+    );
+}
+
+/// Ada's run, ended, whose record a crash left cut off before the service started again, so the
+/// new service sets it aside.
+pub(super) fn set_aside_run(h: &mut Harness) -> RunId {
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    assert!(matches!(h.wait("ada", a), Reply::End { .. }));
+    let path = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.run_dir(a).join("meta.json")
+    };
+    h.service.take().unwrap().stop();
+    std::fs::write(&path, b"{ \"id\": cut off").unwrap();
+    h.serve();
+    a
+}
+
+#[test]
+fn every_act_on_a_run_whose_record_does_not_parse_is_refused_and_held_names_it() {
+    let mut h = harness(gated, false);
+    let a = set_aside_run(&mut h);
+    // Bo's run, whose claim a crash leaves, is a readable held run beside it.
+    h.slots.state.lock().unwrap().whole_lines = true;
+    let b = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(2), vec![a, b]);
+    h.restart_after_crash();
+    let before = releases(&h);
+    let plain = format!("run {a}'s record does not parse or cannot be read (");
+    for action in OperatorAction::ALL {
+        let why = refused(act(&h, action, a));
+        assert!(why.contains(&plain), "{action:?}: {why}");
+        assert!(why.contains("no command frees it"), "{action:?}: {why}");
+    }
+    assert!(h.processes.state.lock().unwrap().terms.is_empty());
+    assert_eq!(releases(&h), before, "nothing was freed");
+    assert!(act_notices(&h).is_empty(), "a refusal is noticed to no one");
+
+    // The console's attested stop says so before it asks for the id again.
+    let out = console(&h, &format!("stop-run {a} attest\n{a}\n"));
+    assert!(out.contains(&plain), "{out}");
+
+    // `held` names it and still shows the rest.
+    let out = console(&h, "held\n");
+    assert!(
+        out.contains(&format!(
+            "{a} set aside: its record does not parse (it is not valid"
+        )),
+        "{out}"
+    );
+    assert!(out.contains(&format!("{b} bo lost slot")), "{out}");
+    assert!(!out.contains("cannot list the runs"), "{out}");
+    assert!(!out.contains("no held runs"), "{out}");
 }
 
 #[test]
@@ -470,7 +860,7 @@ fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder()
     assert_eq!(h.wait_starts(1), vec![a]);
     let a_line = take_line(&h, 0);
     h.slots.state.lock().unwrap().held[1] = Some(OTHER.into());
-    h.runner.finish_held(a, fixture::NO_EOF);
+    h.runner.finish_held(a, fixture::WATCH_UNCERTAIN);
     assert!(matches!(h.wait("ada", a), Reply::End { .. }));
 
     // A holder that is not an operator hears the one fixed text, and nothing is read.
@@ -497,11 +887,48 @@ fn reconcile_attest_frees_an_ended_run_kept_with_no_proof_and_refuses_a_holder()
     assert_eq!(evidence["evidence"]["kind"], "attested", "{evidence}");
     assert_eq!(
         evidence["evidence"]["overrode"],
-        fixture::NO_EOF,
+        fixture::WATCH_UNCERTAIN,
         "{evidence}"
     );
     operator_intents(&h, "reconcile", a, 2);
     noticed(&h, &[(OperatorAction::ReconcileAttest, a)]);
+}
+
+#[test]
+fn reconcile_attest_of_a_waiting_job_whose_record_does_not_parse_leaves_its_hold_to_clear_job() {
+    let h = harness(gated, false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let job = accepted(&h, "k1");
+    until("the job's wait", || job_waits(&h));
+    let path = super::lost_slots_tests::record_path(&h, job);
+    let good = std::fs::read(&path).unwrap();
+    super::lost_slots_tests::spoil_record(&h, job);
+
+    // Its record does not parse and no claim of it is in memory, but the job held in memory
+    // names it: its clear-job owns that hold, so the attested reconcile frees nothing.
+    let out = console(&h, &format!("reconcile {job} attest\n{job}\n"));
+    assert!(
+        out.contains(&format!(
+            "{job}: refused, nothing changed: run {job}'s record"
+        )) && out.contains(&format!(
+            "; it is the operator job that holds admission, so clear-job {job} owns its hold"
+        )),
+        "{out}"
+    );
+    assert!(
+        !out.contains("no spawn line of it can be read"),
+        "nothing frees, so nothing is told: {out}"
+    );
+    assert!(releases(&h).is_empty());
+    assert_eq!(outcomes_of(&h, "reconcile", job), ["refused"]);
+    assert!(job_waits(&h), "the job still waits to start");
+
+    std::fs::write(&path, good).unwrap();
+    let text = acted(act(&h, OperatorAction::ClearJob, job));
+    assert!(text.contains("it had not started; cancelled"), "{text}");
+    assert_eq!(starts(&root(&h)), 0, "the job never started");
+    h.runner.finish(a);
 }
 
 #[test]
