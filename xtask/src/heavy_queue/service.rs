@@ -2495,7 +2495,8 @@ impl Shared {
         if inner.over_bound_holds(&request.holder) {
             return Ok(self.deny(&fields, OVER_BOUND.into()));
         }
-        if let Some(reason) = self.slots_refusal(&mut inner) {
+        let (refusal, searched) = self.slots_refusal(&mut inner);
+        if let Some(reason) = refusal {
             return Ok(self.deny(&fields, reason.into()));
         }
         let now = unix_now();
@@ -2507,9 +2508,11 @@ impl Shared {
         );
         // A lock with this service's id written since the start names a number the start did not
         // pass over; a new run given it would share that number, so the take passes over every
-        // number such a lock names now. It costs one search of the slot locks per submit: one
-        // read of each lock folder's holder file.
-        let named = lost_slots::lock_names(&*self.slots).own_runs(inner.store.service_id());
+        // number such a lock names now. The search the refusal's read of the claims made serves;
+        // only when the claims were not read does this search the slot locks itself.
+        let named = searched
+            .unwrap_or_else(|| lost_slots::lock_names(&*self.slots))
+            .own_runs(inner.store.service_id());
         let id = match inner.store.submit_past(&spec, now, &named) {
             Ok(Submitted::New(id)) => id,
             Ok(Submitted::Existing { id, state, .. }) => {

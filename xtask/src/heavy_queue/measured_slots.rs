@@ -334,8 +334,10 @@ impl MeasuredSlots {
         self
     }
 
-    /// Takes locks through `ops`, so a test can make a creation, a write or a cleanup fail.
+    /// Takes locks, and frees a looked-at lock folder, through `ops`, so a test can make a
+    /// creation, a write, a cleanup or a free fail.
     pub fn with_lock_ops(mut self, ops: LockOps) -> Self {
+        self.base = self.base.with_lock_ops(ops);
         self.ops = ops;
         self
     }

@@ -214,12 +214,12 @@ if that is earlier, when the process its line names is gone or it names none: a 
 must free, and a line that names no process. A run service's line whose service process is gone
 counts from the wait's first sight of it, since its run may still build. Every other slot's hour
 counts from the wait's first sight of it alone, since the file's age says when the line was
-written, not when its work stopped: a slot this wait saw in use (from when it was
-last seen in use), a process table that could not be read, an ended hold that could not be
-freed, a line with no start time for its wrapper, a wrapper gone before it recorded its
-program, a program that runs with no recorded start time, a line whose process group is not
-its program's, a folder with no holder file or with one that cannot be read, a link or a file
-where the folder would be, and a holder file whose modified time is later than now. Any error
+written, not when its work stopped: a slot this wait saw in use (from the first look that
+finds it in one of these states), a process table that could not be read, an ended hold that could
+not be freed, a line with no start time for its wrapper, a wrapper gone before it recorded
+its program, a program that runs with no recorded start time, a line whose process group is
+not its program's, a folder with no holder file or with one that cannot be read, a link or a
+file where the folder would be, and a holder file whose modified time is later than now. Any error
 from the process table counts so, whatever its cause: a table that stays unreadable ends the
 wait after its hour, even when the work behind the slot still runs. So does a line with no start
 time for its wrapper, or a running program with no recorded start time: such a slot ends the
@@ -4275,10 +4275,47 @@ printf 'someone else\n' > "$1/holder""#;
         let marker = d.path().join("ran");
         let mut args = Vec::from(["--holder", "me", "--wait", "--"].map(str::to_owned));
         args.extend(sh(r#"touch "$1""#, &[&marker]));
-        assert_eq!(run(checkout.path(), &args).unwrap(), STUCK);
+        // Every slot stood past the limit before the first look, so the wait gives up at once;
+        // a wait that never gives up fails this test at the deadline instead of hanging it.
+        let (ended, end) = mpsc::channel();
+        let root = checkout.path().to_path_buf();
+        thread::spawn(move || ended.send(run(&root, &args).unwrap()));
+        let code = end
+            .recv_timeout(Duration::from_secs(60))
+            .expect("run returned a code within the deadline, with no error or panic");
+        assert_eq!(code, STUCK);
         assert!(!marker.exists(), "nothing ran");
         for (dir, line) in dirs.iter().zip(IDLE_LINES) {
             assert_eq!(fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), line);
+        }
+    }
+
+    /// Only a line that names no process times its hold from its holder file. Each reason is
+    /// placed by a match with no wildcard, so a new one must be placed here too.
+    #[test]
+    fn only_a_line_that_names_no_process_times_its_hold_from_its_file() {
+        let doubts = [
+            Doubt::NoProcess,
+            Doubt::TableUnread("made-up error".to_owned()),
+            Doubt::NoWrapperStart(1),
+            Doubt::NoProgram(1),
+            Doubt::OtherGroup { pgid: 2, pid: 1 },
+            Doubt::NoProgramStart(1),
+            Doubt::NoHolderFile,
+            Doubt::UnreadableHolder,
+        ];
+        for doubt in doubts {
+            let file_time = match &doubt {
+                Doubt::NoProcess => true,
+                Doubt::TableUnread(_)
+                | Doubt::NoWrapperStart(_)
+                | Doubt::NoProgram(_)
+                | Doubt::OtherGroup { .. }
+                | Doubt::NoProgramStart(_)
+                | Doubt::NoHolderFile
+                | Doubt::UnreadableHolder => false,
+            };
+            assert_eq!(doubt.file_time_counts(), file_time, "{doubt:?}");
         }
     }
 

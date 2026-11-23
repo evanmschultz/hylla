@@ -41,11 +41,13 @@
 //! [`PASS_MAX`] of it, and a take passes over one further above, which the start line and the
 //! audit name ([`far_own_line`]), since any process of this user can write such a line. Each
 //! submit searches the locks once more, and its take passes over every number a lock with this
-//! service's id names then, so a line written since the start never shares its number with a new
-//! run. A line written after a run's submit and before its admission can still name that run's
-//! number: the number is taken at submit. The start raises the counter past no lock with no id, since such a line cannot say whose it is; it
-//! starts past every number the store knows it gave out, so a lock of a run whose folder is gone
-//! still reads as this store's. Another service's line with no id that names a number below the
+//! service's id names then, so a line written since the start does not share its number with a
+//! new run. That search is best effort: a lock it could not read names nothing, so a line in such
+//! a lock can still share a number. A line written after a run's submit and before its admission
+//! can still name that run's number: the number is taken at submit. The start raises the counter
+//! past no lock with no id, since such a line cannot say whose it is; it starts past every number
+//! the store knows it gave out, so a lock of a run whose folder is gone still reads as this
+//! store's. Another service's line with no id that names a number below the
 //! counter, once this store's own record of it is swept, reads as this store's lost claim, and its
 //! attested reconcile frees it: nothing in that line tells the two apart. When the id file cannot
 //! be read or holds no id, the store makes a new id and the start line says so
@@ -180,14 +182,16 @@
 //! A folder at or past the limit counts as lost for admission. When the lost claims and such
 //! folders together reach the number of slots while the slots say every slot is busy, each submit
 //! and each queued head is refused with [`OTHERS_PAST_LIMIT`], or with [`OTHERS_PAST_LIMIT_HELD`]
-//! when one of heavy-run's own lock folders is among them, since heavy-run's own wait has no limit
-//! on such a folder. It is read at each submit, at each look at a head that every busy slot holds,
-//! whatever this service runs, and at `held`, which names each such folder: its line, where its
-//! clock started, how long it stood, the limit, whether it is past it, and its way out. Each
-//! episode gets one `other-locks-past-limit` audit line and one line on the serving console's
-//! output, and it lifts at the first read of every lock after one folder goes or one claim is
-//! freed; a read that misses a lock keeps it. The limit
-//! removes, rewrites and signals nothing: a slot frees only on proof or on an operator's word.
+//! when one of heavy-run's own lock folders whose hold heavy-run cannot judge is among them:
+//! heavy-run's own wait never frees such a folder, and once every slot has stood so for
+//! [`STUCK_LIMIT`](crate::heavy_run::STUCK_LIMIT) it gives up with exit code 69 and runs nothing,
+//! so the old route is no help. It is read at each submit, at each look at a head that every busy
+//! slot holds, whatever this service runs, and at `held`, which names each such folder: its line,
+//! where its clock started, how long it stood, the limit, whether it is past it, and its way out.
+//! Each episode gets one `other-locks-past-limit` audit line and one line on the serving
+//! console's output, and it lifts at the first read of every lock after one folder goes or one
+//! claim is freed; a read that misses a lock keeps it. The limit removes, rewrites and signals
+//! nothing: a slot frees only on proof or on an operator's word.
 //! That word is the console's `free-lock <folder> attest` (`super::console`), keyed by the
 //! folder's name, never by a run number another store may also have given out. It refuses the
 //! folder of a live run of this service and the folder of a claim it keeps, which
@@ -228,8 +232,10 @@ pub(super) const OTHERS_PAST_LIMIT: &str = "every slot is busy, and other holder
      was not proven, hold them all; orch reads `held` at the console, which names each lock and \
      its way out. Until one goes, the old locks (`cargo xtask heavy-run`) are the route";
 
-/// [`OTHERS_PAST_LIMIT`] when one of those locks is one of heavy-run's own lock folders: the old
-/// locks' own wait has no limit on that folder, so it names no route but `held`.
+/// [`OTHERS_PAST_LIMIT`] when one of those locks is one of heavy-run's own lock folders whose hold
+/// heavy-run cannot judge: the old locks' own wait never frees that folder and, once every slot
+/// has stood so for [`STUCK_LIMIT`](crate::heavy_run::STUCK_LIMIT), gives up with exit code 69
+/// and runs nothing, so it names no route but `held`.
 pub(super) const OTHERS_PAST_LIMIT_HELD: &str = "every slot is busy, and other holders' locks \
      that stood unchanged past the service's waiting limit (`waiting_limit_secs`), with runs \
      whose end was not proven, hold them all; orch reads `held` at the console, which names each \
@@ -609,7 +615,8 @@ impl SlotsWait {
 
 /// The counted claims, read at one moment: the number of slots, the lost claims, the waiting
 /// ones, the lost ones that are lost only because they waited past the limit, every run whose
-/// record keeps a claim, counted or not, and what of the standing locks this service holds.
+/// record keeps a claim, counted or not, what of the standing locks this service holds, and the
+/// search of the slot locks the read made.
 struct Claims {
     count: usize,
     lost: Vec<RunId>,
@@ -617,6 +624,7 @@ struct Claims {
     past_limit: Vec<RunId>,
     kept: BTreeSet<RunId>,
     owned: OwnHolds,
+    names: LockNames,
 }
 
 /// A search of the slot locks: the slot and line found, none, or why not every lock was read.
@@ -1240,15 +1248,6 @@ impl Shared {
                 names.unnamed == SetAsideEvidence::Unknown && names.naming(id, mine) == 0
             })
             .count();
-        // So may a claim that names neither slot nor line, whose holder's form no lock carries.
-        let unlocated_by = |meta: &Meta| {
-            meta.lock_line.is_none()
-                && meta.slot.is_none()
-                && !names
-                    .lines
-                    .iter()
-                    .any(|line| meta.id.owns_line(line, &meta.holder, mine))
-        };
         lost.extend(&recordless);
         // A kept end whose record is gone is held in memory only: the tick frees it within the
         // waiting limit when its proof applies, and otherwise only the attested reconcile does.
@@ -1273,6 +1272,17 @@ impl Shared {
                 .chain(gone_kept.iter().map(|meta| meta.id))
                 .collect(),
             owned: OwnHolds::default(),
+            names,
+        };
+        // So may a claim that names neither slot nor line, whose holder's form no lock carries.
+        let unlocated_by = |meta: &Meta| {
+            meta.lock_line.is_none()
+                && meta.slot.is_none()
+                && !claims
+                    .names
+                    .lines
+                    .iter()
+                    .any(|line| meta.id.owns_line(line, &meta.holder, mine))
         };
         for meta in &gone_kept {
             unlocated += usize::from(unlocated_by(meta));
@@ -1390,24 +1400,43 @@ impl Shared {
     /// [`OTHERS_PAST_LIMIT_HELD`] while every slot is busy and other holders' locks past the
     /// waiting limit, with the lost claims, reach the number of slots; and [`CLAIMS_UNREAD`] while
     /// the claims cannot be read past the waiting limit, every slot is busy, no run this service
-    /// started is live and no run it waits for is within that limit.
-    pub(super) fn slots_refusal(&self, inner: &mut Inner) -> Option<&'static str> {
-        self.slots_refusal_at(inner, unix_now())
+    /// started is live and no run it waits for is within that limit. With it comes the search of
+    /// the slot locks its read of the claims made, so a submit passes over the numbers that search
+    /// found and does not search again. No search comes when the claims were not read: the slots
+    /// do not say their count, the count panicked, or the runs folder cannot be listed.
+    pub(super) fn slots_refusal(
+        &self,
+        inner: &mut Inner,
+    ) -> (Option<&'static str>, Option<LockNames>) {
+        self.slots_refusal_searched_at(inner, unix_now())
     }
 
-    /// [`Shared::slots_refusal`] at unix second `now`, which every limit is measured on. One read
-    /// of the claims serves both episodes.
+    /// The reason of [`Shared::slots_refusal`] at unix second `now`, which every limit is
+    /// measured on. One read of the claims serves both episodes.
     pub(super) fn slots_refusal_at(&self, inner: &mut Inner, now: u64) -> Option<&'static str> {
-        if let Some(claims) = self.read_claims(inner, now) {
-            if self.episode(inner, &claims).is_some() {
-                inner.others_lost = None;
-                return Some(ALL_SLOTS_LOST);
-            }
-            if let Some(reason) = self.others_refusal(inner, &claims, now, None) {
-                return Some(reason);
-            }
+        self.slots_refusal_searched_at(inner, now).0
+    }
+
+    /// [`Shared::slots_refusal`] at unix second `now`.
+    fn slots_refusal_searched_at(
+        &self,
+        inner: &mut Inner,
+        now: u64,
+    ) -> (Option<&'static str>, Option<LockNames>) {
+        let Some(claims) = self.read_claims(inner, now) else {
+            return (
+                self.unread_refusal(inner, now).then_some(CLAIMS_UNREAD),
+                None,
+            );
+        };
+        if self.episode(inner, &claims).is_some() {
+            inner.others_lost = None;
+            return (Some(ALL_SLOTS_LOST), Some(claims.names));
         }
-        self.unread_refusal(inner, now).then_some(CLAIMS_UNREAD)
+        let refusal = self
+            .others_refusal(inner, &claims, now, None)
+            .or_else(|| self.unread_refusal(inner, now).then_some(CLAIMS_UNREAD));
+        (refusal, Some(claims.names))
     }
 
     /// [`Shared::slots_refusal`] only while an episode or an unread stretch stands, so a caller

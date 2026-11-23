@@ -3855,10 +3855,17 @@ fn the_attested_reconciles_refusal_points_to_held_when_the_search_names_no_folde
         out.contains("refused, nothing changed")
             && out.contains("cannot read /fake-slot-0: made-up read error")
             && out.contains(
-                "that error names no lock folder, and `held` at this service's console lists \
-                 every lock folder that stands"
+                "that error names no lock folder, so read `held` at this service's console, \
+                 which lists every lock folder that stands and its way out"
             )
             && !out.contains("<that folder's name>"),
+        "{out}"
+    );
+    // With no folder named, `held` is the only way out the refusal names. The console's banner
+    // lists its commands, so only the refusal's own words are read.
+    let refusal = out.split("refused, nothing changed").nth(1).unwrap();
+    assert!(
+        !refusal.contains("free-lock") && !refusal.contains("by hand"),
         "{out}"
     );
     assert!(meta(&h, a).lock_released_at.is_none());

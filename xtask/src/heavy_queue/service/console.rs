@@ -2662,12 +2662,20 @@ fn search_own_line(
 
 /// The attested reconcile's refusal of run `id`, whose record names no lock line, when the slot
 /// locks cannot be searched for one: the search's error, and `free-lock` of each folder that
-/// error names. With none named, it says that `held` lists the folders that stand.
+/// error names. With none named, it points to `held` alone, which names each folder that stands and
+/// its way out.
 fn unsearched_refusal(id: RunId, e: &SearchError) -> String {
     let head = format!(
         "the run's record names no lock line, and the slot locks cannot be searched for one in \
          its holder form: {e}"
     );
+    if e.folders.is_empty() {
+        return format!(
+            "{head}; that error names no lock folder, so read `held` at this service's console, \
+             which lists every lock folder that stands and its way out; then type reconcile {id} \
+             attest again, or type it again once the locks can be read"
+        );
+    }
     let tail = format!(
         "at a shell with no console, remove that folder by hand; then type reconcile {id} attest \
          again, which then frees the record; otherwise type it again once the locks can be read"
@@ -2683,14 +2691,6 @@ fn unsearched_refusal(id: RunId, e: &SearchError) -> String {
             format!("`free-lock {name} attest`")
         })
         .collect();
-    if frees.is_empty() {
-        return format!(
-            "{head}; that error names no lock folder, and `held` at this service's console lists \
-             every lock folder that stands: if one stands with no holder file, once you checked \
-             that no run is taking it, free-lock with that folder's name and attest frees it on \
-             your word after the checks it can make; {tail}"
-        );
-    }
     format!(
         "{head}; if a lock folder named there stands with no holder file, once you checked that no \
          run is taking it, {} at this service's console frees it on your word after the checks it \
