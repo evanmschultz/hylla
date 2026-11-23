@@ -337,8 +337,9 @@ pub enum Node {
     /// A step that starts one agent of a declared agent type for one task. `agent_type` is the
     /// NAME of an agent type (a settings entry such as `builder`, `researcher` or `orch`),
     /// never a route name: a route is how Hylla calls a harness to enrich a corpus, and only
-    /// [`Node::Agent`] names one. Nothing runs this kind yet: the engine fails the step, and the
-    /// runtime refuses a definition that holds one before its run starts.
+    /// [`Node::Agent`] names one. The engine starts one through
+    /// [`crate::AgentSpawner::start_of_type`]; the runtime refuses a definition that holds one
+    /// before its run starts.
     ///
     /// This kind keeps [`DEFINITION_SCHEMA_VERSION`] at 3. It only adds a shape, so every stored
     /// version-3 row still decodes; a bump would refuse every stored and shipped definition,
