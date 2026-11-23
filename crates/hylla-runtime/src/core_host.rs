@@ -4,11 +4,13 @@
 //! both. A host calls them with a time. Each function returns the next time it wants to be woken,
 //! or `None`, so a host can sleep until then instead of polling.
 //!
-//! [`TestHost`] reads no clock, sets no timer and starts no thread: a test gives it each time and
-//! it calls the pieces one after another. [`CoreHost`] is the real host. It runs on its own
-//! thread with its own runtimes, reads the time from the [`HostClock`] it is given, runs each call
-//! as its own task with a time limit, and says everything through one report function. Nothing
-//! in this module starts a process: [`ForkLock`] names the lock a piece that does must hold.
+//! [`TestHost`](crate::core_host::TestHost) reads no clock, sets no timer and starts no thread: a
+//! test gives it each time and it calls the pieces one after another.
+//! [`CoreHost`](crate::core_host::CoreHost) is the real host. It runs on its own thread with its
+//! own runtimes, reads the time from the [`HostClock`](crate::core_host::HostClock) it is given,
+//! runs each call as its own task with a time limit, and says everything through one report
+//! function. Nothing in this module starts a process:
+//! [`ForkLock`](crate::core_host::ForkLock) names the lock a piece that does must hold.
 //!
 //! A piece's name is a `&'static str`: pieces are fixed parts of the core, named in its code.
 
