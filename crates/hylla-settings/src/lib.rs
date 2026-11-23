@@ -65,6 +65,7 @@ mod file_trust;
 mod gate;
 mod granularity;
 mod harness;
+mod key_shape;
 mod labels;
 mod lagom_assets;
 pub mod launcher_arguments;
@@ -191,6 +192,7 @@ pub use hylla_sqlite::LockPolicy;
 pub use hylla_sqlite::admission::AdmissionError;
 use hylla_sqlite::contention::RetryCounters;
 pub use hylla_sqlite::contention::RetrySnapshot;
+pub use key_shape::KeyRule;
 pub use labels::{
     ATTACHMENT_LIMIT_NAME, ChangeWords, FieldLabel, SETTING_LABELS, SettingLabel, SettingsTab,
     ValueWords, app_json as setting_labels_app_json, bytes_words, days_words, setting_words,

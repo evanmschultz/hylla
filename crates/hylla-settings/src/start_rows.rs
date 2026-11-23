@@ -13,7 +13,9 @@
 //! - a component change is checked against every profile that names it,
 //!   because the program word and the place of the prompt depend on the order
 //!   of components;
-//! - a component a profile names is not deleted.
+//! - a component a profile names is not deleted;
+//! - every text and every name the caller gives is screened for a key-like
+//!   shape before any other check, so no refusal shows a key back.
 //!
 //! The name is the key, and there is no rename: a new name is a new component.
 
@@ -26,6 +28,7 @@ use thiserror::Error;
 use time::OffsetDateTime;
 
 use crate::db::{Query, Row, Transaction, TransactionBehavior, Value};
+use crate::key_shape::{KeyRule, key_like};
 use crate::launcher_arguments::{
     Argument, ArgumentError, Component, Failure, Location, Part, Template, check_words,
 };
@@ -212,6 +215,18 @@ pub enum ProfileFault {
     },
     /// The start line would pass its size limit.
     TooLong,
+    /// The text before the command looks like a key value.
+    BeforeKeyLike {
+        /// The shape it matched.
+        rule: KeyRule,
+    },
+    /// A component's text, or one of its slot names, looks like a key value.
+    KeyLike {
+        /// The component that holds it.
+        component: ProfileName,
+        /// The shape it matched.
+        rule: KeyRule,
+    },
 }
 
 impl std::fmt::Display for ProfileFault {
@@ -244,6 +259,17 @@ impl std::fmt::Display for ProfileFault {
                 write!(f, "component {:?} holds a NUL byte", component.as_str())
             }
             Self::TooLong => f.write_str("its start line would be too long"),
+            Self::BeforeKeyLike { rule } => write!(
+                f,
+                "the text before the command looks like a key value ({rule}); keys do not go \
+                 into a start line"
+            ),
+            Self::KeyLike { component, rule } => write!(
+                f,
+                "component {:?} holds a text that looks like a key value ({rule}); keys do not \
+                 go into a start line",
+                component.as_str()
+            ),
         }
     }
 }
@@ -291,6 +317,24 @@ pub enum StartRowsError {
     Nul {
         /// The component being written.
         component: ProfileName,
+    },
+    /// A component's text, or one of its slot names, looks like a key value.
+    #[error(
+        "start component {:?} holds a text that looks like a key value ({rule}); keys do not go \
+         into a start line",
+        .component.as_str()
+    )]
+    KeyLike {
+        /// The component being written.
+        component: ProfileName,
+        /// The shape it matched.
+        rule: KeyRule,
+    },
+    /// A name the caller gave looks like a key value. The name is not shown.
+    #[error("a name looks like a key value ({rule}); keys do not go into a start line")]
+    KeyLikeName {
+        /// The shape it matched.
+        rule: KeyRule,
     },
     /// A profile names components that do not exist.
     #[error(
@@ -671,6 +715,10 @@ fn profile_fault(
 fn fault_of(e: ArgumentError, resolved: &[Resolved<'_>]) -> Result<ProfileFault, SettingsError> {
     let component = |c: usize| resolved.get(c).map(|r| r.component.clone());
     let fault = match (e.failure, e.location) {
+        (Failure::KeyLike(rule), Location::Before) => Some(ProfileFault::BeforeKeyLike { rule }),
+        (Failure::KeyLike(rule), Location::Part(c, _, _)) => {
+            component(c).map(|component| ProfileFault::KeyLike { component, rule })
+        }
         (Failure::SetupText | Failure::Nul, Location::Before) => Some(ProfileFault::BeforeText),
         (Failure::Program, _) => Some(ProfileFault::Program {
             component: component(0),
@@ -717,6 +765,10 @@ fn check_component(name: &ProfileName, words: &[StartWord]) -> Result<(), StartR
         _ => None,
     };
     match (e.failure, slot) {
+        (Failure::KeyLike(rule), _) => Err(StartRowsError::KeyLike {
+            component: name.clone(),
+            rule,
+        }),
         (Failure::UnknownSlot, Some(StartPart::Slot(slot))) => Err(StartRowsError::UnknownSlot {
             component: name.clone(),
             slot: slot.clone(),
@@ -730,6 +782,27 @@ fn check_component(name: &ProfileName, words: &[StartWord]) -> Result<(), StartR
         ))
         .into()),
     }
+}
+
+/// Refuses a name the caller gave that looks like a key value. It runs before
+/// any check that can answer with a name, and reads nothing.
+fn screen_names<'a>(
+    names: impl IntoIterator<Item = &'a ProfileName>,
+) -> Result<(), StartRowsError> {
+    for name in names {
+        if let Some(rule) = key_like(name.as_str()) {
+            return Err(StartRowsError::KeyLikeName { rule });
+        }
+    }
+    Ok(())
+}
+
+/// The profile's own name and every component name it lists.
+fn profile_names<'a>(
+    name: &'a ProfileName,
+    entries: &'a [StartEntry],
+) -> impl Iterator<Item = &'a ProfileName> {
+    std::iter::once(name).chain(entries.iter().map(|e| &e.component))
 }
 
 /// A stored profile that names a component no row holds: the delete guard
@@ -767,13 +840,15 @@ impl SettingsDb {
     /// Stores a new start component.
     ///
     /// # Errors
-    /// [`StartRowsError::ComponentExists`], [`StartRowsError::UnknownSlot`],
+    /// [`StartRowsError::KeyLikeName`], [`StartRowsError::ComponentExists`],
+    /// [`StartRowsError::KeyLike`], [`StartRowsError::UnknownSlot`],
     /// [`StartRowsError::Nul`], or storage failures.
     pub async fn start_component_create(
         &self,
         name: &ProfileName,
         words: &[StartWord],
     ) -> Result<StartComponent, StartRowsError> {
+        screen_names([name])?;
         let now = util::now_rfc3339()?;
         let (created, words) = (name.clone(), words.to_vec());
         self.conn()
@@ -845,7 +920,8 @@ impl SettingsDb {
     /// Every profile that names it is checked with the new words first.
     ///
     /// # Errors
-    /// [`StartRowsError::ComponentNotFound`], [`StartRowsError::UnknownSlot`],
+    /// [`StartRowsError::KeyLikeName`], [`StartRowsError::ComponentNotFound`],
+    /// [`StartRowsError::KeyLike`], [`StartRowsError::UnknownSlot`],
     /// [`StartRowsError::Nul`], [`StartRowsError::BreaksProfile`] naming the
     /// first broken profile by name, or storage failures.
     pub async fn start_component_update(
@@ -853,6 +929,7 @@ impl SettingsDb {
         name: &ProfileName,
         words: &[StartWord],
     ) -> Result<StartComponent, StartRowsError> {
+        screen_names([name])?;
         let now = util::now_rfc3339()?;
         let (updated, words) = (name.clone(), words.to_vec());
         self.conn()
@@ -928,14 +1005,16 @@ impl SettingsDb {
     /// Stores a new start profile.
     ///
     /// # Errors
-    /// [`StartRowsError::ProfileExists`], [`StartRowsError::UnknownComponents`],
-    /// [`StartRowsError::Profile`], or storage failures.
+    /// [`StartRowsError::KeyLikeName`], [`StartRowsError::ProfileExists`],
+    /// [`StartRowsError::UnknownComponents`], [`StartRowsError::Profile`], or
+    /// storage failures.
     pub async fn start_profile_create(
         &self,
         name: &ProfileName,
         before: &str,
         components: &[StartEntry],
     ) -> Result<StartProfile, StartRowsError> {
+        screen_names(profile_names(name, components))?;
         let now = util::now_rfc3339()?;
         let (created, before, components) = (name.clone(), before.to_owned(), components.to_vec());
         self.conn()
@@ -1009,14 +1088,16 @@ impl SettingsDb {
     /// `created_at`.
     ///
     /// # Errors
-    /// [`StartRowsError::ProfileNotFound`], [`StartRowsError::UnknownComponents`],
-    /// [`StartRowsError::Profile`], or storage failures.
+    /// [`StartRowsError::KeyLikeName`], [`StartRowsError::ProfileNotFound`],
+    /// [`StartRowsError::UnknownComponents`], [`StartRowsError::Profile`], or
+    /// storage failures.
     pub async fn start_profile_update(
         &self,
         name: &ProfileName,
         before: &str,
         components: &[StartEntry],
     ) -> Result<StartProfile, StartRowsError> {
+        screen_names(profile_names(name, components))?;
         let now = util::now_rfc3339()?;
         let (updated, before, components) = (name.clone(), before.to_owned(), components.to_vec());
         self.conn()
@@ -1852,5 +1933,393 @@ mod tests {
                 assert!(shown.contains("error at line 1, column"), "{shown}");
             }
         }
+    }
+
+    /// `len` bytes of an obviously made-up text, cycling `FAKEfake0`.
+    fn fake(len: usize) -> String {
+        "FAKEfake0".chars().cycle().take(len).collect()
+    }
+
+    /// Neither the message nor the `Debug` form of a refusal holds `fixture`.
+    fn shows_nothing_of(e: &StartRowsError, fixture: &str) {
+        for shown in [e.to_string(), format!("{e:?}")] {
+            assert!(!shown.contains(fixture), "{shown}");
+        }
+    }
+
+    async fn no_components(db: &SettingsDb) {
+        let listing = db.start_component_list(None).await.expect("list");
+        assert!(listing.items.is_empty(), "a refusal wrote {listing:?}");
+    }
+
+    /// A known-prefix word is refused naming the component, shows nothing of
+    /// the word, and writes no row.
+    #[tokio::test]
+    async fn a_component_word_that_looks_like_a_key_is_refused_without_showing_it() {
+        let (_dir, _path, db) = store().await;
+        let key = format!("sk-ant-{}", fake(24));
+        let e = db
+            .start_component_create(
+                &name("tool"),
+                &[vec![text("tool")], vec![text(&format!("--key={key}"))]],
+            )
+            .await
+            .expect_err("a key-like word is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::KnownPrefix }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        no_components(&db).await;
+    }
+
+    /// Two literal parts that each pass alone join into one argument, so the
+    /// key shape they make together is refused.
+    #[tokio::test]
+    async fn adjacent_literal_parts_are_screened_as_one_text() {
+        let (_dir, _path, db) = store().await;
+        let tail = fake(24);
+        let e = db
+            .start_component_create(
+                &name("tool"),
+                &[vec![text("tool")], vec![text("--key=sk-ant-"), text(&tail)]],
+            )
+            .await
+            .expect_err("the joined parts are refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::KnownPrefix }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &tail);
+        no_components(&db).await;
+    }
+
+    /// A slot name in a key shape is refused as key-like before the unknown
+    /// slot check could show its spelling. The text before it joins the word's
+    /// spelling, so only the screen of the slot name alone can match.
+    #[tokio::test]
+    async fn a_slot_name_that_looks_like_a_key_is_refused_before_the_slot_check() {
+        let (_dir, _path, db) = store().await;
+        let key = format!("ghp_{}", fake(30));
+        let e = db
+            .start_component_create(
+                &name("tool"),
+                &[vec![text("tool")], vec![text("x"), slot(&key)]],
+            )
+            .await
+            .expect_err("a key-like slot name is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::KnownPrefix }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        no_components(&db).await;
+    }
+
+    /// A key cut into a literal part and a slot name is refused as key-like:
+    /// neither piece matches alone, and the unknown slot check would otherwise
+    /// show the slot's spelling.
+    #[tokio::test]
+    async fn a_key_cut_into_a_text_and_a_slot_name_is_refused_before_the_slot_check() {
+        let (_dir, _path, db) = store().await;
+        let tail = fake(24);
+        let e = db
+            .start_component_create(
+                &name("tool"),
+                &[vec![text("tool")], vec![text("--key=sk-ant-"), slot(&tail)]],
+            )
+            .await
+            .expect_err("a key cut in two is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::KnownPrefix }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &tail);
+        no_components(&db).await;
+    }
+
+    /// A key that follows a slot in one word is refused: the literal run is
+    /// screened on its own, since the slot's value is not known at a save.
+    #[tokio::test]
+    async fn a_key_after_a_slot_in_one_word_is_refused() {
+        let (_dir, _path, db) = store().await;
+        let key = format!("sk_live_{}", fake(20));
+        let e = db
+            .start_component_create(
+                &name("tool"),
+                &[vec![text("tool")], vec![slot("model"), text(&key)]],
+            )
+            .await
+            .expect_err("a key after a slot is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::KnownPrefix }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        no_components(&db).await;
+    }
+
+    /// A key that stands before a slot in one word is refused: the run that
+    /// ends at the slot is screened on its own.
+    #[tokio::test]
+    async fn a_key_before_a_slot_in_one_word_is_refused() {
+        let (_dir, _path, db) = store().await;
+        let value = fake(20);
+        let e = db
+            .start_component_create(
+                &name("tool"),
+                &[
+                    vec![text("tool")],
+                    vec![text(&format!("API_TOKEN={value}")), slot("a.b")],
+                ],
+            )
+            .await
+            .expect_err("a key before a slot is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::Assignment }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &value);
+        no_components(&db).await;
+    }
+
+    /// A component row that already holds a key-like word, written by hand,
+    /// keeps a profile from taking it; the refusal names the component and
+    /// shows no text.
+    #[tokio::test]
+    async fn a_stored_key_like_word_is_named_by_its_component_when_a_profile_takes_it() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        let key = format!("sk_live_{}", fake(20));
+        raw(
+            &db,
+            &format!(
+                r#"UPDATE start_components
+                      SET words = '[[{{"text":"tool"}}],[{{"text":"{key}"}}]]'
+                    WHERE name = 'tool'"#
+            ),
+        )
+        .await;
+        let e = db
+            .start_profile_create(&name("p"), "", &[place("tool", false)])
+            .await
+            .expect_err("a profile over a key-like word is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::Profile {
+                    fault: ProfileFault::KeyLike { component, rule: KeyRule::KnownPrefix },
+                    ..
+                } if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &key);
+        no_profiles(&db).await;
+    }
+
+    /// A line that was never saved meets the same screen: the pure check
+    /// refuses a key-like word and a key-like before text, and names no text.
+    #[test]
+    fn the_pure_check_screens_a_line_that_was_never_saved() {
+        let key = format!("sk_live_{}", fake(20));
+        let program: Argument<'_> = &[Part::Text("tool")];
+        let flag = [Part::Text("--x="), Part::Text(&key)];
+        let words = [program, flag.as_slice()];
+        let components = [Component {
+            optional: false,
+            words: &words,
+        }];
+        let in_a_word = Template {
+            before: "",
+            components: &components,
+        }
+        .validate()
+        .expect_err("a key-like word is refused");
+        assert_eq!(in_a_word.failure, Failure::KeyLike(KeyRule::KnownPrefix));
+        assert_eq!(in_a_word.location, Location::Part(0, 1, 0));
+        assert!(!in_a_word.to_string().contains(&key));
+
+        let plain = [program];
+        let components = [Component {
+            optional: false,
+            words: &plain,
+        }];
+        let before = format!("export X={key}");
+        let in_before = Template {
+            before: &before,
+            components: &components,
+        }
+        .validate()
+        .expect_err("a key-like before text is refused");
+        assert_eq!(in_before.failure, Failure::KeyLike(KeyRule::KnownPrefix));
+        assert_eq!(in_before.location, Location::Before);
+        assert!(!in_before.to_string().contains(&key));
+    }
+
+    /// A key-like word in an update is refused and the stored row stays, also
+    /// after a reopen.
+    #[tokio::test]
+    async fn a_component_update_with_a_key_like_word_leaves_the_stored_row() {
+        let (_dir, path, db) = store().await;
+        let kept = component(&db, "tool", &[vec![text("tool")]]).await;
+        let value = fake(20);
+        let e = db
+            .start_component_update(
+                &name("tool"),
+                &[vec![text("tool")], vec![text(&format!("API_TOKEN={value}"))]],
+            )
+            .await
+            .expect_err("a key-like word is refused");
+        assert!(
+            matches!(
+                &e,
+                StartRowsError::KeyLike { component, rule: KeyRule::Assignment }
+                    if *component == name("tool")
+            ),
+            "{e:?}"
+        );
+        shows_nothing_of(&e, &value);
+        let db = reopen(db, &path).await;
+        assert_eq!(
+            db.start_component_get(&name("tool")).await.expect("kept"),
+            kept
+        );
+    }
+
+    /// A before text that assigns a key-like value to a secret name is refused
+    /// on create and on update; nothing is written.
+    #[tokio::test]
+    async fn a_before_text_that_assigns_a_key_is_refused_on_create_and_update() {
+        let (_dir, path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        let value = fake(20);
+        let before = format!("export HYLLA_API_KEY={value}");
+        let refused = |e: &StartRowsError| {
+            matches!(
+                e,
+                StartRowsError::Profile {
+                    profile,
+                    fault: ProfileFault::BeforeKeyLike { rule: KeyRule::Assignment },
+                } if *profile == name("p")
+            )
+        };
+        let e = db
+            .start_profile_create(&name("p"), &before, &[place("tool", false)])
+            .await
+            .expect_err("a key-like before text is refused");
+        assert!(refused(&e), "{e:?}");
+        shows_nothing_of(&e, &value);
+        no_profiles(&db).await;
+
+        let kept = db
+            .start_profile_create(&name("p"), "export A=1", &[place("tool", false)])
+            .await
+            .expect("p");
+        let e = db
+            .start_profile_update(&name("p"), &before, &[place("tool", false)])
+            .await
+            .expect_err("a key-like before text is refused");
+        assert!(refused(&e), "{e:?}");
+        shows_nothing_of(&e, &value);
+        let db = reopen(db, &path).await;
+        assert_eq!(db.start_profile_get(&name("p")).await.expect("kept"), kept);
+    }
+
+    /// A name in a key shape is refused before any check that shows a name:
+    /// a component's name, a profile's name, and a component a profile lists.
+    /// A name is any text that is not blank, so a key shape parses as one.
+    #[tokio::test]
+    async fn a_name_that_looks_like_a_key_is_refused_without_showing_it() {
+        let (_dir, _path, db) = store().await;
+        component(&db, "tool", &[vec![text("tool")]]).await;
+        let key = format!("sk_live_{}", fake(20));
+        let keyed = name(&key);
+        let refusals = [
+            db.start_component_create(&keyed, &[vec![text("tool")]])
+                .await
+                .map(|_| ()),
+            db.start_component_update(&keyed, &[vec![text("tool")]])
+                .await
+                .map(|_| ()),
+            db.start_profile_create(&keyed, "", &[place("tool", false)])
+                .await
+                .map(|_| ()),
+            db.start_profile_update(&keyed, "", &[place("tool", false)])
+                .await
+                .map(|_| ()),
+            db.start_profile_create(&name("p"), "", &[place("tool", false), place(&key, true)])
+                .await
+                .map(|_| ()),
+        ];
+        for refused in refusals {
+            let e = refused.expect_err("a key-like name is refused");
+            assert!(
+                matches!(
+                    &e,
+                    StartRowsError::KeyLikeName {
+                        rule: KeyRule::KnownPrefix,
+                    }
+                ),
+                "{e:?}"
+            );
+            shows_nothing_of(&e, &key);
+        }
+        no_profiles(&db).await;
+        let listing = db.start_component_list(None).await.expect("list");
+        assert_eq!(listing.items.len(), 1, "a refusal wrote a component");
+    }
+
+    /// Long ordinary flags, paths, a model name and a plain before text are
+    /// saved.
+    #[tokio::test]
+    async fn ordinary_long_flags_and_paths_are_saved() {
+        let (_dir, _path, db) = store().await;
+        let words = vec![
+            vec![text("claude")],
+            vec![text("--allow-something-very-long-flag-name-here")],
+            vec![text("--add-dir")],
+            vec![text(
+                "/Users/example/Developer/SomeProject/Sub0Folder/AnotherFolder1/Level2/Docs",
+            )],
+            vec![text("--model")],
+            vec![text("claude-opus-4-5-20251101")],
+            vec![text("--settings="), slot("settings_file")],
+        ];
+        let saved = component(&db, "tool", &words).await;
+        assert_eq!(saved.words, words);
+        let profile = db
+            .start_profile_create(
+                &name("p"),
+                "export HYLLA_MADE_UP_MODE=1",
+                &[place("tool", false)],
+            )
+            .await
+            .expect("an ordinary profile is saved");
+        assert_eq!(profile.before, "export HYLLA_MADE_UP_MODE=1");
     }
 }
