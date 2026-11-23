@@ -1150,6 +1150,18 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // ignore no date governs is the one nobody re-reads.
                 task("advisory ignores", advisory_ignores::check),
                 task("case collisions", case_guard::check),
+                in_dir(
+                    cmd(
+                        root,
+                        root.join("mobile/node_modules/.bin/vitest"),
+                        &[
+                            "run",
+                            "--allowOnly=false",
+                            "scripts/team-id-not-tracked.test.ts",
+                        ],
+                    ),
+                    root.join("mobile"),
+                ),
                 task("env-guard", env_guard::check),
                 task("test-doubles-guard", test_doubles_guard::check),
                 // Here rather than only in `cargo xtask ci`: this job's filter is
