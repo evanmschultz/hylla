@@ -2,9 +2,11 @@
 //! holds an OS lock on a file named for its name while it runs, so a second
 //! serve on the same name is refused at start and the person cannot take a
 //! connected session off the board. An agent Hylla starts holds its name in
-//! its record instead, so a serve that binds reads those records once its
-//! lock is held ([`claim_living_board_name`]): each side makes its own hold
-//! visible before it reads the other's, so two racers never both win.
+//! its record instead, so a serve that binds, and a removal of a session
+//! from the board, read those records once their lock is held
+//! ([`claim_living_board_name`], [`remove_free_living_board_identity`]):
+//! each side makes its own hold visible before it reads the other's, so two
+//! racers never both win.
 //!
 //! The OS lets go of the lock when the holder ends however it ends, so a
 //! crashed session never keeps its name. The file is never removed: a lock on
@@ -23,6 +25,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::future::Future;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -32,9 +35,10 @@ use time::format_description::well_known::Rfc3339;
 use crate::{SettingsDb, SettingsError};
 
 /// How many times a claim looks again at a lock it found held, and how long
-/// it waits between looks. WHY: the desktop holds a free name's lock for the
-/// instant it takes a session off the board, so a serve starting in that
-/// instant must wait it out rather than be refused. A live serve holds its
+/// it waits between looks. WHY: the desktop holds a free name's lock, with
+/// the admission lock, while it takes a session off the board (a read of the
+/// names and the agent records, and one write), so a serve starting then
+/// must wait it out rather than be refused. A live serve holds its
 /// lock for its whole life, so waiting longer than this never frees it.
 const RETRIES: u32 = 20;
 const RETRY_GAP: Duration = Duration::from_millis(25);
@@ -60,13 +64,6 @@ impl BoardNameClaim {
     pub fn name(&self) -> &str {
         &self.name
     }
-}
-
-/// The person's hold on a free name while a session is taken off the board:
-/// no serve can claim the name until it is dropped.
-#[derive(Debug)]
-pub struct BoardNameHold {
-    _lock: File,
 }
 
 /// Who holds a board name, as its lock file says.
@@ -153,9 +150,9 @@ pub enum BoardNameClaimError {
         /// The admission lock's file.
         path: PathBuf,
     },
-    /// Who holds the name could not be read from settings.db, so it is not
-    /// proven free.
-    #[error("could not read who holds --board-channel {name} in settings.db: {source}")]
+    /// Who holds the name could not be read from settings.db, or a removal
+    /// could not be written there, so it is not proven free.
+    #[error("settings.db could not be read or written for --board-channel {name}: {source}")]
     Store {
         /// The name asked for.
         name: String,
@@ -685,6 +682,64 @@ where
         .map_err(|e| io("wait for", dir)(std::io::Error::other(e)))?
 }
 
+/// What a hold does with the last holder's words once it has taken a name's lock.
+#[derive(Debug, Clone, Copy)]
+enum Locked {
+    /// Leaves them: a serve writes its own once its bind is proven.
+    Kept,
+    /// Clears them at once, so a serve refused while the name is held names
+    /// no session that ended.
+    Cleared,
+}
+
+/// Takes the admission lock in `dir` and then `name`'s lock in the folder it
+/// opened, so both locks stand in one folder even when the path is swapped
+/// meanwhile. The name's lock is tried once under the admission lock, and
+/// looked at again only after letting the admission lock go, so a hold
+/// waiting on a held name never keeps holds on other names, or an alias
+/// change, out; `between` runs each time it let go. The name must be a board
+/// name.
+async fn admit_and_lock<B, BFut>(
+    dir: &Path,
+    name: &str,
+    locked: Locked,
+    between: &mut B,
+) -> Result<(NamesChanging, File), BoardNameClaimError>
+where
+    B: FnMut() -> BFut,
+    BFut: Future<Output = ()>,
+{
+    let mut tries = 0;
+    loop {
+        let (owned, leaf) = (dir.to_path_buf(), name.to_owned());
+        let (admitted, file) = blocking(dir, move || {
+            let admitted = hold_names_changing(&owned)?;
+            let file = admitted.lock(&leaf).and_then(|mut file| {
+                if matches!(locked, Locked::Cleared) {
+                    say(&mut file, &lock_path(admitted.dir(), &leaf), "")?;
+                }
+                Ok(file)
+            });
+            Ok((admitted, file))
+        })
+        .await?;
+        match file {
+            Ok(file) => return Ok((admitted, file)),
+            Err(BoardNameClaimError::Taken { .. }) if tries < RETRIES => {
+                drop(admitted);
+                between().await;
+                tries += 1;
+                blocking(dir, || {
+                    std::thread::sleep(RETRY_GAP);
+                    Ok(())
+                })
+                .await?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Binds `given` for a serve that read it as meaning `resolved`, its current
 /// name, in `dir` (the data root's board sessions folder). Under the
 /// admission lock it takes `resolved`'s lock, reads again what `given`
@@ -735,35 +790,7 @@ where
             });
         }
     }
-    // The name's lock is tried once under the admission lock, and looked at
-    // again only after letting the admission lock go, so a serve waiting on a
-    // held name never keeps serves on other names, or an alias change, out.
-    // The name's lock is made in the folder admission opened, so both locks
-    // stand in one folder even when the path is swapped meanwhile.
-    let mut tries = 0;
-    let (admitted, mut file) = loop {
-        let (owned, name) = (dir.to_path_buf(), resolved.to_owned());
-        let (admitted, file) = blocking(dir, move || {
-            let admitted = hold_names_changing(&owned)?;
-            let file = admitted.lock(&name);
-            Ok((admitted, file))
-        })
-        .await?;
-        match file {
-            Ok(file) => break (admitted, file),
-            Err(BoardNameClaimError::Taken { .. }) if tries < RETRIES => {
-                drop(admitted);
-                between().await;
-                tries += 1;
-                blocking(dir, || {
-                    std::thread::sleep(RETRY_GAP);
-                    Ok(())
-                })
-                .await?;
-            }
-            Err(e) => return Err(e),
-        }
-    };
+    let (admitted, mut file) = admit_and_lock(dir, resolved, Locked::Kept, &mut between).await?;
     inside().await;
     let store = |source| BoardNameClaimError::Store {
         name: given.to_owned(),
@@ -808,16 +835,106 @@ where
     })
 }
 
-/// Holds `name` while it is free, so no serve takes it until the hold is
-/// dropped; refuses while a live session holds it. Clears the last holder's
-/// words, so a serve refused in this instant names no session that ended.
+/// Takes the session `given` names off the board, in `dir` (the data root's
+/// board sessions folder), only while no live process and no agent Hylla
+/// started holds any name of it: its identity and the id kept for it as a
+/// writer go together, so the next session or writer under the name gets a
+/// new id. What it wrote keeps the id it was written under.
+///
+/// Under the admission lock it takes the lock of the current name `given`
+/// means and clears the last holder's words at once; reads again what
+/// `given` means; reads the agent records for every name of that session;
+/// and deletes both rows in one write transaction, once the folder and both
+/// lock files are proven to be the ones every reader sees. It lets the locks
+/// go only after that commit, so no serve binds and no alias changes while
+/// the session is taken off halfway. A refusal or a failure deletes nothing.
+///
+/// Answers what was removed; `Ok(None)` when no session is bound as the
+/// name `given` means, as when a removal racing this one took it first.
 ///
 /// # Errors
-/// As [`claim_board_name`].
-pub fn hold_free_board_name(dir: &Path, name: &str) -> Result<BoardNameHold, BoardNameClaimError> {
-    let mut file = lock(dir, name)?;
-    say(&mut file, &lock_path(dir, name), "")?;
-    Ok(BoardNameHold { _lock: file })
+/// [`BoardNameClaimError::NamesChanging`] when the admission lock stays
+/// held; [`BoardNameClaimError::Taken`] naming a live serve;
+/// [`BoardNameClaimError::IdentityChanged`] when `given` came to mean
+/// another session; [`BoardNameClaimError::HeldByRecord`] naming the record
+/// that holds a name of the session; [`BoardNameClaimError::Store`] when the
+/// names or records cannot be read or the rows cannot be deleted;
+/// [`BoardNameClaimError::Io`] when the folder or a file cannot be used, or
+/// when `dir` no longer names the folder the removal was admitted in.
+pub async fn remove_free_living_board_identity(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+) -> Result<Option<crate::BoardIdentity>, BoardNameClaimError> {
+    remove_free_living_with(settings, dir, given, || async {}).await
+}
+
+/// [`remove_free_living_board_identity`], running `inside` once both locks
+/// are held and the words are cleared, before anything is read again, so a
+/// test can hold a removal there.
+pub(crate) async fn remove_free_living_with<F, Fut>(
+    settings: &SettingsDb,
+    dir: &Path,
+    given: &str,
+    inside: F,
+) -> Result<Option<crate::BoardIdentity>, BoardNameClaimError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    // A name no file may carry was never bound.
+    if !hylla_config::is_board_name(given) {
+        return Ok(None);
+    }
+    let store = |source| BoardNameClaimError::Store {
+        name: given.to_owned(),
+        source: Box::new(source),
+    };
+    let names = settings.board_names().await.map_err(store)?;
+    let current = names.current(given).to_owned();
+    if names.identity(&current).is_none() {
+        return Ok(None);
+    }
+    let (admitted, file) = admit_and_lock(dir, &current, Locked::Cleared, &mut || async {}).await?;
+    inside().await;
+    let names = settings.board_names().await.map_err(store)?;
+    let now = names.current(given);
+    if now != current {
+        return Err(BoardNameClaimError::IdentityChanged {
+            given: given.to_owned(),
+            was: current,
+            now: now.to_owned(),
+        });
+    }
+    for spelling in names.all_names_of(&current) {
+        if let Some(record) = settings
+            .agent_record_holding_name(&spelling)
+            .await
+            .map_err(store)?
+        {
+            return Err(BoardNameClaimError::HeldByRecord {
+                name: given.to_owned(),
+                record_name: spelling,
+                short_id: record.agent.short_id.as_str().to_owned(),
+            });
+        }
+    }
+    let (admitted, file) = (Arc::new(admitted), Arc::new(file));
+    // The store keeps the proof, and these clones of the locks with it, until its transaction
+    // has ended, so a caller dropped while it waits cannot free the name before the commit.
+    let proof = {
+        let (admitted, file, name) = (Arc::clone(&admitted), Arc::clone(&file), current.clone());
+        move || admitted.proves(&name, &file)
+    };
+    let removed = settings
+        .board_identity_remove_proven(&current, proof)
+        .await
+        .map_err(store)?
+        // A lock in a folder the path no longer names, or on a file its name no longer leads
+        // to, is one no serve reads: deleting under it would let a serve bind halfway.
+        .map_err(io("check", dir))?;
+    drop((admitted, file));
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -1196,16 +1313,24 @@ mod tests {
     }
 
     /// A name one serve holds is refused to the next, which is told who
-    /// holds it, and cannot be held for removal; once the holder lets go,
-    /// the name is free again. A name no file may carry is refused.
-    #[test]
-    fn a_held_name_is_refused_naming_its_holder_until_it_is_let_go() {
+    /// holds it, and its session cannot be taken off the board, which keeps
+    /// it; once the holder lets go, the name is free again. A name no file
+    /// may carry is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_held_name_is_refused_naming_its_holder_until_it_is_let_go() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
         let dir = tempfile::tempdir().expect("tempdir");
         let first = claim_board_name(dir.path(), "orch").expect("first");
         assert_eq!(first.name(), "orch");
         for refused in [
             claim_board_name(dir.path(), "orch").map(drop),
-            hold_free_board_name(dir.path(), "orch").map(drop),
+            remove_free_living_board_identity(&db, dir.path(), "orch")
+                .await
+                .map(drop),
         ] {
             match refused {
                 Err(BoardNameClaimError::Taken {
@@ -1218,33 +1343,344 @@ mod tests {
                 other => panic!("expected Taken with its holder, got {other:?}"),
             }
         }
+        assert!(
+            db.board_identity("orch").await.expect("read").is_some(),
+            "a connected session stays"
+        );
         claim_board_name(dir.path(), "planner").expect("another name is free");
         drop(first);
-        let held = hold_free_board_name(dir.path(), "orch").expect("free once let go");
-        match claim_board_name(dir.path(), "orch") {
-            Err(BoardNameClaimError::Taken { holder: None, .. }) => {}
-            other => panic!("a held name names no ended session, got {other:?}"),
-        }
-        drop(held);
-        claim_board_name(dir.path(), "orch").expect("free once the hold ends");
+        claim_board_name(dir.path(), "orch").expect("free once let go");
         assert!(matches!(
             claim_board_name(dir.path(), "../orch"),
             Err(BoardNameClaimError::InvalidName { .. })
         ));
     }
 
-    /// A claim made while the person holds the name for a removal waits the
-    /// hold out instead of being refused.
-    #[test]
-    fn a_claim_waits_out_a_short_hold() {
+    /// A claim made while the person holds the name to take its session off
+    /// the board waits the removal out instead of being refused. Fails when
+    /// a claim looks at a held name only once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claim_waits_out_a_removal() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
         let dir = tempfile::tempdir().expect("tempdir");
-        let held = hold_free_board_name(dir.path(), "orch").expect("hold");
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(RETRY_GAP * 3);
-            drop(held);
-        });
-        claim_board_name(dir.path(), "orch").expect("claimed once the hold ended");
-        release.join().expect("join");
+        type Waiting = std::thread::JoinHandle<Result<BoardNameClaim, BoardNameClaimError>>;
+        let waiting: Arc<std::sync::Mutex<Option<Waiting>>> = Arc::default();
+        let inside = {
+            let (path, waiting) = (dir.path().to_path_buf(), Arc::clone(&waiting));
+            move || async move {
+                let claim = std::thread::spawn(move || claim_board_name(&path, "orch"));
+                *waiting.lock().expect("waiting") = Some(claim);
+                tokio::task::spawn_blocking(|| std::thread::sleep(RETRY_GAP * 3))
+                    .await
+                    .expect("join");
+            }
+        };
+        remove_free_living_with(&db, dir.path(), "orch", inside)
+            .await
+            .expect("removed")
+            .expect("a bound session");
+        let claim = waiting
+            .lock()
+            .expect("waiting")
+            .take()
+            .expect("a claim waited");
+        drop(
+            claim
+                .join()
+                .expect("join")
+                .expect("claimed once the removal ended"),
+        );
+    }
+
+    /// Whether `name`'s identity row and its writer's id row are stored.
+    async fn rows_of(db: &SettingsDb, name: &str) -> (bool, bool) {
+        let mut stored = [false; 2];
+        for (at, prefix) in [
+            crate::BOARD_IDENTITY_KEY_PREFIX,
+            crate::BOARD_AUTHOR_KEY_PREFIX,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            stored[at] = db
+                .setting_get(&format!("{prefix}{name}"))
+                .await
+                .expect("read")
+                .is_some();
+        }
+        (stored[0], stored[1])
+    }
+
+    /// Binds `name` after it wrote under `id`, so both of its rows are stored.
+    async fn bound_writer(db: &SettingsDb, name: &str, id: &str) {
+        assert_eq!(db.board_author_id(name, id).await.expect("writer"), id);
+        let bound = db
+            .board_identity_bind(name, "u-unused")
+            .await
+            .expect("bind");
+        assert_eq!(bound.uuid, id, "the bind keeps the id it wrote under");
+        assert_eq!(rows_of(db, name).await, (true, true));
+    }
+
+    /// A name an agent record holds, under its own spelling or another of the
+    /// same session, cannot be taken off the board by any spelling: the
+    /// refusal names the record, both of the session's rows stay, and no lock
+    /// is kept. Once the record ends the removal takes both rows, and a later
+    /// writer under the name gets a new id. Fails when the removal reads no
+    /// record, or only the record of the spelling it was given.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_a_record_holds_cannot_be_removed_by_any_spelling() {
+        let (db, type_id) = store_with_type().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"orchestrator": "orch", "b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        bound_writer(&db, "orch", "u-orch").await;
+        bound_writer(&db, "b-new", "u-b").await;
+        let orch = held_by_record(&db, &type_id, "aaaaaa", "orch").await;
+        let old = held_by_record(&db, &type_id, "bbbbbb", "b-old").await;
+        for (given, current, record) in [
+            ("orch", "orch", ("orch", "aaaaaa")),
+            ("orchestrator", "orch", ("orch", "aaaaaa")),
+            ("b-new", "b-new", ("b-old", "bbbbbb")),
+        ] {
+            match remove_free_living_board_identity(&db, dir.path(), given).await {
+                Err(BoardNameClaimError::HeldByRecord {
+                    name,
+                    record_name,
+                    short_id,
+                }) => {
+                    assert_eq!(name, given);
+                    assert_eq!((record_name.as_str(), short_id.as_str()), record);
+                }
+                other => panic!("{given}: expected HeldByRecord, got {other:?}"),
+            }
+            assert_eq!(
+                rows_of(&db, current).await,
+                (true, true),
+                "{given}: both rows stay"
+            );
+            both_let_go(dir.path(), current);
+        }
+        end(&db, &orch).await;
+        end(&db, &old).await;
+        let removed = remove_free_living_board_identity(&db, dir.path(), "orchestrator")
+            .await
+            .expect("free once the record ended")
+            .expect("a bound session");
+        assert_eq!(
+            (removed.name.as_str(), removed.uuid.as_str()),
+            ("orch", "u-orch")
+        );
+        assert_eq!(rows_of(&db, "orch").await, (false, false));
+        both_let_go(dir.path(), "orch");
+        assert_eq!(
+            db.board_author_id("orch", "u-next").await.expect("writer"),
+            "u-next",
+            "no later writer inherits the removed id"
+        );
+        assert!(
+            remove_free_living_board_identity(&db, dir.path(), "b-new")
+                .await
+                .expect("free once the record ended")
+                .is_some()
+        );
+        assert!(
+            remove_free_living_board_identity(&db, dir.path(), "b-new")
+                .await
+                .expect("read")
+                .is_none(),
+            "a session taken off is gone"
+        );
+    }
+
+    /// While a removal holds a name, a rival claim made from inside the hold
+    /// waits and is refused naming no holder: the last holder's words are
+    /// cleared as soon as the lock is taken, before anything is read. Fails
+    /// when they are cleared later or never: the rival is told of a serve that
+    /// ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_removal_names_no_holder_while_it_holds_the_name() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A serve that ended said who it was.
+        drop(claim_board_name(dir.path(), "orch").expect("a serve"));
+        let seen: Arc<std::sync::Mutex<Option<Result<(), BoardNameClaimError>>>> = Arc::default();
+        let inside = {
+            let (path, seen) = (dir.path().to_path_buf(), Arc::clone(&seen));
+            move || async move {
+                let rival =
+                    tokio::task::spawn_blocking(move || claim_board_name(&path, "orch").map(drop))
+                        .await
+                        .expect("join");
+                *seen.lock().expect("seen") = Some(rival);
+            }
+        };
+        let removed = remove_free_living_with(&db, dir.path(), "orch", inside)
+            .await
+            .expect("removed");
+        assert!(removed.is_some());
+        let rival = seen.lock().expect("seen").take();
+        match rival {
+            Some(Err(BoardNameClaimError::Taken { name, holder: None })) => {
+                assert_eq!(name, "orch");
+            }
+            other => panic!("expected Taken naming no holder, got {other:?}"),
+        }
+        both_let_go(dir.path(), "orch");
+    }
+
+    /// A record saved while a removal is inside its hold, after it took the
+    /// lock and before it read the records, stops the removal, and both rows
+    /// stay. Fails when the removal reads the records before it holds the
+    /// lock.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_record_saved_inside_a_removal_stops_it() {
+        let (db, type_id) = store_with_type().await;
+        bound_writer(&db, "orch", "u-orch").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = Arc::new(Barrier::new(2));
+        let go = Arc::new(Barrier::new(2));
+        let removal = {
+            let (db, dir) = (db.clone(), dir.path().to_path_buf());
+            let (locked, go) = (Arc::clone(&locked), Arc::clone(&go));
+            tokio::spawn(async move {
+                remove_free_living_with(&db, &dir, "orch", move || async move {
+                    locked.wait().await;
+                    go.wait().await;
+                })
+                .await
+            })
+        };
+        locked.wait().await;
+        held_by_record(&db, &type_id, "aaaaaa", "orch").await;
+        go.wait().await;
+        assert!(
+            matches!(
+                removal.await.expect("join"),
+                Err(BoardNameClaimError::HeldByRecord { .. })
+            ),
+            "the removal saw the record"
+        );
+        assert_eq!(rows_of(&db, "orch").await, (true, true));
+        both_let_go(dir.path(), "orch");
+    }
+
+    /// An alias change cannot land while a removal holds the name: it waits
+    /// for the admission lock and is refused, so the name the removal checked
+    /// still means the session it deletes, and the session the alias would
+    /// have meant keeps its identity. Once the removal ends, the same change
+    /// lands. Fails when the removal does not hold the admission lock while
+    /// it holds the name's lock.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_alias_change_cannot_land_inside_a_removal() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"hylla-main": "orch"}}),
+        )
+        .await
+        .expect("aliases");
+        for name in ["orch", "planner"] {
+            db.board_identity_bind(name, &format!("u-{name}"))
+                .await
+                .expect("bind");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let retarget = crate::BoardAliases {
+            aliases: [("hylla-main".to_owned(), "planner".to_owned())].into(),
+        };
+        let changed: Arc<tokio::sync::Mutex<Option<Result<(), SettingsError>>>> = Arc::default();
+        let inside = {
+            let (db, path) = (db.clone(), dir.path().to_path_buf());
+            let (retarget, changed) = (retarget.clone(), Arc::clone(&changed));
+            move || async move {
+                *changed.lock().await = Some(db.board_aliases_set(&path, &retarget).await);
+            }
+        };
+        let removed = remove_free_living_with(&db, dir.path(), "hylla-main", inside)
+            .await
+            .expect("removed")
+            .expect("a bound session");
+        assert_eq!(removed.name, "orch");
+        let changed = changed.lock().await.take();
+        assert!(
+            matches!(changed, Some(Err(SettingsError::BoardNamesBusy { .. }))),
+            "{changed:?}"
+        );
+        let names = db.board_names().await.expect("names");
+        assert_eq!(
+            names.current("hylla-main"),
+            "orch",
+            "the change did not land"
+        );
+        assert!(
+            names.identity("planner").is_some(),
+            "the other session keeps its identity"
+        );
+        db.board_aliases_set(dir.path(), &retarget)
+            .await
+            .expect("the change lands once the removal ended");
+    }
+
+    /// A removal whose hold cannot be proven, or whose names cannot be read,
+    /// deletes nothing: a lock file replaced inside the hold refuses it as a
+    /// failed check, a names row no reader takes refuses it as a store
+    /// failure, both rows stay, and no lock is kept. Fails when the removal
+    /// deletes before it proves the lock file or reads the names again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_removal_that_cannot_be_proven_deletes_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        bound_writer(&db, "orch", "u-orch").await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let replace = {
+            let dir = dir.path().to_path_buf();
+            move || async move {
+                std::fs::write(dir.join("other"), "").expect("other");
+                std::fs::rename(dir.join("other"), dir.join("orch.lock")).expect("replace");
+            }
+        };
+        let refused = remove_free_living_with(&db, dir.path(), "orch", replace).await;
+        assert!(
+            matches!(refused, Err(BoardNameClaimError::Io { op: "check", .. })),
+            "{refused:?}"
+        );
+        assert_eq!(rows_of(&db, "orch").await, (true, true));
+        both_let_go(dir.path(), "orch");
+
+        let unreadable = {
+            let db = db.clone();
+            move || async move {
+                db.setting_set(
+                    crate::BOARD_ALIASES_KEY,
+                    &serde_json::json!({"aliases": 42}),
+                )
+                .await
+                .expect("a row no reader takes");
+            }
+        };
+        let refused = remove_free_living_with(&db, dir.path(), "orch", unreadable).await;
+        assert!(
+            matches!(refused, Err(BoardNameClaimError::Store { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(rows_of(&db, "orch").await, (true, true));
+        both_let_go(dir.path(), "orch");
     }
 }
 

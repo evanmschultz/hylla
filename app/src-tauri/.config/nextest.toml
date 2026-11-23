@@ -53,6 +53,16 @@ real-app-window = { max-threads = 1 }
 # in the root config's group of the same name (DL-771). A group bounds its
 # members against each other only.
 timing = { max-threads = 1 }
+# One terminal-service test at a time. Each builds `hylla-sessions` with cargo into a folder they
+# share (`sessions_program` in `src/modules/pty/daemon.rs`) and then copies the program. When the
+# program is stale, one test's cargo replaces the file while another copies it, and the copy
+# finds no file. Card d3175846-7393-438f-8194-817dfcc5c0e8 moves the build out of the tests; this
+# group goes then.
+sessions-program = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/^modules::pty::daemon::tests::/)'
+test-group = "sessions-program"
 
 # The app-serve probe starts the app binary as an MCP server for a scripted
 # agent, and times out under load until card
