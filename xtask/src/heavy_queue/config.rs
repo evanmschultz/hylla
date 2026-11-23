@@ -131,8 +131,9 @@ pub const MAX_RUN_SECS_MIN: u64 = 60;
 /// The longest `max_run_secs` a config may set: one day.
 pub const MAX_RUN_SECS_MAX: u64 = 86_400;
 
-/// The waiting limit a config that names none gets: one hour.
-pub const DEFAULT_WAITING_LIMIT_SECS: u64 = 3_600;
+/// The waiting limit a config that names none gets: one hour, heavy-run's own wait limit for
+/// the same kind of lock.
+pub const DEFAULT_WAITING_LIMIT_SECS: u64 = crate::heavy_run::STUCK_LIMIT.as_secs();
 /// The shortest `waiting_limit_secs` a config may set: a shorter one counts a run whose group is
 /// still ending as lost.
 pub const WAITING_LIMIT_SECS_MIN: u64 = 60;

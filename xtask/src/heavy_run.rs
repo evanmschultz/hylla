@@ -55,7 +55,18 @@
 //! free, a hold the tool cannot judge, a run service's line whose service is gone, a folder with
 //! no holder file, or a link or a file where the folder would be. When every slot has stood so,
 //! unchanged, for [`STUCK_LIMIT`], `--wait` gives up with [`STUCK`] and names each way out. A
-//! live hold keeps the wait going: its work ends by itself, or a person ends it.
+//! hold proven live keeps the wait going: its work ends by itself, or a person ends it. A hold
+//! the tool cannot judge because a start time is missing ends the wait after its hour even
+//! while its work still runs.
+//!
+//! A slot's clock starts at its holder file's modified time when the process its line names is
+//! gone or it names none: a hold a person must free, a run service's line whose service is gone
+//! (its run may still build; the wait still times it from its file), and a line that names no
+//! process. Every other stuck slot is timed from the wait's first sight of it, as
+//! [`Doubt::file_time_counts`] says for each hold the tool cannot judge: the file's age says when
+//! the line was written, not when its work stopped. So are a slot this wait saw in use, an ended
+//! hold that could not be freed, a folder with no holder file, a lock that is not a folder, and a
+//! file time later than now.
 
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
@@ -122,7 +133,8 @@ pub const STUCK: i32 = 69;
 /// short enough that a forgotten lock stops every session's heavy runs for an hour, not for ever.
 /// A live hold whose work never ends is not counted: a person ends a live process. It is a
 /// constant: [`ROOT_FILE`] declares only the lock's place, and the run service reads that file
-/// too, so a second key there would change what three readers accept.
+/// too, so a second key there would change what three readers accept. The service's default
+/// `waiting_limit_secs` names this constant, so the two cannot drift apart.
 pub const STUCK_LIMIT: Duration = Duration::from_secs(3_600);
 
 pub const USAGE: &str =
@@ -159,7 +171,9 @@ setting on this machine, which the printed lock paths show; the tool cannot dete
 Without --wait, two held slots refuse the run with exit code 75 and print each holder. The
 program inherits stdout, stderr and the environment. Its stdin is empty: a program under
 heavy-run cannot read the terminal or a pipe. The exit code is the program's own; a program
-killed by a signal gives 128 plus the signal number.
+killed by a signal gives 128 plus the signal number. So 69 and 75 can also be the program's own
+codes: stderr tells them apart, since a wait that gave up ends with the line \"gave up the wait
+with exit code 69\" and a refusal prints \"refused:\" lines, and in both nothing ran.
 
 The program runs in a process group of its own, so Ctrl-C at a terminal stops this wrapper
 and not the program. If this wrapper is stopped (Ctrl-C, a kill, a closed terminal), the
@@ -193,11 +207,25 @@ free, a hold that stays held because the tool cannot judge it, a run service's l
 service process is gone, a folder with no holder file, a link or a file where the folder would
 be, or an ended hold that could not be freed. The way out is to free the slot by hand: remove
 <lock>/holder (and holder.part or a holder.freeing- file if one is there), then the folder; for
-a run service's line, free-lock <folder name> attest at the service's console. Each slot's
-hour counts from its holder file's modified time or from the wait's first sight of it,
-whichever is earlier; a modified time later than now is not used. A changed line or a new
-folder starts that slot's hour again. While any slot is in use the wait goes on: a live hold
-whose work never ends is for a person to end.
+a run service's line, free-lock <folder name> attest at the service's console.
+
+A slot's hour counts from its holder file's modified time, or from the wait's first sight of it
+if that is earlier, when the process its line names is gone or it names none: a hold a person
+must free, a run service's line whose service process is gone (its run may still build, and the
+wait still times it from its file), and a line that names no process. Every other slot's hour
+counts from the wait's first sight of it alone, since the file's age says when the line was
+written, not when its work stopped: a slot this wait saw in use (from when it was
+last seen in use), a process table that could not be read, an ended hold that could not be
+freed, a line with no start time for its wrapper, a wrapper gone before it recorded its
+program, a program that runs with no recorded start time, a line whose process group is not
+its program's, a folder with no holder file or with one that cannot be read, a link or a file
+where the folder would be, and a holder file whose modified time is later than now. Any error
+from the process table counts so, whatever its cause: a table that stays unreadable ends the
+wait after its hour, even when the work behind the slot still runs. So does a line with no start
+time for its wrapper, or a running program with no recorded start time: such a slot ends the
+wait after its hour even while its work still runs. A changed line or a new folder starts that
+slot's hour again. While any slot is proven in use the wait goes on: a live hold whose work
+never ends is for a person to end.
 
 The check sees only the program's process group. Work that leaves it is not seen: a process
 that makes a group of its own (a test runner's tests, a daemon), and anything launchd starts
@@ -954,74 +982,126 @@ impl Verdict {
     }
 }
 
-/// How an unsure verdict from a failed process-table read starts, so a wait times that failure
-/// from when it was seen, not from the line's age.
+/// How the reason for a failed process-table read starts.
 const TABLE_UNREAD: &str = "the process table could not be read";
+
+/// Why the tool cannot tell whether the work a hold guards still runs. A judgement keeps the
+/// reason typed, so a wait can choose the clock it times the hold by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Doubt {
+    /// The line names no process.
+    NoProcess,
+    /// A read of the process table failed with this error.
+    TableUnread(String),
+    /// The line names its wrapper's pid with no start time, so whether the wrapper lives is not
+    /// read: a reused pid would read as live.
+    NoWrapperStart(u32),
+    /// The wrapper with this pid is gone and never recorded its program.
+    NoProgram(u32),
+    /// The line names process group `pgid`, which is not the group of its program `pid`.
+    OtherGroup { pgid: u32, pid: u32 },
+    /// The program with this pid runs, and its start time was not recorded.
+    NoProgramStart(u32),
+    /// The lock folder has no holder file.
+    NoHolderFile,
+    /// The holder file cannot be read.
+    UnreadableHolder,
+}
+
+impl Doubt {
+    /// The reason as a verdict and a status show it.
+    fn why(&self) -> String {
+        match self {
+            Doubt::NoProcess => "its holder line names no process".to_owned(),
+            Doubt::TableUnread(e) => format!("{TABLE_UNREAD}: {e}"),
+            Doubt::NoWrapperStart(pid) => {
+                format!("the start time of its wrapper, process {pid}, was not recorded")
+            }
+            Doubt::NoProgram(pid) => format!(
+                "its wrapper, process {pid}, is gone and never recorded its program, which may \
+                 still run; a person must check that its work ended before freeing it"
+            ),
+            Doubt::OtherGroup { pgid, pid } => format!(
+                "its line names process group {pgid}, which is not the group of its program, \
+                 process {pid}"
+            ),
+            Doubt::NoProgramStart(pid) => {
+                format!("process {pid} runs, and its program's start time was not recorded")
+            }
+            Doubt::NoHolderFile => NO_HOLDER.to_owned(),
+            Doubt::UnreadableHolder => "its holder file cannot be read".to_owned(),
+        }
+    }
+
+    /// Whether a wait may start the hold's clock at its holder file's modified time. Only a line
+    /// that names no process may: nothing of it can still run. Every other reason leaves work
+    /// that may still run or a read that may pass, so the file's age says nothing of when the
+    /// work stopped, and the clock starts when the wait first sees the hold. A table error counts
+    /// so whatever its cause; the wait's limit bounds one that lasts.
+    fn file_time_counts(&self) -> bool {
+        matches!(self, Doubt::NoProcess)
+    }
+
+    /// The verdict this reason gives.
+    fn verdict(self) -> Verdict {
+        Verdict::Unsure(self.why())
+    }
+}
 
 /// Judges the holder line `text` against the process table. Only `Verdict::Ended` lets a run
 /// free the slot, and only when a line in this tool's format proves it: the wrapper is gone or
 /// its pid has another start time, the program's process group has no member, and the
 /// program's pid is gone or has another start time. Every other case keeps the hold.
 pub(crate) fn judge(text: &str, table: &dyn ProcTable) -> Verdict {
-    let unsure = |e: String| Verdict::Unsure(format!("{TABLE_UNREAD}: {e}"));
+    judged(text, table).unwrap_or_else(Doubt::verdict)
+}
+
+/// [`judge`] with the reason of an unsure verdict kept typed.
+fn judged(text: &str, table: &dyn ProcTable) -> Result<Verdict, Doubt> {
     let Some(line) = HolderLine::parse(text) else {
-        let Some(pid) = old_format_pid(text) else {
-            return Verdict::Unsure("its holder line names no process".to_owned());
-        };
-        return match table.start_time(pid) {
-            Ok(Some(_)) => Verdict::Live,
-            Ok(None)
-                if queue_line(text)
-                    .and_then(QueueName::parse)
-                    .is_some_and(|name| name.run.is_some()) =>
+        let pid = old_format_pid(text).ok_or(Doubt::NoProcess)?;
+        return Ok(match table.start_time(pid).map_err(Doubt::TableUnread)? {
+            Some(_) => Verdict::Live,
+            None if queue_line(text)
+                .and_then(QueueName::parse)
+                .is_some_and(|name| name.run.is_some()) =>
             {
                 Verdict::Service(pid)
             }
-            Ok(None) => Verdict::Idle(format!(
+            None => Verdict::Idle(format!(
                 "its process {pid} is gone, but its line is not in this tool's current format, \
                  so the end of its work cannot be proven"
             )),
-            Err(e) => unsure(e),
-        };
+        });
     };
-    let Some(recorded) = line.wrapper_start else {
-        return Verdict::Unsure(format!(
-            "the start time of its wrapper, process {}, was not recorded",
-            line.wrapper
-        ));
-    };
-    match table.start_time(line.wrapper) {
-        Ok(Some(start)) if start == recorded => return Verdict::Live,
-        Ok(_) => {}
-        Err(e) => return unsure(e),
+    let recorded = line
+        .wrapper_start
+        .ok_or(Doubt::NoWrapperStart(line.wrapper))?;
+    if table.start_time(line.wrapper).map_err(Doubt::TableUnread)? == Some(recorded) {
+        return Ok(Verdict::Live);
     }
-    let Some(program) = line.program else {
-        return Verdict::Unsure(format!(
-            "its wrapper, process {}, is gone and never recorded its program, which may still \
-             run; a person must check that its work ended before freeing it",
-            line.wrapper
-        ));
-    };
+    let program = line.program.ok_or(Doubt::NoProgram(line.wrapper))?;
     if program.pgid != program.pid {
-        return Verdict::Unsure(format!(
-            "its line names process group {}, which is not the group of its program, process {}",
-            program.pgid, program.pid
-        ));
+        return Err(Doubt::OtherGroup {
+            pgid: program.pgid,
+            pid: program.pid,
+        });
     }
-    match table.group_members(program.pgid) {
-        Ok(members) if members.is_empty() => {}
-        Ok(_) => return Verdict::Live,
-        Err(e) => return unsure(e),
+    if !table
+        .group_members(program.pgid)
+        .map_err(Doubt::TableUnread)?
+        .is_empty()
+    {
+        return Ok(Verdict::Live);
     }
-    match (table.start_time(program.pid), program.start) {
-        (Err(e), _) => unsure(e),
-        (Ok(None), _) => Verdict::Ended,
-        (Ok(Some(now)), Some(then)) if now != then => Verdict::Ended,
-        (Ok(Some(_)), Some(_)) => Verdict::Live,
-        (Ok(Some(_)), None) => Verdict::Unsure(format!(
-            "process {} runs, and its program's start time was not recorded",
-            program.pid
-        )),
+    match (
+        table.start_time(program.pid).map_err(Doubt::TableUnread)?,
+        program.start,
+    ) {
+        (None, _) => Ok(Verdict::Ended),
+        (Some(now), Some(then)) if now != then => Ok(Verdict::Ended),
+        (Some(_), Some(_)) => Ok(Verdict::Live),
+        (Some(_), None) => Err(Doubt::NoProgramStart(program.pid)),
     }
 }
 
@@ -1041,6 +1121,10 @@ struct Seen {
     text: Option<String>,
     /// The holder file's modified time.
     since: Option<SystemTime>,
+    /// Whether a wait may start this hold's clock at `since`: false when work of its line may
+    /// still run or its reading may pass, so the file's age says nothing of when the work
+    /// stopped. Only a hold no run ends by itself uses it.
+    file_clock: bool,
     /// Which folder was read, so a free touches only that one.
     folder: Option<FolderId>,
     verdict: Verdict,
@@ -1078,33 +1162,35 @@ fn see(dir: &Path, table: &dyn ProcTable) -> Slot {
     let folder = folder_id(dir);
     let path = dir.join(HOLDER_FILE);
     let since = fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let (holder, text, verdict) = match fs::read_to_string(&path) {
+    let (holder, text, found) = match fs::read_to_string(&path) {
         Ok(text) => {
             let shown = if text.trim().is_empty() {
                 "an empty holder file".to_owned()
             } else {
                 text.trim().to_owned()
             };
-            let verdict = judge(&text, table);
-            (shown, Some(text), verdict)
+            let found = judged(&text, table);
+            (shown, Some(text), found)
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => (
-            "no holder file".to_owned(),
-            None,
-            Verdict::Unsure(NO_HOLDER.to_owned()),
-        ),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            ("no holder file".to_owned(), None, Err(Doubt::NoHolderFile))
+        }
         Err(e) => (
             format!("an unreadable holder file ({e})"),
             None,
-            Verdict::Unsure("its holder file cannot be read".to_owned()),
+            Err(Doubt::UnreadableHolder),
         ),
     };
+    let file_clock = found
+        .as_ref()
+        .map_or_else(Doubt::file_time_counts, |_| true);
     Slot::Held(Seen {
         holder,
         text,
         since,
+        file_clock,
         folder,
-        verdict,
+        verdict: found.unwrap_or_else(Doubt::verdict),
     })
 }
 
@@ -1357,7 +1443,8 @@ struct HeldSlot {
 struct Stuck {
     /// What the slot is; a change of it starts the slot's clock again.
     key: StandKey,
-    /// The holder file's modified time, when there is one.
+    /// The holder file's modified time, when the wait may start the slot's clock there; `None`
+    /// times the slot from the wait's first sight of it.
     since: Option<SystemTime>,
     /// How a person ends the hold.
     way_out: String,
@@ -1367,13 +1454,13 @@ struct Stuck {
 type StandKey = (Option<FolderId>, Option<String>, String);
 
 impl Stuck {
-    /// A held slot `seen` that no run ends by itself, freed by `way_out`. A failed table read
-    /// may pass, so its clock starts when the wait first sees it.
+    /// A held slot `seen` that no run ends by itself, freed by `way_out`. Its clock starts at the
+    /// holder file's time only when [`Seen::file_clock`] allows it, else when the wait first
+    /// sees it.
     fn of(seen: &Seen, way_out: String) -> Self {
-        let unread = matches!(&seen.verdict, Verdict::Unsure(why) if why.starts_with(TABLE_UNREAD));
         Self {
             key: (seen.folder, seen.text.clone(), seen.holder.clone()),
-            since: if unread { None } else { seen.since },
+            since: seen.since.filter(|_| seen.file_clock),
             way_out,
         }
     }
@@ -1525,11 +1612,12 @@ struct WaitLimit<'a> {
 }
 
 /// Times the held slots `held` of one look at `now` in `stands`, one clock per slot in slot
-/// order. A slot's clock starts at its holder file's modified time or at `now`, whichever is
-/// earlier, a modified time later than `now` not counting. A slot this wait saw in use starts
-/// at `now`: the file's time says when the line was written, not when its work stopped. A slot
-/// in use or changed drops its clock. Returns the refusal lines once every slot has stood stuck
-/// for `limit`, else `None`.
+/// order. A slot first seen stuck starts its clock at `now`, or at the earlier time its
+/// [`Stuck::since`] gives, which is set only when [`Seen::file_clock`] allows it; a time later
+/// than `now` does not count. A slot this wait saw in use starts at `now` whatever its file's
+/// time: that time says when the line was written, not when its work stopped. A slot in use
+/// drops its clock, and a changed slot starts it again. Returns the refusal lines once every
+/// slot has stood stuck for `limit`, else `None`.
 fn stuck_lines(
     dirs: &[PathBuf],
     held: &[HeldSlot],
@@ -1831,6 +1919,7 @@ fn heavy_run_with(
                 since: fs::metadata(dir.join(HOLDER_FILE))
                     .and_then(|m| m.modified())
                     .ok(),
+                file_clock: false,
                 folder: None,
                 verdict: Verdict::Unsure(e.clone()),
             };
@@ -3187,6 +3276,7 @@ printf 'someone else\n' > "$1/holder""#;
             holder: "é".repeat(QUOTED),
             text: None,
             since: None,
+            file_clock: false,
             folder: None,
             verdict: Verdict::Unsure(String::new()),
         };
@@ -4000,6 +4090,207 @@ printf 'someone else\n' > "$1/holder""#;
             said.iter().all(|line| line.contains("has stood 3600s")),
             "{said:?}"
         );
+    }
+
+    /// Ten hours, a holder file's age far past the limit.
+    const TEN_HOURS: Duration = Duration::from_secs(36_000);
+
+    #[test]
+    fn a_hold_whose_work_may_still_run_counts_from_the_first_look_not_its_files_age() {
+        let no_wrapper_start = HolderLine {
+            name: "busy".to_owned(),
+            wrapper: 1,
+            wrapper_start: None,
+            token: 0xdef,
+            program: None,
+        }
+        .to_string();
+        let no_program_start = HolderLine {
+            name: "busy".to_owned(),
+            wrapper: WRAPPER,
+            wrapper_start: Some(5),
+            token: 0xdef,
+            program: Some(Program {
+                pid: 2,
+                start: None,
+                pgid: 2,
+            }),
+        }
+        .to_string();
+        for line in [no_wrapper_start, no_program_start] {
+            assert!(
+                matches!(judge(&line, &Fake::alive()), Verdict::Unsure(_)),
+                "{line:?}"
+            );
+            let (_d, dirs) = held_slots([line.as_str(), IDLE_LINES[1]]);
+            let t0 = SystemTime::now();
+            for dir in &dirs {
+                touch_holder(dir, t0 - TEN_HOURS);
+            }
+            let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+                1 => t0 + STUCK_LIMIT - SECOND,
+                _ => t0 + STUCK_LIMIT,
+            });
+            assert_eq!(
+                pauses, 2,
+                "{line:?} kept the wait a full limit from its first look"
+            );
+            let said = gave_up(outcome);
+            for part in [
+                "has stood 3600s".to_owned(),
+                format!(
+                    "the way out: a person must free it: check that its work ended, then \
+                     remove {}",
+                    dirs[0].join(HOLDER_FILE).display()
+                ),
+            ] {
+                assert!(said[0].contains(&part), "{part:?} missing from {}", said[0]);
+            }
+            assert!(said[1].contains("has stood 39600s"), "{}", said[1]);
+        }
+    }
+
+    /// A process table that reads as [`Fake::alive`] until `ended` is set, then with pid 1 gone.
+    struct Ending {
+        inner: Fake,
+        ended: std::cell::Cell<bool>,
+    }
+
+    impl ProcTable for Ending {
+        fn start_time(&self, pid: u32) -> Result<Option<u64>, String> {
+            if self.ended.get() && pid == 1 {
+                return Ok(None);
+            }
+            self.inner.start_time(pid)
+        }
+
+        fn group_members(&self, pgid: u32) -> Result<Vec<u32>, String> {
+            self.inner.group_members(pgid)
+        }
+    }
+
+    #[test]
+    fn a_slot_seen_in_use_that_turns_stuck_counts_from_that_change_not_its_files_age() {
+        let lines = [IDLE_LINES[0], "other pid=1 token=y\n"];
+        let (_d, dirs) = held_slots(lines);
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0 - TEN_HOURS);
+        }
+        let table = Ending {
+            inner: Fake::alive(),
+            ended: std::cell::Cell::new(false),
+        };
+        let (outcome, pauses) = timed_wait(&dirs, &table, t0, |n| {
+            table.ended.set(true);
+            match n {
+                1 => t0 + SECOND,
+                2 => t0 + STUCK_LIMIT,
+                _ => t0 + STUCK_LIMIT + SECOND,
+            }
+        });
+        assert_eq!(
+            pauses, 3,
+            "the slot seen in use kept the wait a full limit from when it turned stuck"
+        );
+        let said = gave_up(outcome);
+        assert!(said[0].contains("has stood 39601s"), "{}", said[0]);
+        assert!(
+            said[1].contains(&format!("has stood 3600s held by {}", lines[1].trim_end())),
+            "{}",
+            said[1]
+        );
+    }
+
+    #[test]
+    fn a_file_where_a_lock_folder_would_be_gives_up_after_the_limit_with_its_way_out() {
+        let (_d, dirs) = volume();
+        fs::write(&dirs[0], "not a folder\n").unwrap();
+        held_by(&dirs[1], IDLE_LINES[1]);
+        let t0 = SystemTime::now();
+        touch_holder(&dirs[1], t0 - TEN_HOURS);
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => t0 + STUCK_LIMIT - SECOND,
+            _ => t0 + STUCK_LIMIT,
+        });
+        assert_eq!(
+            pauses, 2,
+            "the file kept the wait a full limit from the first look"
+        );
+        let said = gave_up(outcome);
+        for part in [
+            format!("has stood 3600s held by an unreadable lock ({NOT_A_FOLDER})"),
+            format!("the way out: a person must check {}", dirs[0].display()),
+        ] {
+            assert!(said[0].contains(&part), "{part:?} missing from {}", said[0]);
+        }
+        assert_eq!(fs::read_to_string(&dirs[0]).unwrap(), "not a folder\n");
+    }
+
+    #[test]
+    fn an_ended_hold_that_cannot_be_freed_gives_up_after_the_limit_with_its_way_out() {
+        let line = hold(true);
+        let (_d, dirs) = held_slots([line.as_str(), IDLE_LINES[1]]);
+        fs::write(dirs[0].join("holder.tmp-1"), "left by a killed run\n").unwrap();
+        let t0 = SystemTime::now();
+        for dir in &dirs {
+            touch_holder(dir, t0 - TEN_HOURS);
+        }
+        let (outcome, pauses) = timed_wait(&dirs, &Fake::alive(), t0, |n| match n {
+            1 => t0 + STUCK_LIMIT - SECOND,
+            _ => t0 + STUCK_LIMIT,
+        });
+        assert_eq!(
+            pauses, 2,
+            "the failed free kept the wait a full limit from the first look"
+        );
+        let said = gave_up(outcome);
+        for part in [
+            "has stood 3600s".to_owned(),
+            " (ended, but not freed: ".to_owned(),
+            format!(
+                "the way out: a person must free it: {} also holds holder.tmp-1",
+                dirs[0].display()
+            ),
+        ] {
+            assert!(said[0].contains(&part), "{part:?} missing from {}", said[0]);
+        }
+        assert_eq!(fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(), line);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn run_ends_a_wait_that_gave_up_with_exit_code_69() {
+        let (d, dirs) = held_slots(IDLE_LINES);
+        for dir in &dirs {
+            touch_holder(dir, SystemTime::now() - TEN_HOURS);
+        }
+        let checkout = checkout_with(&declaring(d.path()));
+        let marker = d.path().join("ran");
+        let mut args = Vec::from(["--holder", "me", "--wait", "--"].map(str::to_owned));
+        args.extend(sh(r#"touch "$1""#, &[&marker]));
+        assert_eq!(run(checkout.path(), &args).unwrap(), STUCK);
+        assert!(!marker.exists(), "nothing ran");
+        for (dir, line) in dirs.iter().zip(IDLE_LINES) {
+            assert_eq!(fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), line);
+        }
+    }
+
+    #[test]
+    fn the_help_says_which_slots_count_from_the_first_sight_and_whose_69_it_is() {
+        assert_eq!(
+            crate::heavy_queue::config::DEFAULT_WAITING_LIMIT_SECS,
+            STUCK_LIMIT.as_secs()
+        );
+        for part in [
+            "from the wait's first sight of it alone",
+            "a process table that could not be read",
+            "a line with no start time for its wrapper",
+            "Any error\nfrom the process table counts so",
+            "So 69 and 75 can also be the program's own",
+        ] {
+            assert!(HELP.contains(part), "{part:?} missing from the help");
+        }
     }
 
     #[test]
