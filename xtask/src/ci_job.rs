@@ -1944,6 +1944,8 @@ fn run_jobs_reusing_with(
     ledger: Option<&mut crate::gate_stamp::JobLedger>,
     keep_going: bool,
 ) -> Result<Vec<(String, Verdict)>> {
+    // The run service's marker is read once, here; the e2e job's step runner judges it.
+    let job_marker = gate_checkout::job_marker();
     let mut plan: Vec<(&'static Job, Option<String>)> =
         jobs.iter().map(|j| (*j, host_skip(j))).collect();
     plan.sort_by_key(|(j, _)| JOBS.iter().position(|k| k.name == j.name));
@@ -2017,20 +2019,17 @@ fn run_jobs_reusing_with(
                 step["stamp"].as_str().unwrap_or("?")
             ));
         }
-        // Only the e2e job holds a mark beside the build folder, so only it looks one up.
-        let (target, marker) = if j.name == E2E {
-            (
-                gate_checkout::target_dir(root, std::env::var_os("CARGO_TARGET_DIR").as_deref()),
-                gate_checkout::job_marker(),
-            )
-        } else {
-            (None, None)
-        };
+        let (target, marker) = e2e_inputs(
+            j.name,
+            root,
+            std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+            job_marker.as_deref(),
+        );
         run_job_steps(
             root,
             j.name,
             target.as_deref(),
-            marker.as_deref(),
+            marker,
             &uncovered,
             &mut *runner,
             &mut step_took,
@@ -2057,12 +2056,31 @@ fn run_jobs_reusing_with(
         .collect())
 }
 
+/// The build folder and the run service's marker job `name` takes: only the e2e job holds a mark
+/// beside the build folder, so only it looks one up and gets `job_marker`; every other job gets
+/// neither.
+fn e2e_inputs<'a>(
+    name: &str,
+    root: &Path,
+    cargo_target_dir: Option<&std::ffi::OsStr>,
+    job_marker: Option<&'a Path>,
+) -> (Option<PathBuf>, Option<&'a Path>) {
+    if name == E2E {
+        (
+            gate_checkout::target_dir(root, cargo_target_dir),
+            job_marker,
+        )
+    } else {
+        (None, None)
+    }
+}
+
 /// Runs the steps of job `name` that this run executes. The e2e job holds the gate's e2e mark
 /// ([`gate_checkout::e2e_running`], beside build folder `target_dir`) for exactly that span, on
 /// pass and on failure alike, so other sessions start no heavy run while it runs. The e2e job
-/// fails before its first step when its mark has no home, is not `job_marker` (the run
-/// service's marker) when that is named, or cannot be made fresh. Each step's time goes into
-/// `took`.
+/// fails before its first step when `job_marker` (the run service's marker) is named but no mark
+/// can be written, when its mark has no home, is not `job_marker` when that is named, or cannot
+/// be made fresh. Each step's time goes into `took`.
 fn run_job_steps(
     root: &Path,
     name: &str,
@@ -4450,6 +4468,133 @@ pub(crate) mod tests {
         assert!(text.contains(&mark.display().to_string()), "{text}");
         assert!(text.contains("does not start"), "{text}");
         assert!(!volume.path().join("missing").exists());
+    }
+
+    /// The run service's marker decides whether the e2e job runs: one that is not the gate's
+    /// mark fails the job before its first step and names both files; the mark itself lets the
+    /// job run under it, and the mark goes with the job.
+    #[test]
+    fn the_declared_marker_decides_whether_the_e2e_job_runs() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let gate = gate_checkout::tests::checkout(true);
+        let volume = tempfile::tempdir().unwrap();
+        let build = volume.path().join("hylla-build-gate");
+        let mark = volume.path().join(gate_checkout::E2E_RUNNING_FILE);
+        let elsewhere = volume
+            .path()
+            .join("other")
+            .join(gate_checkout::E2E_RUNNING_FILE);
+        let steps = vec![cmd(gate.path(), "observe", &[])];
+        for (declared, runs) in [(&elsewhere, false), (&mark, true)] {
+            let mut seen = Vec::new();
+            let mut status = |_: &mut Command| {
+                seen.push(mark.is_file());
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let mut output = |_: &mut Command| panic!("no output probe");
+            let verdict = run_job_steps(
+                gate.path(),
+                E2E,
+                Some(&build),
+                Some(declared),
+                &steps,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut output,
+                },
+                &mut Vec::new(),
+            );
+            if runs {
+                assert!(matches!(verdict, Verdict::Pass), "{}", word(&verdict));
+                assert_eq!(seen, [true], "the step ran under the mark");
+            } else {
+                let Verdict::Fail(text) = verdict else {
+                    panic!("the e2e job ran under another marker");
+                };
+                assert!(text.contains(&mark.display().to_string()), "{text}");
+                assert!(text.contains(&elsewhere.display().to_string()), "{text}");
+                assert!(
+                    text.contains(xtask::heavy_queue::operator_job::JOB_MARKER_ENV),
+                    "{text}"
+                );
+                assert!(seen.is_empty(), "no step runs under another marker");
+            }
+            assert!(!mark.exists(), "the mark outlived the job");
+        }
+    }
+
+    /// The marker `run_jobs_reusing_with` read reaches the e2e job with its build folder; no
+    /// other job gets either.
+    #[test]
+    fn only_the_e2e_job_gets_the_marker_and_the_build_folder() {
+        let lane = gate_checkout::tests::checkout(false);
+        let marker = lane.path().join(gate_checkout::E2E_RUNNING_FILE);
+        let build = std::ffi::OsStr::new("/vol/hylla-build-gate");
+        assert_eq!(
+            e2e_inputs(E2E, lane.path(), Some(build), Some(marker.as_path())),
+            (Some(PathBuf::from(build)), Some(marker.as_path()))
+        );
+        assert_eq!(
+            e2e_inputs(E2E, lane.path(), Some(build), None),
+            (Some(PathBuf::from(build)), None)
+        );
+        let other = JOBS.iter().find(|j| j.name != E2E).expect("another job");
+        assert_eq!(
+            e2e_inputs(other.name, lane.path(), Some(build), Some(marker.as_path())),
+            (None, None)
+        );
+    }
+
+    /// Outside the gate's checkout a marker the run service declared fails the e2e job before
+    /// its first step, since no mark would hold admission shut; with none declared the job runs.
+    #[test]
+    fn a_declared_marker_outside_the_gate_fails_the_e2e_job_before_any_step() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let lane = gate_checkout::tests::checkout(false);
+        let volume = tempfile::tempdir().unwrap();
+        let build = volume.path().join("hylla-build-lane");
+        let declared = volume.path().join(gate_checkout::E2E_RUNNING_FILE);
+        let steps = vec![cmd(lane.path(), "observe", &[])];
+        for (marker, runs) in [(Some(declared.as_path()), false), (None, true)] {
+            let mut ran = 0;
+            let mut status = |_: &mut Command| {
+                ran += 1;
+                Ok(std::process::ExitStatus::from_raw(0))
+            };
+            let mut output = |_: &mut Command| panic!("no output probe");
+            let verdict = run_job_steps(
+                lane.path(),
+                E2E,
+                Some(&build),
+                marker,
+                &steps,
+                &mut CommandRunner {
+                    status: &mut status,
+                    output: &mut output,
+                },
+                &mut Vec::new(),
+            );
+            if runs {
+                assert!(matches!(verdict, Verdict::Pass), "{}", word(&verdict));
+                assert_eq!(ran, 1);
+            } else {
+                let Verdict::Fail(text) = verdict else {
+                    panic!("the e2e job ran with no mark under a declared marker");
+                };
+                assert!(text.contains(&declared.display().to_string()), "{text}");
+                assert!(text.contains("does not start"), "{text}");
+                assert_eq!(ran, 0, "no step runs");
+            }
+            assert!(!declared.exists());
+        }
     }
 
     /// Unset, and not split, the test job is the one unsharded run a local `ci-job test` makes,
