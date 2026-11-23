@@ -721,16 +721,26 @@ impl SettingsDb {
     /// [`SettingsError::InvalidBoardNames`] when no session is bound as
     /// `name` or as the name it is an alias of; driver failures otherwise.
     pub async fn board_identity_remove(&self, name: &str) -> Result<BoardIdentity, SettingsError> {
-        let names = self.board_names().await?;
-        let current = names.current(name).to_owned();
-        let Some(removed) = self.board_identity(&current).await? else {
-            return Err(SettingsError::InvalidBoardNames {
-                reason: format!("no session on this board is called {name:?}"),
-            });
-        };
-        self.setting_delete(&identity_key(&current)).await?;
-        self.setting_delete(&author_key(&current)).await?;
-        Ok(removed)
+        let name = name.to_owned();
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let names = alias_names_in(&tx)?;
+                let current = names.current(&name);
+                let key = identity_key(current);
+                let value = row_in(&tx, &key)?.ok_or_else(|| SettingsError::InvalidBoardNames {
+                    reason: format!("no session on this board is called {name:?}"),
+                })?;
+                let removed = identity_of(current.to_owned(), &key, value)?;
+                tx.execute(
+                    "DELETE FROM settings WHERE key IN (?1, ?2)",
+                    [Value::Text(key), Value::Text(author_key(current))],
+                )
+                .seal()?;
+                commit_with_lock_retry(tx)?;
+                Ok(removed)
+            })
+            .await
     }
 
     /// Takes the session bound as `name` itself off the board, aliases not followed: its
@@ -776,6 +786,8 @@ impl SettingsDb {
             .await
     }
 
+    /// Resolves the name and chooses its id in one transaction. A failed readback or commit
+    /// cannot leave a newly created author row behind.
     /// The id `name` writes under: through its alias, the bound session's id,
     /// else the id it wrote under before, else `fresh`, kept from now on, so
     /// every item a name writes carries one id until the name is removed.
@@ -785,39 +797,45 @@ impl SettingsDb {
     /// [`SettingsError::CorruptRow`] for a row that does not parse; driver
     /// failures otherwise.
     pub async fn board_author_id(&self, name: &str, fresh: &str) -> Result<String, SettingsError> {
-        let aliases = self.board_aliases().await?;
-        let current = aliases.aliases.get(name).map_or(name, String::as_str);
-        if let Some(bound) = self.board_identity(current).await? {
-            return Ok(bound.uuid);
-        }
-        if let Some(wrote_as) = self.stored_author(current).await? {
-            return Ok(wrote_as);
-        }
-        if fresh.trim().is_empty() {
-            return Err(SettingsError::InvalidBoardNames {
-                reason: format!("{current:?} was given a blank id"),
-            });
-        }
-        let row = StoredAuthor {
-            uuid: fresh.to_owned(),
-        };
-        self.setting_create(&author_key(current), &serde_json::to_value(&row)?)
-            .await?;
-        // A rival writer may have created it first: its id is the one kept.
-        self.stored_author(current).await?.ok_or_else(|| {
-            SettingsError::CorruptRow(format!(
-                "settings `{}` is gone just after it was written",
-                author_key(current)
-            ))
-        })
-    }
-
-    async fn stored_author(&self, name: &str) -> Result<Option<String>, SettingsError> {
-        let key = author_key(name);
-        let Some(entry) = self.setting_get(&key).await? else {
-            return Ok(None);
-        };
-        author_of(&key, entry.value).map(Some)
+        let (name, fresh) = (name.to_owned(), fresh.to_owned());
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let names = alias_names_in(&tx)?;
+                let current = names.current(&name);
+                let identity = identity_key(current);
+                let key = author_key(current);
+                let id = if let Some(value) = row_in(&tx, &identity)? {
+                    identity_of(current.to_owned(), &identity, value)?.uuid
+                } else if let Some(value) = row_in(&tx, &key)? {
+                    author_of(&key, value)?
+                } else {
+                    if fresh.trim().is_empty() {
+                        return Err(SettingsError::InvalidBoardNames {
+                            reason: format!("{current:?} was given a blank id"),
+                        });
+                    }
+                    let row = StoredAuthor { uuid: fresh };
+                    tx.execute(
+                        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                        [
+                            Value::Text(key.clone()),
+                            Value::Text(serde_json::to_string(&row)?),
+                            Value::Text(util::now_rfc3339()?),
+                        ],
+                    )
+                    .seal()?;
+                    let stored = row_in(&tx, &key)?.ok_or_else(|| {
+                        SettingsError::CorruptRow(format!(
+                            "settings `{key}` is gone just after it was written"
+                        ))
+                    })?;
+                    author_of(&key, stored)?
+                };
+                commit_with_lock_retry(tx)?;
+                Ok(id)
+            })
+            .await
     }
 
     /// Every bound identity, by name.
@@ -1078,6 +1096,37 @@ mod tests {
         );
         assert_eq!(names.all_names_of("planner"), ["planner"]);
         assert_eq!(names.id_of("hylla-main"), Some("u-1"), "through an alias");
+    }
+
+    #[tokio::test]
+    async fn author_readback_failure_rolls_back_new_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.conn().execute_batch("CREATE TRIGGER damage_fixture_author AFTER INSERT ON settings WHEN NEW.key='board.author.fixture' BEGIN UPDATE settings SET value='{}' WHERE key=NEW.key; END;").await.expect("install trigger");
+        assert!(db.board_author_id("fixture", "first").await.is_err());
+        db.conn()
+            .execute_batch("DROP TRIGGER damage_fixture_author")
+            .await
+            .expect("remove trigger");
+        assert_eq!(
+            db.board_author_id("fixture", "next").await.expect("retry"),
+            "next"
+        );
+    }
+
+    #[tokio::test]
+    async fn author_delete_failure_preserves_bound_identity() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.board_author_id("fixture", "first").await.expect("write");
+        let bound = db
+            .board_identity_bind("fixture", "other")
+            .await
+            .expect("bind");
+        db.conn().execute_batch("CREATE TRIGGER refuse_fixture_delete BEFORE DELETE ON settings WHEN OLD.key='board.author.fixture' BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END;").await.expect("install trigger");
+        assert!(db.board_identity_remove("fixture").await.is_err());
+        assert_eq!(
+            db.board_identity("fixture").await.expect("read"),
+            Some(bound)
+        );
     }
 
     /// A name writes under one id: a bound session's, through any alias of
