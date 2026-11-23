@@ -197,11 +197,26 @@ impl KeepRunner {
 
     /// Has a live run's completion hear that its output passed `bound` at `size` bytes.
     pub(super) fn output_passed(&self, id: RunId, size: u64, bound: u64, signalled: bool) {
-        let live = self.live.lock().unwrap();
-        let done = live
-            .get(&id)
-            .unwrap_or_else(|| panic!("run {id} is not live"));
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
         done.output_passed(size, bound, signalled, None);
+        self.live.lock().unwrap().insert(id, done);
+    }
+
+    /// Has a live run's completion hear, through the runner's report trait, that `stop` read
+    /// nothing of the process table for `tries` tries.
+    pub(super) fn unenforced(
+        &self,
+        id: RunId,
+        stop: crate::heavy_queue::command_runner::Unenforced,
+        tries: u32,
+    ) {
+        // Out of the map while the completion takes the service's lock, so no lock is held
+        // across it.
+        let done = self.take(id);
+        crate::heavy_queue::command_runner::RunReport::unenforced(&done, stop, tries);
+        self.live.lock().unwrap().insert(id, done);
     }
 
     /// Has a live run's completion keep `pipe` as the read end of its held pipe, as the command

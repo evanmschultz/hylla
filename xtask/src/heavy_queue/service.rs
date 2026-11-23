@@ -150,7 +150,7 @@ use super::request::{
 };
 use super::run_home;
 use super::store::{
-    Change, Limits, Meta, RunId, RunSpec, SlotEvidence, State, Store, SubmitError, Submitted,
+    Change, Limits, Meta, RunId, RunSpec, Runs, SlotEvidence, State, Store, SubmitError, Submitted,
     Unreadable,
 };
 
@@ -624,6 +624,7 @@ impl Completion {
         earlier: bool,
         errno: Option<i32>,
     ) {
+        self.stop_has_news(super::command_runner::Unenforced::RunLimit);
         self.shared.audit.write(
             "run-limit",
             json!({
@@ -678,9 +679,19 @@ impl Completion {
     }
 
     /// The runner's `stop`, the output bound or the run limit, read nothing of the process table
-    /// for `tries` tries and stopped trying: the run goes on without it and keeps its slot. Only
-    /// the audit hears it, once per stop, so a run that outlives its limit is not silent there.
+    /// for `tries` tries: the run goes on and keeps its slot, and the runner tries the stop again
+    /// at its slow pace while the run lives. The audit hears it once per stop, and the console's
+    /// `held` and the requester's `list` name it while the run lives, so a run that outlives its
+    /// limit is not silent. A later try that sends the SIGTERM or ends the stop clears the note
+    /// ([`Self::output_passed`], [`Self::run_limit_passed`]). A try the runner ends with no news,
+    /// because a cancel already signalled the run or the run exited, leaves it until the run leaves
+    /// the live set: the cancel's own SIGKILL bounds that wait.
     pub fn unenforced(&self, stop: super::command_runner::Unenforced, tries: u32) {
+        let mut inner = self.shared.lock();
+        let stops = inner.unenforced.entry(self.id).or_default();
+        stops.retain(|(seen, _)| *seen != stop);
+        stops.push((stop, tries));
+        drop(inner);
         self.shared.audit.write(
             "stop-unenforced",
             json!({
@@ -691,10 +702,19 @@ impl Completion {
         );
     }
 
+    /// Drops the shown note of `stop` for this run: past its cap the runner hears a try of it only
+    /// once that try sent its SIGTERM or ended the stop, so the stop is no longer retried.
+    fn stop_has_news(&self, stop: super::command_runner::Unenforced) {
+        if let Some(stops) = self.shared.lock().unenforced.get_mut(&self.id) {
+            stops.retain(|(seen, _)| *seen != stop);
+        }
+    }
+
     /// The run's output passed `bound` at `size` bytes, and `signalled` says whether the runner
     /// sent the run's one SIGTERM for it; `errno` names a `killpg` that failed. Only the audit
     /// hears it: a run not signalled goes on, and the end comes as for any run.
     pub fn output_passed(&self, size: u64, bound: u64, signalled: bool, errno: Option<i32>) {
+        self.stop_has_news(super::command_runner::Unenforced::OutputBound);
         self.shared.audit.write(
             "output-bound",
             json!({
@@ -875,17 +895,8 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     }
     // A record that does not parse is set aside, so one bad file never stops the start.
     let at_start = store.read_runs_owned()?;
-    for bad in &at_start.unreadable {
-        audit.write(
-            "record-unreadable",
-            json!({
-                "id": bad.id.to_string(),
-                "holder": bad.owner.as_ref().map(|(holder, _)| holder),
-                "key": bad.owner.as_ref().map(|(_, key)| key),
-                "path": cut_to(&bad.path.display().to_string(), AUDIT_DETAIL_MAX),
-                "error": cut_to(&bad.error, AUDIT_DETAIL_MAX),
-            }),
-        );
+    for bad in store.newly_set_aside(&at_start) {
+        audit_unreadable(&audit, &bad);
     }
     let reconciled = outbox.reconcile(&config, &at_start.metas, now)?;
     for id in &reconciled.unassigned {
@@ -1028,6 +1039,7 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
             live: BTreeSet::new(),
             held_pipes: HashMap::new(),
             end_holders: HashMap::new(),
+            unenforced: BTreeMap::new(),
         }),
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
@@ -1452,10 +1464,10 @@ impl PrivateService {
         self.shared.lock().store.output_path(id)
     }
 
-    /// Every run in the store, oldest id first. Fails while a record is set aside
-    /// ([`Store::read_runs`]).
-    pub fn runs(&self) -> Result<Vec<Meta>> {
-        self.shared.lock().store.runs()
+    /// Every run in the store, oldest id first, with each record that does not parse set aside
+    /// ([`Store::read_runs`]). Fails only when the runs folder cannot be listed.
+    pub fn read_runs(&self) -> Result<Runs> {
+        self.shared.lock().store.read_runs()
     }
 
     /// Ends every wait without an end line and joins the scheduler within `limit`. The stop sets
@@ -1671,6 +1683,10 @@ struct Inner {
     /// the run's `ended` line and the console's `held` list name it. An entry goes when the sweep
     /// removes its run's record or its orphaned folder. It lives in memory only.
     end_holders: HashMap<RunId, super::command_runner::HoldersRead>,
+    /// Each stop of a live run that reached its cap of unread tries, with that count, as the
+    /// console's `held` and the requester's `list` name it while the run lives. An entry goes
+    /// when the sweep removes its run's record or its orphaned folder. It lives in memory only.
+    unenforced: BTreeMap<RunId, Vec<(super::command_runner::Unenforced, u32)>>,
 }
 
 /// A run no owner reads whose output passed the bound: its holder, and the size first read past
@@ -1721,6 +1737,19 @@ fn unrecorded_held(meta: &Meta) -> Option<String> {
 }
 
 impl Inner {
+    /// What a live run's stops that reached their cap of unread tries say, joined, if it has any.
+    fn unenforced_text(&self, id: RunId) -> Option<String> {
+        let stops = self
+            .unenforced
+            .get(&id)
+            .filter(|_| self.live.contains(&id))?;
+        let texts: Vec<String> = stops
+            .iter()
+            .map(|&(stop, tries)| super::command_runner::unenforced_text(stop, tries))
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("; "))
+    }
+
     /// Whether a run of `holder` no owner reads has output past the bound.
     fn over_bound_holds(&self, holder: &str) -> bool {
         self.over_bound.values().any(|over| over.holder == holder)
@@ -3173,6 +3202,7 @@ impl Shared {
                     inner.run_stops.remove(id);
                     inner.attested_stops.remove(id);
                     inner.end_holders.remove(id);
+                    inner.unenforced.remove(id);
                 }
                 if !(swept.outputs.is_empty() && swept.runs.is_empty() && swept.keys.is_empty()) {
                     let outputs: Vec<String> = swept.outputs.iter().map(RunId::to_string).collect();
@@ -3185,14 +3215,19 @@ impl Shared {
             }
             Err(e) => self.error("sweeping the store", &e),
         }
-        // A set-aside run is still held, so its notices stay.
-        let held: Vec<RunId> = match inner.store.read_runs() {
-            Ok(runs) => runs.ids().collect(),
+        let runs = match inner.store.read_runs() {
+            Ok(runs) => runs,
             Err(e) => {
                 self.error("listing runs for the notice prune", &e);
                 return;
             }
         };
+        // A record that stops parsing while the service runs gets its one audit line here.
+        for bad in inner.store.newly_set_aside(&runs) {
+            audit_unreadable(&self.audit, &bad);
+        }
+        // A set-aside run is still held, so its notices stay.
+        let held: Vec<RunId> = runs.ids().collect();
         if let Err(e) = inner.outbox.prune(now, NOTICE_KEEP_SECS, &held) {
             self.error("pruning notices", &e);
         }
@@ -3404,7 +3439,7 @@ impl Shared {
         let runs = inner.store.read_runs()?.metas;
         let by_id: HashMap<RunId, &Meta> = runs.iter().map(|m| (m.id, m)).collect();
         let unrecorded = |m: &Meta| inner.unrecorded.contains_key(&m.id);
-        let (running, running_others) = own_rows(
+        let (mut running, running_others) = own_rows(
             runs.iter().filter(|m| {
                 matches!(m.state, State::Admitting | State::Spawning | State::Running)
                     && !unrecorded(m)
@@ -3412,6 +3447,15 @@ impl Shared {
             principal,
             now,
         );
+        // A stop the runner could not enforce is named on the run's own row while it runs.
+        for row in &mut running {
+            if let Some(text) = inner.unenforced_text(row.id) {
+                row.reason = Some(match row.reason.take() {
+                    Some(reason) => format!("{reason}; {text}"),
+                    None => text,
+                });
+            }
+        }
         let (lost, lost_others) = own_rows(
             runs.iter()
                 .filter(|m| m.state == State::Lost && m.lock_released_at.is_none()),
@@ -4116,6 +4160,20 @@ fn own_rows<'a>(
         }
     }
     (rows, others)
+}
+
+/// Writes the one audit line of a run record that was set aside because it does not parse.
+fn audit_unreadable(audit: &Audit, bad: &Unreadable) {
+    audit.write(
+        "record-unreadable",
+        json!({
+            "id": bad.id.to_string(),
+            "holder": bad.owner.as_ref().map(|(holder, _)| holder),
+            "key": bad.owner.as_ref().map(|(_, key)| key),
+            "path": cut_to(&bad.path.display().to_string(), AUDIT_DETAIL_MAX),
+            "error": cut_to(&bad.error, AUDIT_DETAIL_MAX),
+        }),
+    );
 }
 
 /// Writes each notices file the outbox has set apart to the audit log once, with its path.
