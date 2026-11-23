@@ -7,8 +7,11 @@
 //!
 //! The record keeps the caller contract of the settings repo for agent records: the short id is
 //! used outside the database only after its save has committed. One supervisor task owns the
-//! run and drives it to its fate. Nothing else ends that task: not a dropped handle, not a lost
-//! receiver, not a failed record write. A stop goes through the cancel token and nothing else.
+//! run and drives it to its fate. Each start runs its agent under a cancel token of its own. A
+//! stop through the handle, a dropped handle, a dropped pending wait for the report, or the
+//! caller's cancel fires that token, and the engine ends the agent's process group. Nothing
+//! fires the caller's token, so other work under it goes on. Nothing ends the supervisor task:
+//! not a stop, not a dropped handle, not a lost receiver, not a failed record write.
 #![cfg_attr(
     not(test),
     expect(
@@ -24,6 +27,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures::future::Either;
 use hylla_config::DataDirs;
 use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
 use hylla_settings::{
@@ -126,9 +130,9 @@ pub(crate) struct AgentStart<L, C> {
     pub(crate) started_at: SystemTime,
     /// How the agent's end is recorded.
     pub(crate) end: EndTerms<L, C>,
-    /// The caller's cancel token. Cancelling it asks the engine to end the agent's process
-    /// group, as a stop through the handle does. Everything that shares the token stops with
-    /// it, so a caller that wants to stop this agent alone passes a token of its own.
+    /// The caller's cancel token. Cancelling it fires the agent's own token, which asks the
+    /// engine to end the agent's process group, as a stop through the handle does. The start
+    /// never fires it, so a stop or a dropped handle leaves other work under it running.
     pub(crate) cancel: CancelToken,
     /// The read of the serves' locks that admits a saved name, as [`board_admission`] makes it.
     pub(crate) admission: AdmissionRead,
@@ -237,13 +241,38 @@ pub(crate) struct AgentRunReport {
 #[error("the agent's supervisor stopped before it sent its report")]
 pub(crate) struct SupervisorLost;
 
-/// A started agent: its short id and name, the caller's token that stops it, and the receiver of
-/// its report. Dropping the handle drops the receiver only; the run still goes on to its fate.
+/// A started agent: its short id and name, the guard over the agent's own token, and the
+/// receiver of its report. Dropping the handle fires that token and stops the agent; the run
+/// still goes on to its fate, and the supervisor records it.
 pub(crate) struct AgentHandle {
     short_id: ShortId,
     name: String,
-    cancel: CancelToken,
     report: oneshot::Receiver<AgentRunReport>,
+    stop: StopOnDrop,
+}
+
+/// The guard a handle holds over its agent's own token. Dropping it fires the token, unless a
+/// received report disarmed it first.
+struct StopOnDrop(Option<CancelToken>);
+
+impl StopOnDrop {
+    /// Fires the agent's token, unless the guard is disarmed.
+    fn stop(&self) {
+        if let Some(agent) = &self.0 {
+            agent.cancel();
+        }
+    }
+
+    /// Lets the token go unfired: the report came, so the run has reached its fate.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl std::fmt::Debug for AgentHandle {
@@ -266,19 +295,24 @@ impl AgentHandle {
         &self.name
     }
 
-    /// Asks the run to stop through the caller's cancel token, the same as the caller cancelling
-    /// it. The engine ends the agent's process group, and the run still reaches its fate and its
-    /// report. Everything else that shares the token stops too.
+    /// Asks the run to stop through the agent's own token. The engine ends the agent's process
+    /// group, and the run still reaches its fate and its report. The caller's token, and every
+    /// other agent, is left as it is.
     pub(crate) fn stop(&self) {
-        self.cancel.cancel();
+        self.stop.stop();
     }
 
-    /// Waits for the run's report.
+    /// Waits for the run's report. Dropping this wait before the report comes stops the agent,
+    /// as dropping the handle does.
     ///
     /// # Errors
-    /// [`SupervisorLost`] when the supervisor stopped before it sent the report.
+    /// [`SupervisorLost`] when the supervisor stopped before it sent the report. The agent's
+    /// token is fired then too.
     pub(crate) async fn finished(self) -> Result<AgentRunReport, SupervisorLost> {
-        self.report.await.map_err(|_closed| SupervisorLost)
+        let mut stop = self.stop;
+        let report = self.report.await.map_err(|_closed| SupervisorLost)?;
+        stop.disarm();
+        Ok(report)
     }
 }
 
@@ -291,7 +325,8 @@ impl AgentHandle {
 /// start folder is the prepared run's own workspace, which Hylla made for this run. The run's end
 /// removes or keeps that tree, so the stored path may name a folder that is gone.
 ///
-/// One supervisor task then owns the run. It marks the record living once the program spawned,
+/// One supervisor task then owns the run, under a cancel token of the agent's own that the
+/// handle's guard fires on a stop or a drop. It marks the record living once the program spawned,
 /// and once the process is gone it records the agent's end as `start.end.mode` says. A start
 /// whose program never spawned has its record removed instead.
 ///
@@ -663,9 +698,10 @@ where
 
 /// Starts the one supervisor task that owns `run`, and returns the handle at once.
 ///
-/// `run` gets `cancel`, the caller's token that the handle also holds, and the spawn notice. It
-/// must fire or drop the notice by the time its future ends, as
-/// [`hylla_harness::PreparedAgentRun::run`] does.
+/// The start gets a token of its own, as [`arm`] makes it. `run` gets that token and the spawn
+/// notice. It must fire or drop the notice by the time its future ends, as
+/// [`hylla_harness::PreparedAgentRun::run`] does. The handle's guard fires the token on a stop
+/// or a drop, and the supervisor fires it when `cancel`, the caller's token, fires.
 fn launch<B, R, F>(
     book: B,
     short_id: ShortId,
@@ -678,20 +714,93 @@ where
     R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F + Send + 'static,
     F: Future<Output = AgentRunEnd> + Send + 'static,
 {
-    let (report_tx, report_rx) = oneshot::channel();
-    let run_cancel = cancel.clone();
-    let run_id = short_id.clone();
+    let (handle, armed) = arm(cancel, short_id, name);
     // Dropping the join handle detaches the task; it does not stop it.
     drop(tokio::spawn(async move {
-        let report = supervise(&book, &run_id, run, run_cancel).await;
-        // WHY: a dropped handle drops only the receiver; the run has reached its fate anyway.
-        let _ = report_tx.send(report);
+        drive(&book, armed, run, false).await;
     }));
-    AgentHandle {
+    handle
+}
+
+/// What the supervision of one start holds: the agent's own token, the caller's token, and the
+/// sender of the report.
+struct Armed {
+    short_id: ShortId,
+    agent: CancelToken,
+    caller: CancelToken,
+    report: oneshot::Sender<AgentRunReport>,
+}
+
+/// Makes one start's own token, the supervision's hold on it, and the handle whose guard fires
+/// it.
+///
+/// The supervision's clone of the token and the report's sender exist before the handle is
+/// built, so a handle dropped at any moment after this returns is seen: the flag stays set. The
+/// guard holds the agent's token, never `caller`, so a dropped handle stops this agent alone.
+fn arm(caller: CancelToken, short_id: ShortId, name: String) -> (AgentHandle, Armed) {
+    let agent = CancelToken::new();
+    let watch = agent.clone();
+    let (report_tx, report_rx) = oneshot::channel();
+    let armed = Armed {
+        short_id: short_id.clone(),
+        agent: watch,
+        caller,
+        report: report_tx,
+    };
+    let handle = AgentHandle {
         short_id,
         name,
-        cancel,
         report: report_rx,
+        stop: StopOnDrop(Some(agent)),
+    };
+    (handle, armed)
+}
+
+/// Drives one armed start to its report, and sends the report.
+///
+/// The gate comes first. When `gone` says the handle never reached its caller, or the agent's
+/// token or the caller's token has already fired, `run` is dropped unrun and the start takes
+/// the never-spawned path: [`at_fate`] then removes this start's own starting record. A run is
+/// never called just because a token fired, since a run called under a fired token can still
+/// spawn its program before it ends it. Otherwise [`supervise`] drives `run` under the agent's
+/// token.
+async fn drive<B, R, F>(book: &B, armed: Armed, run: R, gone: bool)
+where
+    B: AgentBook,
+    R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F,
+    F: Future<Output = AgentRunEnd>,
+{
+    let Armed {
+        short_id,
+        agent,
+        caller,
+        report,
+    } = armed;
+    let run = if gone || agent.is_cancelled() || caller.is_cancelled() {
+        drop(run);
+        None
+    } else {
+        Some(run)
+    };
+    let start = move |token: CancelToken, notice: Option<oneshot::Sender<()>>| match run {
+        Some(run) => Either::Right(run(token, notice)),
+        None => {
+            drop(notice);
+            Either::Left(std::future::ready(never_ran()))
+        }
+    };
+    let ran = supervise(book, &short_id, start, agent, &caller).await;
+    // WHY ignored: a handle dropped before the report leaves no receiver; the run has reached
+    // its fate anyway.
+    let _ = report.send(ran);
+}
+
+/// The end of a run the gate dropped unrun: no program was spawned.
+fn never_ran() -> AgentRunEnd {
+    let why = "stopped before the program started".to_owned();
+    AgentRunEnd {
+        fate: ChildFate::NeverSpawned,
+        result: Err(AgentSpawnError::Failed(why)),
     }
 }
 
@@ -701,19 +810,24 @@ where
 /// The living write is tried at whichever comes first: the received spawn notice, or a fate that
 /// shows the program did spawn. A closed notice channel is no spawn notice. A failed write is
 /// kept as the fault, and the same run is still driven to its fate.
+///
+/// `run` gets `agent`, the agent's own token. When `caller` fires while the run goes on, it
+/// fires `agent` once; nothing here fires `caller`.
 async fn supervise<B, R, F>(
     book: &B,
     short_id: &ShortId,
     run: R,
-    cancel: CancelToken,
+    agent: CancelToken,
+    caller: &CancelToken,
 ) -> AgentRunReport
 where
     B: AgentBook,
     R: FnOnce(CancelToken, Option<oneshot::Sender<()>>) -> F,
     F: Future<Output = AgentRunEnd>,
 {
+    let forward = agent.clone();
     let (notice, noticed) = oneshot::channel();
-    let mut run = pin!(run(cancel, Some(notice)));
+    let mut run = pin!(run(agent, Some(notice)));
     let mut on_notice = pin!(async {
         match noticed.await {
             Ok(()) => Some(book.mark_living(short_id).await),
@@ -721,11 +835,16 @@ where
         }
     });
     let mut tried_on_notice = None;
+    let mut forwarded = false;
     let end = loop {
         tokio::select! {
             end = &mut run => break end,
             tried = &mut on_notice, if tried_on_notice.is_none() => {
                 tried_on_notice = Some(tried);
+            }
+            () = caller.cancelled(), if !forwarded => {
+                forwarded = true;
+                forward.cancel();
             }
         }
     };
@@ -1274,7 +1393,8 @@ mod tests {
         }
     }
 
-    /// Check the heartbeat writer and the separate sleeper: a quiet file alone cannot see the sleeper.
+    /// Check the heartbeat writer and the separate sleeper: a quiet file alone cannot see the
+    /// sleeper.
     async fn assert_quiet(path: &str) {
         let first = lines_in(path);
         assert!(first > 0, "control: the background child beat");
@@ -1449,8 +1569,8 @@ mod tests {
     }
 
     /// Cancelling the caller's token, not the handle, ends the agent within seconds, well before
-    /// the script's own 15 s end, and the record is ended. Fails when the start runs the agent
-    /// under a token of its own.
+    /// the script's own 15 s end, and the record is ended. Fails when the caller's cancel is not
+    /// forwarded to the agent's token.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_callers_cancel_ends_the_agent() {
         let stores = stores().await;
@@ -1480,23 +1600,28 @@ mod tests {
         assert_quiet(&beat).await;
     }
 
-    /// A handle dropped mid-run stops nothing: the run reaches its fate, the record is ended, and
-    /// the supervisor ends by itself. Fails when the run lives in the handle, or a lost receiver
-    /// stops the supervisor.
+    /// A handle dropped mid-run stops its agent within seconds, its background child too, well
+    /// before the script's own 15 s end; the record is ended, and the supervisor ends by itself.
+    /// Fails when the handle's guard does not fire the agent's token on a drop: the heartbeat
+    /// beats on past the bound.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_dropped_handle_still_ends_the_record() {
+    async fn a_dropped_handle_stops_the_agent_and_ends_the_record() {
         let stores = stores().await;
-        let release = stores.path("release");
-        let body = format!("{}{}", wait_for(&release), answer());
-        let program = script(&stores, "agent.sh", &body);
+        let beat = stores.path("heartbeat");
+        let program = script(&stores, "agent.sh", &heartbeat(&beat));
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
         let id = handle.short_id().clone();
-        until_state(&stores, &id, AgentState::Living).await;
+        until_beating(&beat).await;
         drop(handle);
-        std::fs::write(release, "go").expect("release the child");
-        until_state(&stores, &id, AgentState::Ended).await;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            until_state(&stores, &id, AgentState::Ended),
+        )
+        .await
+        .expect("the dropped handle did not stop the agent");
+        assert_quiet(&beat).await;
         until_supervisor_gone(&stores).await;
     }
 
@@ -2511,13 +2636,15 @@ mod tests {
         assert_eq!(book.state(), Some(AgentState::Starting));
     }
 
-    /// The handle's stop reaches the run's cancel token and writes nothing itself. Fails when
-    /// the stop goes any other way, or the run gets a token the handle does not hold.
+    /// The handle's stop reaches the run's cancel token, leaves the caller's token unfired, and
+    /// writes nothing itself. Fails when the stop fires the caller's token, goes any other way,
+    /// or the run gets a token the handle does not hold.
     #[tokio::test]
     async fn a_stop_reaches_only_the_runs_cancel_token() {
         let (book, mut told) = FakeBook::new(false);
+        let caller = CancelToken::new();
         let (token_tx, token_rx) = oneshot::channel();
-        let handle = launch_fake(&book, |cancel, notice| async move {
+        let handle = launch_fake_under(&book, caller.clone(), |cancel, notice| async move {
             notice
                 .expect("a notice")
                 .send(())
@@ -2545,6 +2672,7 @@ mod tests {
             token.is_cancelled(),
             "the stop did not reach the run's token"
         );
+        assert!(!caller.is_cancelled(), "the stop fired the caller's token");
         assert_eq!(book.calls(), [Call::Living], "the stop wrote by itself");
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
@@ -2552,7 +2680,7 @@ mod tests {
     }
 
     /// Cancelling the caller's token, not the handle, reaches the run's token, and the report
-    /// comes. Fails when the run gets a token the caller does not hold.
+    /// comes. Fails when the caller's cancel is not forwarded to the agent's token.
     #[tokio::test]
     async fn the_callers_cancel_reaches_the_runs_token() {
         let (book, mut told) = FakeBook::new(false);
@@ -2579,6 +2707,261 @@ mod tests {
         assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+    }
+
+    /// A run that sends its notice, hands the test its token through `hand`, and ends once that
+    /// token fires, waited for at most 20 s.
+    async fn until_stopped(
+        token: CancelToken,
+        notice: Option<oneshot::Sender<()>>,
+        hand: oneshot::Sender<CancelToken>,
+    ) -> AgentRunEnd {
+        notice
+            .expect("a notice")
+            .send(())
+            .expect("the notice is heard");
+        let kept = token.clone();
+        assert!(hand.send(token).is_ok(), "the test takes the token");
+        tokio::time::timeout(Duration::from_secs(20), kept.cancelled())
+            .await
+            .expect("nothing stopped the run");
+        run_end(ChildFate::LeaderReaped)
+    }
+
+    /// The token a run hands the test, waited for at most 5 s.
+    async fn the_runs_token(taken: oneshot::Receiver<CancelToken>) -> CancelToken {
+        tokio::time::timeout(Duration::from_secs(5), taken)
+            .await
+            .expect("the run never started")
+            .expect("the run's token")
+    }
+
+    /// Waits, for at most 5 s, until `token` fires.
+    async fn fires(token: &CancelToken, why: &str) {
+        tokio::time::timeout(Duration::from_secs(5), token.cancelled())
+            .await
+            .expect(why);
+    }
+
+    /// A handle read and then dropped stops its agent: the run's token fires, the caller's token
+    /// stays unfired, and the record is ended. Fails when `arm` gives the guard a fresh token
+    /// in place of the agent's.
+    #[tokio::test]
+    async fn a_dropped_handle_fires_its_agents_token_alone() {
+        let (book, mut told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        let (hand, taken) = oneshot::channel();
+        let handle = launch_fake_under(&book, caller.clone(), move |token, notice| {
+            until_stopped(token, notice, hand)
+        });
+        let token = the_runs_token(taken).await;
+        assert_eq!(next_call(&mut told).await, Some(Call::Living));
+        assert!(
+            !token.is_cancelled(),
+            "control: nothing stopped the run yet"
+        );
+
+        drop(handle);
+        fires(&token, "the dropped handle did not stop the run").await;
+        assert!(!caller.is_cancelled(), "the drop fired the caller's token");
+        assert_eq!(next_call(&mut told).await, Some(Call::Ended));
+    }
+
+    /// A wait for the report that is dropped while pending stops the agent, leaves the caller's
+    /// token unfired, and the record is ended. Fails when `finished` disarms the guard before
+    /// the report comes.
+    #[tokio::test]
+    async fn a_dropped_pending_wait_stops_the_agent() {
+        let (book, mut told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        let (hand, taken) = oneshot::channel();
+        let handle = launch_fake_under(&book, caller.clone(), move |token, notice| {
+            until_stopped(token, notice, hand)
+        });
+        let token = the_runs_token(taken).await;
+        assert_eq!(next_call(&mut told).await, Some(Call::Living));
+
+        let mut finished = Box::pin(handle.finished());
+        assert!(
+            futures::FutureExt::now_or_never(finished.as_mut()).is_none(),
+            "control: the report is still pending"
+        );
+        assert!(
+            !token.is_cancelled(),
+            "control: a pending wait stops nothing"
+        );
+        drop(finished);
+        fires(&token, "the dropped wait did not stop the run").await;
+        assert!(!caller.is_cancelled(), "the drop fired the caller's token");
+        assert_eq!(next_call(&mut told).await, Some(Call::Ended));
+    }
+
+    /// Control: a run that ends by itself leaves both tokens unfired once its report is read,
+    /// and the record is ended. Fails when `finished` does not disarm the guard on a received
+    /// report.
+    #[tokio::test]
+    async fn a_received_report_fires_no_token() {
+        let (book, _told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        let (hand, taken) = oneshot::channel();
+        let handle = launch_fake_under(&book, caller.clone(), move |token, notice| {
+            notice
+                .expect("a notice")
+                .send(())
+                .expect("the notice is heard");
+            assert!(hand.send(token).is_ok(), "the test takes the token");
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the run never ended")
+            .expect("a report");
+        let token = the_runs_token(taken).await;
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        report.ended.expect("the end ran").expect("ended");
+        assert!(
+            !token.is_cancelled(),
+            "the read report fired the agent's token"
+        );
+        assert!(
+            !caller.is_cancelled(),
+            "the read report fired the caller's token"
+        );
+        assert_eq!(book.calls(), [Call::Living, Call::Ended]);
+    }
+
+    /// Two agents under one caller's token: dropping the first handle stops the first agent
+    /// alone. The second agent's token and the caller's token stay unfired, and the second run
+    /// ends by itself. Fails when `arm` gives the guard the caller's token.
+    #[tokio::test]
+    async fn a_dropped_handle_leaves_its_sibling_running() {
+        let caller = CancelToken::new();
+        let (book_1, mut told_1) = FakeBook::new(false);
+        let (book_2, mut told_2) = FakeBook::new(false);
+        let (first_hand, first_taken) = oneshot::channel();
+        let first = launch_fake_under(&book_1, caller.clone(), move |token, notice| {
+            until_stopped(token, notice, first_hand)
+        });
+        let (second_hand, second_taken) = oneshot::channel();
+        let (go, gate) = oneshot::channel::<()>();
+        let second = launch_fake_under(&book_2, caller.clone(), move |token, notice| async move {
+            notice
+                .expect("a notice")
+                .send(())
+                .expect("the notice is heard");
+            assert!(second_hand.send(token).is_ok(), "the test takes it");
+            gate.await.expect("the test lets the run end");
+            run_end(ChildFate::LeaderReaped)
+        });
+        let first_token = the_runs_token(first_taken).await;
+        let second_token = the_runs_token(second_taken).await;
+        assert_eq!(next_call(&mut told_1).await, Some(Call::Living));
+        assert_eq!(next_call(&mut told_2).await, Some(Call::Living));
+
+        drop(first);
+        fires(&first_token, "the dropped handle did not stop its run").await;
+        assert!(!caller.is_cancelled(), "the drop fired the caller's token");
+        assert_eq!(next_call(&mut told_1).await, Some(Call::Ended));
+        assert!(!second_token.is_cancelled(), "the sibling was stopped");
+
+        go.send(()).expect("the sibling waits");
+        let report = tokio::time::timeout(Duration::from_secs(5), second.finished())
+            .await
+            .expect("the sibling never ended")
+            .expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        report.ended.expect("the end ran").expect("ended");
+        assert!(!second_token.is_cancelled(), "the sibling's token fired");
+        assert_eq!(book_2.calls(), [Call::Living, Call::Ended]);
+    }
+
+    /// A start under a caller's token that already fired drops its run unrun: the run is never
+    /// called, the fate is never spawned, and this start's own starting record is removed.
+    /// Fails when the gate does not read the caller's token.
+    #[tokio::test]
+    async fn a_start_under_a_fired_callers_token_runs_nothing_and_removes_its_record() {
+        let (book, _told) = FakeBook::new(false);
+        let caller = CancelToken::new();
+        caller.cancel();
+        let (called, heard) = oneshot::channel::<()>();
+        let handle = launch_fake_under(&book, caller, move |_, notice| {
+            drop(notice);
+            assert!(called.send(()).is_ok(), "the test listens");
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the start never reported")
+            .expect("a report");
+        let ran = tokio::time::timeout(Duration::from_secs(5), heard)
+            .await
+            .expect("the run was neither called nor dropped");
+        assert!(ran.is_err(), "the run was called under a fired token");
+        assert_eq!(report.fate, ChildFate::NeverSpawned);
+        assert!(report.result.is_err(), "{:?}", report.result);
+        assert!(report.fault.is_none(), "{:?}", report.fault);
+        assert!(report.ended.is_none());
+        assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.state(), None);
+    }
+
+    /// A start stopped through its handle before its supervisor ran drops its run unrun: the
+    /// run is never called, the fate is never spawned, and this start's own starting record is
+    /// removed. Fails when the gate does not read the agent's token.
+    #[tokio::test]
+    async fn a_start_stopped_before_its_run_runs_nothing_and_removes_its_record() {
+        let (book, _told) = FakeBook::new(false);
+        let (called, heard) = oneshot::channel::<()>();
+        let handle = launch_fake(&book, move |_, notice| {
+            drop(notice);
+            assert!(called.send(()).is_ok(), "the test listens");
+            std::future::ready(run_end(ChildFate::LeaderReaped))
+        });
+        // The current-thread runtime has not polled the supervisor yet, so the stop comes
+        // before the gate.
+        handle.stop();
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the start never reported")
+            .expect("a report");
+        let ran = tokio::time::timeout(Duration::from_secs(5), heard)
+            .await
+            .expect("the run was neither called nor dropped");
+        assert!(ran.is_err(), "the run was called under a fired token");
+        assert_eq!(report.fate, ChildFate::NeverSpawned);
+        assert!(report.result.is_err(), "{:?}", report.result);
+        assert_eq!(book.calls(), [Call::Removed]);
+        assert_eq!(book.state(), None);
+    }
+
+    /// A supervisor that stops before its report, here by a panic in the run, gives
+    /// [`SupervisorLost`], and the agent's token fires. Fails when `finished` disarms the guard
+    /// before it reads whether a report came.
+    #[tokio::test]
+    async fn a_lost_supervisor_still_stops_the_agent() {
+        let (book, _told) = FakeBook::new(false);
+        let (hand, taken) = oneshot::channel();
+        let handle = launch_fake(&book, move |token, notice| {
+            panics_after_handing(token, notice, hand)
+        });
+        let lost = tokio::time::timeout(Duration::from_secs(5), handle.finished())
+            .await
+            .expect("the closed report was never seen");
+        assert!(lost.is_err(), "a report came from a run that panicked");
+        let token = the_runs_token(taken).await;
+        fires(&token, "the agent's token never fired").await;
+        assert!(book.calls().is_empty(), "the record is left as it stood");
+    }
+
+    /// A run that hands the test its token through `hand` and then panics before it ends.
+    fn panics_after_handing(
+        token: CancelToken,
+        notice: Option<oneshot::Sender<()>>,
+        hand: oneshot::Sender<CancelToken>,
+    ) -> std::future::Ready<AgentRunEnd> {
+        drop(notice);
+        assert!(hand.send(token).is_ok(), "the test takes the token");
+        panic!("the run panics before it ends");
     }
 
     /// A stand-in store for the draw. It answers the reads from its own sets, answers each save
