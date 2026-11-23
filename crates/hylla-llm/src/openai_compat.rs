@@ -562,7 +562,7 @@ impl OpenAiCompat {
                     .redirect(reqwest::redirect::Policy::none())
                     .retry(reqwest::retry::never())
                     .build()
-                    .map_err(|_| LlmError::EmbeddingAdmission(crate::EmbeddingHookError::AdmissionRefused))?;
+                    .map_err(|e| LlmError::Transport(format!("guarded client build failed: {e}")))?;
                 self.guarded_client.get_or_init(|| guarded)
             }
         } else {
