@@ -236,6 +236,16 @@ fn identity_of(name: String, key: &str, value: Json) -> Result<BoardIdentity, Se
     })
 }
 
+/// The id a writer's row at `key` holds.
+///
+/// # Errors
+/// [`SettingsError::CorruptRow`] for a row that does not parse.
+fn author_of(key: &str, value: Json) -> Result<String, SettingsError> {
+    let stored: StoredAuthor = serde_json::from_value(value)
+        .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))?;
+    Ok(stored.uuid)
+}
+
 /// The stored aliases row as a declaration.
 ///
 /// # Errors
@@ -599,17 +609,35 @@ impl SettingsDb {
     /// Records that a session connected as `name`, stamping it as seen now.
     /// A name never bound before takes the id it already wrote under, else
     /// `uuid`; a name bound again keeps its first id. Answers the identity
-    /// as stored.
+    /// as stored. The aliases and rows are read, and the row written, in one
+    /// write transaction, and the answer is what that transaction wrote: a
+    /// bind that fails stores nothing.
     ///
     /// # Errors
     /// [`SettingsError::InvalidBoardNames`] for a name outside the board's
     /// character set, a blank `uuid`, or a name the aliases declare as
-    /// another's; driver failures otherwise.
+    /// another's; [`SettingsError::CorruptRow`] for a row that does not parse;
+    /// contention or driver failures otherwise.
     pub async fn board_identity_bind(
         &self,
         name: &str,
         uuid: &str,
     ) -> Result<BoardIdentity, SettingsError> {
+        self.board_identity_bind_hooked(name, uuid, || Ok(())).await
+    }
+
+    /// [`Self::board_identity_bind`], running `before_commit` inside its write
+    /// transaction once the row is written, so a test can fail the transaction
+    /// there.
+    async fn board_identity_bind_hooked<W>(
+        &self,
+        name: &str,
+        uuid: &str,
+        before_commit: W,
+    ) -> Result<BoardIdentity, SettingsError>
+    where
+        W: FnOnce() -> Result<(), SettingsError> + Send + 'static,
+    {
         if !hylla_config::is_board_name(name) {
             return Err(SettingsError::InvalidBoardNames {
                 reason: format!(
@@ -622,43 +650,54 @@ impl SettingsDb {
                 reason: format!("{name:?} was bound with a blank id"),
             });
         }
-        if let Some(to) = self.board_aliases().await?.aliases.get(name) {
-            return Err(SettingsError::InvalidBoardNames {
-                reason: format!("{name:?} is an alias of {to:?}; bind {to:?} instead"),
-            });
-        }
-        let key = identity_key(name);
+        let (name, fresh) = (name.to_owned(), uuid.to_owned());
         let now = util::now_rfc3339()?;
-        if let Some(entry) = self.setting_get(&key).await? {
-            let mut stored = identity_of(name.to_owned(), &key, entry.value)?;
-            stored.last_seen = now;
-            self.setting_set(
-                &key,
-                &serde_json::to_value(StoredIdentity {
-                    uuid: stored.uuid.clone(),
-                    bound_at: stored.bound_at.clone(),
-                    last_seen: Some(stored.last_seen.clone()),
-                })?,
-            )
-            .await?;
-            return Ok(stored);
-        }
-        let uuid = match self.stored_author(name).await? {
-            Some(wrote_as) => wrote_as,
-            None => uuid.to_owned(),
-        };
-        let fresh = StoredIdentity {
-            uuid,
-            bound_at: now.clone(),
-            last_seen: Some(now),
-        };
-        self.setting_create(&key, &serde_json::to_value(&fresh)?)
-            .await?;
-        self.board_identity(name).await?.ok_or_else(|| {
-            SettingsError::CorruptRow(format!(
-                "settings `{key}` is gone just after it was written"
-            ))
-        })
+        self.conn()
+            .with_conn(move |conn| {
+                let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                let names = alias_names_in(&tx)?;
+                if let Some(to) = names.aliases().get(&name) {
+                    return Err(SettingsError::InvalidBoardNames {
+                        reason: format!("{name:?} is an alias of {to:?}; bind {to:?} instead"),
+                    });
+                }
+                let key = identity_key(&name);
+                let identity = match row_in(&tx, &key)? {
+                    Some(value) => BoardIdentity {
+                        last_seen: now.clone(),
+                        ..identity_of(name.clone(), &key, value)?
+                    },
+                    None => {
+                        let wrote_as = author_key(&name);
+                        let uuid = match row_in(&tx, &wrote_as)? {
+                            Some(value) => author_of(&wrote_as, value)?,
+                            None => fresh,
+                        };
+                        BoardIdentity {
+                            name: name.clone(),
+                            uuid,
+                            bound_at: now.clone(),
+                            last_seen: now.clone(),
+                        }
+                    }
+                };
+                let stored = serde_json::to_string(&StoredIdentity {
+                    uuid: identity.uuid.clone(),
+                    bound_at: identity.bound_at.clone(),
+                    last_seen: Some(identity.last_seen.clone()),
+                })?;
+                tx.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, \
+                     updated_at = excluded.updated_at",
+                    [Value::Text(key), Value::Text(stored), Value::Text(now)],
+                )
+                .seal()?;
+                before_commit()?;
+                commit_with_lock_retry(tx)?;
+                Ok(identity)
+            })
+            .await
     }
 
     /// The identity bound as `name` itself, aliases not followed.
@@ -778,9 +817,7 @@ impl SettingsDb {
         let Some(entry) = self.setting_get(&key).await? else {
             return Ok(None);
         };
-        let stored: StoredAuthor = serde_json::from_value(entry.value)
-            .map_err(|e| SettingsError::CorruptRow(format!("settings `{key}`: {e}")))?;
-        Ok(Some(stored.uuid))
+        author_of(&key, entry.value).map(Some)
     }
 
     /// Every bound identity, by name.
@@ -1151,6 +1188,52 @@ mod tests {
             ("u-p", "2026-10-01T00:00:00Z")
         );
         assert!(seen.last_seen > old.last_seen, "{seen:?}");
+    }
+
+    /// A bind whose write transaction fails after its row is written stores
+    /// nothing: a fresh name stays unbound, a name bound before keeps its row
+    /// as it was, and a name that wrote before it bound keeps its writer's id
+    /// for the next bind. Fails when the bind writes, or reads its answer,
+    /// outside the one transaction that can still roll back.
+    #[tokio::test]
+    async fn a_bind_whose_transaction_fails_stores_nothing() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let before = db
+            .board_identity_bind("orch", "u-orch")
+            .await
+            .expect("bind");
+        db.board_author_id("builder", "u-builder")
+            .await
+            .expect("writes first");
+        let refuse = || -> Result<(), SettingsError> {
+            Err(SettingsError::InvalidBoardNames {
+                reason: "refused inside the bind".to_owned(),
+            })
+        };
+        for name in ["planner", "orch", "builder"] {
+            let e = db
+                .board_identity_bind_hooked(name, "u-fresh", refuse)
+                .await
+                .expect_err("refused inside the transaction");
+            let refused = matches!(&e, SettingsError::InvalidBoardNames { reason }
+                if reason == "refused inside the bind");
+            assert!(refused, "{name}: {e:?}");
+        }
+        assert_eq!(db.board_identity("planner").await.expect("read"), None);
+        assert_eq!(db.board_identity("builder").await.expect("read"), None);
+        assert_eq!(
+            db.board_identity("orch").await.expect("read"),
+            Some(before),
+            "the row bound before is as it was, last seen included"
+        );
+        assert_eq!(
+            db.board_identity_bind("builder", "u-other")
+                .await
+                .expect("bind")
+                .uuid,
+            "u-builder",
+            "the writer's id is still the one a bind takes"
+        );
     }
 
     /// A row stored behind the setter's back that would be refused reads as
