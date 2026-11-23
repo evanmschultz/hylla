@@ -33,8 +33,16 @@
 //! restart-left admitting run whose lock no search of the slot locks names or reads whole.
 //!
 //! A run whose record does not parse is set aside by the store: its state is unknown, so its slot
-//! may be held, and it counts as lost outright unless it is a live run this service started. No
-//! command frees it: a person repairs or removes the record by hand and restarts the service.
+//! may be held. Unless it is a live run this service started, it counts as lost while a slot's
+//! holder line names it, or while the slot locks cannot be read whole ([`SetAsideEvidence`]). When
+//! every lock reads and none names it, it holds no slot: admission takes a slot by making its lock
+//! folder, which fails while any lock stands, so a run no lock names holds nothing a take could
+//! hand out twice. It counts as lost then only within the waiting limit from its first sighting,
+//! the same clock and the same `waiting_limit_secs` the waiting claims use, so a bad record cannot
+//! refuse every session for good. A strict operator job waits on such a run by the same count
+//! ([`Shared::set_aside_may_hold`]), its first sighting taken by the job's wait too. One search
+//! of the slot locks per read serves every set-aside run. No command frees a record that does not
+//! parse: a person repairs or removes it by hand and restarts the service.
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
@@ -274,7 +282,59 @@ struct Claims {
 }
 
 /// A search of the slot locks: the slot and line found, none, or why not every lock was read.
-type Found = std::result::Result<Option<(PathBuf, String)>, String>;
+pub(super) type Found = std::result::Result<Option<(PathBuf, String)>, String>;
+
+/// What the slot locks say of a run whose record does not parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SetAsideEvidence {
+    /// A slot's holder line names the run, so its slot is held.
+    Named,
+    /// Every lock was read and none names the run.
+    NoneNamed,
+    /// Not every lock could be read, or the search panicked: the run may hold a slot.
+    Unknown,
+}
+
+impl SetAsideEvidence {
+    /// The evidence a search of the slot locks gives.
+    pub(super) fn of(search: &std::thread::Result<Found>) -> Self {
+        match search {
+            Ok(Ok(Some(_))) => Self::Named,
+            Ok(Ok(None)) => Self::NoneNamed,
+            Ok(Err(_)) | Err(_) => Self::Unknown,
+        }
+    }
+}
+
+/// Whether a set-aside run with `evidence` counts as a lost claim at unix second `now`: always
+/// while a slot names it or the locks cannot be read whole, and otherwise only within `limit`
+/// seconds of `seen`, its first sighting. A sighting later than `now`, or none yet, counts as
+/// `now`.
+pub(super) fn set_aside_counts(
+    evidence: SetAsideEvidence,
+    seen: Option<u64>,
+    now: u64,
+    limit: u64,
+) -> bool {
+    match evidence {
+        SetAsideEvidence::Named | SetAsideEvidence::Unknown => true,
+        SetAsideEvidence::NoneNamed => {
+            now < seen.map_or(now, |seen| seen.min(now)).saturating_add(limit)
+        }
+    }
+}
+
+/// Whether `line` is a whole holder line the service wrote for run `id`, whatever its holder.
+pub(super) fn names_run(line: &str, id: RunId) -> bool {
+    let name = line
+        .strip_suffix('\n')
+        .and_then(|body| body.rsplit_once(" token="))
+        .and_then(|(rest, _)| rest.rsplit_once(" pid="))
+        .map(|(name, _)| name);
+    name.is_some_and(|name| {
+        name.ends_with(&format!(" run={id}")) && crate::heavy_run::is_holder_line_of(line, name)
+    })
+}
 
 /// The runs of `ids` not in `past_limit`: those lost outright.
 fn outright(ids: &[RunId], past_limit: &[RunId]) -> Vec<RunId> {
@@ -346,6 +406,48 @@ impl Shared {
         let holder = meta.id.lock_holder(&meta.holder);
         let owns = |line: &str| crate::heavy_run::is_holder_line_of(line, &holder);
         panic::catch_unwind(AssertUnwindSafe(|| self.slots.find_line(&owns)))
+    }
+
+    /// What the slot locks say of each set-aside run of `ids`, read in one search with a panic
+    /// caught. The search is offered every holder line and takes none, so it reads every lock: a
+    /// run a line names is named, and every other one is named by none only when every lock read.
+    fn set_aside_evidence(&self, ids: &[RunId]) -> Vec<(RunId, SetAsideEvidence)> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let named = std::cell::RefCell::new(BTreeSet::new());
+        let owns = |line: &str| {
+            for &id in ids {
+                if names_run(line, id) {
+                    named.borrow_mut().insert(id);
+                }
+            }
+            false
+        };
+        let whole = SetAsideEvidence::of(&panic::catch_unwind(AssertUnwindSafe(|| {
+            self.slots.find_line(&owns)
+        })));
+        let named = named.into_inner();
+        ids.iter()
+            .map(|&id| match whole {
+                SetAsideEvidence::NoneNamed if named.contains(&id) => (id, SetAsideEvidence::Named),
+                whole => (id, whole),
+            })
+            .collect()
+    }
+
+    /// The set-aside runs of `ids` that may hold a slot at unix second `now`, as the claims count
+    /// them: a slot names it, the locks cannot be read whole, or its first sighting is within the
+    /// waiting limit.
+    pub(super) fn set_aside_may_hold(&self, inner: &Inner, ids: &[RunId], now: u64) -> Vec<RunId> {
+        let limit = self.config.waiting_limit_secs;
+        self.set_aside_evidence(ids)
+            .into_iter()
+            .filter(|&(id, evidence)| {
+                set_aside_counts(evidence, inner.claims_seen.get(&id).copied(), now, limit)
+            })
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// Whether the scheduler's tick frees run `meta`'s counted claim by itself once its run's
@@ -425,7 +527,9 @@ impl Shared {
     /// The counted claims read at unix second `now`: none when the slots do not say their count,
     /// and why not when the runs folder cannot be listed or the count panics. A waiting claim at
     /// or past the waiting limit is lost. A set-aside run whose record does not parse is lost
-    /// outright, unless it is a live run this service started, which ends by itself.
+    /// while [`Shared::set_aside_may_hold`] says so, unless it is a live run this service
+    /// started, which ends by itself. Every set-aside run stays kept, so its first sighting
+    /// stays too.
     fn claims(&self, inner: &Inner, now: u64) -> std::result::Result<Option<Claims>, String> {
         let count = match panic::catch_unwind(AssertUnwindSafe(|| self.slots.count())) {
             Ok(Some(count)) => count,
@@ -434,7 +538,8 @@ impl Shared {
         };
         let runs = inner.store.read_runs().map_err(|e| format!("{e:#}"))?;
         let limit = self.config.waiting_limit_secs;
-        // Its state is unknown, so its slot may be held, and only a person's repair frees it.
+        // Its state is unknown, so its slot may be held: it counts while a slot names it, the locks
+        // cannot be read whole, or its first sighting is within the waiting limit.
         let set_aside: Vec<RunId> = runs
             .unreadable
             .iter()
@@ -443,7 +548,7 @@ impl Shared {
             .collect();
         let mut claims = Claims {
             count,
-            lost: set_aside.clone(),
+            lost: self.set_aside_may_hold(inner, &set_aside, now),
             waiting: Vec::new(),
             past_limit: Vec::new(),
             kept: runs

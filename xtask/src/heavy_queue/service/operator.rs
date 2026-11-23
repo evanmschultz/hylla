@@ -193,7 +193,7 @@ impl Shared {
             .ok_or_else(|| anyhow!("run {id} has no meta after its submit"))?;
         self.submitted_notice(inner, &meta, now);
         // Held from this moment, so no new run is admitted while a strict job waits to start.
-        let (waits, drains) = self.job_waits(inner, id, declared);
+        let (waits, drains) = self.job_waits(inner, id, declared, now);
         let accepted = Instant::now();
         let form = declared.form();
         self.audit.write(
@@ -259,7 +259,7 @@ impl Shared {
             self.cancel_pending(inner, id, operator_job::JOB_NOT_STARTED, "service");
             return;
         };
-        let (waits, drains) = self.job_waits(inner, id, declared);
+        let (waits, drains) = self.job_waits(inner, id, declared, now);
         let (mut counted, mut drain_time) = (Duration::ZERO, Duration::ZERO);
         if let Some(Active {
             phase:
@@ -294,15 +294,20 @@ impl Shared {
             return;
         }
         // Admitting, then spawning, before the start, so a restart finds a run that may have a
-        // child. Neither write takes a slot.
+        // child. Neither write takes a slot. The admitting write marks the run a job's, so a
+        // restart that finds it admitting knows it is one whatever the config says then.
         let recorded = inner
             .store
             .meta(id)
             .and_then(|meta| meta.ok_or_else(|| anyhow!("run {id} has no meta")))
             .and_then(|meta| {
+                let admitting = Change {
+                    job: true,
+                    ..Change::default()
+                };
                 inner
                     .store
-                    .set_state(id, State::Admitting, Change::default(), now)?;
+                    .set_state(id, State::Admitting, admitting, now)?;
                 let spawning = Change {
                     beside: matches!(form, Form::Beside(_)),
                     ..Change::default()
@@ -379,15 +384,16 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    /// What the operator job run `id`, which waits to start, still waits on, or `None` when
-    /// nothing: its marker, then, for a strict job only, a run's start in flight and every other
-    /// run that is live or holds a slot claim, and last its floor; with the live ordinary runs
-    /// among them, which drain.
+    /// What the operator job run `id`, which waits to start, still waits on at unix second `now`,
+    /// or `None` when nothing: its marker, then, for a strict job only, a run's start in flight,
+    /// every other run that is live or holds a slot claim and every set-aside run the slot claims
+    /// count, and last its floor; with the live ordinary runs among them, which drain.
     fn job_waits(
         &self,
-        inner: &Inner,
+        inner: &mut Inner,
         id: RunId,
         declared: &OperatorJob,
+        now: u64,
     ) -> (Option<String>, Vec<RunId>) {
         let mut waits = Vec::new();
         let mut drains = Vec::new();
@@ -397,7 +403,7 @@ impl Shared {
             waits.push(format!("its marker {} stands", marker.display()));
         }
         if declared.form() == Form::Strict {
-            drains = self.ordinary_waits(inner, id, &mut waits);
+            drains = self.ordinary_waits(inner, id, now, &mut waits);
         }
         if let Some(floor) = floor_wait(declared) {
             waits.push(floor);
@@ -405,10 +411,18 @@ impl Shared {
         ((!waits.is_empty()).then(|| waits.join("; ")), drains)
     }
 
-    /// Adds to `waits` what keeps a strict job, run `id`, from starting beside ordinary runs: a
-    /// run's start in flight, every other run that is live, and every one that holds a slot claim
-    /// with no live process of its own. Returns the ones recorded running, which drain.
-    fn ordinary_waits(&self, inner: &Inner, id: RunId, waits: &mut Vec<String>) -> Vec<RunId> {
+    /// Adds to `waits` what keeps a strict job, run `id`, from starting beside ordinary runs at
+    /// unix second `now`: a run's start in flight, every other run that is live, every one that
+    /// holds a slot claim with no live process of its own, and every set-aside run that is not a
+    /// live run of this service while [`Shared::set_aside_may_hold`] counts it. Returns the ones
+    /// recorded running, which drain.
+    fn ordinary_waits(
+        &self,
+        inner: &mut Inner,
+        id: RunId,
+        now: u64,
+        waits: &mut Vec<String>,
+    ) -> Vec<RunId> {
         // The service's lock, then the start mark, as the scheduler takes them.
         if self
             .starting
@@ -425,18 +439,28 @@ impl Shared {
                 return Vec::new();
             }
         };
-        if !runs.unreadable.is_empty() {
-            let ids: Vec<String> = runs
-                .unreadable
-                .iter()
-                .map(|bad| bad.id.to_string())
-                .collect();
+        // A run whose record does not parse is waited on as the slot claims count it. Its first
+        // sighting is taken here too, so its waiting limit runs even when no claims read does.
+        let set_aside: Vec<RunId> = runs
+            .unreadable
+            .iter()
+            .map(|bad| bad.id)
+            .filter(|bad| !inner.live.contains(bad))
+            .collect();
+        for &bad in &set_aside {
+            inner.claims_seen.entry(bad).or_insert(now);
+        }
+        let held = self.set_aside_may_hold(inner, &set_aside, now);
+        if !held.is_empty() {
+            let ids: Vec<String> = held.iter().map(RunId::to_string).collect();
             waits.push(format!(
-                "runs {} have records that do not parse and may hold a slot; only a person frees \
-                 them, by repairing or removing those records by hand",
+                "runs {} have records that do not parse and may hold a slot; a person repairs or \
+                 removes those records by hand, and one no slot names stops counting at the \
+                 waiting limit (`waiting_limit_secs`) from its first sighting",
                 ids.join(", ")
             ));
         }
+        let inner: &Inner = inner;
         let (live, claimed): (Vec<&Meta>, Vec<&Meta>) = runs
             .metas
             .iter()
@@ -1398,11 +1422,10 @@ impl Shared {
     /// no hold text on its record, as one cancelled while it waited (by `clear-job`,
     /// `max_wait_secs`, `max_drain_secs`, a stopped scheduler, or a job no longer declared, all
     /// through `cancel_pending`), one whose admitting or spawning write failed, or one a restart
-    /// found spawning or running and freed on its evidence: it keeps no job hold text, and a
-    /// strict job's keeps no beside mark, so once its operator left the config nothing on its
-    /// record names it a job's. Such a record has no slot and no lock line and its holder is no
-    /// holder. It holds nothing, so a repeated clear says so; an ordinary run it also matches is
-    /// ended and free too, so the answer stays true for it.
+    /// found admitting, spawning or running and freed on its evidence. Such a record has no slot
+    /// and no lock line, and its holder is no holder, so the slotless test covers it whatever marks
+    /// its record carries. It holds nothing, so a repeated clear says so; an ordinary run it also
+    /// matches is ended and free too, so the answer stays true for it.
     fn job_already_cleared(&self, inner: &Inner, id: RunId) -> bool {
         if matches!(&inner.operator, Some(active) if active.id == id) {
             return false;
@@ -1875,9 +1898,10 @@ fn floor_wait(declared: &OperatorJob) -> Option<String> {
 /// process group to read empty and for the job's marker to go. A run found admitting started no
 /// program. A run whose evidence is in now is marked free, so no later restart lists it again.
 /// The job is the configured one whose folder and argv the run recorded. A slotless run whose
-/// holder is neither a holder nor an operator counts as an operator job's run too when it was
-/// found spawning or running, or ended with a hold its record names as a job's: an operator taken
-/// out of the config keeps the hold of a job it left running or holding. With its job gone too,
+/// holder is neither a holder nor an operator counts as an operator job's run too when its record
+/// marks it a job's, it was found spawning or running, or it ended with a hold its record names as
+/// a job's: an operator taken out of the config keeps the hold of a job it left running or
+/// holding, and a job it left admitting is freed. With its job gone too,
 /// no marker is known, so a run that started holds until the console's attested clear, whatever
 /// its process group shows. The hold is beside only when the run's record says it started beside
 /// and the matched job is beside in the config now, the same config its marker comes from; any
@@ -1900,18 +1924,23 @@ pub(super) fn recovered(
             .as_ref()
             .and_then(|meta| meta.held.as_deref())
             .is_some_and(Held::is_record_text);
+        let job_mark = meta.as_ref().is_some_and(|meta| meta.job);
         // An ordinary run past its admission has its slot recorded, and a name is a holder or an
-        // operator, never both: a slotless run of a holder in neither table, found spawning or
-        // running or ended with a job's hold, is a job whose operator left the config. One found
-        // admitting is left out: an ordinary admission may hold a lock its record does not name
-        // yet, so freeing it here is unsafe. A job's run found admitting started nothing and took
-        // no slot, so `reconcile` finds no lock of its line and frees its record. Until then its
-        // record still counts in `run_is_live`, so every strict job waits on it, each up to its
-        // `max_wait_secs`, and the strict job's wait line names it.
+        // operator, never both: a slotless run of a holder in neither table, marked a job's, found
+        // spawning or running, or ended with a job's hold, is a job whose operator left the
+        // config. Its job mark comes with its admitting write, and its spawn comes only after its
+        // spawning write, so one found admitting has no child: it is freed below, as a run that
+        // started nothing. An unmarked run found admitting is left out: an ordinary admission may
+        // hold a lock its record does not name yet, so freeing it here is unsafe. Such a run, from
+        // a record written without the mark, stays an ordinary claim that `reconcile` frees once
+        // it finds no lock of its line; until then every strict job waits on it, each up to its
+        // `max_wait_secs`.
         let orphan = !config.holders.contains_key(&left.holder)
             && left.slot.is_none()
             && left.lock_line.is_none()
-            && (job_hold || matches!(left.interrupted, State::Spawning | State::Running));
+            && (job_mark
+                || job_hold
+                || matches!(left.interrupted, State::Spawning | State::Running));
         if !orphan && !config.operators.contains_key(&left.holder) {
             continue;
         }

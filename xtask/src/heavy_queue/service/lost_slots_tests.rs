@@ -34,7 +34,13 @@
 //! A run whose record does not parse, set aside at a restart: the start names it in one line and
 //! audits it once, it counts as a lost claim, so a free slot still admits another holder's run and
 //! a second lost claim denies with the fixed text, a resubmit of its key is denied with a plain
-//! text, its holder's next key is refused one at a time, and the counter numbers past it.
+//! text, its holder's next key is refused one at a time, and the counter numbers past it. Set-aside
+//! runs in every slot that no slot's holder line names deny within the waiting limit from their
+//! first sighting and not from the limit on, after which a free slot admits a run; ones that holder
+//! lines name deny past the limit, until a line goes; a line of another run or not in the
+//! service's whole form names none; and while the slot locks cannot be read whole a set-aside run
+//! counts with no limit, so set-aside runs in every slot still deny far past the limit, and from
+//! the first search that reads every lock they count by the limit again.
 //!
 //! Claims that cannot be read, through a runs folder made unlistable while outside holders keep
 //! both slots busy: within the waiting limit the queued run stays queued, its hold says since when,
@@ -51,7 +57,10 @@
 use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe};
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives};
-use super::lost_slots::{AllLost, CLAIMS_UNREAD, SLOTS_COME_BACK, SlotsWait};
+use super::lost_slots::{
+    AllLost, CLAIMS_UNREAD, Found, SLOTS_COME_BACK, SetAsideEvidence, SlotsWait, names_run,
+    set_aside_counts,
+};
 use super::operator_job_tests::until;
 use super::reconcile_tests::{self, events, meta, reconcile};
 use super::*;
@@ -1509,5 +1518,197 @@ fn a_set_aside_start_line_keeps_the_reason_when_the_path_is_long() {
     assert!(
         line.contains("does not parse (it is not valid: expected value at line 1);"),
         "{line}"
+    );
+}
+
+/// The harness with its two slots counted, takes writing whole holder lines, the tick off and the
+/// waiting limit at [`LIMIT`].
+fn counted_whole() -> Harness {
+    let mut h = Harness::unstarted(&["ada", "bo", "cy"]);
+    h.config.waiting_limit_secs = LIMIT;
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.counted = true;
+        slots.whole_lines = true;
+    }
+    h.serve();
+    h
+}
+
+/// Ada's and bo's runs, each ended with its slot freed; then the service started again with both
+/// records cut off, so both are set aside.
+fn two_set_aside(h: &mut Harness) -> (RunId, RunId) {
+    let (a, b) = two_running(h);
+    for (holder, id) in [("ada", a), ("bo", b)] {
+        h.runner.finish(id);
+        assert!(matches!(h.wait(holder, id), Reply::End { .. }));
+    }
+    let paths: Vec<PathBuf> = {
+        let inner = h.service.as_ref().unwrap().shared.lock();
+        [a, b]
+            .iter()
+            .map(|&id| inner.store.run_dir(id).join("meta.json"))
+            .collect()
+    };
+    h.service.take().unwrap().stop();
+    for path in &paths {
+        std::fs::write(path, b"{ \"id\": cut off").unwrap();
+    }
+    h.serve();
+    (a, b)
+}
+
+/// Plants unix second `at` as the first sighting of each of `ids`.
+fn seen_at(h: &Harness, ids: &[RunId], at: u64) {
+    let mut inner = h.service.as_ref().unwrap().shared.lock();
+    for &id in ids {
+        inner.claims_seen.insert(id, at);
+    }
+}
+
+/// The first sighting the service keeps for run `id`.
+fn sighting(h: &Harness, id: RunId) -> Option<u64> {
+    let inner = h.service.as_ref().unwrap().shared.lock();
+    inner.claims_seen.get(&id).copied()
+}
+
+/// The whole holder line a take writes for run `id` of `holder`.
+fn whole_line(id: RunId, holder: &str) -> String {
+    format!("{} pid=1 token=0000000000000001\n", id.lock_holder(holder))
+}
+
+#[test]
+fn set_aside_runs_no_slot_names_deny_within_the_waiting_limit_and_a_run_is_admitted_after() {
+    let mut h = counted_whole();
+    let (a, b) = two_set_aside(&mut h);
+    let t0 = unix_now();
+    seen_at(&h, &[a, b], t0);
+
+    let lost = lost_at(&h, t0 + LIMIT - 1).expect("both count lost within the limit");
+    assert_eq!(lost.ids, vec![a, b]);
+    assert_eq!(refusal_at(&h, t0 + LIMIT - 1), Some(ALL_SLOTS_LOST));
+    assert_eq!(denied(&h, "cy", "k0"), ALL_SLOTS_LOST);
+
+    assert_eq!(
+        lost_at(&h, t0 + LIMIT),
+        None,
+        "no slot names them, so from the limit on they count for nothing"
+    );
+    assert_eq!(refusal_at(&h, t0 + LIMIT), None);
+    assert_eq!(
+        sighting(&h, a),
+        Some(t0),
+        "the sighting stays while the record does, so the limit does not start again"
+    );
+    assert_eq!(refusal_at(&h, t0 + LIMIT + 1), None);
+
+    // The service's own clock past the limit: a submit reads no denial and takes a free slot.
+    seen_at(&h, &[a, b], unix_now() - LIMIT);
+    let c = h.submit("cy", "k1");
+    assert_eq!(
+        h.wait_starts(3),
+        vec![a, b, c],
+        "a free slot admits cy's run"
+    );
+}
+
+#[test]
+fn a_set_aside_run_a_slots_holder_line_names_keeps_counting_past_the_waiting_limit() {
+    let mut h = counted_whole();
+    let (a, b) = two_set_aside(&mut h);
+    {
+        let mut slots = h.slots.state.lock().unwrap();
+        slots.held[0] = Some(whole_line(a, "ada"));
+        slots.held[1] = Some(whole_line(b, "bo"));
+    }
+    let t0 = unix_now();
+    seen_at(&h, &[a, b], t0);
+    let far = t0 + 10 * LIMIT;
+
+    let lost = lost_at(&h, far).expect("a slot names each");
+    assert_eq!(lost.ids, vec![a, b]);
+    assert!(lost.past_limit.is_empty(), "{lost:?}");
+    assert_eq!(refusal_at(&h, far), Some(ALL_SLOTS_LOST));
+
+    // Bo's lock goes: only ada's line is left, and bo counts for nothing past the limit.
+    h.slots.state.lock().unwrap().held[1] = None;
+    assert_eq!(lost_at(&h, far), None);
+    assert_eq!(refusal_at(&h, far), None);
+    assert_eq!(
+        lost_at(&h, t0 + LIMIT - 1).map(|lost| lost.ids),
+        Some(vec![a, b]),
+        "within the limit bo still counts"
+    );
+}
+
+#[test]
+fn set_aside_runs_stay_lost_past_the_waiting_limit_while_the_slot_locks_cannot_be_read() {
+    let mut h = counted_whole();
+    let (a, b) = two_set_aside(&mut h);
+    let t0 = unix_now();
+    seen_at(&h, &[a, b], t0);
+    h.slots.state.lock().unwrap().find_fails = true;
+    let far = t0 + 10 * LIMIT;
+
+    let lost = lost_at(&h, far).expect("a lock that cannot be read may be theirs");
+    assert_eq!(lost.ids, vec![a, b]);
+    assert!(lost.past_limit.is_empty(), "{lost:?}");
+    assert_eq!(refusal_at(&h, far), Some(ALL_SLOTS_LOST));
+
+    // Every lock reads again and none names them: at the limit they count for nothing.
+    h.slots.state.lock().unwrap().find_fails = false;
+    assert_eq!(lost_at(&h, t0 + LIMIT), None);
+    assert_eq!(refusal_at(&h, t0 + LIMIT), None);
+}
+
+#[test]
+fn a_holder_line_names_a_set_aside_run_only_whole_and_only_for_its_own_id() {
+    let id = RunId(2);
+    assert!(names_run(&whole_line(id, "ada"), id));
+    assert!(names_run(&whole_line(id, "bo"), id), "whatever its holder");
+    assert!(!names_run(&whole_line(RunId(21), "ada"), id), "another run");
+    assert!(!names_run(&whole_line(RunId(12), "ada"), id), "another run");
+    assert!(!names_run(&whole_line(id, "ada"), RunId(1)), "another run");
+    assert!(!names_run("ada run=r2 pid=1", id), "not whole");
+    assert!(
+        !names_run("ada pid=1 token=0000000000000001\n", id),
+        "the old locks' form"
+    );
+    assert!(
+        !names_run("ada run=r1 run=r2 pid=1 token=0000000000000001\n", id),
+        "not a holder's name"
+    );
+}
+
+#[test]
+fn a_set_aside_run_counts_with_no_limit_while_the_slot_locks_cannot_be_read_whole() {
+    let unread: std::thread::Result<Found> = Ok(Err("cannot read a lock".to_string()));
+    let panicked: std::thread::Result<Found> =
+        Err(Box::new("made-up search panic") as Box<dyn std::any::Any + Send>);
+    let none: std::thread::Result<Found> = Ok(Ok(None));
+    let named: std::thread::Result<Found> = Ok(Ok(Some((
+        PathBuf::from("/fake-slot-0"),
+        whole_line(RunId(1), "ada"),
+    ))));
+    assert_eq!(SetAsideEvidence::of(&unread), SetAsideEvidence::Unknown);
+    assert_eq!(SetAsideEvidence::of(&panicked), SetAsideEvidence::Unknown);
+    assert_eq!(SetAsideEvidence::of(&none), SetAsideEvidence::NoneNamed);
+    assert_eq!(SetAsideEvidence::of(&named), SetAsideEvidence::Named);
+
+    let far = 10 * LIMIT;
+    for evidence in [SetAsideEvidence::Unknown, SetAsideEvidence::Named] {
+        assert!(
+            set_aside_counts(evidence, Some(0), far, LIMIT),
+            "{evidence:?}"
+        );
+        assert!(set_aside_counts(evidence, None, far, LIMIT), "{evidence:?}");
+    }
+    let none_named = |seen, now| set_aside_counts(SetAsideEvidence::NoneNamed, seen, now, LIMIT);
+    assert!(none_named(Some(0), LIMIT - 1), "within the limit");
+    assert!(!none_named(Some(0), LIMIT), "at the limit");
+    assert!(none_named(None, far), "a first sighting counts from now");
+    assert!(
+        none_named(Some(far + 5), far),
+        "a sighting later than now counts as now"
     );
 }

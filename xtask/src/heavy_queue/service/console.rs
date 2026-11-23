@@ -771,15 +771,17 @@ impl Shared {
     }
 
     /// Whether `meta` is an operator job's run, whose hold `clear-job` owns: the job that holds
-    /// admission, a run of an operator, or a run whose record says it is a job's: it started
-    /// beside, or its kept hold is one a job's end or a restart wrote. The record decides once the
-    /// operator left the config, so an ordinary claim whose holder left it stays ordinary.
+    /// admission, a run of an operator, or a run whose record says it is a job's: its admitting
+    /// write marked it a job's, it started beside, or its kept hold is one a job's end or a restart
+    /// wrote. The record decides once the operator left the config, so an ordinary claim whose
+    /// holder left it stays ordinary.
     pub(super) fn operator_run(&self, inner: &Inner, meta: &Meta) -> bool {
         inner
             .operator
             .as_ref()
             .is_some_and(|active| active.id == meta.id)
             || self.config.operators.contains_key(&meta.holder)
+            || meta.job
             || meta.beside
             || meta
                 .held
