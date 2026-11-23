@@ -129,6 +129,11 @@
 //!   its file is, and the tick frees it by that line. A restart-left waiting claim beside another
 //!   service's lock past the limit queues a submit until the claim's own waiting limit, then the
 //!   two refuse together; the tick frees the claim once its child is gone.
+//! - On the production lock folders: this service's `free-lock` cut off midway by a crash, after
+//!   heavy-run's free moved the holder file aside, leaves only `holder.freeing-<token>` in the
+//!   folder. The next start names no run for it; `held` gives it a clock from this start's first
+//!   sighting, since it shows no holder file, and names `free-lock` as its way out; a submit
+//!   queues behind it within the limit; `free-lock` finishes the free, and the queued run starts.
 //!
 //! States this code cannot leave, so they have no variant:
 //!
@@ -256,6 +261,9 @@ enum Left {
     AdmittingOwnNoIdLine,
     /// A restart-left waiting claim beside another run service's lock past the limit.
     OtherPastLimitBesideWaiting,
+    /// On the production lock folders, this service's `free-lock` of another run service's lock
+    /// cut off midway, leaving only the holder file it moved aside.
+    FreeLockCutOff,
     /// An operator job's run, started strict or beside.
     Job(Job, JobForm),
 }
@@ -335,7 +343,7 @@ impl Left {
     /// The index of the first state after the kept ends.
     const AFTER_KEPT: usize = Self::KEPT + KeptFor::COUNT;
     /// The index of the first operator job state.
-    const JOBS: usize = Self::AFTER_KEPT + 28;
+    const JOBS: usize = Self::AFTER_KEPT + 29;
     /// How many states the table lists.
     const COUNT: usize = Self::JOBS + 2 * Job::COUNT;
 
@@ -381,6 +389,7 @@ impl Left {
             Self::OtherHalfTake => Self::AFTER_KEPT + 25,
             Self::AdmittingOwnNoIdLine => Self::AFTER_KEPT + 26,
             Self::OtherPastLimitBesideWaiting => Self::AFTER_KEPT + 27,
+            Self::FreeLockCutOff => Self::AFTER_KEPT + 28,
             Self::Job(job, form) => {
                 let form = match form {
                     JobForm::Strict => 0,
@@ -435,7 +444,8 @@ impl Left {
             Self::OtherAgeUntold => Self::OtherHalfTake,
             Self::OtherHalfTake => Self::AdmittingOwnNoIdLine,
             Self::AdmittingOwnNoIdLine => Self::OtherPastLimitBesideWaiting,
-            Self::OtherPastLimitBesideWaiting => Self::Job(Job::Pending, JobForm::Strict),
+            Self::OtherPastLimitBesideWaiting => Self::FreeLockCutOff,
+            Self::FreeLockCutOff => Self::Job(Job::Pending, JobForm::Strict),
             Self::Job(job, JobForm::Strict) => Self::Job(job, JobForm::Beside),
             Self::Job(job, JobForm::Beside) => match job.next() {
                 Some(job) => Self::Job(job, JobForm::Strict),
@@ -694,7 +704,8 @@ impl Left {
             | Self::OtherAgeUntold
             | Self::OtherHalfTake
             | Self::AdmittingOwnNoIdLine
-            | Self::OtherPastLimitBesideWaiting => Family::Slots,
+            | Self::OtherPastLimitBesideWaiting
+            | Self::FreeLockCutOff => Family::Slots,
             Self::EndedKeptGroupReused
             | Self::SchedulerStoppedAdmitting
             | Self::ReleaseFailedNotSpawned
@@ -970,6 +981,7 @@ fn walk(state: Left) {
         Left::OtherHalfTake => other_half_take(),
         Left::AdmittingOwnNoIdLine => admitting_own_no_id_line(),
         Left::OtherPastLimitBesideWaiting => other_past_limit_beside_waiting(),
+        Left::FreeLockCutOff => free_lock_cut_off(),
         Left::Job(job, form) => job_walk(job, form),
     }
 }
@@ -2196,7 +2208,10 @@ fn service_id_gone(unreadable: bool) {
                     "a slot lock whose line carries the old id and that no record of this \
                      service names now reads as another service's"
                 )
-                && replaced[0].contains("`held` names its folder and its removal by hand")
+                && replaced[0].contains(
+                    "`held` names its folder and its way out, `free-lock` at the console or its \
+                     removal by hand"
+                )
                 && replaced[0]
                     .contains("a run whose record names its lock line keeps its own way out"),
             "{replaced:?}"
@@ -2605,11 +2620,74 @@ fn admitting_tmp_only_folder() {
     assert!(error.contains("stands with no holder file"), "{error}");
     let out = reconcile(&h, a);
     assert!(out.contains("refused, nothing changed"), "{out}");
-    // Only a person's removal of the folder lets the tick free it.
-    fs::remove_file(dirs[0].join(HOLDER_TEMP)).unwrap();
-    fs::remove_dir(&dirs[0]).unwrap();
+    // No reconcile frees a folder with no holder file, so the attested free-lock does; the tick
+    // then frees the claim.
+    let name = dirs[0].file_name().unwrap().to_string_lossy().into_owned();
+    let out = console(&h, &format!("free-lock {name} attest\n{name}\n"));
+    assert!(
+        out.contains("holds only holder.part") && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dirs[0].exists(), "free-lock removed the folder");
     freed_by_the_tick(&h, a);
     h.runner.finish(b);
+}
+
+/// This service's `free-lock` of another run service's dead lock in slot 0, cut off by a crash
+/// after heavy-run's free moved its holder file aside, beside another service's lock in slot 1:
+/// the next start names no run for it; `held` gives the folder, which shows no holder file, a
+/// clock and its way out; a submit queues behind both within the limit; `free-lock` at the
+/// console finishes the free, its preview naming the file moved aside and its exact bytes; and the
+/// queued run starts in the freed slot.
+fn free_lock_cut_off() {
+    let (mut h, dirs) = real_slots();
+    let line = |n: u64| {
+        format!(
+            "{} svc=0a1b2c3d pid=99999999 token=00000000000000ab\n",
+            RunId(900 + n).lock_holder("cy")
+        )
+    };
+    let aside = "holder.freeing-00000000000000cd";
+    fs::create_dir(&dirs[0]).unwrap();
+    fs::write(dirs[0].join(aside), line(0)).unwrap();
+    fs::create_dir(&dirs[1]).unwrap();
+    fs::write(dirs[1].join(HOLDER_FILE), line(1)).unwrap();
+    restart_ticking(&mut h);
+    let name = dirs[0].file_name().unwrap().to_string_lossy().into_owned();
+    let started = h.service.as_ref().unwrap().leftover_lines().to_vec();
+    assert!(
+        !started.iter().any(|line| line.contains(&name)),
+        "{started:?}"
+    );
+    let shown = console(&h, "held\n");
+    let stands = format!("{} stands with no holder file", dirs[0].display());
+    let clock = shown
+        .lines()
+        .find(|line| line.starts_with(&stands))
+        .unwrap_or_else(|| panic!("held names the folder's clock: {shown}"));
+    assert!(
+        clock.contains(&format!(
+            "`free-lock {name} attest` at this service's console"
+        )) && clock.contains("remove the lock folder"),
+        "{clock}"
+    );
+    let a = h.submit("ada", "k1");
+    assert_eq!(meta(&h, a).state, State::Queued);
+    let out = console(&h, &format!("free-lock {name} attest\n{name}\n"));
+    assert!(
+        out.contains(&format!("holds only {aside}, as a free cut off midway"))
+            && out.contains(&format!("whose bytes are {:?}", line(0)))
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    until("the queued run's start", || h.runner.starts().contains(&a));
+    assert!(
+        dirs[0].join(HOLDER_FILE).is_file(),
+        "the queued run takes the freed slot"
+    );
+    h.runner.finish(a);
+    fs::remove_file(dirs[1].join(HOLDER_FILE)).unwrap();
+    fs::remove_dir(&dirs[1]).unwrap();
 }
 
 fn admission_left_folder() {
@@ -2659,7 +2737,16 @@ fn admission_left_folder() {
         "{out}"
     );
     assert!(meta(&h, a).lock_released_at.is_none());
-    fs::remove_dir(&dirs[0]).unwrap();
+    // The attested free-lock removes the empty folder of that claim, which no reconcile frees.
+    let name = dirs[0].file_name().unwrap().to_string_lossy().into_owned();
+    let out = console(&h, &format!("free-lock {name} attest\n{name}\n"));
+    assert!(
+        out.contains("holds nothing")
+            && out.contains(&format!("it is the lock of the claim of run {a}"))
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dirs[0].exists(), "free-lock removed the folder");
     let out = attest(&h, a);
     assert!(
         out.contains(&format!(

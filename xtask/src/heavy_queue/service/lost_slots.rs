@@ -13,8 +13,10 @@
 //! a run number this store never gave out, one at or above its counter ([`Store::issued_below`]),
 //! is another holder's, such as another run service's on the same disk: it counts as busy only
 //! within the waiting limit, and frees when its holder ends. A holder that is a run service that no
-//! longer runs never ends, so the attested reconcile's refusal of such a lock names its folder for
-//! a person to remove by hand, and `held` names it unasked: its folder, the run and holder its line
+//! longer runs never ends, so the attested reconcile's refusal of such a lock names its folder and
+//! its way out: `free-lock <folder> attest` at the console frees it on the operator's word after
+//! the checks the service can make, and a person at a shell with no console removes it by hand
+//! ([`dead_holder_way_out`]). `held` names it unasked: its folder, the run and holder its line
 //! names, its service id when it has one, that it counts as busy only, and that way out
 //! ([`others_held_lines`]). While every slot is busy, the hold every queued run hears adds how many
 //! busy slots are another holder's and points to `held` for their way out
@@ -45,8 +47,9 @@
 //! ([`service_id_replaced_line`]). A run whose record names its lock line keeps its own claim and
 //! its way out, since its recorded line is checked by holder form only, and `held` does not also
 //! call that lock another holder's ([`recorded_lines`]). Every other standing lock with the old id
-//! then reads as another service's, busy only, and `held` names each one's folder and its removal
-//! by hand, the way out once a person checked that none of its run's processes remain.
+//! then reads as another service's, busy only, and `held` names each one's folder and its way out,
+//! `free-lock` or its removal by hand, once a person checked that none of its run's processes
+//! remain.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
@@ -179,6 +182,10 @@
 //! output, and it lifts at the first read of every lock after one folder goes or one claim is
 //! freed; a read that misses a lock keeps it. The limit
 //! removes, rewrites and signals nothing: a slot frees only on proof or on an operator's word.
+//! That word is the console's `free-lock <folder> attest` (`super::console`), keyed by the
+//! folder's name, never by a run number another store may also have given out. It refuses the
+//! folder of a live run of this service and the folder of a claim it keeps, which
+//! `reconcile <run id>` frees ([`Shared::folder_class`]).
 //!
 //! Every pid and time read here assumes one machine: the services and tools that share the lock
 //! root run on the host that reads it, so a lock written by another host would read as gone or
@@ -412,6 +419,19 @@ impl OwnHolds {
             || line_run(line)
                 .is_some_and(|(id, _, service)| mine.owns(id, service) && !self.known.contains(&id))
     }
+}
+
+/// What this service's own live runs and claims say of one standing lock folder, for
+/// `free-lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FolderClass {
+    /// A live run of this service holds it; it frees when that run ends.
+    Live(RunId),
+    /// A claim this service keeps holds it, counted or not: the run, when one can be named.
+    Claim(Option<RunId>),
+    /// No live run or claim of this service holds it. `maybe_own` when it shows no readable line
+    /// while this service keeps a claim no search can tie to a folder, so it may be that claim's.
+    Other { maybe_own: bool },
 }
 
 /// A stretch in which the slot claims cannot be read: the unix second of its first failed read,
@@ -682,12 +702,12 @@ pub(super) fn foreign_naming(slots: &dyn Slots, id: RunId, mine: Mine) -> Option
 
 /// Why the attested reconcile refuses run `id` when the lock in `slot` names it with the id of
 /// another service, `service`, while this service's lines carry `own`. Nothing ends a holder
-/// that no longer runs, so it names the way out by hand.
+/// that no longer runs, so it names the way out ([`dead_holder_way_out`]).
 pub(super) fn foreign_lock(slot: &Path, id: RunId, service: u32, own: ServiceId) -> String {
     format!(
         "{} names {id} but carries another run service's id (svc={service:08x}); this service's \
          lines carry its own id (svc={own}), so that lock is the other service's, holds a busy \
-         slot only and frees when that holder ends, if it still runs; no command here frees it; \
+         slot only and frees when that holder ends, if it still runs; reconcile does not free it; \
          {}",
         slot.display(),
         dead_holder_way_out(slot)
@@ -701,17 +721,26 @@ pub(super) fn service_id_replaced_line(why: &str, service: &str) -> String {
         "heavy: the service id file could not be read ({why}), so this service made a new id, \
          svc={service}; a slot lock whose line carries the old id and that no record of this \
          service names now reads as another service's: it counts as a busy slot only, and \
-         `held` names its folder and its removal by hand once you checked that none of its \
-         run's processes remain; a run whose record names its lock line keeps its own way out"
+         `held` names its folder and its way out, `free-lock` at the console or its removal by \
+         hand, once you checked that none of its run's processes remain; a run whose record names \
+         its lock line keeps its own way out"
     )
 }
 
 /// The way out of a slot lock in `slot` that another holder took, when that holder is another
-/// run service that no longer runs: nothing ends it, so a person frees it by hand.
+/// run service that no longer runs: nothing ends it, so the operator frees it on their word with
+/// `free-lock` at this console (`super::console`), after the checks the service can make, or a
+/// person at a shell with no console removes it by hand.
 pub(super) fn dead_holder_way_out(slot: &Path) -> String {
+    let name = slot.file_name().map_or_else(
+        || slot.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     format!(
         "if that holder is another run service that no longer runs, nothing ends it: once you \
-         checked by hand that none of its processes remain, remove the lock folder {} by hand",
+         checked by hand that none of its processes remain, `free-lock {name} attest` at this \
+         service's console frees it on your word after the checks it can make; at a shell with no \
+         console, remove the lock folder {} by hand",
         slot.display()
     )
 }
@@ -828,9 +857,9 @@ pub(super) fn others_count(names: &LockNames, mine: Mine, recorded: &BTreeSet<&s
 }
 
 /// What `held` says of each lock of `names` that is another holder's: its folder, the run and
-/// holder its line names, its service id when it has one, that it counts as busy only, and the
-/// way out by hand. The search that read `names` gives no folder, so each line is looked up once
-/// by its exact text; a lock gone since then is not named.
+/// holder its line names, its service id when it has one, that it counts as busy only, and its
+/// way out ([`dead_holder_way_out`]). The search that read `names` gives no folder, so each line is
+/// looked up once by its exact text; a lock gone since then is not named.
 pub(super) fn others_held_lines(
     slots: &dyn Slots,
     names: &LockNames,
@@ -864,7 +893,7 @@ fn other_lock_line(slot: &Path, other: &OtherLine<'_>) -> String {
     };
     format!(
         "{} is another holder's lock: its line names {} ({}), {whose}; it counts as a busy slot \
-         only and frees when that holder ends, if it still runs; no command here frees it; {}",
+         only and frees when that holder ends, if it still runs; {}",
         slot.display(),
         other.id,
         other.holder,
@@ -1750,5 +1779,72 @@ impl Shared {
             .unwrap_or_default();
         lines.extend(clocks.iter().map(|clock| clock.line(limit)));
         lines
+    }
+
+    /// What holds `folder` among this service's live runs and claims, read with the claims at unix
+    /// second `now` by the same exclusion the clocks use ([`OwnHolds`]); or why the claims cannot
+    /// be read, so the folder's class cannot be told.
+    pub(super) fn folder_class(
+        &self,
+        inner: &Inner,
+        folder: &Standing,
+        now: u64,
+    ) -> std::result::Result<FolderClass, String> {
+        if let Some((&id, _)) = inner
+            .live_claims
+            .iter()
+            .find(|(_, claim)| claim.slot == folder.slot)
+        {
+            return Ok(FolderClass::Live(id));
+        }
+        let claims = match self.claims(inner, now) {
+            Ok(Some(claims)) => claims,
+            Ok(None) => {
+                return Err(
+                    "the slots do not say how many slots a run may take, so this service reads \
+                     no claims against them and cannot tell whether one holds the folder"
+                        .to_string(),
+                );
+            }
+            Err(why) => {
+                return Err(format!(
+                    "the service cannot read its slot claims ({why}), so whether one of them \
+                     holds the folder cannot be told; type it again once `held` shows them read"
+                ));
+            }
+        };
+        let mine = inner.store.mine();
+        if claims.owned.holds(folder, mine) {
+            let named = folder.line().and_then(line_run).map(|(id, _, _)| id);
+            let recorded = || {
+                let runs = inner.store.read_runs().ok()?;
+                runs.metas
+                    .iter()
+                    .find(|meta| meta.lock_open() && meta.slot.as_ref() == Some(&folder.slot))
+                    .map(|meta| meta.id)
+            };
+            return Ok(FolderClass::Claim(named.or_else(recorded)));
+        }
+        Ok(FolderClass::Other {
+            maybe_own: claims.owned.unlocated > 0 && folder.line().is_none(),
+        })
+    }
+
+    /// The `held` clock line of the standing lock folder `slot` at unix second `now`, when it has
+    /// one: a folder no live run or claim of this service holds, which heavy-run's rule does not
+    /// read live or ended.
+    pub(super) fn other_clock_line_of(
+        &self,
+        inner: &mut Inner,
+        slot: &Path,
+        now: u64,
+    ) -> Option<String> {
+        let claims = self.claims(inner, now).ok().flatten()?;
+        let (clocks, _) = self.other_clocks(inner, &claims.owned, now)?;
+        let limit = self.config.waiting_limit_secs;
+        clocks
+            .iter()
+            .find(|clock| clock.folder.slot == slot)
+            .map(|clock| clock.line(limit))
     }
 }

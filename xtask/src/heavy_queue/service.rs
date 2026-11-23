@@ -411,6 +411,77 @@ pub struct StandingRead {
     pub whole: std::result::Result<(), String>,
 }
 
+/// What a lock folder holds when one look finds one of the shapes a take or a free leaves: the
+/// one file in it with its exact text, or nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockContent {
+    /// The holder file alone, with its text.
+    Holder(String),
+    /// The take's temporary file alone, `holder.part`, with its text: a take cut off after it
+    /// opened that file.
+    Part(String),
+    /// One holder file a free moved aside, `holder.freeing-<token>`, alone: its name and text. A
+    /// free cut off midway leaves it.
+    Freeing { name: String, text: String },
+    /// Nothing: a take cut off between making the folder and opening its file.
+    Empty,
+}
+
+impl LockContent {
+    /// The name and the exact text of its one file; `None` for an empty folder.
+    pub fn file(&self) -> Option<(&str, &str)> {
+        match self {
+            LockContent::Holder(text) => Some((crate::heavy_run::HOLDER_FILE, text.as_str())),
+            LockContent::Part(text) => Some((crate::heavy_run::HOLDER_TEMP, text.as_str())),
+            LockContent::Freeing { name, text } => Some((name.as_str(), text.as_str())),
+            LockContent::Empty => None,
+        }
+    }
+}
+
+/// One look at a lock folder, for `free-lock`: which folder it was, what it held, its file's
+/// modified time and, for one of heavy-run's own lock folders, what heavy-run's rule reads of its
+/// file's line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockLook {
+    /// The lock folder.
+    pub slot: PathBuf,
+    /// The folder's device and file number, so a free touches only the folder that was looked at.
+    pub folder: (u64, u64),
+    /// What it held.
+    pub content: LockContent,
+    /// Its one file's modified time in unix seconds, when it could be read.
+    pub modified: Option<u64>,
+    /// For one of heavy-run's own lock folders, what heavy-run's rule says of its file's line.
+    pub old_route: Option<OldRouteVerdict>,
+}
+
+/// What a look at a lock folder by its name found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockLookRead {
+    /// The name is none of the lock folders the slots count as busy.
+    NotKnown,
+    /// No folder stands under that name.
+    Gone,
+    /// The folder, in one of the shapes [`LockContent`] names.
+    Found(LockLook),
+    /// The folder cannot be read, or holds something else; the text says why and lists what is
+    /// there.
+    Refused(String),
+}
+
+/// What a free of a looked-at lock folder did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockFreed {
+    /// The folder and its file are gone.
+    Removed,
+    /// The folder is gone, is no longer the folder that was looked at, or holds something else:
+    /// nothing was removed.
+    Changed,
+    /// A step failed; the text says what happened and what stays.
+    Failed(String),
+}
+
 /// The builder slots a run takes before it starts.
 pub trait Slots: Send + Sync {
     /// Why no run may be admitted now (a full set of slots, the gate's marker, low disk), if so.
@@ -462,6 +533,16 @@ pub trait Slots: Send + Sync {
     /// which then never count another holder's lock toward a refusal.
     fn standing(&self) -> Option<StandingRead> {
         None
+    }
+    /// The lock folder named `name` among the names the slots count as busy, as one look finds
+    /// it; slots that cannot look at a folder by name refuse.
+    fn look(&self, _name: &str) -> LockLookRead {
+        LockLookRead::Refused("these slots cannot look at a lock folder by name".to_string())
+    }
+    /// Frees the folder `look` found, only while it is still that folder and holds what the look
+    /// read; slots that cannot free a folder fail and remove nothing.
+    fn free_looked(&self, _look: &LockLook) -> LockFreed {
+        LockFreed::Failed("these slots cannot free a lock folder".to_string())
     }
 }
 

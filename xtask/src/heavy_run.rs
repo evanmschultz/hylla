@@ -516,7 +516,7 @@ fn release_with(dir: &Path, line: &str, sync: fn(&Path) -> io::Result<()>) -> Re
 
 /// Syncs the lock root once the lock folder `dir` is removed. The slot is free either way, so a
 /// failed sync is only a warning: a crash may bring the folder back, and a person clears it then.
-fn sync_root_after_removal(dir: &Path, sync: fn(&Path) -> io::Result<()>) {
+pub(crate) fn sync_root_after_removal(dir: &Path, sync: fn(&Path) -> io::Result<()>) {
     let root = lock_root_of(dir);
     if let Err(e) = sync(root) {
         eprintln!(
@@ -579,7 +579,7 @@ fn remove_dir(dir: &Path) -> io::Result<()> {
     fs::remove_dir(dir)
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
@@ -855,7 +855,7 @@ fn start_value(text: &str) -> Option<Option<u64>> {
 /// The pid a line in any other format names: its last `pid=<digits>` word. This tool's older
 /// lines, other tools' lines and the run service's lines
 /// (`<holder> run=r<N> [svc=<id>] pid=<pid> token=<token>`) all name one.
-fn old_format_pid(text: &str) -> Option<u32> {
+pub(crate) fn old_format_pid(text: &str) -> Option<u32> {
     text.split_whitespace()
         .rev()
         .find_map(|word| word.strip_prefix("pid=").and_then(pid_number))
@@ -867,9 +867,11 @@ const NOT_A_FOLDER: &str =
     "it is not a folder of its own (a link or a file stands there); a person must check it";
 
 /// Why a lock folder with no holder file stays held, and what a person does about it. A take
-/// stopped before its rename leaves [`HOLDER_TEMP`] in the folder.
+/// stopped before its rename leaves [`HOLDER_TEMP`] in the folder, and a free stopped midway
+/// leaves the holder file it moved aside.
 const NO_HOLDER: &str = "it has no holder file; a person must check that its work ended, then \
-     remove holder.part if it is there, then the folder";
+     remove holder.part or a holder.freeing- file if one is there, then the folder; a run \
+     service's console frees it on the operator's word with free-lock <folder name> attest";
 
 /// What a status adds after the holder of a hold proven ended.
 const ENDED_NOTE: &str =
@@ -998,11 +1000,11 @@ struct Seen {
 }
 
 /// A folder's device and file number: the same folder for as long as it stands.
-type FolderId = (u64, u64);
+pub(crate) type FolderId = (u64, u64);
 
 /// The identity of the lock folder at `dir`, or `None` when `dir` is not a folder of its own (a
 /// link or a file stands there), cannot be read, or the system gives no identity.
-fn folder_id(dir: &Path) -> Option<FolderId> {
+pub(crate) fn folder_id(dir: &Path) -> Option<FolderId> {
     let meta = fs::symlink_metadata(dir)
         .ok()
         .filter(fs::Metadata::is_dir)?;
@@ -1084,7 +1086,7 @@ pub(crate) fn statuses(dirs: &[PathBuf], table: &dyn ProcTable) -> String {
 
 /// What freeing an ended hold did.
 #[derive(Debug, PartialEq, Eq)]
-enum Freed {
+pub(crate) enum Freed {
     /// The holder file still read the line judged ended: file and folder are gone.
     Removed,
     /// The holder file read something else, or was gone: nothing was removed.
@@ -1102,7 +1104,7 @@ enum Freed {
 /// so no run can take the slot. A file that reads anything else goes back, never over a holder
 /// file written meanwhile, and the folder stays. A folder that holds anything more keeps its
 /// holder file and stays, so its evidence is never lost.
-fn free(dir: &Path, expected: &str, folder: FolderId) -> Freed {
+pub(crate) fn free(dir: &Path, expected: &str, folder: FolderId) -> Freed {
     if folder_id(dir) != Some(folder) {
         return Freed::Changed;
     }

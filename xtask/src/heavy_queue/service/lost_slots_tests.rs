@@ -124,9 +124,23 @@
 //! queued head, shown as stored. On the production slots, another service's dead locks in
 //! heavy-run's own folders deny with the text that names `held` alone, `held` names their clocks
 //! and the episode, and every byte and time of those folders stays as it was.
+//!
+//! The console's `free-lock`, on the production slots under an owned lock root: it frees another
+//! service's dead lock by its folder, its preview naming the folder, its bytes, its clock, every
+//! check's reading and the one host they cover, while a reconcile keyed by the colliding run
+//! number reaches only this store's released record, which stays as it was; the three audit lines
+//! name the folder, its bytes and every reading. It refuses an unknown name, a folder gone, a live
+//! run's folder, a kept claim's folder with its reconcile, a heavy-run lock its rule reads live,
+//! and a line whose pid started no later than its file's time or cannot be read, and frees once
+//! that pid started later. It frees exactly the three half-made shapes and refuses any other
+//! content with a list of it. A folder made again in its place, one whose bytes changed and one
+//! gone since the preview are refused, and the free itself, carrying the looked-at folder id,
+//! removes nothing from a folder made again. An unconfirmed name changes nothing. Raced against
+//! heavy-run's own free of the same folder, exactly one of the two removes it.
 
 use super::admission_tests::Harness;
 use super::admission_tests::{OutputProbe, closed_pipe, slot_path};
+use super::console::FreeLocked;
 use super::leftover_tick_tests::{OutputHolder, PGID, PID, START, child_lives, tick};
 use super::lock_slots_tests::start_with;
 use super::lost_slots::{
@@ -142,7 +156,7 @@ use super::*;
 use crate::heavy_queue::fixture_runner::{GROUP_LIVE, NO_EOF, WATCH_UNCERTAIN};
 use crate::heavy_queue::lock_slots::{GateClock, all_busy};
 use crate::heavy_queue::store::{FailWrite, Mine, ServiceId, WriteStep};
-use crate::heavy_run::{HOLDER_FILE, LOCK_DIRS, LockOps};
+use crate::heavy_run::{HOLDER_FILE, HOLDER_TEMP, LOCK_DIRS, LockOps};
 
 /// The harness with its two slots counted.
 fn counted() -> Harness {
@@ -2865,10 +2879,13 @@ fn no_record(id: RunId, holder: &str) -> String {
 /// The way out a refusal names for the lock in slot `i` when its holder is another run service
 /// that no longer runs.
 fn way_out(i: usize) -> String {
+    let slot = super::admission_tests::slot_path(i);
     format!(
         "if that holder is another run service that no longer runs, nothing ends it: once you \
-         checked by hand that none of its processes remain, remove the lock folder {} by hand",
-        super::admission_tests::slot_path(i).display()
+         checked by hand that none of its processes remain, `free-lock fake-slot-{i} attest` at \
+         this service's console frees it on your word after the checks it can make; at a shell \
+         with no console, remove the lock folder {} by hand",
+        slot.display()
     )
 }
 
@@ -4287,4 +4304,436 @@ fn heavy_runs_own_folders_past_the_limit_deny_with_held_alone_and_keep_their_byt
         before,
         "the limit removes, rewrites and signals nothing"
     );
+}
+
+/// A service on the production slots, whose holder files all read as modified at unix second
+/// 1,000, with heavy-run's own lock folders, its slots, in take order.
+fn free_lock_slots() -> (Harness, Vec<PathBuf>) {
+    let clock = GateClock {
+        now: SystemTime::now,
+        modified: ancient,
+    };
+    let (h, locks) = start_with(&["ada", "bo", "cy"], LockOps::SYSTEM, clock);
+    let dirs = LOCK_DIRS.iter().map(|name| locks.join(name)).collect();
+    (h, dirs)
+}
+
+/// The pid another run service's lines name in these tests: no process on this host has it, so
+/// heavy-run's rule never reads it live, and the stand-in process table gives it only the start
+/// time a test plants.
+const OTHER_PID: i32 = 99_999_999;
+
+/// Another run service's line naming run `id` of cy, with [`OTHER_PID`].
+fn other_service_lock(id: RunId) -> String {
+    format!(
+        "{} svc=0a1b2c3d pid={OTHER_PID} token=00000000000000ab\n",
+        id.lock_holder("cy")
+    )
+}
+
+/// Makes the lock folder `dir` holding `file` with `text`, or nothing when `file` is `None`.
+fn plant_lock(dir: &Path, file: Option<&str>, text: &str) {
+    std::fs::create_dir(dir).unwrap();
+    if let Some(file) = file {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+/// The last part of the lock folder `dir`, the name `free-lock` takes.
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// What the console wrote for `free-lock <name> attest`, confirmed by typing the name again.
+fn free_lock(h: &Harness, dir: &Path) -> String {
+    let name = folder_name(dir);
+    console(h, &format!("free-lock {name} attest\n{name}\n"))
+}
+
+/// The `free-lock` audit lines of one kind (`intent`, `evidence` or `outcome`).
+fn free_lock_lines(h: &Harness, kind: &str) -> Vec<Value> {
+    events(h, &format!("free-lock-{kind}"))
+}
+
+#[test]
+fn free_lock_frees_another_services_lock_by_its_folder_and_leaves_a_colliding_record_alone() {
+    let (h, dirs) = free_lock_slots();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    h.runner.finish(a);
+    until("the run's release", || {
+        meta(&h, a).lock_released_at.is_some()
+    });
+    let before = meta(&h, a);
+    // Another service's dead lock names the same run number this store gave out and released.
+    let line = other_service_lock(a);
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &line);
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains("already recorded free"), "{out}");
+    assert!(
+        dirs[0].is_dir(),
+        "a reconcile keyed by the run id cannot reach it"
+    );
+
+    let out = free_lock(&h, &dirs[0]);
+    let name = folder_name(&dirs[0]);
+    assert!(
+        out.contains(&format!(
+            "{} holds its holder file alone, whose bytes are {line:?}, modified at unix second \
+             1000",
+            dirs[0].display()
+        )) && out.contains("held says: ")
+            && out.contains("past the limit, so it counts as lost for admission")
+            && out.contains("checks: no live run or claim of this service holds it")
+            && out.contains("no process has the pid its line names")
+            && out.contains("every pid and time here is read on this host only")
+            && out.contains(&format!("type {name} again to free it on your word"))
+            && out.contains(&format!(
+                "free-lock {name}: freed {} on your word",
+                dirs[0].display()
+            )),
+        "{out}"
+    );
+    assert!(!dirs[0].exists(), "the folder is gone");
+    assert_eq!(meta(&h, a), before, "the colliding record is left alone");
+
+    let intent = free_lock_lines(&h, "intent");
+    let evidence = free_lock_lines(&h, "evidence");
+    let outcome = free_lock_lines(&h, "outcome");
+    assert_eq!((intent.len(), evidence.len(), outcome.len()), (1, 1, 1));
+    assert_eq!(intent[0]["folder"], name.as_str());
+    assert_eq!(intent[0]["confirmed"], true);
+    assert_eq!(intent[0]["by"], "console");
+    assert_eq!(evidence[0]["shape"], "holder");
+    assert_eq!(evidence[0]["file"], HOLDER_FILE);
+    assert_eq!(evidence[0]["bytes"], line.as_str());
+    assert_eq!(evidence[0]["modified"], 1000);
+    assert!(evidence[0]["folder_id"].is_array(), "{evidence:?}");
+    assert_eq!(evidence[0]["unchanged_since_preview"], true);
+    assert_eq!(evidence[0]["readings"]["class"], "other");
+    assert_eq!(evidence[0]["readings"]["writer"]["pid"], OTHER_PID);
+    assert!(
+        evidence[0]["readings"]["old_route"]
+            .as_str()
+            .is_some_and(|read| read.starts_with("unproven: ")),
+        "{evidence:?}"
+    );
+    assert_eq!(outcome[0]["outcome"], "freed");
+}
+
+#[test]
+fn free_lock_refuses_an_unknown_name_a_gone_folder_a_live_run_a_kept_claim_and_a_live_heavy_run_lock()
+ {
+    let (h, dirs) = free_lock_slots();
+    let refused = |out: &str, name: &str, why: &str| {
+        assert!(
+            out.contains(&format!("free-lock {name}: refused, nothing changed: "))
+                && out.contains(why)
+                && !out.contains("again to free it"),
+            "{out}"
+        );
+    };
+    let out = console(&h, "free-lock nowhere.lock attest\n");
+    refused(&out, "nowhere.lock", "is not one of the lock folders");
+    let name = folder_name(&dirs[0]);
+    let out = free_lock(&h, &dirs[0]);
+    refused(&out, &name, &format!("no lock folder {name} stands"));
+
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let out = free_lock(&h, &dirs[0]);
+    refused(
+        &out,
+        &name,
+        &format!("is held by {a}, a live run of this service"),
+    );
+    assert!(dirs[0].join(HOLDER_FILE).is_file());
+    h.runner.finish_held(a, GROUP_LIVE);
+    until("the kept end", || meta(&h, a).state.is_finished());
+    let out = free_lock(&h, &dirs[0]);
+    refused(
+        &out,
+        &name,
+        &format!("is held by a claim this service keeps, of run {a}; reconcile {a} frees it"),
+    );
+    assert!(dirs[0].join(HOLDER_FILE).is_file());
+
+    // Heavy-run's rule reads a line naming this live process live.
+    let live = format!("orch pid={}\n", std::process::id());
+    plant_lock(&dirs[1], Some(HOLDER_FILE), &live);
+    let other = folder_name(&dirs[1]);
+    let out = free_lock(&h, &dirs[1]);
+    refused(&out, &other, "heavy-run's rule reads its holder live");
+    assert_eq!(
+        std::fs::read_to_string(dirs[1].join(HOLDER_FILE)).unwrap(),
+        live
+    );
+
+    let outcome = free_lock_lines(&h, "outcome");
+    assert_eq!(outcome.len(), 5, "{outcome:?}");
+    assert!(outcome.iter().all(|line| line["outcome"] == "refused"));
+    let intent = free_lock_lines(&h, "intent");
+    assert!(
+        intent.iter().all(|line| line["confirmed"].is_null()),
+        "{intent:?}"
+    );
+    std::fs::remove_file(dirs[1].join(HOLDER_FILE)).unwrap();
+    std::fs::remove_dir(&dirs[1]).unwrap();
+}
+
+#[test]
+fn free_lock_refuses_while_the_lines_writer_runs_and_frees_once_its_pid_started_later() {
+    let (h, dirs) = free_lock_slots();
+    let line = other_service_lock(RunId(900));
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &line);
+    let name = folder_name(&dirs[0]);
+    // The holder file reads as modified at unix second 1000; a start within that second counts.
+    for start in [999_000_000, 1_000_000_000, 1_000_999_999] {
+        h.processes
+            .state
+            .lock()
+            .unwrap()
+            .starts
+            .insert(OTHER_PID, start);
+        let out = free_lock(&h, &dirs[0]);
+        assert!(
+            out.contains("refused, nothing changed")
+                && out.contains(&format!(
+                    "process {OTHER_PID}, which the line in holder names"
+                ))
+                && out.contains("so it may be the line's writer and still run")
+                && out.contains(&format!("type free-lock {name} attest again")),
+            "{start}: {out}"
+        );
+        assert!(dirs[0].join(HOLDER_FILE).is_file());
+    }
+    {
+        let mut processes = h.processes.state.lock().unwrap();
+        processes.starts.remove(&OTHER_PID);
+        processes.start_errnos.insert(OTHER_PID, libc::EPERM);
+    }
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains("refused, nothing changed") && out.contains("cannot be read (errno"),
+        "{out}"
+    );
+    {
+        let mut processes = h.processes.state.lock().unwrap();
+        processes.start_errnos.clear();
+        processes.starts.insert(OTHER_PID, 1_001_000_000);
+    }
+    let out = free_lock(&h, &dirs[0]);
+    assert!(
+        out.contains("started after the file was written, so it is another process")
+            && out.contains(&format!("free-lock {name}: freed")),
+        "{out}"
+    );
+    assert!(!dirs[0].exists());
+}
+
+#[test]
+fn free_lock_frees_the_three_half_made_shapes_and_refuses_any_other_content() {
+    let (h, dirs) = free_lock_slots();
+    let dir = &dirs[0];
+    let name = folder_name(dir);
+    let line = other_service_lock(RunId(900));
+    let freeing = "holder.freeing-00000000000000ab";
+    for (file, shown) in [
+        (
+            Some(HOLDER_TEMP),
+            "holds only holder.part, as a take cut off after it opened that file",
+        ),
+        (
+            Some(freeing),
+            "holds only holder.freeing-00000000000000ab, as a free cut off midway",
+        ),
+        (
+            None,
+            "holds nothing, as a take cut off between making the folder and opening its file",
+        ),
+    ] {
+        plant_lock(dir, file, &line);
+        let out = free_lock(&h, dir);
+        assert!(out.contains(shown), "{out}");
+        if file.is_some() {
+            assert!(out.contains(&format!("whose bytes are {line:?}")), "{out}");
+        }
+        assert!(out.contains(&format!("free-lock {name}: freed")), "{out}");
+        assert!(!dir.exists(), "{file:?}");
+    }
+    let shapes: Vec<Value> = free_lock_lines(&h, "evidence")
+        .iter()
+        .map(|line| line["shape"].clone())
+        .collect();
+    assert_eq!(shapes, [json!("part"), json!("freeing"), json!("empty")]);
+
+    // A holder file beside a temporary file is none of those shapes.
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    std::fs::write(dir.join(HOLDER_TEMP), &line).unwrap();
+    let out = free_lock(&h, dir);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!("{} holds holder, holder.part;", dir.display()))
+            && out.contains("free-lock frees only a folder that holds nothing, or one file alone"),
+        "{out}"
+    );
+    assert!(dir.join(HOLDER_FILE).is_file() && dir.join(HOLDER_TEMP).is_file());
+    for file in [HOLDER_FILE, HOLDER_TEMP] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn free_lock_refuses_a_folder_made_again_changed_or_gone_since_its_preview() {
+    let (h, dirs) = free_lock_slots();
+    let shared = &h.service.as_ref().unwrap().shared;
+    let dir = &dirs[0];
+    let name = folder_name(dir);
+    let line = other_service_lock(RunId(900));
+    let aside = dir.with_file_name("set-aside-by-the-test");
+
+    // Made again in its place, with the same bytes: the old folder is kept, so the new one has
+    // another folder id.
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    let preview = shared.free_lock_preview(&name).expect("a preview");
+    std::fs::rename(dir, &aside).unwrap();
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    let freed = shared.free_lock(&name, &preview);
+    assert!(
+        matches!(&freed, FreeLocked::Refused(why) if why.contains("changed since the preview")),
+        "{freed:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+        line
+    );
+    assert_eq!(
+        std::fs::read_to_string(aside.join(HOLDER_FILE)).unwrap(),
+        line
+    );
+    // The free itself carries the looked-at folder id, so it removes nothing there either.
+    let LockLookRead::Found(look) = shared.slots.look(&name) else {
+        panic!("the folder stands");
+    };
+    std::fs::rename(dir, aside.with_file_name("set-aside-again")).unwrap();
+    plant_lock(dir, Some(HOLDER_FILE), &line);
+    assert_eq!(shared.slots.free_looked(&look), LockFreed::Changed);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+        line
+    );
+
+    // Other bytes since the preview.
+    let preview = shared.free_lock_preview(&name).expect("a preview");
+    std::fs::write(dir.join(HOLDER_FILE), other_service_lock(RunId(901))).unwrap();
+    let freed = shared.free_lock(&name, &preview);
+    assert!(
+        matches!(&freed, FreeLocked::Refused(why) if why.contains("changed since the preview")),
+        "{freed:?}"
+    );
+    assert!(dir.join(HOLDER_FILE).is_file());
+
+    // Gone since the preview.
+    let preview = shared.free_lock_preview(&name).expect("a preview");
+    std::fs::remove_file(dir.join(HOLDER_FILE)).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let freed = shared.free_lock(&name, &preview);
+    let gone = format!("no lock folder {name} stands");
+    assert!(
+        matches!(&freed, FreeLocked::Refused(why) if why.contains(&gone)),
+        "{freed:?}"
+    );
+    let outcomes: Vec<Value> = free_lock_lines(&h, "outcome")
+        .iter()
+        .map(|line| line["outcome"].clone())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [json!("changed"), json!("changed"), json!("refused")]
+    );
+    for kept in [aside.clone(), aside.with_file_name("set-aside-again")] {
+        std::fs::remove_file(kept.join(HOLDER_FILE)).unwrap();
+        std::fs::remove_dir(&kept).unwrap();
+    }
+}
+
+#[test]
+fn free_lock_not_confirmed_changes_nothing_and_audits_three_lines() {
+    let (h, dirs) = free_lock_slots();
+    let line = other_service_lock(RunId(900));
+    plant_lock(&dirs[0], Some(HOLDER_FILE), &line);
+    let name = folder_name(&dirs[0]);
+    let out = console(
+        &h,
+        &format!("free-lock {name} attest\nfable-heavy-2.lock\n"),
+    );
+    assert!(
+        out.contains(&format!("free-lock {name}: not confirmed; nothing changed")),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dirs[0].join(HOLDER_FILE)).unwrap(),
+        line
+    );
+    assert_eq!(free_lock_lines(&h, "intent")[0]["confirmed"], false);
+    assert_eq!(
+        free_lock_lines(&h, "evidence")[0]["read"],
+        "no: the operator did not confirm"
+    );
+    assert_eq!(
+        free_lock_lines(&h, "outcome")[0]["outcome"],
+        "not-confirmed"
+    );
+    let out = console(&h, &format!("free-lock {name}\n"));
+    assert!(
+        out.contains(&format!("type free-lock {name} attest")),
+        "{out}"
+    );
+    std::fs::remove_file(dirs[0].join(HOLDER_FILE)).unwrap();
+    std::fs::remove_dir(&dirs[0]).unwrap();
+}
+
+#[test]
+fn free_lock_and_heavy_runs_own_free_of_one_folder_remove_it_exactly_once() {
+    let (h, dirs) = free_lock_slots();
+    let shared = &h.service.as_ref().unwrap().shared;
+    let dir = &dirs[0];
+    let name = folder_name(dir);
+    let line = other_service_lock(RunId(900));
+    for round in 0..16 {
+        plant_lock(dir, Some(HOLDER_FILE), &line);
+        let preview = shared.free_lock_preview(&name).expect("a preview");
+        let id = crate::heavy_run::folder_id(dir).expect("a folder id");
+        let start = std::sync::Barrier::new(2);
+        let (by_heavy_run, by_console) = std::thread::scope(|scope| {
+            let heavy_run = scope.spawn(|| {
+                start.wait();
+                crate::heavy_run::free(dir, &line, id)
+            });
+            start.wait();
+            let freed = shared.free_lock(&name, &preview);
+            (heavy_run.join().unwrap(), freed)
+        });
+        let heavy_run_removed = by_heavy_run == crate::heavy_run::Freed::Removed;
+        let console_removed = matches!(by_console, FreeLocked::Freed(_));
+        assert!(
+            heavy_run_removed != console_removed,
+            "round {round}: {by_heavy_run:?} and {by_console:?}"
+        );
+        if heavy_run_removed {
+            assert!(
+                matches!(&by_console, FreeLocked::Refused(why)
+                    if why.contains("stands") || why.contains("changed")),
+                "round {round}: {by_console:?}"
+            );
+        } else {
+            assert_eq!(
+                by_heavy_run,
+                crate::heavy_run::Freed::Changed,
+                "round {round}"
+            );
+        }
+        assert!(!dir.exists(), "round {round}");
+    }
 }

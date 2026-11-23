@@ -17,8 +17,9 @@
 //! reading found holding its output file at its end (pid and program name), or why it was not
 //! read. It names each slot lock that is another holder's (a line with another run service's id,
 //! or one with no id that names a run number this store never gave out): its folder, the run and
-//! holder its line names, its service id when it has one, that it counts as busy only, and the
-//! way out by hand if that holder is a run service that no longer runs.
+//! holder its line names, its service id when it has one, that it counts as busy only, and its
+//! way out if that holder is a run service that no longer runs: `free-lock` below, or its
+//! removal by hand at a shell with no console.
 //! `reconcile <run id>` asks for the run id again. Typing it confirms the operator's intent; it
 //! proves nothing about the run. A reconcile frees the lock of a run that ended under this service
 //! only on proof the service recorded when it learned it: the runner was never invoked (the
@@ -166,10 +167,47 @@
 //! result line with the readings, whether the SIGTERM was sent and why. A run whose record does
 //! not parse is refused, as every act but the reconcile above refuses it: its state is unknown.
 //!
+//! # Freeing a lock folder this service cannot end
+//!
+//! `free-lock <lock folder name> attest` frees one lock folder on the operator's word, keyed by
+//! the folder's name among the names the slots count as busy, never by a run number, which
+//! another store may also have given out. It is the way out of a folder no run or claim of this
+//! service holds: another run service's lock whose service no longer runs, a line with no id this
+//! store does not own, or a folder a take or a free left half made. Its preview shows the folder,
+//! the exact bytes of its one file, that file's modified time, its clock as `held` gives it, and
+//! every check's reading, then it asks for the folder name again. Typing it confirms the
+//! operator's intent; it proves nothing about the holder.
+//!
+//! It refuses a name the slots do not count, a folder gone, the folder of a live run of this
+//! service, and a holder file of a claim it keeps, counted or not, whose `reconcile <run id>` is
+//! its way out ([`super::lost_slots`] sorts every standing folder into those classes). A claim's
+//! folder with no holder file is freed on the word, since no reconcile frees it and no run of this
+//! service works under it: a run starts only once its holder file stands, and a take runs under
+//! the service's lock the checks hold. A half-made file's text is classed as a line too, so the
+//! preview names the claim it belongs to. A folder whose writer no line names may be another
+//! process's take in progress, and the preview says so. It refuses one
+//! of heavy-run's own lock folders that heavy-run's rule reads live, and a folder whose line names
+//! a process, by its last `pid=` word, that started no later than the file's modified time: the
+//! line's writer may still run, while a reused pid starts later. It reads exactly these shapes: the
+//! holder file alone; `holder.part` alone, a take cut off after it opened that file;
+//! `holder.freeing-<token>` alone, a free cut off midway, by this console's own free too; and an
+//! empty folder, a take cut off between making the folder and opening its file. Any other
+//! content is refused with a list of what is there. Every pid and time is read on this host only:
+//! the service assumes that only this host uses its lock root, and the preview says so.
+//!
+//! The confirmed free runs every check again under the service's lock, refuses a folder whose
+//! bytes, time or folder id changed since the preview, and frees by the folder id the preview
+//! read: a holder file through heavy-run's own free, which moves it aside and compares it again,
+//! and a half-made folder's file only while it reads the previewed bytes, then the folder only
+//! while it is empty. A folder is never renamed aside, so a folder made again in its place is
+//! never removed. Each attempt audits its intent, its evidence and its outcome; a preview that
+//! refuses audits the same three lines.
+//!
 //! LIMIT: [`ATTESTED_STOP_LIMIT`].
 
 use std::io::{BufRead, IsTerminal};
 
+use super::lost_slots::FolderClass;
 use super::*;
 use crate::heavy_queue::command_runner::KeptPipe;
 use crate::heavy_queue::fixture_runner as fixture;
@@ -177,7 +215,8 @@ use crate::heavy_queue::operator_job::{self, StopBy};
 use crate::heavy_queue::store::Mine;
 
 const HELP: &str = "commands: held | reconcile <run id> [attest] | stop-run <run id> attest | \
-                    stop-job <run id> [attest] | clear-job <run id> [attest] | help | quit";
+                    stop-job <run id> [attest] | clear-job <run id> [attest] | \
+                    free-lock <lock folder name> attest | help | quit";
 /// Why a run's slot shows as held when its record gives no reason of its own.
 const NOT_RECORDED_FREE: &str = "its lock is not recorded free";
 /// The reason the audit gives an attested free of a run with no record that can be read when no
@@ -626,6 +665,34 @@ impl Service {
                     let cleared = shared.clear_job_by(id, attest, Actor::Console);
                     writeln!(output, "{}", super::operator::clear_line(id, &cleared))?;
                 }
+                ["free-lock", typed, "attest"] => {
+                    let name = *typed;
+                    let preview = match shared.free_lock_preview(name) {
+                        Ok(preview) => preview,
+                        Err(why) => {
+                            let refused = FreeLocked::Refused(why);
+                            writeln!(output, "{}", free_lock_line(name, &refused))?;
+                            continue;
+                        }
+                    };
+                    for line in &preview.lines {
+                        writeln!(output, "{line}")?;
+                    }
+                    write!(output, "type {name} again to free it on your word: ")?;
+                    output.flush()?;
+                    let again = protocol::read_line(&mut input).ok().flatten();
+                    if again.as_deref().map(str::trim) != Some(name) {
+                        shared.free_lock_unconfirmed(name);
+                        writeln!(output, "free-lock {name}: not confirmed; nothing changed")?;
+                        continue;
+                    }
+                    let freed = shared.free_lock(name, &preview);
+                    writeln!(output, "{}", free_lock_line(name, &freed))?;
+                }
+                ["free-lock", typed] => writeln!(
+                    output,
+                    "free-lock frees a lock folder only on your word: type free-lock {typed} attest"
+                )?,
                 _ => writeln!(output, "unknown command {line:?}; {HELP}")?,
             }
         };
@@ -642,7 +709,7 @@ impl Shared {
     /// then each ended run whose slot lock is still held, every session's, with why, its proof and
     /// whether a reconcile may free it, and its output's size when no owner reads it and it passed
     /// the bound; each slot lock that names a run with no record, with the command that frees
-    /// it; and each slot lock that is another holder's, with its folder and its way out by hand.
+    /// it; and each slot lock that is another holder's, with its folder and its way out.
     /// Each standing lock folder no run or claim of this service holds gets its clock too: its
     /// line, where its clock started, how long it stood, the waiting limit, whether it is past it,
     /// and its way out.
@@ -1561,6 +1628,450 @@ impl Shared {
     }
 }
 
+/// What `free-lock` says of the one host it reads on, in its preview.
+const SINGLE_HOST: &str = "every pid and time here is read on this host only, since the service \
+                           assumes only this host uses its lock root: a process on another host \
+                           that uses this lock is not seen";
+/// What the `free-lock` preview adds for a folder that may be the lock of a claim of this
+/// service that no search can tie to a folder.
+const MAYBE_OWN: &str = "it shows no readable line while this service keeps a claim that no \
+                         search ties to a folder, so it may be that claim's lock; `held` names \
+                         that claim, whose reconcile is its way out";
+
+/// What the `free-lock` preview adds for a folder whose writer no line names.
+const IN_FLIGHT: &str = "no line here names a writer, and another process's take in progress \
+                         looks the same between making the folder and writing its line: if one \
+                         may be running, wait and type the command again";
+
+/// What a `free-lock` preview read: the look a confirmed free frees by, and what the console
+/// shows before it asks for the folder name again.
+pub(super) struct FreeLockPreview {
+    pub(super) look: LockLook,
+    pub(super) lines: Vec<String>,
+}
+
+/// What one confirmed `free-lock` came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FreeLocked {
+    /// The folder is gone, freed on the operator's word.
+    Freed(PathBuf),
+    /// Nothing changed, with why.
+    Refused(String),
+    /// A step failed, with what happened and what stays.
+    Failed(String),
+}
+
+impl Shared {
+    /// Every check `free-lock` makes of the lock folder `name` at unix second `now`, under the
+    /// service's lock the caller holds, with the look it read and the readings the audit keeps;
+    /// or why it refuses. It refuses a name the slots do not count, a folder gone, one that
+    /// holds anything but the shapes a take or a free leaves, the folder of a live run of this
+    /// service, a holder file of a claim it keeps, one of heavy-run's own folders that heavy-run's
+    /// rule reads live, and a folder whose line names a process that may be its writer and still
+    /// runs. A claim's folder with no holder file passes, its claim named in the readings.
+    fn free_lock_checks(
+        &self,
+        inner: &Inner,
+        name: &str,
+        now: u64,
+    ) -> std::result::Result<(LockLook, Value), String> {
+        let read =
+            panic::catch_unwind(AssertUnwindSafe(|| self.slots.look(name))).unwrap_or_else(|_| {
+                LockLookRead::Refused("looking at the lock folder panicked".to_string())
+            });
+        let look = match read {
+            LockLookRead::Found(look) => look,
+            LockLookRead::NotKnown => {
+                return Err(format!(
+                    "{name:?} is not one of the lock folders this service's slots count as busy; \
+                     `held` names each standing one by its path, and free-lock takes its last \
+                     part"
+                ));
+            }
+            LockLookRead::Gone => {
+                return Err(format!(
+                    "no lock folder {name} stands, so there is nothing to free"
+                ));
+            }
+            LockLookRead::Refused(why) => return Err(why),
+        };
+        let slot = look.slot.display().to_string();
+        let standing = Standing {
+            slot: look.slot.clone(),
+            holder: match &look.content {
+                LockContent::Holder(text) => HolderRead::Line(text.clone()),
+                _ => HolderRead::NoHolder,
+            },
+            modified: look.modified,
+            old_route: look.old_route.clone(),
+        };
+        // A half-made file's text is read as a line too, so a claim its line names is seen.
+        let as_line = match &look.content {
+            LockContent::Part(text) | LockContent::Freeing { text, .. } => Some(Standing {
+                holder: HolderRead::Line(text.clone()),
+                ..standing.clone()
+            }),
+            LockContent::Holder(_) | LockContent::Empty => None,
+        };
+        // A folder with no holder file holds no run of this service, which starts a run only once
+        // its holder file stands and takes a slot only under the lock this check holds; no
+        // reconcile frees such a folder, so the operator's word does.
+        let half_made = as_line.is_some() || matches!(look.content, LockContent::Empty);
+        let mut claim: Option<Option<RunId>> = None;
+        let mut maybe_own = false;
+        for read in std::iter::once(&standing).chain(as_line.as_ref()) {
+            match self.folder_class(inner, read, now)? {
+                FolderClass::Live(id) => {
+                    return Err(format!(
+                        "{slot} is held by {id}, a live run of this service; it frees when that \
+                         run ends"
+                    ));
+                }
+                FolderClass::Claim(id) if half_made => claim = Some(claim.flatten().or(id)),
+                FolderClass::Claim(Some(id)) => {
+                    return Err(format!(
+                        "{slot} is held by a claim this service keeps, of run {id}; reconcile {id} \
+                         frees it, and `held` names its way out"
+                    ));
+                }
+                FolderClass::Claim(None) => {
+                    return Err(format!(
+                        "{slot} is held by a claim this service keeps; `held` names that claim \
+                         and its way out, a reconcile of its run"
+                    ));
+                }
+                FolderClass::Other { maybe_own: own } => maybe_own |= own,
+            }
+        }
+        let old_route = match &look.old_route {
+            Some(OldRouteVerdict::Live) => {
+                return Err(format!(
+                    "{slot} is one of heavy-run's own lock folders, and heavy-run's rule reads its \
+                     holder live: its wrapper, or a member of its program's group, still runs; it \
+                     frees when that work ends, and free-lock frees no live lock"
+                ));
+            }
+            Some(OldRouteVerdict::Ended) => json!("ended"),
+            Some(OldRouteVerdict::Unproven(why)) => json!(format!("unproven: {why}")),
+            None => Value::Null,
+        };
+        let writer = self.lock_writer(name, &look)?;
+        let readings = json!({
+            "class": if claim.is_some() { "claim-half-made" } else { "other" },
+            "claim_run": claim.flatten().map(|id| id.to_string()),
+            "maybe_own": maybe_own && claim.is_none(),
+            "old_route": old_route,
+            "writer": writer,
+        });
+        Ok((look, readings))
+    }
+
+    /// What `free-lock` reads of the process the line in `look`'s one file names, its last
+    /// `pid=` word: the writer of a line a run service or heavy-run took, which never rewrites
+    /// it. It refuses while a process with that pid started no later than that file's modified
+    /// time, or while that pid cannot be read. A pid's start time reads to the microsecond and the
+    /// file's time to the second, so a process that started within the second of the write counts
+    /// as its writer; a reused pid starts later than the write.
+    fn lock_writer(&self, name: &str, look: &LockLook) -> std::result::Result<Value, String> {
+        let Some((file, text)) = look.content.file() else {
+            return Ok(json!({
+                "pid": null,
+                "reading": "the folder holds no file, so no line names a writer",
+            }));
+        };
+        let named = crate::heavy_run::old_format_pid(text).and_then(|pid| i32::try_from(pid).ok());
+        let Some(pid) = named else {
+            return Ok(json!({ "pid": null, "reading": "its line names no process" }));
+        };
+        let again = format!("type free-lock {name} attest again");
+        match self.processes.start_time(pid) {
+            Ok(None) => Ok(json!({
+                "pid": pid,
+                "reading": "no process has the pid its line names",
+            })),
+            Ok(Some(start)) => {
+                let started = start / 1_000_000;
+                match look.modified {
+                    Some(modified) if started > modified => Ok(json!({
+                        "pid": pid,
+                        "start_time": start,
+                        "modified": modified,
+                        "reading": "the process with the pid its line names started after the \
+                                    file was written, so it is another process",
+                    })),
+                    Some(modified) => Err(format!(
+                        "process {pid}, which the line in {file} names, started at unix second \
+                         {started}, no later than that file's modified time, unix second \
+                         {modified}, so it may be the line's writer and still run; end it by hand \
+                         or wait for it to end, then {again}"
+                    )),
+                    None => Err(format!(
+                        "process {pid}, which the line in {file} names, runs, and that file's \
+                         modified time cannot be read, so it may be the line's writer; end it by \
+                         hand or wait for it to end, then {again}"
+                    )),
+                }
+            }
+            Err(errno) => Err(format!(
+                "pid {pid} cannot be read (errno {errno}), so the writer of the line in {file} may \
+                 still run; {again} later"
+            )),
+        }
+    }
+
+    /// The preview of `free-lock` of the lock folder `name`: every check it makes, then what it
+    /// will remove with its exact bytes, the folder's clock as `held` gives it, the readings, and
+    /// the one host the readings cover; or why it refuses, audited in three lines.
+    pub(super) fn free_lock_preview(
+        &self,
+        name: &str,
+    ) -> std::result::Result<FreeLockPreview, String> {
+        let mut inner = self.lock();
+        let now = unix_now();
+        let (look, readings) = match self.free_lock_checks(&inner, name, now) {
+            Ok(read) => read,
+            Err(why) => {
+                let reason = json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) });
+                self.free_lock_intent(name, None);
+                self.free_lock_evidence(
+                    name,
+                    with(
+                        &json!({ "read": "no: the preview refused" }),
+                        reason.clone(),
+                    ),
+                );
+                self.free_lock_outcome(name, "refused", reason);
+                return Err(why);
+            }
+        };
+        let clock = self.other_clock_line_of(&mut inner, &look.slot, now);
+        let mut lines = vec![format!("free-lock {name}: {}", what_is_in(&look))];
+        lines.push(match clock {
+            Some(line) => format!("held says: {line}"),
+            None => "held gives it no clock now".to_string(),
+        });
+        let writer = readings["writer"]["reading"].as_str().unwrap_or_default();
+        let held_by = if readings["class"] == "claim-half-made" {
+            let whose = match readings["claim_run"].as_str() {
+                Some(id) => format!("the claim of run {id}"),
+                None => "a claim this service keeps".to_string(),
+            };
+            format!(
+                "no live run of this service holds it; it is the lock of {whose}, which no \
+                 reconcile frees while no holder file stands, and `held` names that claim's way \
+                 out once the folder is gone"
+            )
+        } else {
+            "no live run or claim of this service holds it".to_string()
+        };
+        lines.push(format!(
+            "checks: {held_by}; {}; {writer}",
+            old_route_reading(&look)
+        ));
+        if readings["writer"]["pid"].is_null() {
+            lines.push(IN_FLIGHT.to_string());
+        }
+        if readings["maybe_own"] == true {
+            lines.push(MAYBE_OWN.to_string());
+        }
+        lines.push(format!(
+            "free-lock removes {}, on your word that none of its holder's processes remain on any \
+             machine; {SINGLE_HOST}",
+            removes(&look)
+        ));
+        Ok(FreeLockPreview { look, lines })
+    }
+
+    /// Frees the lock folder `name` that `preview` read, on the operator's word, once they typed
+    /// its name again: every check runs again under the service's lock, the folder must still be
+    /// the one the preview read with the same bytes, and the free carries the preview's folder id,
+    /// so a folder made again in its place is never removed. Audited as intent, evidence and
+    /// outcome.
+    pub(super) fn free_lock(&self, name: &str, preview: &FreeLockPreview) -> FreeLocked {
+        let inner = self.lock();
+        let now = unix_now();
+        self.free_lock_intent(name, Some(true));
+        let (look, readings) = match self.free_lock_checks(&inner, name, now) {
+            Ok(read) => read,
+            Err(why) => {
+                let reason = json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) });
+                self.free_lock_evidence(
+                    name,
+                    with(&json!({ "read": "no: a check refused" }), reason.clone()),
+                );
+                self.free_lock_outcome(name, "refused", reason);
+                return FreeLocked::Refused(why);
+            }
+        };
+        let unchanged = look == preview.look;
+        self.free_lock_evidence(
+            name,
+            with(
+                &look_fields(&preview.look),
+                json!({ "readings": readings, "unchanged_since_preview": unchanged }),
+            ),
+        );
+        let again = format!("type free-lock {name} attest to see it as it is now");
+        if !unchanged {
+            let why = format!(
+                "{} changed since the preview: {}; nothing was removed; {again}",
+                look.slot.display(),
+                what_is_in(&look)
+            );
+            let reason = json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) });
+            self.free_lock_outcome(name, "changed", reason);
+            return FreeLocked::Refused(why);
+        }
+        let freed = panic::catch_unwind(AssertUnwindSafe(|| self.slots.free_looked(&preview.look)))
+            .unwrap_or_else(|_| LockFreed::Failed("freeing the lock folder panicked".to_string()));
+        drop(inner);
+        let slot = preview.look.slot.clone();
+        match freed {
+            LockFreed::Removed => {
+                self.free_lock_outcome(name, "freed", json!({ "slot": slot.to_string_lossy() }));
+                self.changed.notify_all();
+                FreeLocked::Freed(slot)
+            }
+            LockFreed::Changed => {
+                let why = format!(
+                    "{} went or changed between the last check and the free; nothing was \
+                     removed; {again}",
+                    slot.display()
+                );
+                let reason = json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) });
+                self.free_lock_outcome(name, "changed", reason);
+                FreeLocked::Refused(why)
+            }
+            LockFreed::Failed(why) => {
+                let reason = json!({ "reason": cut_to(&why, AUDIT_DETAIL_MAX) });
+                self.free_lock_outcome(name, "failed", reason);
+                FreeLocked::Failed(why)
+            }
+        }
+    }
+
+    /// The three audit lines of a `free-lock` of `name` whose name the operator did not type
+    /// again: nothing was read for a free and nothing changed.
+    pub(super) fn free_lock_unconfirmed(&self, name: &str) {
+        self.free_lock_intent(name, Some(false));
+        self.free_lock_evidence(name, json!({ "read": "no: the operator did not confirm" }));
+        self.free_lock_outcome(name, "not-confirmed", json!({}));
+    }
+
+    /// The first audit line of every `free-lock`: the folder name as typed, and whether the
+    /// retyped name confirmed it; none for a preview that refused before it asked.
+    fn free_lock_intent(&self, name: &str, confirmed: Option<bool>) {
+        let fields = json!({ "folder": typed_kept(name), "confirmed": confirmed });
+        self.audit
+            .write("free-lock-intent", Actor::Console.intent(fields));
+    }
+
+    /// The second audit line: what was read of the folder and every check's reading, or why
+    /// nothing was read.
+    fn free_lock_evidence(&self, name: &str, fields: Value) {
+        self.audit.write(
+            "free-lock-evidence",
+            with(&json!({ "folder": typed_kept(name) }), fields),
+        );
+    }
+
+    /// The third audit line: what the `free-lock` came to.
+    fn free_lock_outcome(&self, name: &str, outcome: &str, fields: Value) {
+        self.audit.write(
+            "free-lock-outcome",
+            with(
+                &json!({ "folder": typed_kept(name), "outcome": outcome }),
+                fields,
+            ),
+        );
+    }
+}
+
+/// A typed folder name as the audit keeps it, cut to [`INPUT_KEPT`] characters.
+fn typed_kept(name: &str) -> String {
+    name.chars().take(INPUT_KEPT).collect()
+}
+
+/// What `look` found in its folder, with its file's exact bytes and modified time.
+fn what_is_in(look: &LockLook) -> String {
+    let slot = look.slot.display();
+    let time = match look.modified {
+        Some(modified) => format!(", modified at unix second {modified}"),
+        None => ", whose modified time cannot be read".to_string(),
+    };
+    match &look.content {
+        LockContent::Holder(text) => {
+            format!("{slot} holds its holder file alone, whose bytes are {text:?}{time}")
+        }
+        LockContent::Part(text) => format!(
+            "{slot} holds only holder.part, as a take cut off after it opened that file leaves \
+             it, whose bytes are {text:?}{time}"
+        ),
+        LockContent::Freeing { name, text } => format!(
+            "{slot} holds only {name}, as a free cut off midway leaves it, whose bytes are \
+             {text:?}{time}"
+        ),
+        LockContent::Empty => format!(
+            "{slot} holds nothing, as a take cut off between making the folder and opening its \
+             file leaves it"
+        ),
+    }
+}
+
+/// What a free of `look` removes.
+fn removes(look: &LockLook) -> String {
+    let slot = look.slot.display();
+    match look.content.file() {
+        Some((file, _)) => format!("{file}, then the folder {slot}"),
+        None => format!("the empty folder {slot}"),
+    }
+}
+
+/// What heavy-run's rule reads of `look`, for the preview's checks.
+fn old_route_reading(look: &LockLook) -> String {
+    match &look.old_route {
+        None => "it is not one of heavy-run's own lock folders".to_string(),
+        Some(OldRouteVerdict::Ended) => "heavy-run's rule reads its work ended".to_string(),
+        Some(OldRouteVerdict::Unproven(why)) => {
+            format!("heavy-run's rule does not read it live: {why}")
+        }
+        Some(OldRouteVerdict::Live) => "heavy-run's rule reads it live".to_string(),
+    }
+}
+
+/// The audit's fields for `look`: the folder, its id, its shape, its file and that file's exact
+/// bytes, cut to the audit's bound, and its modified time.
+fn look_fields(look: &LockLook) -> Value {
+    let shape = match &look.content {
+        LockContent::Holder(_) => "holder",
+        LockContent::Part(_) => "part",
+        LockContent::Freeing { .. } => "freeing",
+        LockContent::Empty => "empty",
+    };
+    let (file, bytes) = look.content.file().map_or((None, None), |(file, text)| {
+        (Some(file), Some(cut_to(text, AUDIT_DETAIL_MAX)))
+    });
+    json!({
+        "slot": look.slot.to_string_lossy(),
+        "folder_id": [look.folder.0, look.folder.1],
+        "shape": shape,
+        "file": file,
+        "bytes": bytes,
+        "modified": look.modified,
+    })
+}
+
+/// The console's line for a `free-lock` of `name` that came to `freed`.
+pub(super) fn free_lock_line(name: &str, freed: &FreeLocked) -> String {
+    match freed {
+        FreeLocked::Freed(slot) => {
+            format!("free-lock {name}: freed {} on your word", slot.display())
+        }
+        FreeLocked::Refused(why) => format!("free-lock {name}: refused, nothing changed: {why}"),
+        FreeLocked::Failed(why) => format!("free-lock {name}: {why}"),
+    }
+}
+
 /// Whether `held`, a held run's recorded reason, is one the group-ended proof covers: its group
 /// still had members (`group-live`), a cancel kept it (`cancelled`), or a cancel kept it while its
 /// group still had members (`cancelled; group-live`). A cancel that kept it for any other reason
@@ -2095,19 +2606,20 @@ fn attested_group_empty(
 /// Why a reconcile of run `id` refuses when this store never gave out its number: no run of this
 /// service has it, so a slot lock that names it is another holder's, such as another run
 /// service's on the same disk, and that holder frees it. A holder that no longer runs frees
-/// nothing, so the lock in `slot`, when a search found one, is named with the way out by hand.
+/// nothing, so the lock in `slot`, when a search found one, is named with its way out
+/// ([`super::lost_slots::dead_holder_way_out`]).
 fn never_given_out(id: RunId, slot: Option<&Path>) -> String {
     let refused = format!(
         "this service never gave out run {id}, so it has no such run; a slot lock that names it \
          is another holder's, such as another run service's on the same disk, and frees when \
-         that holder ends, if it still runs; no command here frees it"
+         that holder ends, if it still runs"
     );
     match slot {
         Some(slot) => format!(
-            "{refused}; {}",
+            "{refused}; reconcile does not free it; {}",
             super::lost_slots::dead_holder_way_out(slot)
         ),
-        None => refused,
+        None => format!("{refused}; no command here frees it"),
     }
 }
 

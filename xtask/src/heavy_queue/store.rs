@@ -1738,10 +1738,11 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
 /// and the reason is given back, so the start can say so. A new id is safe: a run whose record
 /// names its lock line keeps its claim and its way out, since a recorded line is checked by holder
 /// form only ([`RunId::is_line_of`]); any other standing lock line with the old id reads as
-/// another service's, which this service never frees; it counts as a busy slot only, and `held`
-/// names its folder and its removal by hand, so a person sees each one and has a way out. Refusing to start would hold every session's runs until a person
-/// repaired the file, with no way out from the service. A crash before the new file's rename
-/// leaves the old file or none, and no lock carries an id before the open that settled it.
+/// another service's, which this service frees only on the operator's word; it counts as a busy
+/// slot within the waiting limit, and `held` names its folder and its way out, so a person sees
+/// each one. Refusing to start would hold every session's runs until a person repaired the file,
+/// with no way out from the service. A crash before the new file's rename leaves the old file or
+/// none, and no lock carries an id before the open that settled it.
 fn settle_service_id(state: &Path) -> Result<(ServiceId, Option<String>)> {
     let path = state.join(SERVICE_ID_FILE);
     let replaced = match read_service_id(&path) {

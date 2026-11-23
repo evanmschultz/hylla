@@ -5,7 +5,9 @@
 //! configured `max_runs`. A take and a release are heavy-run's own, through the same calls the
 //! fixed slots in [`super::lock_slots`] use, so the holder file holds one line in heavy-run's
 //! format and a release frees a slot only by that exact line. A folder with no holder file or
-//! another holder's line is busy: it is never taken and never removed.
+//! another holder's line is busy: it is never taken. Its holder frees it; when that holder no
+//! longer runs, the console's attested `free-lock` frees it on the operator's word
+//! ([`super::lock_slots`]), or a person removes it by hand.
 //!
 //! A release and a holds check accept any slot name in [`MAX_RUNS`], not only the configured
 //! count, so a slot a run took before `max_runs` was lowered can still be read and freed. The live
@@ -52,7 +54,7 @@ use crate::heavy_run::{self, LOCK_DIRS, LockOps, RealProcTable};
 
 use super::config::Config;
 use super::lock_slots::{self, GIB, GateClock, GatePastLimit, LockSlots, Probe, UNREADABLE};
-use super::service::{Hold, Slots, StandingRead, TakeError};
+use super::service::{Hold, LockFreed, LockLook, LockLookRead, Slots, StandingRead, TakeError};
 
 /// How long after an admission nothing more is admitted, so the load can show the new run.
 pub const SETTLE: Duration = Duration::from_secs(30);
@@ -561,6 +563,15 @@ impl Slots for MeasuredSlots {
 
     fn standing(&self) -> Option<StandingRead> {
         Some(self.base.standing_in(&self.counted_dirs(), &RealProcTable))
+    }
+
+    fn look(&self, name: &str) -> LockLookRead {
+        self.base
+            .look_in(&self.counted_dirs(), name, &RealProcTable)
+    }
+
+    fn free_looked(&self, look: &LockLook) -> LockFreed {
+        self.base.free_looked_in(&self.counted_dirs(), look)
     }
 }
 
