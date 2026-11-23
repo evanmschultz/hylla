@@ -231,6 +231,34 @@ impl SettingsDb {
         rows.map(|row| row_to_event(&row)).collect()
     }
 
+    /// Every event of `run_id` at `step_key`, in id (== emission) order, drained whole: the
+    /// rows [`SettingsDb::events_after`] gives for that run, less those of every other step and
+    /// those with no step.
+    ///
+    /// The `(run_id, step_key, id)` index answers both filters and the order, so the read
+    /// touches this step's rows alone, however long the run's log grows.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+    /// reconstruction, or driver failures.
+    pub async fn events_of_step(
+        &self,
+        run_id: &str,
+        step_key: &str,
+    ) -> Result<Vec<EventRow>, SettingsError> {
+        let sql = events_of_step_sql();
+        let params = vec![
+            Value::Text(run_id.to_string()),
+            Value::Text(step_key.to_string()),
+        ];
+        let rows = query_rows_with_lock_retry(
+            || self.conn().query(&sql, params.clone()),
+            |_| std::future::ready(()),
+        )
+        .await?;
+        rows.map(|row| row_to_event(&row)).collect()
+    }
+
     /// The first event (lowest id) of `run_id` named `name` whose payload holds the JSON
     /// boolean `true` at its top-level `key`, or `None`.
     ///
@@ -289,6 +317,14 @@ pub struct MarkedEvent {
 /// The full-column projection [`row_to_event`] decodes, positionally.
 const EVENT_COLUMNS: &str =
     "id, ts_ms, scope, run_id, workflow, step_key, name, payload, caused_by";
+
+/// The statement of [`SettingsDb::events_of_step`]: `?1` the run id, `?2` the step key.
+fn events_of_step_sql() -> String {
+    format!(
+        "SELECT {EVENT_COLUMNS} FROM workflow_events \
+         WHERE run_id = ?1 AND step_key = ?2 ORDER BY id"
+    )
+}
 
 /// Nullable column binding — `None` must reach SQLite as NULL, never as an
 /// empty string, or the cursor filters would match a row that has no run.
@@ -729,5 +765,92 @@ mod tests {
         let capped = db.events_after(None, None, Some(2)).await.expect("cap");
         assert_eq!(capped.items.len(), 2);
         assert!(capped.truncated);
+    }
+
+    /// Appends event `id` of run `run` at step `step` (`None`: a run-scoped event).
+    async fn append_at(db: &SettingsDb, id: &str, run: &str, step: Option<&str>) {
+        db.event_append(&EventRow {
+            step_key: step.map(str::to_string),
+            ..row(id, run, "step_started")
+        })
+        .await
+        .expect("append");
+    }
+
+    /// Two runs and two steps, interleaved, plus a run-scoped event: the read returns exactly
+    /// the events of one run at one step, in id order, and the same rows the run's whole log
+    /// holds for that step. Appended out of id order, so an answer in insertion order fails.
+    /// Fails if the read drops the run filter (`r2`'s `s` rows appear) or drops the step
+    /// filter (`t` rows or the step-less row appear).
+    #[tokio::test]
+    async fn events_of_step_returns_only_that_run_and_step_in_log_order() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for (id, run, step) in [
+            ("e05", "r1", Some("s")),
+            ("e01", "r1", Some("s")),
+            ("e02", "r1", Some("t")),
+            ("e03", "r2", Some("s")),
+            ("e04", "r1", None),
+            ("e06", "r2", Some("t")),
+            ("e08", "r1", Some("t")),
+            ("e07", "r1", Some("s")),
+            ("e09", "r2", Some("s")),
+        ] {
+            append_at(&db, id, run, step).await;
+        }
+
+        let ids = |rows: &[EventRow]| rows.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let of_step = db.events_of_step("r1", "s").await.expect("read");
+        assert_eq!(ids(&of_step), ["e01", "e05", "e07"]);
+        let whole = db.events_after(None, Some("r1"), None).await.expect("log");
+        let filtered: Vec<EventRow> = whole
+            .items
+            .into_iter()
+            .filter(|e| e.step_key.as_deref() == Some("s"))
+            .collect();
+        assert_eq!(
+            of_step, filtered,
+            "the same rows the whole log holds for the step"
+        );
+
+        assert_eq!(
+            ids(&db.events_of_step("r2", "t").await.expect("read")),
+            ["e06"]
+        );
+        assert_eq!(
+            ids(&db.events_of_step("r2", "s").await.expect("read")),
+            ["e03", "e09"]
+        );
+        let other_run = db.events_of_step("r3", "s").await.expect("read");
+        assert!(other_run.is_empty(), "{other_run:?}");
+        let other_step = db.events_of_step("r1", "u").await.expect("read");
+        assert!(other_step.is_empty(), "{other_step:?}");
+    }
+
+    /// The read is a bounded lookup: SQLite answers it from the `(run_id, step_key, id)`
+    /// index, with no scan of the run's other rows and no sort. Fails if the index is missing
+    /// or the statement stops matching it (the plan names `idx_workflow_events_run` or a
+    /// `SCAN`).
+    #[tokio::test]
+    async fn events_of_step_is_served_by_the_run_and_step_index() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let sql = events_of_step_sql();
+        let rows = db
+            .conn()
+            .query(
+                &format!("EXPLAIN QUERY PLAN {sql}"),
+                vec![Value::Text("r".into()), Value::Text("s".into())],
+            )
+            .await
+            .expect("plan");
+        let plan: Vec<String> = rows
+            .map(|row| row.get::<String>(3).expect("detail"))
+            .collect();
+        assert_eq!(plan.len(), 1, "{plan:?}");
+        assert!(
+            plan[0].starts_with("SEARCH workflow_events USING INDEX idx_workflow_events_run_step"),
+            "{plan:?}"
+        );
+        assert!(plan[0].contains("run_id=? AND step_key=?"), "{plan:?}");
     }
 }

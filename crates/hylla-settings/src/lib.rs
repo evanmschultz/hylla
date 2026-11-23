@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext.
 
+mod agent_hosts;
 mod agent_name;
 mod agent_records;
 mod agent_types;
@@ -65,6 +66,7 @@ mod file_trust;
 mod gate;
 mod granularity;
 mod harness;
+mod key_shape;
 mod labels;
 mod lagom_assets;
 pub mod launcher_arguments;
@@ -105,6 +107,9 @@ mod vocab;
 mod workbench;
 mod workflow;
 
+pub use agent_hosts::{
+    AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLostPass, HostLockIdentity,
+};
 pub use agent_name::{
     NameError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET, SHORT_ID_LEN, SHORT_ID_MAX_DRAWS,
     ShortId, ShortIdError, StoredNameError, readable_name, readable_name_from_stored, short_id,
@@ -129,8 +134,8 @@ pub use attachment_folders::{
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
 pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
-    BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
-    claim_living_board_name, hold_free_board_name,
+    BoardNameClaim, BoardNameClaimError, BoardNameHolder, claim_board_name,
+    claim_living_agent_name, claim_living_board_name, remove_free_living_board_identity,
 };
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
@@ -191,6 +196,7 @@ pub use hylla_sqlite::LockPolicy;
 pub use hylla_sqlite::admission::AdmissionError;
 use hylla_sqlite::contention::RetryCounters;
 pub use hylla_sqlite::contention::RetrySnapshot;
+pub use key_shape::KeyRule;
 pub use labels::{
     ATTACHMENT_LIMIT_NAME, ChangeWords, FieldLabel, SETTING_LABELS, SettingLabel, SettingsTab,
     ValueWords, app_json as setting_labels_app_json, bytes_words, days_words, setting_words,
@@ -255,7 +261,8 @@ pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use skip_list::SkipListReadError;
 pub use start_rows::{
-    ProfileFault, StartComponent, StartEntry, StartPart, StartProfile, StartRowsError, StartWord,
+    ProfileFault, StartComponent, StartEntry, StartPart, StartProfile, StartRowsError,
+    StartRowsHeldBack, StartRowsSeed, StartWord,
 };
 pub use terminal_sessions::{
     TERMINAL_SESSIONS_KEY, TerminalSessionBounds, shipped_terminal_sessions,
@@ -918,7 +925,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 72);
+        assert_eq!(v, 74);
 
         for table in [
             "settings",
