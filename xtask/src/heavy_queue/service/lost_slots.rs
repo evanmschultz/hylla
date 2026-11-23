@@ -1,10 +1,11 @@
-//! Slots no run of this service can free by itself. A claim counts while an ordinary run's record
-//! keeps it after the run ended for its client and its lock may stand: its slot still carries its
-//! line, or a search finds its holder's line, or the locks cannot be read. A record whose lock the
-//! slots read as free (a release whose record failed, a take that left nothing) refuses no run. A
-//! slot a live run of this service holds is not counted, since that run will end. An operator
-//! job's run takes no slot, and its kept hold has its own limit. A lock folder no run of this
-//! service claims (the old locks' own holders) is not counted: it frees by itself.
+//! Slots no run this service started can free by itself. A claim counts while an ordinary run's
+//! record keeps it after the run ended for its client and its lock may stand: its slot still
+//! carries its line, or a search finds its holder's line, or the locks cannot be read. A record
+//! whose lock the slots read as free (a release whose record failed, a take that left nothing)
+//! refuses no run. A slot a live run this service started holds is not counted, since that run
+//! will end. An operator job's run takes no slot, and its kept hold has its own limit. A lock
+//! folder no run of this service claims (the old locks' own holders) is not counted: it frees by
+//! itself.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
@@ -32,8 +33,8 @@
 //! restart-left admitting run whose lock no search of the slot locks names or reads whole.
 //!
 //! A run whose record does not parse is set aside by the store: its state is unknown, so its slot
-//! may be held, and it counts as lost outright unless it is a live run of this service. No command
-//! frees it: a person repairs or removes the record by hand and restarts the service.
+//! may be held, and it counts as lost outright unless it is a live run this service started. No
+//! command frees it: a person repairs or removes the record by hand and restarts the service.
 //!
 //! A waiting claim has a time limit, the config's `waiting_limit_secs`. It is counted from the
 //! end the run's record names ([`waiting_since`]): for a run a restart found live, the end that
@@ -51,15 +52,18 @@
 //!
 //! Claims that cannot be read (the runs folder cannot be listed, or a count panics) have a time
 //! limit too, the same `waiting_limit_secs`, counted from the first failed read since the service
-//! started. Runs already queued stay queued while they cannot be read; a new submit may fail on
-//! the store's own read until they read again. Every session's hold says since when
-//! ([`Unread`]). The stretch gets one `slot-claims-unread` audit line with the error and one
-//! console line. Once it has lasted the limit, while the slots
-//! say every slot is busy and no run of this service is live, each submit and each queued head is
-//! refused with [`CLAIMS_UNREAD`]: the busy slots may hold ended runs' claims or the old locks'
-//! own holders, and the service cannot tell which. A live run of this service ends by itself, so
-//! it keeps the refusal off. The first good read ends the stretch, with one `slot-claims-read`
-//! audit line, and lifts the refusal.
+//! started. Runs already queued stay queued while they cannot be read; a new submit may fail on the
+//! store's own read until they read again. Every session's hold says since when ([`Unread`]). The
+//! stretch gets one `slot-claims-unread` audit line with the error and one console line. Once it
+//! has lasted the limit, while the slots say every slot is busy ([`is_all_busy`]), no run this
+//! service started is live and no claim the tick frees by itself is within its own waiting limit,
+//! each submit and each queued head is refused with [`CLAIMS_UNREAD`]: the busy slots may hold
+//! ended runs' claims or the old locks' own holders, and the service cannot tell which. A live run
+//! this service started ends by itself, so it keeps the refusal off. The live runs hold only the
+//! runs this start handed to the runner, so a run an earlier start left building is not among them:
+//! it frees its slot through the tick, and like a run that ended with its slot kept it keeps the
+//! refusal off while it is waiting, read from its own record ([`Shared::leftover_waits`]). The
+//! first good read ends the stretch, with one `slot-claims-read` audit line, and lifts the refusal.
 //!
 //! When the lost claims reach the number of slots the service may take ([`Slots::count`]),
 //! every ordinary run would wait without end, so each submit and each queued head is refused
@@ -79,19 +83,21 @@
 use super::console::output_kept;
 use super::leftovers::{Proof, proof_of};
 use super::*;
+use crate::heavy_queue::lock_slots::is_all_busy;
 
 /// What every session's hold says of the claims the tick frees by itself.
 pub(super) const SLOTS_COME_BACK: &str = "their slots come back by themselves when they end";
 
 /// The denial of a submit, and the end reason of a queued run at the head, once the slot claims
 /// have not been read for the config's `waiting_limit_secs` while the slots say every slot is
-/// busy and no run of this service is live. It names no run: without the records the service
-/// cannot tell ended runs' claims from the old locks' own holders. It lifts at the first good read.
+/// busy, no run this service started is live and no run it waits for is within the waiting limit.
+/// It names no run: without the records the service cannot tell ended runs' claims from the old
+/// locks' own holders. It lifts at the first good read.
 pub(super) const CLAIMS_UNREAD: &str = "the service could not read its slot claims for its \
-     waiting limit (`waiting_limit_secs`) while every slot was busy and no run of this service \
-     was live, so it cannot tell whether ended runs or holders of the old locks hold them; orch \
-     looks at the console (`held`). Until the claims read again, the old locks (`cargo xtask \
-     heavy-run`) are the route";
+     waiting limit (`waiting_limit_secs`) while every slot was busy, no run it started was live \
+     and no run it waits for was within that limit, so it cannot tell whether ended runs or \
+     holders of the old locks hold them; orch looks at the console (`held`). Until the claims \
+     read again, the old locks (`cargo xtask heavy-run`) are the route";
 
 /// A stretch in which the slot claims cannot be read: the unix second of its first failed read,
 /// and whether its refusal stands, so the refusal's lines come once.
@@ -107,8 +113,8 @@ impl Unread {
         format!(
             "the service cannot read its slot claims, unread since unix second {}; runs already \
              queued stay queued, and a new submit may fail until the claims read again; once \
-             they are unread for {limit_secs}s while every slot is busy and no run of this \
-             service is live, runs are refused",
+             they are unread for {limit_secs}s while every slot is busy, no run this service \
+             started is live and no run it waits for is within that limit, runs are refused",
             self.since
         )
     }
@@ -124,18 +130,12 @@ impl Unread {
         };
         format!(
             "heavy: the slot claims are unread since unix second {}, {ago}s ago; once they are \
-             unread for the {limit_secs}s waiting limit while every slot is busy and no run of \
-             this service is live, every submit and every queued head is denied until they read \
-             again{standing}",
+             unread for the {limit_secs}s waiting limit while every slot is busy, no run this \
+             service started is live and no run it waits for is within that limit, every submit \
+             and every queued head is denied until they read again{standing}",
             self.since
         )
     }
-}
-
-/// Whether `hold` is the slots' own word that every slot is busy, as the lock slots and the
-/// measured slots give it.
-fn all_busy(hold: &Hold) -> bool {
-    hold.reason.starts_with("all ") && hold.reason.ends_with(" slots busy")
 }
 
 /// An episode in which every slot is lost: the runs that hold them, those of them that waited
@@ -319,8 +319,8 @@ fn join_ids(ids: &[RunId]) -> String {
 }
 
 impl Shared {
-    /// Whether run `meta`'s record keeps a slot claim no live run of this service owns, with a
-    /// lock that may still stand.
+    /// Whether run `meta`'s record keeps a slot claim no live run this service started owns,
+    /// with a lock that may still stand.
     fn counts_as_claim(&self, inner: &Inner, meta: &Meta) -> bool {
         let ended = meta.state.is_finished() || inner.unrecorded.contains_key(&meta.id);
         meta.lock_open() && ended && !self.operator_run(inner, meta) && self.lock_may_stand(meta)
@@ -425,7 +425,7 @@ impl Shared {
     /// The counted claims read at unix second `now`: none when the slots do not say their count,
     /// and why not when the runs folder cannot be listed or the count panics. A waiting claim at
     /// or past the waiting limit is lost. A set-aside run whose record does not parse is lost
-    /// outright, unless it is a live run of this service, which ends by itself.
+    /// outright, unless it is a live run this service started, which ends by itself.
     fn claims(&self, inner: &Inner, now: u64) -> std::result::Result<Option<Claims>, String> {
         let count = match panic::catch_unwind(AssertUnwindSafe(|| self.slots.count())) {
             Ok(Some(count)) => count,
@@ -509,8 +509,9 @@ impl Shared {
                     eprintln!(
                         "heavy: the service cannot read its slot claims: {why}; runs already \
                          queued stay queued, a new submit may fail until they read again, and \
-                         once the claims are unread for {limit}s while every slot is busy and no \
-                         run of this service is live, every session's runs are denied"
+                         once the claims are unread for {limit}s while every slot is busy, no \
+                         run this service started is live and no run it waits for is within \
+                         that limit, every session's runs are denied"
                     );
                     inner.claims_unread = Some(Unread {
                         since: now,
@@ -533,8 +534,8 @@ impl Shared {
 
     /// The fixed reason every submit and every queued head is refused with now:
     /// [`ALL_SLOTS_LOST`] while every slot is lost, and [`CLAIMS_UNREAD`] while the claims
-    /// cannot be read past the waiting limit, every slot is busy and no run of this service is
-    /// live.
+    /// cannot be read past the waiting limit, every slot is busy, no run this service started is
+    /// live and no run it waits for is within that limit.
     pub(super) fn slots_refusal(&self, inner: &mut Inner) -> Option<&'static str> {
         self.slots_refusal_at(inner, unix_now())
     }
@@ -569,8 +570,9 @@ impl Shared {
     }
 
     /// Whether the unread stretch, as the last read left it, refuses runs at unix second `now`:
-    /// it has lasted the waiting limit, no run of this service is live, and the slots say every
-    /// slot is busy. The refusal is audited and told on the console once each time it starts.
+    /// it has lasted the waiting limit, no run this service started is live, the slots say every
+    /// slot is busy, and no claim the tick frees by itself is within its own waiting limit. The
+    /// refusal is audited and told on the console once each time it starts.
     fn unread_refusal(&self, inner: &mut Inner, now: u64) -> bool {
         let limit = self.config.waiting_limit_secs;
         let Some(since) = inner.claims_unread.as_ref().map(|unread| unread.since) else {
@@ -578,7 +580,8 @@ impl Shared {
         };
         let refused = now >= since.saturating_add(limit)
             && inner.live.is_empty()
-            && matches!(self.slots_hold(), Ok(Some(hold)) if all_busy(&hold));
+            && matches!(self.slots_hold(), Ok(Some(hold)) if is_all_busy(&hold))
+            && !self.leftover_waits(inner, now);
         let Some(unread) = inner.claims_unread.as_mut() else {
             return false;
         };
@@ -589,12 +592,42 @@ impl Shared {
             );
             eprintln!(
                 "heavy: the slot claims have been unread since unix second {since}, past the \
-                 {limit}s waiting limit, while every slot is busy and no run of this service is \
-                 live; every session's runs are denied until the claims read again"
+                 {limit}s waiting limit, while every slot is busy, no run this service started \
+                 is live and no run it waits for is within that limit; every session's runs are \
+                 denied until the claims read again"
             );
         }
         unread.refused = refused;
         refused
+    }
+
+    /// Whether a claim the scheduler's tick frees by itself is within its own waiting limit at unix
+    /// second `now`: a run an earlier start left, or one that ended with its slot kept. Each is
+    /// read from its own record, which reads while the runs folder cannot be listed. Such a run
+    /// frees its slot by itself, as a live run does, so it keeps the unread refusal off for as long
+    /// as the readable claims would count it waiting, and no longer. Its first sighting is kept as
+    /// a good read keeps it, so an end in the future still reaches the limit. A record that cannot
+    /// be read keeps nothing off.
+    fn leftover_waits(&self, inner: &mut Inner, now: u64) -> bool {
+        if !self.frees_leftovers {
+            return false;
+        }
+        let limit = self.config.waiting_limit_secs;
+        let ids: Vec<RunId> = inner.leftovers.iter().copied().collect();
+        let mut waits = false;
+        for id in ids {
+            let Ok(Some(meta)) = inner.store.meta(id) else {
+                continue;
+            };
+            if !self.counts_as_claim(inner, &meta) || !self.tick_frees_by_itself(inner, &meta) {
+                continue;
+            }
+            let seen = inner.claims_seen.entry(id).or_insert(now);
+            *seen = (*seen).min(now);
+            let seen = Some(*seen);
+            waits |= now < waiting_start(&meta, seen, now).saturating_add(limit);
+        }
+        waits
     }
 
     /// The episode when every slot is lost now, read from the records, with the audit and the
@@ -686,9 +719,9 @@ impl Shared {
     }
 
     /// The slots' `hold`, with the wait added to its reason while one stands, and the unread
-    /// claims while they cannot be read. While the slots say every slot is busy and no run of
-    /// this service is live, the claims are read even when the tick has no candidates, so a read
-    /// that fails there starts its stretch.
+    /// claims while they cannot be read. While the slots say every slot is busy and no run this
+    /// service started is live, the claims are read even when the tick has no candidates, so a
+    /// read that fails there starts its stretch.
     pub(super) fn with_slots_wait(&self, inner: &mut Inner, mut hold: Hold) -> Hold {
         let now = unix_now();
         let read_by_wait = self.frees_leftovers && !inner.leftovers.is_empty();
@@ -697,7 +730,7 @@ impl Shared {
         } else if !read_by_wait
             && inner.claims_unread.is_none()
             && inner.live.is_empty()
-            && all_busy(&hold)
+            && is_all_busy(&hold)
         {
             self.read_claims(inner, now);
         }
