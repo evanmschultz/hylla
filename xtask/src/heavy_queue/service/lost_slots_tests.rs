@@ -64,9 +64,16 @@
 //! evidence naming the spawn line; with no spawn line read it says so before it asks for the id
 //! again, frees on the word alone, answers that no record was written and that none of its
 //! processes can be checked, and audits the reason `no-spawn-line`. A spawn line of another
-//! holder's run of the same number is never read; one that names no holder is read when its
-//! holder has none, and refuses while its child runs. It refuses a lock that names the set-aside
-//! run under another holder than its owner. Lines that name run numbers this
+//! holder's run of the same number is never read, nor one of another epoch; one that names no
+//! holder is read when its holder has none, refuses while its child runs, and its free audits the
+//! reason `unmatched-spawn-line`. It refuses while a line that may be the run's spawn line cannot
+//! be read, and frees on the word alone once the person moves the audit file aside; it refuses a
+//! lock whose run's spawn line is followed by that run's end with its slot released. It refuses a
+//! lock that names the set-aside run under another holder than its owner, and two locks that
+//! name it; with its owner unknown it frees the one lock that names it and its evidence says so.
+//! A restart raises the run counter past every number a slot lock names, so a lock whose run's
+//! counter and folder were lost reads as this store's claim with no record, and no new run gets
+//! its number. Lines that name run numbers this
 //! store never gave out are another holder's: they keep their slots busy, so a submit queues
 //! behind them, they start no episode, `held` does not name them, and the attested reconcile
 //! refuses them. In memory, the attested reconcile refuses a claim kept for its group while the
@@ -2465,6 +2472,8 @@ fn after_a_restart_the_attested_reconcile_reads_the_spawn_line_of_a_run_with_no_
         assert_eq!(evidence["pid_start_now"], Value::Null, "{form}: {evidence}");
         assert_eq!(evidence["group_empty"], true, "{form}: {evidence}");
         assert_eq!(evidence["group_reused"], false, "{form}: {evidence}");
+        let owner_check = if gone { "no-record" } else { "matched" };
+        assert_eq!(evidence["owner_check"], owner_check, "{form}: {evidence}");
         assert_eq!(
             outcomes(&h, a),
             ["refused", "refused", "released"],
@@ -2528,8 +2537,8 @@ fn the_attested_reconcile_reads_a_spawn_line_that_names_no_holder_when_its_holde
     assert!(matches!(h.wait("bo", b), Reply::End { .. }));
     h.restart();
 
-    // A line of ada's run that names no holder, as an older service wrote, names a child that
-    // still runs.
+    // A line of ada's run that names no holder, the form a service without holder lines writes,
+    // names a child that still runs.
     let unnamed = json!({
         "event": "spawned",
         "id": a.to_string(),
@@ -2566,10 +2575,251 @@ fn the_attested_reconcile_reads_a_spawn_line_that_names_no_holder_when_its_holde
     assert_eq!(h.slots.state.lock().unwrap().releases.last(), Some(&line));
     let evidence = last_of(&h, "reconcile-evidence", a)["evidence"].clone();
     assert_eq!(evidence["spawn_line"], "read-unnamed", "{evidence}");
-    assert_eq!(evidence["reason"], Value::Null, "{evidence}");
+    assert_eq!(evidence["reason"], "unmatched-spawn-line", "{evidence}");
     assert_eq!(evidence["child_pid"], PID, "{evidence}");
     assert_eq!(evidence["group_empty"], true, "{evidence}");
     assert_eq!(outcomes(&h, a), ["refused", "released"]);
+}
+
+/// Appends `bytes` to the service's audit file, as another writer or a torn write leaves them.
+fn append_audit(h: &Harness, bytes: &[u8]) {
+    let mut audit = std::fs::OpenOptions::new()
+        .append(true)
+        .open(h.config.state_dir.join(AUDIT_FILE))
+        .unwrap();
+    std::io::Write::write_all(&mut audit, bytes).unwrap();
+}
+
+/// Ada's run, set aside with its slot kept for its group, and bo's run ended; then the service
+/// started again. Returns ada's run and its lock line.
+fn set_aside_after_restart(h: &mut Harness) -> (RunId, String) {
+    let (a, b) = two_running(h);
+    let line = whole_line(a, "ada");
+    spoil_record(h, a);
+    h.runner.finish_held(a, GROUP_LIVE);
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+    h.restart();
+    (a, line)
+}
+
+#[test]
+fn the_attested_reconcile_refuses_while_a_line_that_may_be_the_runs_spawn_line_cannot_be_read() {
+    let mut h = counted_whole();
+    let (a, line) = set_aside_after_restart(&mut h);
+
+    // A spawn line of ada's run cut by a crash, with a byte that is not UTF-8 in it.
+    let mut torn =
+        format!("{{\"event\":\"spawned\",\"holder\":\"ada\",\"id\":\"{a}\",\"pid\":").into_bytes();
+    torn.extend_from_slice(b"\xff\n");
+    append_audit(&h, &torn);
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!("{a}: refused, nothing changed"))
+            && out.contains("cannot be read whole")
+            && out.contains("move the audit file aside by hand"),
+        "{out}"
+    );
+    assert!(!out.contains(NO_SPAWN_READ), "{out}");
+    assert!(!h.slots.state.lock().unwrap().releases.contains(&line));
+
+    // Its named way out: the person moves the audit file aside, and the word alone frees it.
+    let audit = h.config.state_dir.join(AUDIT_FILE);
+    std::fs::rename(&audit, audit.with_extension("aside")).unwrap();
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock on your word; {NOT_WRITTEN}; {NO_SPAWN_READ}\n"
+        )),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases.last(), Some(&line));
+    let evidence = last_of(&h, "reconcile-evidence", a)["evidence"].clone();
+    assert_eq!(evidence["spawn_line"], "none read", "{evidence}");
+    assert_eq!(evidence["reason"], "no-spawn-line", "{evidence}");
+}
+
+#[test]
+fn the_attested_reconcile_refuses_a_lock_whose_runs_spawn_line_is_followed_by_its_released_end() {
+    let mut h = counted_whole();
+    let (a, line) = set_aside_after_restart(&mut h);
+
+    // A line of the run that names no holder, the form a service without holder lines writes,
+    // then the run's end with its slot released: that run ended here, so the lock is not its.
+    let unnamed = json!({
+        "event": "spawned",
+        "id": a.to_string(),
+        "pid": PID,
+        "pgid": PGID,
+        "start_time": START,
+    });
+    let ended = json!({ "event": "ended", "id": a.to_string(), "holder": "ada", "held": null });
+    append_audit(&h, format!("{unnamed}\n{ended}\n").as_bytes());
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!("{a}: refused, nothing changed"))
+            && out.contains("ended here with its slot released")
+            && out.contains("remove the lock folder"),
+        "{out}"
+    );
+    assert!(!h.slots.state.lock().unwrap().releases.contains(&line));
+    assert_eq!(outcomes(&h, a), ["refused"]);
+}
+
+#[test]
+fn the_attested_reconcile_checks_an_untied_spawn_line_of_another_epochs_run_of_its_number() {
+    let mut h = counted_whole();
+    let (a, line) = set_aside_after_restart(&mut h);
+
+    // A line of ada's run of the same number under another epoch, as a lost counter leaves the
+    // lock's own run, names a child that still runs.
+    let other_epoch = json!({
+        "event": "spawned",
+        "id": a.to_string(),
+        "holder": "ada",
+        "epoch": "another-epoch",
+        "pid": PID,
+        "pgid": PGID,
+        "start_time": START,
+    });
+    append_audit(&h, format!("{other_epoch}\n").as_bytes());
+    child_lives(&h);
+
+    let early = reconcile_attest(&h, a);
+    assert!(early.contains("still runs"), "{early}");
+    assert!(!early.contains(NO_SPAWN_READ), "{early}");
+    assert!(!h.slots.state.lock().unwrap().releases.contains(&line));
+
+    // Once the child and its group are gone, the word frees the slot, and the evidence says the
+    // line could not be tied to this run.
+    {
+        let mut procs = h.processes.state.lock().unwrap();
+        procs.starts.remove(&PID);
+        procs.groups.clear();
+    }
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock on your word; {NOT_WRITTEN}\n"
+        )),
+        "{out}"
+    );
+    assert_eq!(h.slots.state.lock().unwrap().releases.last(), Some(&line));
+    let evidence = last_of(&h, "reconcile-evidence", a)["evidence"].clone();
+    assert_eq!(evidence["spawn_line"], "read-unnamed", "{evidence}");
+    assert_eq!(evidence["reason"], "unmatched-spawn-line", "{evidence}");
+    assert_eq!(evidence["child_pid"], PID, "{evidence}");
+}
+
+#[test]
+fn the_attested_reconcile_of_a_set_aside_run_needs_one_lock_naming_it_and_names_an_unknown_owner() {
+    let mut h = counted_whole();
+    let (a, b) = two_running(&h);
+    let own = whole_line(a, "ada");
+    spoil_record(&h, a);
+    h.runner.finish_held(a, GROUP_LIVE);
+    h.runner.finish(b);
+    assert!(matches!(h.wait("bo", b), Reply::End { .. }));
+    // Its key record goes too, so nothing names its owner.
+    let key = h
+        .config
+        .state_dir
+        .join("state")
+        .join("keys")
+        .join("ada")
+        .join("k1.json");
+    std::fs::remove_file(key).unwrap();
+    h.restart();
+
+    // A second lock names the same number under another holder: neither is told apart.
+    let other = whole_line(a, "bo");
+    h.slots.state.lock().unwrap().held[1] = Some(other.clone());
+    let out = reconcile_attest(&h, a);
+    assert!(
+        out.contains(&format!("{a}: refused, nothing changed"))
+            && out.contains("2 slot locks name it"),
+        "{out}"
+    );
+    {
+        let slots = h.slots.state.lock().unwrap();
+        assert_eq!(slots.held[0].as_deref(), Some(own.as_str()));
+        assert_eq!(slots.held[1].as_deref(), Some(other.as_str()));
+        // Only bo's own run released its lock, at its end before the restart.
+        assert!(
+            !slots.releases.contains(&own) && !slots.releases.contains(&other),
+            "{:?}",
+            slots.releases
+        );
+    }
+
+    // With one lock that names it, the word frees it, and the evidence says no owner was checked.
+    h.slots.state.lock().unwrap().held[1] = None;
+    let out = reconcile_attest(&h, a);
+    assert!(out.contains(&format!("{a}: released its lock")), "{out}");
+    assert_eq!(h.slots.state.lock().unwrap().releases.last(), Some(&own));
+    let evidence = last_of(&h, "reconcile-evidence", a)["evidence"].clone();
+    assert_eq!(evidence["owner_check"], "owner-unknown", "{evidence}");
+}
+
+#[test]
+fn a_restart_gives_out_no_number_a_slot_lock_names_after_the_counter_and_its_folder_are_lost() {
+    let mut h = counted_whole();
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let line = whole_line(a, "ada");
+    h.runner.finish_held(a, GROUP_LIVE);
+    let run_dir = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.run_dir(a)
+    };
+    h.service.take().unwrap().stop();
+    // The counter and the run's folder are lost while its lock stands.
+    std::fs::remove_file(h.config.state_dir.join("state").join("next_id")).unwrap();
+    std::fs::remove_dir_all(&run_dir).unwrap();
+    h.serve();
+    assert_eq!(
+        h.slots.state.lock().unwrap().held[0].as_deref(),
+        Some(line.as_str())
+    );
+
+    let issued_below = {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    assert!(issued_below > a.0, "{issued_below} is past {a}");
+    // The lock reads as this store's claim with no record, not as another holder's.
+    let shown = console(&h, "held\n");
+    assert!(shown.contains("which has no record"), "{shown}");
+    let c = h.submit("cy", "k1");
+    assert!(c.0 > a.0, "{c} is given out past {a}");
+}
+
+#[test]
+fn a_restart_with_its_counter_kept_leaves_a_lock_above_it_another_holders() {
+    let mut h = counted_whole();
+    let issued_below = |h: &Harness| {
+        let shared = &h.service.as_ref().unwrap().shared;
+        shared.lock().store.issued_below()
+    };
+    let before = issued_below(&h);
+    let x = RunId(before + 100);
+    let foreign = whole_line(x, "ada");
+    h.slots.state.lock().unwrap().held[0] = Some(foreign.clone());
+    h.restart();
+
+    assert_eq!(
+        issued_below(&h),
+        before,
+        "a kept counter is not raised past a lock"
+    );
+    let shown = console(&h, "held\n");
+    assert!(!shown.contains("which has no record"), "{shown}");
+    let out = reconcile_attest(&h, x);
+    assert!(
+        out.contains(&format!("{x}: refused, nothing changed")) && out.contains("never gave out"),
+        "{out}"
+    );
+    assert!(!h.slots.state.lock().unwrap().releases.contains(&foreign));
 }
 
 #[test]

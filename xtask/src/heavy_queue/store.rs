@@ -641,6 +641,8 @@ pub struct Store {
     /// The lowest counter value this store may give out: every number below it was given out in
     /// this epoch, or was passed over when the epoch began.
     floor: u64,
+    /// Whether the open began a new epoch, so its counter may sit below a number given out before.
+    renewed: bool,
     /// The exclusive lock on `serve.lock`, unlocked when the store drops (an orderly release). A
     /// crash leaves it to the kernel, which frees it when the last copy of the descriptor closes.
     _serve_lock: ServeLock,
@@ -758,6 +760,7 @@ impl Store {
                 root: state_dir.to_path_buf(),
                 epoch: settled.epoch,
                 floor: settled.floor,
+                renewed: settled.renewed,
                 _serve_lock: serve_lock,
                 reported_set_aside: BTreeSet::new(),
                 #[cfg(test)]
@@ -792,11 +795,38 @@ impl Store {
         &self.epoch
     }
 
-    /// The lowest run number this store has not given out: every number it gave out is below it.
-    /// A number at or above it was never this store's, so a slot lock that names one is another
+    /// The lowest run number this store has not given out: every number it gave out is below it,
+    /// as is every number a slot lock named at a start that renewed the epoch
+    /// ([`Store::raise_floor`]). A
+    /// number at or above it was never this store's, so a slot lock that names one is another
     /// holder's, such as another run service's on the same disk.
     pub fn issued_below(&self) -> u64 {
         self.floor
+    }
+
+    /// Whether this open began a new epoch: the counter was missing, set back or held no number.
+    /// Only then may a number this store gave out sit at or above [`Store::issued_below`].
+    pub fn renewed_at_open(&self) -> bool {
+        self.renewed
+    }
+
+    /// Raises the lowest run number this store gives out to `below`, when it is lower, so no
+    /// number below `below` is given out again. The service calls it at a start that renewed the
+    /// epoch with one past the highest run number a slot lock names: with the counter and that
+    /// run's folder lost, the open alone would give that number out again while its lock stands. It writes the epoch
+    /// file's mark first and the counter after, as a submit does, so a crash between the two only
+    /// renews the epoch at the next open.
+    pub fn raise_floor(&mut self, below: u64) -> Result<()> {
+        if below <= self.floor {
+            return Ok(());
+        }
+        write_epoch(&self.state_dir().join(EPOCH_FILE), &self.epoch, below)?;
+        write_atomic(
+            &self.state_dir().join(NEXT_ID_FILE),
+            format!("{below}\n").as_bytes(),
+        )?;
+        self.floor = below;
+        Ok(())
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -1524,6 +1554,8 @@ struct Settled {
     replaced: Option<String>,
     /// The counter's value the epoch begins from or goes on from.
     floor: u64,
+    /// Whether a new epoch was written.
+    renewed: bool,
 }
 
 /// What the epoch file holds: the epoch, and the counter's value when the file was written.
@@ -1572,6 +1604,7 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
             epoch: record.epoch,
             replaced,
             floor: counter,
+            renewed: false,
         });
     }
     let floor = counter.unwrap_or(1).max(past_runs);
@@ -1582,6 +1615,7 @@ fn settle_epoch(state: &Path, runs: &Path, notices: &Path) -> Result<Settled> {
         epoch,
         replaced,
         floor,
+        renewed: true,
     })
 }
 
@@ -3181,6 +3215,34 @@ mod tests {
         assert!(matches!(err, SubmitError::Numbering(_)), "{err:?}");
         assert!(err.to_string().contains("does not hold a number"), "{err}");
         assert!(store.runs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_raised_floor_gives_out_no_number_below_it_and_a_lower_one_changes_nothing() {
+        let (dir, mut store) = fresh();
+        assert!(
+            store.renewed_at_open(),
+            "a new state folder begins an epoch"
+        );
+        assert_eq!(new_run(&mut store, "ada", "k1"), RunId(1));
+        let epoch = store.epoch().to_string();
+        store.raise_floor(5).unwrap();
+        assert_eq!(store.issued_below(), 5);
+        assert_eq!(counter(&dir).as_deref(), Some("5\n"));
+        store.raise_floor(3).unwrap();
+        assert_eq!(store.issued_below(), 5, "a lower floor changes nothing");
+        assert_eq!(counter(&dir).as_deref(), Some("5\n"));
+        assert_eq!(new_run(&mut store, "ada", "k2"), RunId(5));
+
+        drop(store);
+        let (mut store, _) = reopen(&dir, T0);
+        assert_eq!(
+            store.epoch(),
+            epoch,
+            "the epoch's mark rose with the counter"
+        );
+        assert!(!store.renewed_at_open(), "a kept counter keeps the epoch");
+        assert_eq!(new_run(&mut store, "ada", "k3"), RunId(6));
     }
 
     #[test]

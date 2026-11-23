@@ -12,9 +12,14 @@
 //! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line that
 //! names a run number this store never gave out is another holder's, such as another run
 //! service's on the same disk: it counts as busy only, and frees by itself. That guard covers only
-//! numbers above this store's counter. Another service's line that names a number this store gave
-//! out, once this store's own record of it is swept, reads as this store's lost claim, and its
-//! attested reconcile frees it: the line carries no service id to tell the two apart.
+//! numbers above this store's counter. When the open found the counter lost or set back and began
+//! a new epoch, the start raises the counter past every number a lock names
+//! ([`Store::raise_floor`]), so this store never gives such a number out again while its lock may
+//! stand. A kept counter is already past every number this store gave out, so a lock above it
+//! stays another holder's. Another service's line that names a number below the counter, once this
+//! store's own record of it is swept, or from the start on, as when the start raised the counter
+//! past it, reads as this store's lost claim, and
+//! its attested reconcile frees it: the line carries no service id to tell the two apart.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the

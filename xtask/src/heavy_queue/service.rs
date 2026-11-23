@@ -560,13 +560,15 @@ impl Completion {
         if let Some(claim) = inner.live_claims.get_mut(&id) {
             claim.child = Some((pid, pgid, start_time));
         }
-        // The holder ties the line to this run's claim, so a line of another run of the same
-        // number never answers for it.
+        // The holder and the store's epoch tie the line to this run's claim, so a line of another
+        // run of the same number, of another holder or an earlier epoch, never answers for it.
+        let epoch = inner.store.epoch().to_string();
         self.shared.audit.write(
             "spawned",
             json!({
                 "id": id.to_string(),
                 "holder": holder,
+                "epoch": epoch,
                 "pid": pid,
                 "pgid": pgid,
                 "start_time": start_time,
@@ -1004,6 +1006,14 @@ fn open_shared(parts: Parts, processes: Arc<dyn Processes>, tick: Tick) -> Resul
     let runs = store.read_runs()?;
     // A lock that names a run with no record is a claim only the attested reconcile frees.
     let names = lost_slots::lock_names(&*slots);
+    // No number a lock names is given out again when the counter and that run's folder were
+    // lost. A kept counter is already past every number this store gave out, so a lock above it
+    // stays another holder's.
+    if store.renewed_at_open()
+        && let Some(highest) = names.named.keys().next_back()
+    {
+        store.raise_floor(highest.0.saturating_add(1))?;
+    }
     let recordless = lost_slots::recordless(&runs, &names, store.issued_below());
     leftover_lines.extend(
         recordless
@@ -4614,6 +4624,27 @@ fn peer_ids(stream: &UnixStream) -> io::Result<(u32, Option<i32>)> {
     Ok((uid, (rc == 0).then_some(pid)))
 }
 
+/// A run's child as a `spawned` audit line names it: its pid, group and start time.
+pub(super) type SpawnedChild = (i32, i32, u64);
+
+/// What the audit says of the child of a run with no record that can be read, as
+/// `Audit::spawn_of` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SpawnRead {
+    /// The newest spawn line of the run under its lock's holder, of this store's epoch or of none.
+    Found(SpawnedChild),
+    /// With no line that matches, the newest spawn line of the run that names no holder, or that
+    /// names its holder and another epoch: it cannot be tied to this run, so it adds a check and
+    /// proves nothing.
+    Unmatched(SpawnedChild),
+    /// The run of the line that answers ended here and released its slot after that line.
+    EndedAfter,
+    /// Every file read whole and no line names the run.
+    NoneNamed,
+    /// A file or a line that may be the run's spawn line cannot be read, with why.
+    Unreadable(String),
+}
+
 /// `audit.jsonl`, renamed to `audit.jsonl.1` once it passes 16 MiB.
 struct Audit {
     path: PathBuf,
@@ -4646,44 +4677,108 @@ impl Audit {
         }
     }
 
-    /// The child run `id` of `holder`'s newest `spawned` line names: its pid, group and start
-    /// time, and whether the line named that holder. It reads the current file, then the one
-    /// rotated out. A line that names both the run and its holder counts first. With none, the
-    /// newest line of the run that names no holder counts, since older services wrote no holder
-    /// and reading such a line can only add a check. A line of another holder's run of the same
-    /// number never answers for it. `None` when neither file holds such a whole line, as when the
-    /// line was rotated out twice or a file cannot be read.
-    fn spawn_of(&self, id: RunId, holder: &str) -> Option<(i32, i32, u64, bool)> {
+    /// What this store's audit says of the child of run `id`, whose slot lock names `holder`,
+    /// for a store of epoch `epoch`. It reads the rotated file, then the current one, as bytes,
+    /// line by line, so one bad byte spoils only its own line.
+    ///
+    /// A `spawned` line matches when it names the run and that holder, and names the store's
+    /// epoch or no epoch; the newest such line answers. A line of another holder is another run
+    /// of the same number and is passed over. With no matching line, the newest line of the run
+    /// that names no holder, or that names that holder and another epoch, answers as
+    /// [`SpawnRead::Unmatched`]: it may be this run's, as after a lost counter renewed the epoch,
+    /// but it cannot be tied to it. Either answers [`SpawnRead::EndedAfter`] when an `ended`
+    /// line of the run, under that holder or none, with no kept slot, comes after it: the run that
+    /// line belongs to ended here and released its slot, so the lock is not that run's.
+    ///
+    /// It answers [`SpawnRead::Unreadable`] when a file cannot be read, when a `spawned` line
+    /// that names the run under that holder or none lacks its child, or when a line that does not
+    /// parse may be a `spawned` or `ended` line of the run ([`may_be_runs_line`]).
+    /// [`SpawnRead::NoneNamed`] only when every file read and no line names the run.
+    fn spawn_of(&self, id: RunId, holder: &str, epoch: &str) -> SpawnRead {
         // Held so no rotation moves the file between the two reads.
         let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let wanted = id.to_string();
-        let texts: Vec<String> = [self.path.clone(), self.path.with_extension("jsonl.1")]
-            .iter()
-            .filter_map(|path| fs::read_to_string(path).ok())
-            .collect();
-        let newest = |named: bool| {
-            texts.iter().find_map(|text| {
-                text.lines()
-                    .rev()
-                    .filter(|line| line.contains("\"spawned\""))
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|line| {
-                        line["event"] == "spawned"
-                            && line["id"] == wanted.as_str()
-                            && if named {
-                                line["holder"] == holder
-                            } else {
-                                line.get("holder").is_none()
-                            }
-                    })
-                    .and_then(|line| {
-                        let pid = i32::try_from(line["pid"].as_i64()?).ok()?;
-                        let pgid = i32::try_from(line["pgid"].as_i64()?).ok()?;
-                        Some((pid, pgid, line["start_time"].as_u64()?, named))
-                    })
-            })
+        let child = |line: &Value| -> Option<SpawnedChild> {
+            let pid = i32::try_from(line["pid"].as_i64()?).ok()?;
+            let pgid = i32::try_from(line["pgid"].as_i64()?).ok()?;
+            Some((pid, pgid, line["start_time"].as_u64()?))
         };
-        newest(true).or_else(|| newest(false))
+        // Each read line's place, counted over both files, oldest first.
+        let mut at = 0u64;
+        let mut named: Option<(u64, SpawnedChild)> = None;
+        // The newest line that names no holder, or that names the holder and another epoch.
+        let mut unmatched: Option<(u64, SpawnedChild)> = None;
+        let mut released: Option<u64> = None;
+        let of_holder = |line: &Value| {
+            line.get("holder")
+                .is_none_or(|name| name.as_str() == Some(holder))
+        };
+        for path in [self.path.with_extension("jsonl.1"), self.path.clone()] {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return SpawnRead::Unreadable(format!(
+                        "{} cannot be read: {e}",
+                        path.display()
+                    ));
+                }
+            };
+            for (index, raw) in bytes.split(|&b| b == b'\n').enumerate() {
+                if raw.is_empty() {
+                    continue;
+                }
+                at += 1;
+                let Ok(line) = serde_json::from_slice::<Value>(raw) else {
+                    if may_be_runs_line(raw, wanted.as_bytes()) {
+                        return SpawnRead::Unreadable(format!(
+                            "line {} of {} does not parse and may be a spawn or end line of {wanted}",
+                            index + 1,
+                            path.display()
+                        ));
+                    }
+                    continue;
+                };
+                if line["id"] != wanted.as_str() {
+                    continue;
+                }
+                match line["event"].as_str() {
+                    Some("spawned") if of_holder(&line) => {
+                        let tied = line.get("holder").is_some()
+                            && line
+                                .get("epoch")
+                                .is_none_or(|line_epoch| line_epoch.as_str() == Some(epoch));
+                        let Some(child) = child(&line) else {
+                            return SpawnRead::Unreadable(format!(
+                                "line {} of {} is a spawn line of {wanted} with no whole child",
+                                index + 1,
+                                path.display()
+                            ));
+                        };
+                        if tied {
+                            named = Some((at, child));
+                        } else {
+                            unmatched = Some((at, child));
+                        }
+                    }
+                    Some("ended")
+                        if of_holder(&line) && line.get("held").is_none_or(Value::is_null) =>
+                    {
+                        released = Some(at);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let ended_after = |spawned: u64| released.is_some_and(|end| end > spawned);
+        match (named, unmatched) {
+            (Some((spawned, _)), _) | (None, Some((spawned, _))) if ended_after(spawned) => {
+                SpawnRead::EndedAfter
+            }
+            (Some((_, child)), _) => SpawnRead::Found(child),
+            (None, Some((_, child))) => SpawnRead::Unmatched(child),
+            (None, None) => SpawnRead::NoneNamed,
+        }
     }
 
     fn append(&self, bytes: &[u8]) -> io::Result<()> {
@@ -4697,6 +4792,47 @@ impl Audit {
             .open(&self.path)?;
         file.write_all(bytes)
     }
+}
+
+/// How every audit line starts: `Audit::write` puts the time first, then the event, then the
+/// event's fields, the run id among them.
+const AUDIT_LINE_START: &[u8] = b"{\"time\":";
+
+/// Whether `raw`, an audit line that does not parse, may hold a `spawned` or `ended` line of
+/// run `wanted`, the two kinds `Audit::spawn_of` reads. A torn write may be followed on the
+/// same line by the next whole line, so each part that starts as a line starts is judged alone.
+/// A part is not such a line only when its bytes prove it: its event, whole or cut, cannot be
+/// `spawned` or `ended`, or its run id, whole or cut, cannot be `wanted`. A part cut before
+/// its event or its id proves nothing, so it may be one.
+fn may_be_runs_line(raw: &[u8], wanted: &[u8]) -> bool {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain((1..raw.len()).filter(|&at| raw[at..].starts_with(AUDIT_LINE_START)))
+        .collect();
+    let could_be = |value: Option<(&[u8], bool)>, of: &[u8]| match value {
+        Some((value, true)) => value == of,
+        Some((value, false)) => of.starts_with(value),
+        None => true,
+    };
+    starts.iter().enumerate().any(|(n, &start)| {
+        let part = &raw[start..starts.get(n + 1).copied().unwrap_or(raw.len())];
+        let event = field_value(part, b"\"event\":\"");
+        could_be(field_value(part, b"\"id\":\""), wanted)
+            && [&b"spawned"[..], b"ended"]
+                .into_iter()
+                .any(|kind| could_be(event, kind))
+    })
+}
+
+/// The string value that follows the first `key` in `part`, with whether its closing quote is
+/// there, or `None` when `key` is not. A quote inside a string value is escaped, so the bytes
+/// of a key never appear inside a value.
+fn field_value<'a>(part: &'a [u8], key: &[u8]) -> Option<(&'a [u8], bool)> {
+    let start = part.windows(key.len()).position(|w| w == key)? + key.len();
+    let rest = &part[start..];
+    Some(match rest.iter().position(|&b| b == b'"') {
+        Some(end) => (&rest[..end], true),
+        None => (rest, false),
+    })
 }
 
 // The admission's partial-write failures, through the store's test-only write seam.
@@ -4814,69 +4950,246 @@ mod tests {
         assert!(text.contains("\"event\":\"x\""), "{text}");
     }
 
-    #[test]
-    fn a_runs_spawn_is_read_from_its_newest_spawned_line_in_the_current_or_rotated_audit() {
+    /// A `spawned` line of run `id` under `holder` (none when empty) and `epoch` (none when
+    /// empty), naming `pid` as its child and group.
+    fn spawned(id: &str, holder: &str, epoch: &str, pid: i32) -> String {
+        let mut line = json!({
+            "event": "spawned",
+            "id": id,
+            "pid": pid,
+            "pgid": pid,
+            "start_time": 7,
+        });
+        if !holder.is_empty() {
+            line["holder"] = json!(holder);
+        }
+        if !epoch.is_empty() {
+            line["epoch"] = json!(epoch);
+        }
+        line.to_string()
+    }
+
+    /// An audit under a new folder whose rotated and current files hold `rotated` and `current`.
+    fn audit_of(rotated: &[u8], current: &[u8]) -> (tempfile::TempDir, Audit) {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(format!("{AUDIT_FILE}.1")), rotated).unwrap();
+        fs::write(dir.path().join(AUDIT_FILE), current).unwrap();
         let audit = Audit::new(dir.path());
-        let spawned = |id: &str, holder: &str, pid: i32| {
-            json!({
-                "event": "spawned",
-                "id": id,
-                "holder": holder,
-                "pid": pid,
-                "pgid": pid,
-                "start_time": 7,
-            })
-            .to_string()
-        };
-        // The rotated file holds r1's and r2's lines; the current one a newer line of r2's, then
-        // a newer one of bo's r2, a still newer r2 line and a line of r5 that name no holder, and
-        // r3's line cut short.
+        (dir, audit)
+    }
+
+    const EPOCH: &str = "e1";
+
+    #[test]
+    fn a_runs_spawn_is_read_from_its_newest_matching_spawned_line_in_the_current_or_rotated_audit()
+    {
+        // The rotated file holds r1's line, which names no epoch, and r2's; the current one a
+        // newer line of r2's, then a newer one of bo's r2, a newer one of ada's r2 of another
+        // epoch, a still newer r2 line and a line of r5 that name no holder, and of r3 a line
+        // that names no holder, then a newer one of ada's of another epoch.
         let rotated = format!(
             "{}\n{}\n",
-            spawned("r1", "ada", 11),
-            spawned("r2", "ada", 21)
+            spawned("r1", "ada", "", 11),
+            spawned("r2", "ada", EPOCH, 21)
         );
-        fs::write(dir.path().join(format!("{AUDIT_FILE}.1")), rotated).unwrap();
         let current = format!(
-            "{}\n{}\n{}\n{}\n{}\n{{\"event\":\"spawned\",\"id\":\"r3\"",
-            spawned("r2", "ada", 22),
-            spawned("r2", "bo", 23),
-            json!({ "event": "spawned", "id": "r2", "pid": 24, "pgid": 24, "start_time": 7 }),
-            json!({ "event": "ended", "id": "r1", "pid": 99 }),
-            json!({ "event": "spawned", "id": "r5", "pid": 51, "pgid": 51, "start_time": 7 })
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            spawned("r2", "ada", EPOCH, 22),
+            spawned("r2", "bo", EPOCH, 23),
+            spawned("r2", "ada", "e0", 25),
+            spawned("r2", "", "", 24),
+            json!({ "event": "ended", "id": "r1", "holder": "bo", "held": null }),
+            spawned("r5", "", "", 51)
+        ) + &format!(
+            "{}\n{}\n",
+            spawned("r3", "", "", 31),
+            spawned("r3", "ada", "e0", 32)
         );
-        fs::write(dir.path().join(AUDIT_FILE), current).unwrap();
+        let (_dir, audit) = audit_of(rotated.as_bytes(), current.as_bytes());
+        let read = |id: u64, holder: &str| audit.spawn_of(RunId(id), holder, EPOCH);
         assert_eq!(
-            audit.spawn_of(RunId(2), "ada"),
-            Some((22, 22, 7, true)),
-            "the newest line of its holder, before a newer one that names no holder"
-        );
-        assert_eq!(
-            audit.spawn_of(RunId(2), "bo"),
-            Some((23, 23, 7, true)),
-            "the newest line of the other holder"
-        );
-        assert_eq!(
-            audit.spawn_of(RunId(1), "ada"),
-            Some((11, 11, 7, true)),
-            "from the rotated file"
+            read(2, "ada"),
+            SpawnRead::Found((22, 22, 7)),
+            "the newest line of its holder and epoch, before one of another epoch or no holder"
         );
         assert_eq!(
-            audit.spawn_of(RunId(1), "bo"),
-            None,
+            read(2, "bo"),
+            SpawnRead::Found((23, 23, 7)),
+            "the other holder's"
+        );
+        assert_eq!(
+            read(1, "ada"),
+            SpawnRead::Found((11, 11, 7)),
+            "from the rotated file, with no epoch named; another holder's end is not its own"
+        );
+        assert_eq!(
+            read(1, "bo"),
+            SpawnRead::NoneNamed,
             "another holder's line answers nothing"
         );
+        assert_eq!(read(4, "ada"), SpawnRead::NoneNamed, "no line names it");
         assert_eq!(
-            audit.spawn_of(RunId(3), "ada"),
-            None,
-            "a line cut short is not read"
+            read(5, "ada"),
+            SpawnRead::Unmatched((51, 51, 7)),
+            "with no line of its holder, a line that names no holder is read and proves nothing"
         );
-        assert_eq!(audit.spawn_of(RunId(4), "ada"), None, "no line names it");
         assert_eq!(
-            audit.spawn_of(RunId(5), "ada"),
-            Some((51, 51, 7, false)),
-            "with no line of its holder, a line that names no holder is read"
+            read(3, "ada"),
+            SpawnRead::Unmatched((32, 32, 7)),
+            "with no line of its epoch, the newer of its holder's line of another epoch and one that \
+             names no holder is read and proves nothing"
+        );
+        assert_eq!(
+            read(3, "bo"),
+            SpawnRead::Unmatched((31, 31, 7)),
+            "another holder's line of another epoch is passed over"
+        );
+    }
+
+    #[test]
+    fn a_spawn_line_that_may_be_the_runs_and_cannot_be_read_makes_the_audit_unreadable() {
+        // A line cut short that names a spawn, of a run it no longer names whole.
+        let (_dir, audit) = audit_of(
+            b"",
+            format!(
+                "{}\n{{\"event\":\"spawned\",\"holder\":\"ada\",\"id\":\"r1",
+                spawned("r4", "ada", EPOCH, 41)
+            )
+            .as_bytes(),
+        );
+        for id in [1, 12] {
+            let read = audit.spawn_of(RunId(id), "ada", EPOCH);
+            assert!(
+                matches!(&read, SpawnRead::Unreadable(why) if why.contains("line 2 of")),
+                "r{id}: {read:?}"
+            );
+        }
+        // Its cut id cannot be r4's.
+        assert_eq!(
+            audit.spawn_of(RunId(4), "ada", EPOCH),
+            SpawnRead::Found((41, 41, 7))
+        );
+
+        // A spawn line cut after its whole id is only that run's.
+        let (_dir, audit) = audit_of(
+            b"",
+            format!(
+                "{}\n{{\"time\":5,\"event\":\"spawned\",\"id\":\"r9\",\"pid\":\n",
+                spawned("r4", "ada", EPOCH, 41)
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            audit.spawn_of(RunId(4), "ada", EPOCH),
+            SpawnRead::Found((41, 41, 7))
+        );
+        let read = audit.spawn_of(RunId(9), "ada", EPOCH);
+        assert!(matches!(&read, SpawnRead::Unreadable(_)), "{read:?}");
+
+        // A line cut before its event, or before the id of a spawn, may be any run's, even when
+        // the next whole line follows it on the same line.
+        for torn in [
+            "{\"time\":5,\"ev",
+            "{\"time\":5,\"event\":\"spa{\"time\":6,\"event\":\"ended\",\"id\":\"r9\"}",
+        ] {
+            let (_dir, audit) = audit_of(
+                b"",
+                format!("{}\n{torn}\n", spawned("r4", "ada", EPOCH, 41)).as_bytes(),
+            );
+            let read = audit.spawn_of(RunId(4), "ada", EPOCH);
+            assert!(
+                matches!(&read, SpawnRead::Unreadable(why) if why.contains("line 2 of")),
+                "{torn}: {read:?}"
+            );
+        }
+
+        // One byte that is not UTF-8 spoils only its own line, which names r3 whole.
+        let mut current = b"{\"event\":\"ended\",\"id\":\"r3\",\"reason\":\"".to_vec();
+        current.extend_from_slice(b"\xff\"}\n");
+        current.extend_from_slice(format!("{}\n", spawned("r4", "ada", EPOCH, 41)).as_bytes());
+        // A line cut inside an event that is neither a spawn nor an end cannot be either.
+        current.extend_from_slice(b"{\"event\":\"conn");
+        let (_dir, audit) = audit_of(b"", &current);
+        let read = audit.spawn_of(RunId(3), "ada", EPOCH);
+        assert!(
+            matches!(&read, SpawnRead::Unreadable(why) if why.contains("line 1 of")),
+            "{read:?}"
+        );
+        assert_eq!(
+            audit.spawn_of(RunId(4), "ada", EPOCH),
+            SpawnRead::Found((41, 41, 7))
+        );
+
+        // A whole spawn line of the run under its holder with no whole child.
+        let broken = json!({ "event": "spawned", "id": "r6", "holder": "ada", "pid": "x" });
+        let (_dir, audit) = audit_of(b"", format!("{broken}\n").as_bytes());
+        let read = audit.spawn_of(RunId(6), "ada", EPOCH);
+        assert!(
+            matches!(&read, SpawnRead::Unreadable(why) if why.contains("no whole child")),
+            "{read:?}"
+        );
+        assert_eq!(audit.spawn_of(RunId(6), "bo", EPOCH), SpawnRead::NoneNamed);
+
+        // A file that cannot be read: the current audit is a folder.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(AUDIT_FILE)).unwrap();
+        let read = Audit::new(dir.path()).spawn_of(RunId(1), "ada", EPOCH);
+        assert!(
+            matches!(&read, SpawnRead::Unreadable(why) if why.contains("cannot be read")),
+            "{read:?}"
+        );
+
+        // A missing file is no line, not an unreadable one.
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Audit::new(dir.path()).spawn_of(RunId(1), "ada", EPOCH),
+            SpawnRead::NoneNamed
+        );
+    }
+
+    #[test]
+    fn a_spawn_line_whose_run_then_ended_here_with_its_slot_released_answers_for_no_lock() {
+        let ended = |id: &str, holder: &str, held: Value| {
+            json!({ "event": "ended", "id": id, "holder": holder, "held": held }).to_string()
+        };
+        let current = [
+            // r1: ended with its slot released, then a line of it that names no holder.
+            ended("r1", "ada", Value::Null),
+            spawned("r1", "", "", 11),
+            // r2: a line that names no holder, then its end with the slot released.
+            spawned("r2", "", "", 21),
+            ended("r2", "ada", Value::Null),
+            // r3: its holder's line, then its end with the slot released.
+            spawned("r3", "ada", EPOCH, 31),
+            ended("r3", "ada", Value::Null),
+            // r4: its holder's line, then an end that kept its slot, and another holder's end.
+            spawned("r4", "ada", EPOCH, 41),
+            ended("r4", "ada", json!("group-live")),
+            ended("r4", "bo", Value::Null),
+        ]
+        .join("\n")
+            + "\n";
+        let (_dir, audit) = audit_of(b"", current.as_bytes());
+        let read = |id: u64| audit.spawn_of(RunId(id), "ada", EPOCH);
+        assert_eq!(
+            read(1),
+            SpawnRead::Unmatched((11, 11, 7)),
+            "an end before the line"
+        );
+        assert_eq!(
+            read(2),
+            SpawnRead::EndedAfter,
+            "an unnamed line, then the end"
+        );
+        assert_eq!(
+            read(3),
+            SpawnRead::EndedAfter,
+            "its holder's line, then the end"
+        );
+        assert_eq!(
+            read(4),
+            SpawnRead::Found((41, 41, 7)),
+            "an end that kept the slot, or another holder's end, leaves the lock the run's"
         );
     }
 
