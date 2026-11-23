@@ -732,9 +732,13 @@ impl SettingsDb {
                     reason: format!("no session on this board is called {name:?}"),
                 })?;
                 let removed = identity_of(current.to_owned(), &key, value)?;
+                let author = author_key(current);
+                if let Some(value) = row_in(&tx, &author)? {
+                    author_of(&author, value)?;
+                }
                 tx.execute(
                     "DELETE FROM settings WHERE key IN (?1, ?2)",
-                    [Value::Text(key), Value::Text(author_key(current))],
+                    [Value::Text(key), Value::Text(author)],
                 )
                 .seal()?;
                 commit_with_lock_retry(tx)?;
@@ -1110,6 +1114,47 @@ mod tests {
         assert_eq!(
             db.board_author_id("fixture", "next").await.expect("retry"),
             "next"
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_a_name_validates_only_its_own_author_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let bound = db
+            .board_identity_bind("fixture", "first")
+            .await
+            .expect("bind");
+        let other = db
+            .board_identity_bind("other", "second")
+            .await
+            .expect("bind");
+        let key = author_key("fixture");
+        let malformed = serde_json::json!({});
+        db.setting_set(&key, &malformed)
+            .await
+            .expect("store fixture");
+        let err = db
+            .board_identity_remove("fixture")
+            .await
+            .expect_err("corrupt target");
+        assert!(matches!(err, SettingsError::CorruptRow(_)), "{err:?}");
+        assert_eq!(
+            db.board_identity("fixture").await.expect("read"),
+            Some(bound)
+        );
+        assert_eq!(
+            db.setting_get(&key)
+                .await
+                .expect("read")
+                .expect("retained")
+                .value,
+            malformed
+        );
+        assert_eq!(
+            db.board_identity_remove("other")
+                .await
+                .expect("unrelated removal"),
+            other
         );
     }
 
