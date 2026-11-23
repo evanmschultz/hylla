@@ -20,7 +20,8 @@
 //! holder's runs, at submit and at the queue's head, until its claim is freed by the tick or a
 //! reconcile, across a restart too; one under the bound changes nothing. A run held as no-eof
 //! names in its `ended` line and in `held` who the runner's reading found holding its output, or
-//! why that reading failed.
+//! why that reading failed. A stop the runner could not enforce is audited once, with its run,
+//! which stop, and its count of tries.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -29,7 +30,7 @@ use super::admission_tests::{Harness, OutputProbe, closed_pipe, kept_pipes};
 use super::console::{OUTPUT_HELD, PIPE_GONE, PIPE_HELD};
 use super::reconcile_tests::{OTHER, console, events, meta, outcomes, reconcile, take_line};
 use super::*;
-use crate::heavy_queue::command_runner::{KeptPipe, OUTPUT_REPLACED};
+use crate::heavy_queue::command_runner::{KeptPipe, OUTPUT_REPLACED, RunReport, Unenforced};
 use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 
 /// The child the runner records for ada's run, in its own process group.
@@ -1207,4 +1208,30 @@ fn a_restart_left_run_under_the_bound_is_never_audited_and_its_holder_admits() {
     assert!(!shown.contains("past the bound"), "{shown}");
     h.submit("ada", "k2");
     still_held_and_silent(&h, a);
+}
+
+#[test]
+fn a_stop_the_runner_could_not_enforce_is_audited_once_with_its_run_its_stop_and_its_tries() {
+    let h = bounded(false);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    // The runner keeps the run's own completion; this one for the same run is already reported,
+    // so it writes only the audit line and its drop ends nothing.
+    let done = Completion {
+        shared: Arc::clone(&h.service.as_ref().unwrap().shared),
+        id: a,
+        reported: true,
+    };
+    // The runner calls it through the report trait, so the test does too.
+    RunReport::unenforced(&done, Unenforced::OutputBound, 6);
+    RunReport::unenforced(&done, Unenforced::RunLimit, 7);
+    let lines = events(&h, "stop-unenforced");
+    assert_eq!(lines.len(), 2, "one line per stop: {lines:?}");
+    for (line, (stop, tries)) in lines.iter().zip([("output-bound", 6), ("max_run_secs", 7)]) {
+        assert_eq!(line["id"], a.to_string(), "{line}");
+        assert_eq!(line["stop"], stop, "{line}");
+        assert_eq!(line["unread_tries"], tries, "{line}");
+    }
+    assert_eq!(h.audit_events("stop-unenforced", a), 2);
+    assert!(h.runner.is_live(a), "the run goes on");
 }

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use xtask::heavy_queue::config::DEFAULT_GATE_MARKER_LIMIT_SECS;
 use xtask::heavy_queue::operator_job::{HELD_LIMIT_SECS_MAX, JOB_MARKER_ENV, MAX_SECS_MAX};
 
 /// The marker file, relative to the workspace root. `.gitignore` ignores `/.hylla/*`.
@@ -210,31 +211,61 @@ fn start_time(pid: i32) -> std::result::Result<Option<u64>, i32> {
     ProcessTable.start_time(pid)
 }
 
+/// Whether the owner a mark names still runs, as far as this process can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Liveness {
+    Alive,
+    Dead,
+    /// The owner's start time could not be read (the errno), so the owner may still run, or a
+    /// later process may reuse its pid.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    StartUnread(i32),
+}
+
+/// How a mark's owner is judged: [`owner_liveness`] outside tests.
+type Judge = fn(Owner) -> Liveness;
+
 /// Whether the owner a mark names still runs. A mark with a start time counts only a process with
-/// that pid and that start time, so a reused pid owns nothing; a mark in the older form is judged
-/// by its pid alone.
-fn owner_alive(owner: Owner) -> bool {
+/// that pid and that start time, so a reused pid owns nothing. A mark in the older form is judged
+/// by its pid alone, where any doubt counts as alive ([`pid_alive`]), so it keeps the bound of
+/// [`MARK_LAPSED_AFTER`]; only a job of an earlier build writes that form.
+fn owner_liveness(owner: Owner) -> Liveness {
     match owner.start {
         Some(start) => started_at(owner.pid, start),
-        None => pid_alive(owner.pid),
+        None => by_pid(owner.pid),
     }
 }
 
-/// Whether process `pid` exists and started at `start`. A read that fails counts as alive, so
-/// doubt keeps another job's mark.
+/// Whether process `pid` exists and started at `start`.
 #[cfg(target_os = "macos")]
-fn started_at(pid: i32, start: u64) -> bool {
-    match start_time(pid) {
-        Ok(Some(now)) => now == start,
-        Ok(None) => false,
-        Err(_) => true,
+fn started_at(pid: i32, start: u64) -> Liveness {
+    by_start(start, start_time(pid))
+}
+
+/// The [`Liveness`] of an owner that started at `start`, from `read`, the process table's answer
+/// for its pid: a failed read is doubt, never a live owner.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn by_start(start: u64, read: std::result::Result<Option<u64>, i32>) -> Liveness {
+    match read {
+        Ok(Some(now)) if now == start => Liveness::Alive,
+        Ok(_) => Liveness::Dead,
+        Err(errno) => Liveness::StartUnread(errno),
     }
 }
 
 /// With no process table reader, by pid alone.
 #[cfg(not(target_os = "macos"))]
-fn started_at(pid: i32, _start: u64) -> bool {
-    pid_alive(pid)
+fn started_at(pid: i32, _start: u64) -> Liveness {
+    by_pid(pid)
+}
+
+/// [`pid_alive`] as a [`Liveness`].
+fn by_pid(pid: i32) -> Liveness {
+    if pid_alive(pid) {
+        Liveness::Alive
+    } else {
+        Liveness::Dead
+    }
 }
 
 /// Whether process `pid` exists. Any answer but "no such process" counts as alive, so doubt
@@ -286,7 +317,9 @@ fn resolved(path: &Path) -> PathBuf {
 
 /// The lock file beside the mark at `path`. Every writer and remover of the mark holds it across
 /// its check and its change, so two e2e jobs never both judge the mark free. The empty file stays:
-/// removed, a job still waiting would lock a file the next job no longer opens.
+/// removed, a job still waiting would lock a file the next job no longer opens. The lock binds only
+/// builds that take it: a job of a branch built before the lock writes and removes its mark
+/// without it, so the lock does not keep such a job and this one apart.
 fn lock_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
@@ -327,24 +360,104 @@ fn lock_mark(path: &Path, wait: Duration) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// A new file name beside the mark at `path` that no other write of any process uses.
+/// A new file name beside the mark at `path` that no other write uses: this process's id, its
+/// start time where it can be read, the clock's nanoseconds and this process's own count. The
+/// start time and the clock keep a later process that reuses the id apart from a writer that was
+/// killed before its rename and left its file.
 fn new_mark_path(path: &Path) -> PathBuf {
     let n = MARKS_WRITTEN.fetch_add(1, Ordering::Relaxed);
+    let start = own_start_time().ok().flatten().unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
-    name.push(format!(".{}-{n}.new", std::process::id()));
+    name.push(format!(".{}-{start}-{nanos}-{n}.new", std::process::id()));
     path.with_file_name(name)
 }
 
+/// Creates the new mark file `new`. A file already there has this write's own name, so it is a
+/// leftover of no live write: it is removed and the file is made once more.
+fn create_new_mark(new: &Path) -> std::io::Result<std::fs::File> {
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(new)
+    };
+    match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(new)?;
+            open()
+        }
+        made => made,
+    }
+}
+
+/// Removes the new mark files beside the mark at `path` that a writer killed before its rename
+/// left. The caller holds the mark's lock, and every writer of a name in the form
+/// [`new_mark_path`] gives holds it across its write, so each such file is a leftover. A name in
+/// the older form, a pid and a count, is a job's of an earlier build, which writes without the
+/// lock: it goes only once it is older than [`LOCK_WAIT`] by `clock`. A failure is said loudly.
+fn sweep_new_marks(path: &Path, clock: &MarkClock) {
+    let (Some(dir), Some(mark)) = (path.parent(), path.file_name().and_then(OsStr::to_str)) else {
+        return;
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!(
+                "error: could not list {} for left gate e2e mark files: {e}",
+                dir.display()
+            );
+            return;
+        }
+    };
+    let prefix = format!(".{mark}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(token) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(prefix.as_str()))
+            .and_then(|n| n.strip_suffix(".new"))
+        else {
+            continue;
+        };
+        let fields: Vec<&str> = token.split('-').collect();
+        if !fields
+            .iter()
+            .all(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        let file = entry.path();
+        let leftover = match fields.len() {
+            4 => true,
+            2 => mark_age(&file, clock).is_some_and(|age| age > LOCK_WAIT),
+            _ => false,
+        };
+        if leftover
+            && let Err(e) = std::fs::remove_file(&file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "error: could not remove the left gate e2e mark file {}: {e}; remove it by hand",
+                file.display()
+            );
+        }
+    }
+}
+
 /// Writes `owner` to a new file beside the mark at `path`, then renames that file over the mark,
-/// so the mark is never absent while it is replaced and never holds part of a line. The new file
-/// is removed again when either step fails.
+/// so the mark is never absent while it is replaced and never holds part of a line.
 fn put_in_place(path: &Path, owner: &str, refuse: &str) -> Result<()> {
-    let new = new_mark_path(path);
-    let placed = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&new)
+    put_in_place_as(path, &new_mark_path(path), owner, refuse)
+}
+
+/// [`put_in_place`] through the new file `new`. The new file is removed again when either step
+/// fails.
+fn put_in_place_as(path: &Path, new: &Path, owner: &str, refuse: &str) -> Result<()> {
+    let placed = create_new_mark(new)
         .and_then(|mut f| f.write_all(owner.as_bytes()))
         .with_context(|| {
             format!(
@@ -354,7 +467,7 @@ fn put_in_place(path: &Path, owner: &str, refuse: &str) -> Result<()> {
             )
         })
         .and_then(|()| {
-            std::fs::rename(&new, path).with_context(|| {
+            std::fs::rename(new, path).with_context(|| {
                 format!(
                     "could not put the gate e2e mark {} in place of any old gate e2e mark there, \
                      {refuse}",
@@ -363,7 +476,7 @@ fn put_in_place(path: &Path, owner: &str, refuse: &str) -> Result<()> {
             })
         });
     if placed.is_err()
-        && let Err(e) = std::fs::remove_file(&new)
+        && let Err(e) = std::fs::remove_file(new)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         eprintln!(
@@ -401,6 +514,14 @@ const FRESH_WITHIN: Duration = Duration::from_secs(5);
 /// the longest job limit plus the longest kept hold. A mark this old is replaced even when the pid
 /// it names is alive, since that pid may be reused.
 const MARK_LAPSED_AFTER: Duration = Duration::from_secs(MAX_SECS_MAX + HELD_LIMIT_SECS_MAX);
+
+/// The age by modified time past which a mark whose owner's start time cannot be read holds
+/// nothing. Such an owner may be a later process that reuses the pid, so the mark holds only as
+/// long as the run service holds a gate marker by default: a gate round of up to three hours, plus
+/// one hour.
+const START_UNREAD_LAPSED_AFTER: Duration = Duration::from_secs(DEFAULT_GATE_MARKER_LIMIT_SECS);
+
+const _: () = assert!(START_UNREAD_LAPSED_AFTER.as_secs() < MARK_LAPSED_AFTER.as_secs());
 
 /// The clock and the file time the read-back of a fresh mark compares.
 struct MarkClock {
@@ -467,33 +588,88 @@ pub fn e2e_running(
     Ok(Some(E2eRunning { path, owner }))
 }
 
-/// Whether the mark at `path` is older than [`MARK_LAPSED_AFTER`] by `clock`. A time that cannot
-/// be read is not lapsed, so doubt keeps another job's mark.
-fn lapsed(path: &Path, clock: &MarkClock) -> bool {
-    (clock.modified)(path)
+/// The age of the file at `path` by its modified time and `clock`, or `None` when that time
+/// cannot be read. A modified time ahead of now reads as age zero, so a hold ends by the skew plus
+/// its limit.
+fn mark_age(path: &Path, clock: &MarkClock) -> Option<Duration> {
+    let modified = (clock.modified)(path).ok()?;
+    Some(
+        (clock.now)()
+            .duration_since(modified)
+            .unwrap_or(Duration::ZERO),
+    )
+}
+
+/// Why the mark at `path` is another e2e job's, or `None` when this job may replace it. `me` is
+/// this job's pid. A mark of another owner that `judge` finds alive holds while it is no older
+/// than [`MARK_LAPSED_AFTER`], or while its age cannot be read. One whose owner's start time
+/// cannot be read holds only while its age can be read and is no older than
+/// [`START_UNREAD_LAPSED_AFTER`]: with neither fact readable, nothing would bound the hold.
+fn held_by(path: &Path, clock: &MarkClock, me: Option<i32>, judge: Judge) -> Option<String> {
+    let held = std::fs::read_to_string(path)
         .ok()
-        .and_then(|modified| (clock.now)().duration_since(modified).ok())
-        .is_some_and(|age| age > MARK_LAPSED_AFTER)
+        .as_deref()
+        .and_then(parse_owner)?;
+    if Some(held.pid) == me {
+        return None;
+    }
+    let age = mark_age(path, clock);
+    if age.is_some_and(|age| age > MARK_LAPSED_AFTER) {
+        return None;
+    }
+    match judge(held) {
+        Liveness::Dead => None,
+        Liveness::Alive => Some(format!(
+            "the gate e2e mark {} names process {}, which is alive: another e2e job holds it",
+            path.display(),
+            held.pid
+        )),
+        Liveness::StartUnread(errno) => {
+            let age = age.filter(|age| *age <= START_UNREAD_LAPSED_AFTER)?;
+            let limit = START_UNREAD_LAPSED_AFTER.as_secs() / 60;
+            let left = START_UNREAD_LAPSED_AFTER.saturating_sub(age).as_secs() / 60;
+            Some(format!(
+                "the gate e2e mark {} names process {}, whose start time could not be read \
+                 (errno {errno}), so another e2e job may hold it: the mark holds until it is \
+                 {limit} min old by its modified time, about {left} min from now",
+                path.display(),
+                held.pid
+            ))
+        }
+    }
 }
 
 /// Makes the mark at `path` new with content `owner`, so its modified time is now, and reads that
-/// back by `clock`. `owner` names the process the mark is for. A mark whose owner is another
-/// live process ([`owner_alive`]) is another e2e job's, so it is not replaced while it is younger
-/// than [`MARK_LAPSED_AFTER`]; any other is. A mark this call made but could not prove fresh is
+/// back by `clock`. `owner` names the process the mark is for. A mark another e2e job holds
+/// ([`held_by`]) is not replaced; any other is. New mark files that killed writers left are removed
+/// first ([`sweep_new_marks`]). A mark this call made but could not prove fresh is
 /// removed again. The mark's lock is held from the owner check to the end, so a second job
 /// waits and then judges the mark this one wrote.
 fn write_fresh(path: &Path, clock: &MarkClock, owner: &str) -> Result<()> {
     write_fresh_with(path, clock, owner, LOCK_WAIT, &|| {})
 }
 
-/// [`write_fresh`] with the lock's `wait`, and `between`, called after the owner check and
-/// before the mark is put in place, where a test sees what the job holds there.
+/// [`write_fresh_judged`] with the process table's [`owner_liveness`].
 fn write_fresh_with(
     path: &Path,
     clock: &MarkClock,
     owner: &str,
     wait: Duration,
     between: &dyn Fn(),
+) -> Result<()> {
+    write_fresh_judged(path, clock, owner, wait, between, owner_liveness)
+}
+
+/// [`write_fresh`] with the lock's `wait`, `between`, called after the owner check and before
+/// the mark is put in place, where a test sees what the job holds there, and `judge`, which
+/// tells whether a mark's owner runs.
+fn write_fresh_judged(
+    path: &Path,
+    clock: &MarkClock,
+    owner: &str,
+    wait: Duration,
+    between: &dyn Fn(),
+    judge: Judge,
 ) -> Result<()> {
     let refuse = "so the e2e job does not start";
     let _lock = lock_mark(path, wait).with_context(|| {
@@ -504,22 +680,11 @@ fn write_fresh_with(
         )
     })?;
     let me = parse_owner(owner).map(|o| o.pid);
-    if let Some(held) = std::fs::read_to_string(path)
-        .ok()
-        .as_deref()
-        .and_then(parse_owner)
-        && Some(held.pid) != me
-        && owner_alive(held)
-        && !lapsed(path, clock)
-    {
-        bail!(
-            "the gate e2e mark {} names process {}, which is alive: another e2e job holds it, \
-             {refuse}; if no e2e job runs, remove the file by hand",
-            path.display(),
-            held.pid
-        );
+    if let Some(why) = held_by(path, clock, me, judge) {
+        bail!("{why}, {refuse}; if no e2e job runs, remove the file by hand");
     }
     between();
+    sweep_new_marks(path, clock);
     put_in_place(path, owner, refuse)?;
     let checked = (clock.modified)(path)
         .with_context(|| {
@@ -1163,6 +1328,200 @@ pub(crate) mod tests {
         assert!(text.contains(&declared.display().to_string()), "{text}");
         assert!(text.contains("no build folder"), "{text}");
         assert!(!declared.exists(), "no mark is written");
+    }
+
+    /// A file left at a new mark file's name, as by a writer killed before its rename, is removed
+    /// and the mark is written through that name.
+    #[test]
+    fn a_leftover_new_mark_file_is_replaced_and_the_mark_written() {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        let new = new_mark_path(&mark);
+        std::fs::write(&new, "left by a killed writer\n").unwrap();
+        let owner = owner_line().unwrap();
+        put_in_place_as(&mark, &new, &owner, "so the e2e job does not start").unwrap();
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), owner);
+        assert!(!new.exists(), "the new file became the mark");
+    }
+
+    /// Each new mark file name names this process and its start time, and is its own.
+    #[test]
+    fn each_new_mark_file_name_names_this_process_and_is_its_own() {
+        let mark = Path::new("/vol").join(E2E_RUNNING_FILE);
+        let (one, two) = (new_mark_path(&mark), new_mark_path(&mark));
+        assert_ne!(one, two);
+        let start = own_start_time().unwrap().unwrap_or(0);
+        let name = one.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.starts_with(&format!(".{E2E_RUNNING_FILE}.{}-{start}-", own_pid())),
+            "{name}"
+        );
+        assert!(name.ends_with(".new"), "{name}");
+        assert_eq!(one.parent(), mark.parent());
+    }
+
+    /// A now far enough from the epoch for every mark age.
+    fn late_now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000)
+    }
+
+    /// One second past [`START_UNREAD_LAPSED_AFTER`].
+    const PAST_SHORT: Duration = START_UNREAD_LAPSED_AFTER.saturating_add(Duration::from_secs(1));
+
+    /// A judge that cannot read any owner's start time.
+    fn start_unread(_: Owner) -> Liveness {
+        Liveness::StartUnread(5)
+    }
+
+    /// A mark of another owner, as `held_by` reads it.
+    fn other_mark() -> (tempfile::TempDir, PathBuf) {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        std::fs::write(&mark, format!("{} {START_FIELD}1 other-token\n", i32::MAX)).unwrap();
+        (v, mark)
+    }
+
+    /// A young mark whose owner's start time cannot be read holds, and the refusal says why and
+    /// when the mark stops holding.
+    #[test]
+    fn a_young_mark_with_an_unread_start_time_holds_and_says_until_when() {
+        let (_v, mark) = other_mark();
+        let before = std::fs::read_to_string(&mark).unwrap();
+        let young = MarkClock {
+            now: late_now,
+            modified: |_| Ok(late_now() - Duration::from_secs(3_600)),
+        };
+        let text = format!(
+            "{:#}",
+            write_fresh_judged(
+                &mark,
+                &young,
+                &owner_line().unwrap(),
+                LOCK_WAIT,
+                &|| panic!("a held mark is not replaced"),
+                start_unread,
+            )
+            .unwrap_err()
+        );
+        assert!(text.contains("start time could not be read"), "{text}");
+        assert!(text.contains("errno 5"), "{text}");
+        assert!(text.contains("until it is 240 min old"), "{text}");
+        assert!(text.contains("about 180 min from now"), "{text}");
+        assert!(text.contains("does not start"), "{text}");
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), before, "kept");
+
+        let edge = MarkClock {
+            now: late_now,
+            modified: |_| Ok(late_now() - START_UNREAD_LAPSED_AFTER),
+        };
+        assert!(held_by(&mark, &edge, Some(own_pid()), start_unread).is_some());
+
+        let ahead = MarkClock {
+            now: late_now,
+            modified: |_| Ok(late_now() + Duration::from_secs(60)),
+        };
+        let text = held_by(&mark, &ahead, Some(own_pid()), start_unread).expect("held");
+        assert!(text.contains("about 240 min from now"), "{text}");
+    }
+
+    /// A mark whose owner's start time and modified time both cannot be read holds nothing, since
+    /// no time would end the hold.
+    #[test]
+    fn a_mark_with_an_unread_start_time_and_an_unread_age_does_not_hold() {
+        let (_v, mark) = other_mark();
+        let timeless = MarkClock {
+            now: late_now,
+            modified: |_| Err(std::io::Error::other("no time")),
+        };
+        assert_eq!(
+            held_by(&mark, &timeless, Some(own_pid()), start_unread),
+            None
+        );
+        let alive: Judge = |_| Liveness::Alive;
+        assert!(held_by(&mark, &timeless, Some(own_pid()), alive).is_some());
+    }
+
+    /// A failed read of the owner's start time is doubt, never a live owner.
+    #[test]
+    fn an_owner_is_judged_by_the_process_tables_answer_for_its_start_time() {
+        assert_eq!(by_start(7, Ok(Some(7))), Liveness::Alive);
+        assert_eq!(by_start(7, Ok(Some(8))), Liveness::Dead);
+        assert_eq!(by_start(7, Ok(None)), Liveness::Dead);
+        assert_eq!(by_start(7, Err(5)), Liveness::StartUnread(5));
+    }
+
+    /// Writing the mark removes the new mark files killed writers left. A young file in the older
+    /// name form may be a job of an earlier build still in its write, so it stays until it is
+    /// older than the lock wait; a file of another name is never touched.
+    #[test]
+    fn left_new_mark_files_are_removed_when_the_mark_is_written() {
+        let (v, _build) = volume();
+        let mark = v.path().join(E2E_RUNNING_FILE);
+        let killed = v
+            .path()
+            .join(format!(".{E2E_RUNNING_FILE}.{}-1-2-3.new", i32::MAX));
+        let older = v
+            .path()
+            .join(format!(".{E2E_RUNNING_FILE}.{}-1.new", i32::MAX));
+        let other = v.path().join(format!(".{E2E_RUNNING_FILE}.notes.new"));
+        for file in [&killed, &older, &other] {
+            std::fs::write(file, "left by a killed writer\n").unwrap();
+        }
+        write_fresh(&mark, &SYSTEM_CLOCK, &owner_line().unwrap()).unwrap();
+        assert!(!killed.exists(), "a leftover in the new form goes");
+        assert!(older.exists(), "a young file of an earlier build stays");
+        assert!(other.exists());
+
+        let later = MarkClock {
+            now: || SystemTime::now() + LOCK_WAIT + Duration::from_secs(1),
+            modified: modified_of,
+        };
+        sweep_new_marks(&mark, &later);
+        assert!(!older.exists(), "an old file of an earlier build goes");
+        assert!(other.exists());
+        assert!(mark.is_file(), "the mark is no leftover");
+    }
+
+    /// A mark whose owner's start time cannot be read holds nothing once it is past its short
+    /// limit, though the owner's pid has a process.
+    #[test]
+    fn a_mark_with_an_unread_start_time_past_its_limit_does_not_hold() {
+        let (_v, mark) = other_mark();
+        let past = MarkClock {
+            now: late_now,
+            modified: |_| Ok(late_now() - PAST_SHORT),
+        };
+        assert_eq!(held_by(&mark, &past, Some(own_pid()), start_unread), None);
+    }
+
+    /// A mark whose owner runs with its own start time still holds past the short limit, up to
+    /// [`MARK_LAPSED_AFTER`], and not one second past it.
+    #[test]
+    fn a_mark_with_a_matching_start_time_holds_to_the_old_limit() {
+        let (_v, mark) = other_mark();
+        let alive: Judge = |_| Liveness::Alive;
+        for clock in [
+            MarkClock {
+                now: late_now,
+                modified: |_| Ok(late_now() - PAST_SHORT),
+            },
+            MarkClock {
+                now: late_now,
+                modified: |_| Ok(late_now() - MARK_LAPSED_AFTER),
+            },
+        ] {
+            let text = held_by(&mark, &clock, Some(own_pid()), alive).expect("held");
+            assert!(text.contains("which is alive"), "{text}");
+        }
+        let lapsed = MarkClock {
+            now: late_now,
+            modified: |_| Ok(late_now() - MARK_LAPSED_AFTER - Duration::from_secs(1)),
+        };
+        assert_eq!(held_by(&mark, &lapsed, Some(own_pid()), alive), None);
+        assert_eq!(
+            held_by(&mark, &lapsed, Some(own_pid()), |_| Liveness::Dead),
+            None
+        );
     }
 
     #[test]

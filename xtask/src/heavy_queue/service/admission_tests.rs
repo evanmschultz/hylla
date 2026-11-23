@@ -279,6 +279,9 @@ pub(super) struct SlotState {
     pub(super) counted: bool,
     /// The next take panics before it takes anything.
     pub(super) panic_take_once: bool,
+    /// Every search of the locks fails, as one over a lock that cannot be read, until a test
+    /// clears it.
+    pub(super) find_fails: bool,
 }
 
 pub(super) fn slot_path(i: usize) -> PathBuf {
@@ -359,6 +362,9 @@ impl Slots for TwoSlots {
         owns: &dyn Fn(&str) -> bool,
     ) -> std::result::Result<Option<(PathBuf, String)>, String> {
         let state = self.state.lock().unwrap();
+        if state.find_fails {
+            return Err("cannot read /fake-slot-0: made-up read error".to_string());
+        }
         let found = state.held.iter().enumerate().find_map(|(i, held)| {
             let line = held.as_deref().filter(|line| owns(line))?;
             Some((slot_path(i), line.to_string()))
