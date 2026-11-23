@@ -18,10 +18,11 @@
 //! An operator job ([`super::operator_job`]) does not go through the runner, so `CargoOnly` and
 //! the measured slots never see it: the service starts it itself, with no slot.
 //!
-//! Before anything can spawn, the service raises its own soft limit on open files to the config's
-//! `open_files` ([`raise_open_files`]), and fails to start when it cannot. Every run and operator
-//! job inherits that limit, so a run does not depend on the limit of the shell that started the
-//! service: macOS's default soft limit of 256 fails the gate's tests with "Too many open files".
+//! Before anything can spawn, the service raises its own soft limit on open files to at least the
+//! config's `open_files` ([`raise_open_files`]), and fails to start when it cannot. It never
+//! lowers a limit, so a shell with a higher soft limit passes that on. Every run and operator job
+//! inherits the service's limit, so a run never gets less than `open_files`: macOS's default soft
+//! limit of 256 fails the gate's tests with "Too many open files".
 //!
 //! The service serves until the operator's console ends: `quit` at a terminal, or the end of a
 //! redirected input. A console input that cannot be read ends it too, as an error.
@@ -183,22 +184,26 @@ fn kernel_max_open_files() -> io::Result<u64> {
 pub(super) enum OpenFiles {
     /// The soft limit was below the declared value and is now that value.
     Raised { from: u64, to: u64 },
-    /// The soft limit was already at least the declared value, and was left.
+    /// The soft limit was already at least the declared value, and was left. The kernel's
+    /// maximum is not read here: setrlimit refuses a soft limit above `kern.maxfilesperproc`, so
+    /// a normal process cannot have set this one above it, and the service changes nothing, so it
+    /// neither causes nor could mend a maximum that root lowered later.
     Found { soft: u64, declared: u64 },
 }
 
 impl OpenFiles {
-    /// The start line that names the limit runs get, and whether the service raised it.
+    /// The start line that names the least limit runs get, the limit they really get, and whether
+    /// the service raised it.
     fn line(self) -> String {
         match self {
             OpenFiles::Raised { from, to } => format!(
-                "heavy: open_files {to}: every run and operator job starts with a soft limit of \
-                 {to} open files; the service raised its own from {from}"
+                "heavy: open_files {to}: every run and operator job starts with a soft limit of at \
+                 least {to} open files, here {to}; the service raised its own from {from}"
             ),
             OpenFiles::Found { soft, declared } => format!(
                 "heavy: open_files {declared}: every run and operator job starts with a soft limit \
-                 of {} open files; the service found its own already at least {declared} and \
-                 left it",
+                 of at least {declared} open files, here {}; the service found its own already at \
+                 least {declared} and left it, since it never lowers a limit",
                 shown(soft)
             ),
         }
@@ -270,6 +275,42 @@ pub(super) fn raise_open_files(declared: u64, ops: OpenFilesOps) -> Result<OpenF
     Ok(OpenFiles::Raised {
         from: found.soft,
         to: declared,
+    })
+}
+
+/// What the service starts from: the checked config, its admission limits, and the open-files
+/// limit already raised.
+struct Prepared {
+    config: Config,
+    limits: Limits,
+    open_files: OpenFiles,
+}
+
+/// A config or a limit the service refuses. Nothing has started, and `serve` exits with
+/// [`CONFIG_REFUSED`].
+#[derive(Debug)]
+struct ConfigRefusal(String);
+
+impl ConfigRefusal {
+    /// Prints the refusal and gives the exit code `serve` returns for it.
+    fn exit(&self) -> i32 {
+        eprintln!("heavy: serve: {}", self.0);
+        CONFIG_REFUSED
+    }
+}
+
+/// Checks the config text read from `path` and raises the open-files limit through `ops`. It
+/// starts nothing: `serve` calls it before anything can spawn, so every run, job and leftover act
+/// the service spawns inherits the limit.
+fn prepare(path: &Path, text: &str, ops: OpenFilesOps) -> Result<Prepared, ConfigRefusal> {
+    let refused = |e: String| ConfigRefusal(format!("{} {e}", path.display()));
+    let config = Config::parse(text).map_err(refused)?;
+    let limits = Limits::new(config.max_runs, f64::from(config.max_load_1m)).map_err(refused)?;
+    let open_files = raise_open_files(config.open_files, ops).map_err(ConfigRefusal)?;
+    Ok(Prepared {
+        config,
+        limits,
+        open_files,
     })
 }
 
@@ -419,32 +460,15 @@ pub fn serve(main: &Path, config: Option<&Path>) -> i32 {
     let path = config.map_or_else(|| main.join(CONFIG_FILE), Path::to_path_buf);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) => {
-            eprintln!("heavy: serve: cannot read {}: {e}", path.display());
-            return CONFIG_REFUSED;
-        }
+        Err(e) => return ConfigRefusal(format!("cannot read {}: {e}", path.display())).exit(),
     };
-    let config = match Config::parse(&text) {
-        Ok(config) => config,
-        Err(e) => {
-            eprintln!("heavy: serve: {} {e}", path.display());
-            return CONFIG_REFUSED;
-        }
-    };
-    let limits = match Limits::new(config.max_runs, f64::from(config.max_load_1m)) {
-        Ok(limits) => limits,
-        Err(e) => {
-            eprintln!("heavy: serve: {} {e}", path.display());
-            return CONFIG_REFUSED;
-        }
-    };
-    // Before the service starts, so every run, job and leftover act it spawns inherits the limit.
-    let open_files = match raise_open_files(config.open_files, OpenFilesOps::SYSTEM) {
-        Ok(open_files) => open_files,
-        Err(e) => {
-            eprintln!("heavy: serve: {e}");
-            return CONFIG_REFUSED;
-        }
+    let Prepared {
+        config,
+        limits,
+        open_files,
+    } = match prepare(&path, &text, OpenFilesOps::SYSTEM) {
+        Ok(prepared) => prepared,
+        Err(refusal) => return refusal.exit(),
     };
     let slots = match MeasuredSlots::for_checkout(&config, main, limits) {
         Ok(slots) => slots,
@@ -575,6 +599,10 @@ mod tests {
         panic!("the kernel maximum was read")
     }
 
+    fn never_get() -> io::Result<NoFile> {
+        panic!("getrlimit was called")
+    }
+
     fn ops(
         get: fn() -> io::Result<NoFile>,
         set: fn(NoFile) -> io::Result<()>,
@@ -680,7 +708,7 @@ mod tests {
         .line();
         assert!(raised.starts_with("heavy: open_files 65536:"), "{raised}");
         assert!(
-            raised.contains("soft limit of 65536 open files"),
+            raised.contains("soft limit of at least 65536 open files, here 65536"),
             "{raised}"
         );
         assert!(raised.contains("raised its own from 256"), "{raised}");
@@ -690,11 +718,84 @@ mod tests {
         }
         .line();
         assert!(found.starts_with("heavy: open_files 65536:"), "{found}");
-        assert!(found.contains("soft limit of 100000 open files"), "{found}");
         assert!(
-            found.contains("already at least 65536 and left it"),
+            found.contains("soft limit of at least 65536 open files, here 100000"),
             "{found}"
         );
+        assert!(
+            found.contains("already at least 65536 and left it, since it never lowers a limit"),
+            "{found}"
+        );
+    }
+
+    const CONFIG_PATH: &str = "/repo/.hylla/heavy-queue.toml";
+
+    #[test]
+    fn prepare_raises_the_limit_the_checked_config_declares() {
+        SET.with(|set| set.set(None));
+        let text = format!(
+            "open_files = 2048\n{}",
+            crate::heavy_queue::config::tests::GOOD
+        );
+        let Ok(prepared) = prepare(
+            Path::new(CONFIG_PATH),
+            &text,
+            ops(low_soft, recorded, roomy_kernel),
+        ) else {
+            panic!("a config the limits reach was refused");
+        };
+        assert_eq!(prepared.config.open_files, 2048);
+        assert_eq!(
+            prepared.open_files,
+            OpenFiles::Raised {
+                from: 256,
+                to: 2048
+            }
+        );
+        assert_eq!(
+            SET.with(std::cell::Cell::get),
+            Some(NoFile {
+                soft: 2048,
+                hard: libc::RLIM_INFINITY
+            })
+        );
+    }
+
+    #[test]
+    fn a_refused_raise_is_a_config_refusal_with_nothing_started() {
+        let Err(refusal) = prepare(
+            Path::new(CONFIG_PATH),
+            crate::heavy_queue::config::tests::GOOD,
+            ops(low_soft, refused, roomy_kernel),
+        ) else {
+            panic!("a refused setrlimit was taken");
+        };
+        assert!(
+            refusal.0.contains("setrlimit failed")
+                && refusal.0.contains("the declared `open_files` 65536"),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.exit(), CONFIG_REFUSED);
+    }
+
+    #[test]
+    fn a_config_refused_by_its_check_never_reaches_the_raise() {
+        let text = format!(
+            "open_files = 1\n{}",
+            crate::heavy_queue::config::tests::GOOD
+        );
+        let Err(refusal) = prepare(
+            Path::new(CONFIG_PATH),
+            &text,
+            ops(never_get, never_set, never_read_kernel),
+        ) else {
+            panic!("an out-of-bounds open_files was taken");
+        };
+        assert!(
+            refusal.0.starts_with(CONFIG_PATH) && refusal.0.contains("has `open_files` 1,"),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.exit(), CONFIG_REFUSED);
     }
 
     #[test]

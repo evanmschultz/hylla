@@ -7,17 +7,20 @@
 //! [`Left::index`] match every variant with no wildcard, and the test checks that the walk meets
 //! each index once, so a new state does not pass until it is walked.
 //!
-//! The table is tied to production in two places. [`rows_of`] matches every store [`State`] with
-//! no wildcard and names its walked rows, so a new store state does not compile without them. Each
-//! kept end's walk asserts that the record holds [`KeptFor::held`], the text production writes,
-//! and two tests walk the runners' list of held reasons
-//! ([`crate::heavy_queue::fixture_runner::HELD_REASONS`]), each alone and after `cancelled; `,
-//! and fail on one with no row. Tied by hand: a new held reason must also join that list, and the
-//! service's own fixed held texts ([`SERVICE_HELD`]), the uncertain start it writes with a doubt
-//! after `; ` ([`SERVICE_DOUBTED`]: one row walks the doubt of a kept completion; the doubts of a
-//! recorded child, a reported spawn, an unrecorded lock line, missing meta and a failed read are
-//! not walked), and the held texts it builds with a run's id (an admission that failed after its
-//! take, a take that panicked, a stop while admitting) are listed here, not in production.
+//! The table is tied to production in these places. [`rows_of`] matches every store [`State`]
+//! with no wildcard, so a new store state does not compile until it names rows; which rows it
+//! names is a list kept by hand, and the test checks only that each is walked. Each kept end's
+//! walk asserts that the record holds [`KeptFor::held`], the text production writes. [`kept_rows`]
+//! maps every runner held reason ([`HeldReason`]) to its row alone and its row after
+//! `cancelled; ` with no wildcard, so a new held reason does not compile without its rows, and two
+//! tests check those rows' texts against [`HeldReason::text`] and that no other row is left.
+//! Tied by hand: the three fixed held texts the service writes, `START_FAILED`, `DROPPED` and
+//! `RELEASE_FAILED` in `service.rs` ([`SERVICE_HELD`]); the uncertain start it writes with a
+//! doubt after `; ` ([`SERVICE_DOUBTED`]: one row walks the doubt of a kept completion; the doubts
+//! of a recorded child, a reported spawn, an unrecorded lock line, missing meta and a failed read
+//! are not walked); and the held texts it builds with a run's id (an admission that failed after
+//! its take, a take that panicked, a stop while admitting), which are listed here, not in
+//! production.
 //!
 //! What frees each state, and what bounds ordinary admission meanwhile:
 //!
@@ -31,14 +34,20 @@
 //!   the tick frees it. A run whose output passed the bound refuses its holder's runs at once, and
 //!   the refusal lifts with its claim.
 //! - A run that ended with its slot kept for its group (`group-live`, `cancelled`, a stop at the
-//!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A release
-//!   that failed is freed by a plain reconcile. Every other kept reason the runners and the
+//!   output bound or at `max_run_secs`) is freed by the tick once its group empties. A run that
+//!   ended with its slot kept because its output stayed open (`no-eof`, alone or after
+//!   `cancelled; `) lost its held pipe's read end with the service that ran it, so nothing can
+//!   show that pipe's end of file: neither the tick nor a plain reconcile frees it, and only
+//!   `reconcile <run> attest` does, as below. A release that failed is freed by a plain
+//!   reconcile. Every other kept reason the runners and the
 //!   service write has no recorded proof: a plain reconcile refuses and names
 //!   `reconcile <run> attest`, which refuses while the recorded child or its group lives, and
 //!   frees the run's exact lock line once both are gone, or at once when no spawn was recorded.
 //!   A cancel whose own evidence kept the claim records `cancelled; <reason>`, and is freed as
-//!   that reason is. A run kept for its group whose group number a new process took is never
-//!   freed by the tick; a plain reconcile refuses and names the attested form, which frees it.
+//!   that reason is; a cancel that won over a logged run whose child record was not saved records
+//!   `cancelled; child-unlogged`, so the tick never frees it on its group alone. A run kept for
+//!   its group whose group number a new process took is never freed by the tick; a plain
+//!   reconcile refuses and names the attested form, which frees it.
 //!   A start whose spawn was not attempted, whose release then failed, keeps that proof, and a
 //!   plain reconcile frees it on it; the tick does not. A start whose runner said spawn not
 //!   attempted while a doubt stands records `start failed: ...; <doubt>`, is an uncertain start
@@ -47,9 +56,10 @@
 //!   after its take: the start line and `held` name it, and `reconcile <run> attest` finds its
 //!   line by a search of the slot locks and frees it. Its slot is held meanwhile; the other admits.
 //! - A run kept for its group whose holder has left the config is freed as any such run is. A
-//!   claim that names no slot whose holder has left the config is named by `held` alone, and no
-//!   act or tick frees it, since the console reads it as an operator job's run that the restart
-//!   keeps no job for; the other slot admits meanwhile.
+//!   claim that names no slot whose holder has left the config stays an ordinary claim, since its
+//!   record names no job: `held` names it, the tick does not free it, a plain reconcile refuses
+//!   and names `reconcile <run> attest`, which finds its line by a search of the slot locks and
+//!   frees it; the other slot admits meanwhile.
 //! - A release that worked but whose record failed leaves its record open on a free lock: no tick
 //!   frees it, and a plain reconcile records it free. An admission that failed after its take
 //!   keeps its slot with the proof that the runner was never called, and a plain reconcile frees
@@ -58,9 +68,12 @@
 //!   finds no line of the run. The walk's take took nothing, so both slots admit.
 //! - Every such claim keeps one slot, so the other slot admits at once. A claim the tick frees by
 //!   itself once its run's processes end is waiting; every other one, and one whose group number
-//!   went to new processes, is lost. When every slot is lost each submit is refused with
-//!   [`ALL_SLOTS_LOST`] at once: nothing waits without end. When waiting and lost claims take
-//!   every slot together, a submit queues and the hold names the wait (`lost_slots_tests`).
+//!   went to new processes, is lost. A waiting claim counts as lost for admission once
+//!   [`Config::waiting_limit_secs`] has passed since the end its record names; nothing is freed
+//!   then, and the tick still frees it once its proof holds. When every slot is lost each submit
+//!   is refused with [`ALL_SLOTS_LOST`] at once: nothing waits without end. When waiting and lost
+//!   claims take every slot together, a submit queues and the hold names the wait
+//!   (`lost_slots_tests`).
 //! - On the production lock folders: a take cut off before its holder file was renamed into place
 //!   leaves a folder with only [`HOLDER_TEMP`], which no search can name, so the tick refuses the
 //!   admitting run's free and audits it once; the folder's removal by hand lets the tick free it. A
@@ -96,7 +109,7 @@ use std::any::Any;
 use std::sync::atomic::AtomicU64;
 
 use super::admission_tests::{Harness, OutputProbe};
-use super::console::{OUTPUT_HELD, group_kept};
+use super::console::{OUTPUT_HELD, group_kept, output_kept};
 use super::leftover_tick_tests::{
     OutputHolder, PGID, PID, START, child_lives, grow_output, lost_run, tick,
 };
@@ -112,7 +125,7 @@ use super::operator_job_tests::{
 use super::reconcile_tests::{OTHER, console, events, meta, reconcile};
 use super::restart_reconcile_tests::{AT_LOCK_LINE, cut_off_admitting};
 use super::*;
-use crate::heavy_queue::fixture_runner as fixture;
+use crate::heavy_queue::fixture_runner::{self as fixture, HeldReason};
 use crate::heavy_queue::lock_slots::{
     GATE_ON, GATE_PAST_LIMIT, GATE_PAST_LIMIT_EVENT, GateClock, LockSlots, Probe,
 };
@@ -213,6 +226,8 @@ enum KeptFor {
     CancelledWatchUncertain,
     CancelledSpawnUnrecorded,
     CancelledOwnerFailed,
+    /// A cancel that won over a logged run whose child record was not saved.
+    CancelledChildUnlogged,
     /// A start whose runner said spawn not attempted but kept its completion: an uncertain start
     /// that carries its doubt after `; `.
     StartFailedDoubt,
@@ -338,7 +353,7 @@ impl Left {
 }
 
 impl KeptFor {
-    const COUNT: usize = 22;
+    const COUNT: usize = 23;
 
     const fn index(self) -> usize {
         match self {
@@ -363,7 +378,8 @@ impl KeptFor {
             Self::CancelledWatchUncertain => 18,
             Self::CancelledSpawnUnrecorded => 19,
             Self::CancelledOwnerFailed => 20,
-            Self::StartFailedDoubt => 21,
+            Self::CancelledChildUnlogged => 21,
+            Self::StartFailedDoubt => 22,
         }
     }
 
@@ -389,7 +405,8 @@ impl KeptFor {
             Self::CancelledNotOurChild => Some(Self::CancelledWatchUncertain),
             Self::CancelledWatchUncertain => Some(Self::CancelledSpawnUnrecorded),
             Self::CancelledSpawnUnrecorded => Some(Self::CancelledOwnerFailed),
-            Self::CancelledOwnerFailed => Some(Self::StartFailedDoubt),
+            Self::CancelledOwnerFailed => Some(Self::CancelledChildUnlogged),
+            Self::CancelledChildUnlogged => Some(Self::StartFailedDoubt),
             Self::StartFailedDoubt => None,
         }
     }
@@ -425,6 +442,7 @@ impl KeptFor {
             Self::CancelledWatchUncertain => after_cancel(fixture::WATCH_UNCERTAIN),
             Self::CancelledSpawnUnrecorded => after_cancel(fixture::SPAWN_UNRECORDED),
             Self::CancelledOwnerFailed => after_cancel(fixture::OWNER_FAILED),
+            Self::CancelledChildUnlogged => after_cancel(fixture::CHILD_UNLOGGED),
             Self::StartFailedDoubt => format!(
                 "{START_FAILED}; the runner said spawn not attempted but kept its completion, so \
                  its start is uncertain"
@@ -432,7 +450,9 @@ impl KeptFor {
         }
     }
 
-    /// Whether the tick frees the kept slot once the run's group empties.
+    /// Whether the tick frees the kept slot once the run's group empties. A run kept for `no-eof`
+    /// is not among them after a restart: its held pipe's read end went with the service that ran
+    /// it, so nothing can show that pipe's end of file.
     const fn tick_frees(self) -> bool {
         match self {
             Self::GroupLive
@@ -441,6 +461,7 @@ impl KeptFor {
             | Self::OutputStopped
             | Self::RunLimited => true,
             Self::NoEof
+            | Self::CancelledNoEof
             | Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
@@ -450,20 +471,22 @@ impl KeptFor {
             | Self::StartFailed
             | Self::Dropped
             | Self::ReleaseFailed
-            | Self::CancelledNoEof
             | Self::CancelledNotExited
             | Self::CancelledNotOurChild
             | Self::CancelledWatchUncertain
             | Self::CancelledSpawnUnrecorded
             | Self::CancelledOwnerFailed
+            | Self::CancelledChildUnlogged
             | Self::StartFailedDoubt => false,
         }
     }
 
-    /// Whether only the attested form frees the kept slot: no recorded proof covers it.
+    /// Whether only the attested form frees the kept slot: no recorded proof covers it, or, for a
+    /// run kept for `no-eof`, no reading after a restart can complete its proof.
     const fn attest_frees(self) -> bool {
         match self {
             Self::NoEof
+            | Self::CancelledNoEof
             | Self::NotExited
             | Self::NotOurChild
             | Self::ChildUnlogged
@@ -472,12 +495,12 @@ impl KeptFor {
             | Self::OwnerFailed
             | Self::StartFailed
             | Self::Dropped
-            | Self::CancelledNoEof
             | Self::CancelledNotExited
             | Self::CancelledNotOurChild
             | Self::CancelledWatchUncertain
             | Self::CancelledSpawnUnrecorded
             | Self::CancelledOwnerFailed
+            | Self::CancelledChildUnlogged
             | Self::StartFailedDoubt => true,
             Self::GroupLive
             | Self::Cancelled
@@ -486,6 +509,11 @@ impl KeptFor {
             | Self::RunLimited
             | Self::ReleaseFailed => false,
         }
+    }
+
+    /// Whether the runner records this reason for a run kept because its output stayed open.
+    const fn kept_for_output(self) -> bool {
+        matches!(self, Self::NoEof | Self::CancelledNoEof)
     }
 }
 
@@ -534,27 +562,54 @@ fn every_state_a_restart_can_leave_is_walked_and_bounded_or_named() {
     assert_eq!(walked.len(), Left::COUNT, "the walk missed a state");
 }
 
-/// The held texts the service itself records as a fixed reason, listed here by hand.
+/// The rows of each held reason the runners write: the reason alone, and `cancelled; <reason>`
+/// where a winning cancel keeps the run's own reason. The match has no wildcard, so a new
+/// [`HeldReason`] does not compile until its rows are named. A cancel's own reason never follows
+/// `cancelled; `, so it has no compound row.
+const fn kept_rows(reason: HeldReason) -> (KeptFor, Option<KeptFor>) {
+    match reason {
+        HeldReason::NotExited => (KeptFor::NotExited, Some(KeptFor::CancelledNotExited)),
+        HeldReason::NotOurChild => (KeptFor::NotOurChild, Some(KeptFor::CancelledNotOurChild)),
+        HeldReason::NoEof => (KeptFor::NoEof, Some(KeptFor::CancelledNoEof)),
+        HeldReason::GroupLive => (KeptFor::GroupLive, Some(KeptFor::CancelledGroupLive)),
+        HeldReason::ChildUnlogged => (
+            KeptFor::ChildUnlogged,
+            Some(KeptFor::CancelledChildUnlogged),
+        ),
+        HeldReason::WatchUncertain => (
+            KeptFor::WatchUncertain,
+            Some(KeptFor::CancelledWatchUncertain),
+        ),
+        HeldReason::SpawnUnrecorded => (
+            KeptFor::SpawnUnrecorded,
+            Some(KeptFor::CancelledSpawnUnrecorded),
+        ),
+        HeldReason::Cancelled => (KeptFor::Cancelled, None),
+        HeldReason::OwnerFailed => (KeptFor::OwnerFailed, Some(KeptFor::CancelledOwnerFailed)),
+    }
+}
+
+/// The held texts the service itself records as a fixed reason: `START_FAILED`, `DROPPED` and
+/// `RELEASE_FAILED` in `service.rs`, listed here by hand.
 const SERVICE_HELD: [&str; 3] = [START_FAILED, DROPPED, RELEASE_FAILED];
 /// The service's fixed held texts it also writes followed by `; <doubt>`: one row walks one of its
 /// doubts, the others are tied by hand.
 const SERVICE_DOUBTED: [&str; 1] = [START_FAILED];
-/// The runners' held reasons that never follow `cancelled; `: a cancel's own, and
-/// `child-unlogged`, which the runner writes only over a released end. A cancel that wins over a
-/// logged run whose child record was not saved records plain `cancelled`, so the tick frees it on
-/// its group alone: an open fault, not a rule this list asserts.
-const NEVER_AFTER_CANCEL: [&str; 2] = [fixture::CANCELLED, fixture::CHILD_UNLOGGED];
 
 #[test]
 fn every_held_reason_the_runners_and_the_service_record_has_a_kept_row() {
-    let rows: Vec<String> = KeptFor::all().map(KeptFor::held).collect();
-    for reason in fixture::HELD_REASONS {
-        assert!(rows.iter().any(|row| row == reason), "{reason} has no row");
-        if !NEVER_AFTER_CANCEL.contains(reason) {
-            let compound = fixture::cancelled_reason(Some(*reason));
-            assert!(rows.contains(&compound), "{compound} has no row");
+    for reason in HeldReason::ALL {
+        let (alone, after_cancel) = kept_rows(reason);
+        assert_eq!(alone.held(), reason.text(), "{reason:?}");
+        if let Some(row) = after_cancel {
+            assert_eq!(
+                row.held(),
+                fixture::cancelled_reason(Some(reason.text())),
+                "{reason:?}"
+            );
         }
     }
+    let rows: Vec<String> = KeptFor::all().map(KeptFor::held).collect();
     for reason in SERVICE_HELD {
         assert!(rows.iter().any(|row| row == reason), "{reason} has no row");
     }
@@ -570,33 +625,35 @@ fn every_held_reason_the_runners_and_the_service_record_has_a_kept_row() {
 #[test]
 fn the_kept_rows_map_each_held_reason_once_and_name_no_other() {
     let rows: BTreeSet<String> = KeptFor::all().map(KeptFor::held).collect();
-    let compound = format!("{}; ", fixture::CANCELLED);
+    let mut named: BTreeSet<String> = SERVICE_HELD.iter().map(ToString::to_string).collect();
+    for reason in HeldReason::ALL {
+        let (alone, after_cancel) = kept_rows(reason);
+        assert!(named.insert(alone.held()), "{reason:?} shares its row");
+        if let Some(row) = after_cancel {
+            assert!(
+                named.insert(row.held()),
+                "{reason:?} shares its compound row"
+            );
+        }
+    }
     let doubted = |row: &str| {
         SERVICE_DOUBTED
             .iter()
             .any(|reason| row.starts_with(&format!("{reason}; ")))
     };
-    let (cancelled, bare): (Vec<&String>, Vec<&String>) =
-        rows.iter().partition(|row| row.starts_with(&compound));
-    let runners: Vec<&&String> = bare
+    let unnamed: Vec<&String> = rows
         .iter()
-        .filter(|row| !SERVICE_HELD.contains(&row.as_str()) && !doubted(row.as_str()))
+        .filter(|row| !named.contains(*row) && !doubted(row.as_str()))
         .collect();
-    assert_eq!(runners.len(), fixture::HELD_REASONS.len(), "{runners:?}");
-    assert_eq!(
-        cancelled.len(),
-        fixture::HELD_REASONS.len() - NEVER_AFTER_CANCEL.len(),
-        "{cancelled:?}"
-    );
-    assert_eq!(
-        bare.len() - runners.len(),
-        SERVICE_HELD.len() + SERVICE_DOUBTED.len(),
-        "{bare:?}"
-    );
+    assert!(unnamed.is_empty(), "rows no held reason names: {unnamed:?}");
+    let missing: Vec<&String> = named.difference(&rows).collect();
+    assert!(missing.is_empty(), "held reasons with no row: {missing:?}");
+    assert_eq!(rows.len() - named.len(), SERVICE_DOUBTED.len(), "{rows:?}");
 }
 
 /// The rows that build a run whose record a restart finds in `state`. The match has no wildcard,
-/// so a new store state does not compile until its rows are named.
+/// so a new store state does not compile until it names rows, but which rows is a list kept by
+/// hand: the test checks only that each named row is walked, not that its walk leaves `state`.
 fn rows_of(state: State) -> &'static [Left] {
     match state {
         State::Queued => &[Left::Queued],
@@ -1069,7 +1126,8 @@ fn end_kept(h: &Harness, why: KeptFor) -> RunId {
         | KeptFor::CancelledNotOurChild
         | KeptFor::CancelledWatchUncertain
         | KeptFor::CancelledSpawnUnrecorded
-        | KeptFor::CancelledOwnerFailed => h.runner.finish_cancelled_held(a, &why.held()),
+        | KeptFor::CancelledOwnerFailed
+        | KeptFor::CancelledChildUnlogged => h.runner.finish_cancelled_held(a, &why.held()),
     }
     let end = h.wait("ada", a);
     assert!(matches!(end, Reply::End { .. }), "{end:?}");
@@ -1096,7 +1154,9 @@ fn ended_kept(why: KeptFor) {
     let a = end_kept(&h, why);
     let recorded = meta(&h, a);
     assert_eq!(recorded.held, Some(why.held()), "{recorded:?}");
-    assert_eq!(group_kept(recorded.held.as_deref()), why.tick_frees());
+    let held = recorded.held.as_deref();
+    assert_eq!(group_kept(held), why.tick_frees());
+    assert_eq!(output_kept(held), why.kept_for_output());
     restart_ticking(&mut h);
     let started = start_line(&h, a);
     assert!(
@@ -1123,8 +1183,9 @@ fn ended_kept(why: KeptFor) {
     h.runner.finish(b);
 }
 
-/// Ended run `id`, kept for `why` with no recorded proof: a plain reconcile refuses and names the
-/// attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
+/// Ended run `id`, kept for `why`, which only the attested form frees (no recorded proof covers it,
+/// or, for `no-eof`, no reading after a restart can complete its proof): a plain reconcile refuses
+/// and names the attested form. Where a spawn is recorded, the attested form refuses while the run's group lists
 /// a member and while its child lives. Once both are gone, or at once when no spawn is recorded,
 /// it frees the run's exact lock line, and its slot admits.
 fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
@@ -1159,6 +1220,9 @@ fn attested_once_the_run_is_gone(h: &Harness, id: RunId, why: KeptFor) {
         );
         child_gone(h);
     }
+    // With the group empty and the child gone, the tick still frees nothing of a kept row.
+    child_gone(h);
+    never_by_the_tick(h, id);
     assert!(meta(h, id).lock_released_at.is_none());
     let line = h.slots.state.lock().unwrap().held[0]
         .clone()
@@ -1556,18 +1620,37 @@ fn holder_left_the_config() {
 }
 
 /// The claim [`stopped_while_admitting`] leaves, with no slot named, after ada left the config.
-/// The console reads such a claim as an operator job's (`operator_run`), and the restart keeps no
-/// job for it, so no act and no tick frees it: that free is not asserted here.
+/// Its record names no job, so it stays an ordinary claim: a plain reconcile refuses and names the
+/// attested form, which finds the run's line by a search of the slot locks and frees it.
 fn holder_left_the_config_slotless() {
     let mut h = ordinary();
-    let (a, _) = stopped_while_admitting(&h);
+    let (a, line) = stopped_while_admitting(&h);
     h.config.holders.remove("ada");
     restart_ticking(&mut h);
     named_in_held(&h, a);
     free_second_slot(&h);
     let b = admitted_at_once(&h, "bo", "k1");
     never_by_the_tick(&h, a);
+    let out = reconcile(&h, a);
+    assert!(
+        out.contains("refused, nothing changed")
+            && out.contains(&format!(
+                "type reconcile {a} attest to free it on your word"
+            )),
+        "{out}"
+    );
+    let out = attest(&h, a);
+    assert!(
+        out.contains(&format!(
+            "{a}: released its lock and recorded it free on your word"
+        )),
+        "{out}"
+    );
+    assert!(meta(&h, a).lock_released_at.is_some());
+    assert!(h.slots.state.lock().unwrap().releases.contains(&line));
+    let c = admitted_at_once(&h, "cy", "k1");
     h.runner.finish(b);
+    h.runner.finish(c);
 }
 
 /// Takes on the production lock folders fail while set, leaving their folder.
