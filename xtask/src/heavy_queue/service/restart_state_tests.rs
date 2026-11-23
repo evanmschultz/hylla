@@ -1848,7 +1848,7 @@ fn set_aside(clean: bool) {
         let out = console(&h, &format!("reconcile {a} attest\n{a}\n"));
         assert!(
             out.contains(&format!(
-                "{a}: released its lock and recorded it free on your word"
+                "{a}: released its lock on your word; no record was written, since none can be read"
             )),
             "{out}"
         );
@@ -1961,7 +1961,7 @@ fn record_gone() {
     let out = attest(&h, a);
     assert!(
         out.contains(&format!(
-            "{a}: released its lock and recorded it free on your word"
+            "{a}: released its lock on your word; no record was written, since none can be read"
         )),
         "{out}"
     );
@@ -2535,6 +2535,53 @@ fn job_held_job_gone(form: JobForm) {
     assert!(out.contains("cleared on your word"), "{out}");
     assert!(!job_holds(&h));
     h.runner.finish(run);
+}
+
+#[test]
+fn reconcile_attest_of_a_job_held_past_its_end_whose_record_does_not_parse_is_left_to_clear_job() {
+    for form in [JobForm::Strict, JobForm::Beside] {
+        let h = job_harness(leaves_its_marker, form, |_, _| {});
+        let job = job_ended_held(&h);
+        thread_ended(&h);
+        assert!(job_holds(&h), "{form:?}: its marker keeps the hold");
+        let path = record_path(&h, job);
+        let good = fs::read(&path).unwrap();
+        spoil_record(&h, job);
+
+        // Its record does not parse and no claim of it is in memory, but the job held in memory
+        // names it: its clear-job owns that hold, so the attested reconcile frees nothing.
+        let out = console(&h, &format!("reconcile {job} attest\n{job}\n"));
+        assert!(
+            out.contains(&format!("{job}: refused, nothing changed: "))
+                && out.contains(&format!(
+                    "; it is the operator job that holds admission, so clear-job {job} owns its \
+                     hold"
+                )),
+            "{form:?}: {out}"
+        );
+        assert!(
+            h.slots.state.lock().unwrap().releases.is_empty(),
+            "{form:?}: nothing is released"
+        );
+        let outcomes: Vec<Value> = events(&h, "reconcile-outcome")
+            .into_iter()
+            .filter(|row| row["id"] == job.to_string())
+            .map(|row| row["outcome"].clone())
+            .collect();
+        assert_eq!(outcomes, [json!("refused")], "{form:?}");
+        assert!(job_holds(&h), "{form:?}: the hold still stands");
+        assert_eq!(
+            active(&h).map(|active| active.id),
+            Some(job),
+            "{form:?}: the job held in memory is the same"
+        );
+
+        // Its record put back, the marker's removal frees the hold by itself.
+        fs::write(&path, good).unwrap();
+        fs::remove_file(root(&h).join("job-marker")).unwrap();
+        until("the hold's lift", || !job_holds(&h));
+        assert!(meta(&h, job).lock_released_at.is_some(), "{form:?}");
+    }
 }
 
 #[test]

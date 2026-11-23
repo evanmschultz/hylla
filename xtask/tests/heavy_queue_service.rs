@@ -369,6 +369,8 @@ impl Harness {
             }
             None => ("", String::new()),
         };
+        // The state folder is thrown away, so its syncs need not reach the drive.
+        service::skip_syncs_for_this_test_process();
         let text = format!(
             "disk = \"{disk}\"\n\
              floor_gib = 25\n\

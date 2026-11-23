@@ -10,11 +10,16 @@
 //! own claim whose record a person removed by hand while its lock stood. Nothing frees it by
 //! itself, so it counts as lost while that line stands ([`recordless`]), and
 //! `reconcile <run id> attest` frees it on the operator's word (`super::console`). A line that
-//! names a run number this store never gave out is another holder's, such as another run
-//! service's on the same disk: it counts as busy only, and frees by itself. That guard covers only
-//! numbers above this store's counter. Another service's line that names a number this store gave
-//! out, once this store's own record of it is swept, reads as this store's lost claim, and its
-//! attested reconcile frees it: the line carries no service id to tell the two apart.
+//! names a run number this store never gave out, one at or above its counter
+//! ([`Store::issued_below`]), is another holder's, such as another run service's on the same
+//! disk: it counts as busy only, and frees by itself. The start never raises the counter past a
+//! lock, since a line with no service id cannot say whose it is. A line that carries a service id
+//! (`<holder> run=r<N> svc=<id>`) is another service's whatever its number, since this service
+//! writes none ([`run_of_line`]): it counts as busy only, the start line and `held` do not name
+//! it, a strict operator job does not wait on it, and `reconcile <run id> attest` refuses it and
+//! says so. Another service's line with no id that names a number below the counter, once this
+//! store's own record of it is swept, reads as this store's lost claim, and its attested reconcile
+//! frees it: nothing in that line tells the two apart.
 //!
 //! A counted claim is waiting or lost. It is waiting while the scheduler's tick frees it by
 //! itself once its run's processes end ([`Shared::tick_frees_by_itself`]): the tick runs, the
@@ -341,26 +346,54 @@ pub(super) fn set_aside_counts(
     }
 }
 
-/// Whether `line` is a whole holder line the service wrote for run `id`, whatever its holder.
+/// Whether `line` is a whole holder line this service writes for run `id`, whatever its holder.
+/// A line with a service id is another service's ([`foreign_naming`]).
 pub(super) fn names_run(line: &str, id: RunId) -> bool {
-    holder_name(line).is_some_and(|name| {
-        name.ends_with(&format!(" run={id}")) && crate::heavy_run::is_holder_line_of(line, name)
-    })
+    run_of_line(line).is_some_and(|(named, _)| named == id)
 }
 
-/// The name a holder line holds before its ` pid=` and ` token=`, whole or not.
-fn holder_name(line: &str) -> Option<&str> {
-    line.strip_suffix('\n')
-        .and_then(|body| body.rsplit_once(" token="))
-        .and_then(|(rest, _)| rest.rsplit_once(" pid="))
-        .map(|(name, _)| name)
+/// The run, its holder and the id of the service that wrote it, when `line` is a whole holder
+/// line in a run service's form, read by [`QueueName::parse`]. The number counts only in the one
+/// spelling the store writes, so `r01` names no run.
+///
+/// [`QueueName::parse`]: crate::heavy_run::QueueName::parse
+fn line_run(line: &str) -> Option<(RunId, &str, Option<u32>)> {
+    let name = crate::heavy_queue::store::lock_line_name(line)?;
+    let id = RunId(name.run_number()?);
+    id.is_named_by(&name)
+        .then_some((id, name.holder, name.service))
 }
 
-/// The run and its holder that `line` names, when it is a whole holder line the service wrote.
+/// The run and its holder that `line` names, when it is a whole holder line this service writes.
+/// This service writes no service id, so a line that carries one is never its own: it is another
+/// service's, whatever its number, and holds a busy slot only.
 pub(super) fn run_of_line(line: &str) -> Option<(RunId, &str)> {
-    let (holder, run) = holder_name(line)?.rsplit_once(" run=")?;
-    let id = RunId(run.strip_prefix('r')?.parse().ok()?);
-    names_run(line, id).then_some((id, holder))
+    match line_run(line)? {
+        (id, holder, None) => Some((id, holder)),
+        (_, _, Some(_)) => None,
+    }
+}
+
+/// The slot of `slots` whose lock names run `id` with a service id, and that id, if a search
+/// finds one. Such a lock is another service's: this service writes no id.
+pub(super) fn foreign_naming(slots: &dyn Slots, id: RunId) -> Option<(PathBuf, u32)> {
+    let owns = |line: &str| matches!(line_run(line), Some((named, _, Some(_))) if named == id);
+    let (slot, line) = panic::catch_unwind(AssertUnwindSafe(|| slots.find_line(&owns)))
+        .ok()?
+        .ok()??;
+    let (_, _, service) = line_run(&line)?;
+    Some((slot, service?))
+}
+
+/// Why the attested reconcile refuses run `id` when the lock in `slot` names it with the id of
+/// another service, `service`.
+pub(super) fn foreign_lock(slot: &Path, id: RunId, service: u32) -> String {
+    format!(
+        "{} names {id} but carries another run service's id (svc={service:08x}); this service \
+         writes no id, so that lock is the other service's, holds a busy slot only and frees \
+         when that holder ends; no command here frees it",
+        slot.display()
+    )
 }
 
 /// What one search of the slot locks found: how many locks name each run in a whole holder line
@@ -408,8 +441,9 @@ pub(super) fn slot_naming(slots: &dyn Slots, id: RunId) -> Option<(PathBuf, Stri
 /// The runs a lock of `names` names that have no record in `runs`, read or set aside, among
 /// the numbers the store gave out, all below `issued_below`. A line that names a higher number
 /// was never this store's: it is another holder's, such as another run service's on the same
-/// disk, so it frees by itself as the old locks' holders do. A line of another service that names a
-/// lower number cannot be told from this store's own, so it is kept here.
+/// disk, so it frees by itself as the old locks' holders do. A line with a service id is never in
+/// `names` ([`run_of_line`]). A line of another service with no id that names a lower number
+/// cannot be told from this store's own, so it is kept here.
 pub(super) fn recordless(runs: &Runs, names: &LockNames, issued_below: u64) -> Vec<RunId> {
     names
         .named
@@ -505,8 +539,7 @@ impl Shared {
 
     /// A search of the slot locks for a line in run `meta`'s holder form, with a panic caught.
     fn find_holder_line(&self, meta: &Meta) -> std::thread::Result<Found> {
-        let holder = meta.id.lock_holder(&meta.holder);
-        let owns = |line: &str| crate::heavy_run::is_holder_line_of(line, &holder);
+        let owns = |line: &str| meta.id.owns_line(line, &meta.holder);
         panic::catch_unwind(AssertUnwindSafe(|| self.slots.find_line(&owns)))
     }
 
@@ -573,11 +606,10 @@ impl Shared {
         if !self.frees_leftovers || !inner.leftovers.contains(&meta.id) {
             return false;
         }
-        let holder = meta.id.lock_holder(&meta.holder);
         let foreign_line = meta
             .lock_line
             .as_deref()
-            .is_some_and(|line| !crate::heavy_run::is_holder_line_of(line, &holder));
+            .is_some_and(|line| !meta.id.owns_line(line, &meta.holder));
         if meta.interrupted.is_some() && foreign_line {
             return false;
         }
