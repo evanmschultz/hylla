@@ -7,12 +7,15 @@
 //! why (stdout protocol purity: only the MCP JSON-RPC stream may touch
 //! stdout while serving).
 
+use std::io::Write as _;
+
 use hylla_workflow::RunStatus;
 use serde::Serialize;
 
 use crate::cmd::board::BoardReport;
 use crate::cmd::config::ConfigReport;
 use crate::cmd::ingest::IngestRunReport;
+use crate::cmd::launch::LaunchReport;
 use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
 use crate::cmd::routes::RoutesReport;
@@ -57,6 +60,8 @@ pub enum Report {
     Workflow(WorkflowRunReport),
     /// `hylla board`'s result: what the change left in place.
     Board(BoardReport),
+    /// `hylla launch`'s result: a preview, a program that ended, or a stop.
+    Launch(LaunchReport),
 }
 
 /// How many hits the HUMAN search line lists before it says it is previewing.
@@ -65,13 +70,19 @@ const SEARCH_PREVIEW: usize = 10;
 
 impl Report {
     /// Prints this report to stdout: pretty JSON when `json` is set,
-    /// otherwise a short human-readable summary line.
+    /// otherwise a short human-readable summary line. A launch's end or stop is
+    /// the exception: its words go on stderr, beside the program's own output.
     pub fn print(&self, json: bool) {
         if json {
             println!(
                 "{}",
                 serde_json::to_string_pretty(self).expect("Report always serializes")
             );
+        } else if let Report::Launch(r) = self
+            && r.on_stderr()
+        {
+            // WHY ignored: the program has already run; a closed stderr changes nothing.
+            let _ = writeln!(std::io::stderr(), "{}", r.human());
         } else {
             println!("{}", self.human());
         }
@@ -88,6 +99,7 @@ impl Report {
         match self {
             Report::Ingest(r) if r.doi_bind_error.is_some() => std::process::ExitCode::FAILURE,
             Report::Workflow(r) if r.status == RunStatus::Failed => std::process::ExitCode::FAILURE,
+            Report::Launch(r) => std::process::ExitCode::from(r.exit_status()),
             _ => std::process::ExitCode::SUCCESS,
         }
     }
@@ -407,6 +419,7 @@ impl Report {
             Report::Settings(r) => r.human(),
             Report::Board(r) => r.line.clone(),
             Report::Terminal(r) => r.human(),
+            Report::Launch(r) => r.human(),
             Report::Routes(r) => match r {
                 RoutesReport::List { entries, truncated } => {
                     let mut out =

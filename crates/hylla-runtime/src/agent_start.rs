@@ -3,7 +3,7 @@
 //!
 //! This is no provenance check. `start_agent` takes a route and a request that an existing
 //! workflow path built. It mints no authority, and it never falls back to driving the engine
-//! directly. A production entry stays blocked until it can establish a workflow's authority.
+//! directly.
 //!
 //! The record keeps the caller contract of the settings repo for agent records: the short id is
 //! used outside the database only after its save has committed. One owner task per start owns
@@ -24,9 +24,8 @@
     not(test),
     expect(
         dead_code,
-        reason = "the start half (start_agent and its run) has no production caller until one \
-                  can establish a workflow's authority; card \
-                  lt-b15a-one-headless-agent-for-one-task-recorded-and-ended-2026-11-21"
+        reason = "the headless start (start_agent and its run) has no production caller yet; \
+                  card lt-b15a-one-headless-agent-for-one-task-recorded-and-ended-2026-11-21"
     )
 )]
 
